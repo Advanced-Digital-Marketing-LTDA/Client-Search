@@ -3,14 +3,14 @@ import { z } from 'zod';
 import { appServices, authDepsFor } from '#lib/server/app.js';
 import { secondFactorWithRecoveryCode, secondFactorWithTotp, type SecondFactorResult } from '#lib/server/auth/flows.js';
 import { clearSessionCookie, safeNext, setSessionCookie } from '#lib/server/auth/guard.js';
-import { signedIn } from '#lib/server/auth/requests.js';
+import { waitingForSecondFactor } from '#lib/server/auth/requests.js';
 import { secondFactorsOf } from '#lib/server/auth/users.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
-  const { session } = signedIn(event);
+  const { session } = waitingForSecondFactor(event);
   return { factors: await secondFactorsOf(webDatabase().db, session.userId) };
 };
 
@@ -29,13 +29,13 @@ function settle(event: Parameters<Actions[string]>[0], result: SecondFactorResul
 
 export const actions: Actions = {
   totp: async event => {
-    const { session } = signedIn(event);
+    const { session } = waitingForSecondFactor(event);
     const form = await readForm(event.request, codeForm);
     if (!form.ok) return form.failure;
     return settle(event, await secondFactorWithTotp(authDepsFor(event), appServices().totpKey, session, form.data.code));
   },
   recovery: async event => {
-    const { session } = signedIn(event);
+    const { session } = waitingForSecondFactor(event);
     const form = await readForm(event.request, recoveryForm);
     if (!form.ok) return form.failure;
     return settle(event, await secondFactorWithRecoveryCode(authDepsFor(event), session, form.data.code));
