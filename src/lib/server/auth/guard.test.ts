@@ -5,7 +5,7 @@ import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
 import { localsFor } from '../testing/request-event.js';
-import { clearSessionCookie, createAuthHandle, safeNext, setSessionCookie } from './guard.js';
+import { clearSessionCookie, createAuthHandle, routedPath, safeNext, setSessionCookie } from './guard.js';
 import { createSession } from './sessions.js';
 import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
@@ -83,6 +83,23 @@ describe('the auth hook', () => {
     expect(await visit('/api/passkeys/authentication/options', await tokenFor(app.connection, user), 'POST')).toMatchObject({ status: 409, location: null, body: { message: 'You are already signed in.' }, resolved: false });
   });
 
+  it('guards a path written with percent-escapes the way the router reads it', async () => {
+    const user = await newUser();
+    const waiting = await tokenFor(app.connection, user, 'second_factor');
+    for (const path of ['/%73ettings/security', '/%61pp', '/settings/%73ecurity']) {
+      expect(await visit(path, undefined, 'POST')).toMatchObject({ status: 303, location: `/signin?${new URLSearchParams({ next: path })}`, resolved: false });
+      expect(await visit(path, waiting)).toMatchObject({ status: 303, location: '/signin/two-factor', resolved: false });
+    }
+    expect(await visit('/api/passkeys/%72egistration/options', waiting, 'POST')).toMatchObject({ status: 403, body: { message: 'Finish signing in first.' }, resolved: false });
+    expect(await visit('/signin/%74wo-factor', await tokenFor(app.connection, user))).toMatchObject({ status: 303, location: '/app', resolved: false });
+  });
+
+  it('passes a path the router cannot decode on to the router, which refuses it', async () => {
+    const result = await visit('/app%E0%A4%A');
+    expect(result).toMatchObject({ status: 200, resolved: true });
+    expect(result.logs.lines()).toMatchObject([{ level: 20, msg: 'Path cannot be decoded; the router refuses it', path: '/app%E0%A4%A' }]);
+  });
+
   it('answers the JSON endpoints with JSON errors instead of redirects', async () => {
     const user = await newUser();
     expect(await visit('/api/passkeys/registration/options', undefined, 'POST')).toMatchObject({ status: 401, location: null, body: { message: 'Your sign-in expired. Sign in again.' }, resolved: false });
@@ -118,6 +135,14 @@ describe('the session cookie', () => {
       clearSessionCookie(cookies as never, new URL('/app', origin));
       expect(cookies.deleted.get('session')).toEqual({ path: '/', httpOnly: true, sameSite: 'lax', secure });
     }
+  });
+});
+
+describe('routedPath', () => {
+  it('decodes escapes as the router does, keeping an escaped % escaped, and gives undefined for a path it cannot decode', () => {
+    expect(routedPath('/%73ettings/%61pp')).toBe('/settings/app');
+    expect(routedPath('/a%2573/b%25%73')).toBe('/a%2573/b%25s');
+    expect(routedPath('/app%E0%A4%A')).toBeUndefined();
   });
 });
 
