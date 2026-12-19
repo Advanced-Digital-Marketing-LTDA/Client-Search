@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createServer, type Socket } from 'node:net';
+import { connect as connectSocket, createServer, type Socket } from 'node:net';
 import { describe, expect, inject, it } from 'vitest';
 import { urlFor } from '../testing/global-setup.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -68,6 +68,44 @@ describe('connect', () => {
       await pool.end();
       for (const socket of sockets) socket.destroy();
       silent.close();
+    }
+  });
+
+  it('fails a query after 20 seconds when an open connection stops answering, and replaces that connection', { timeout: 30_000 }, async () => {
+    const target = new URL(inject('databaseUrl'));
+    let blackhole = false;
+    const sockets: Socket[] = [];
+    const proxy = createServer(client => {
+      const upstream = connectSocket(Number(target.port || 5432), target.hostname);
+      sockets.push(client, upstream);
+      client.on('data', chunk => { if (!blackhole) upstream.write(chunk); });
+      upstream.on('data', chunk => { if (!blackhole) client.write(chunk); });
+      client.on('close', () => upstream.destroy());
+      upstream.on('close', () => client.destroy());
+      client.on('error', () => upstream.destroy());
+      upstream.on('error', () => client.destroy());
+    });
+    await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    const address = proxy.address();
+    if (address === null || typeof address === 'string') throw new Error('test proxy has no port');
+    const proxied = new URL(target);
+    proxied.host = `127.0.0.1:${address.port}`;
+    const capture = captureLogs();
+    const { pool } = connect(proxied.href, capture.logger, { applicationName: 'clientsearch-client-test', max: 1 });
+    try {
+      await pool.query('select 1');
+      blackhole = true;
+      const started = Date.now();
+      await expect(pool.query('select 1')).rejects.toThrow('Query read timeout');
+      expect(Date.now() - started).toBeGreaterThanOrEqual(19_900);
+      expect(Date.now() - started).toBeLessThan(25_000);
+      blackhole = false;
+      expect((await pool.query('select 1 as n')).rows).toEqual([{ n: 1 }]);
+      expect(capture.lines().filter(line => line.msg === 'Database connection opened')).toHaveLength(2);
+    } finally {
+      await pool.end();
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
     }
   });
 
