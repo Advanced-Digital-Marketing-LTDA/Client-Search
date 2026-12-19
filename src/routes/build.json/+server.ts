@@ -1,9 +1,6 @@
 import { json } from '@sveltejs/kit';
+import { sourceCommitOf } from '#lib/server/env.js';
 
-const commit = process.env.SOURCE_COMMIT || 'local';
-if (commit !== 'local' && !/^[a-f0-9]{40}$/i.test(commit)) {
-  throw new Error('SOURCE_COMMIT must be a full GitHub commit SHA or local');
-}
-
+/** Prerendered at build time, so a build with an invalid SOURCE_COMMIT fails instead of shipping a wrong marker. */
 export const prerender = true;
-export const GET = () => json({ commit });
+export const GET = () => json({ commit: sourceCommitOf() });

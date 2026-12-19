@@ -1,43 +1,59 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { reportFor, statusOf, type CaughtKind } from './errors.js';
+import { levelForStatus, reportFor, statusOf, type CaughtKind } from './errors.js';
 
-const kinds: CaughtKind[] = ['app', 'framework', 'unknown', 'validation'];
+describe('levelForStatus', () => {
+  it('logs server failures as errors, 404s and successes at debug, and other client errors as warnings', () => {
+    expect(levelForStatus(500)).toBe('error');
+    expect(levelForStatus(499)).toBe('warn');
+    expect(levelForStatus(404)).toBe('debug');
+    expect(levelForStatus(400)).toBe('warn');
+    expect(levelForStatus(399)).toBe('debug');
+    fc.assert(fc.property(fc.integer({ min: 500, max: 599 }), status => {
+      expect(levelForStatus(status)).toBe('error');
+    }));
+    fc.assert(fc.property(fc.integer({ min: 400, max: 499 }).filter(s => s !== 404), status => {
+      expect(levelForStatus(status)).toBe('warn');
+    }));
+    fc.assert(fc.property(fc.integer({ min: 100, max: 399 }), status => {
+      expect(levelForStatus(status)).toBe('debug');
+    }));
+  });
+});
 
 describe('statusOf', () => {
-  it('treats unknown errors as 500 even when they carry a status', () => {
-    expect(statusOf('unknown', { status: 404 })).toBe(500);
-  });
-  it('reads the status of framework and app errors', () => {
+  it('reads the status SvelteKit attaches to framework and validation errors', () => {
     expect(statusOf('framework', { status: 404, message: 'Not Found' })).toBe(404);
-    expect(statusOf('app', { status: 403, message: 'Forbidden' })).toBe(403);
+    expect(statusOf('validation', { status: 400, message: 'Bad Request' })).toBe(400);
   });
-  it('uses 500 when an error has no numeric status', () => {
-    expect(statusOf('app', { message: 'x' })).toBe(500);
-    expect(statusOf('framework', null)).toBe(500);
-    expect(statusOf('app', { status: '404' })).toBe(500);
-    expect(statusOf('app', 'boom')).toBe(500);
+  it('has no status for app error bodies or unknown errors', () => {
+    expect(statusOf('app', { status: 403, message: 'x' })).toBeUndefined();
+    expect(statusOf('unknown', { status: 404 })).toBeUndefined();
+  });
+  it('has no status when the error carries no numeric status', () => {
+    expect(statusOf('framework', { message: 'x' })).toBeUndefined();
+    expect(statusOf('framework', null)).toBeUndefined();
+    expect(statusOf('framework', 'boom')).toBeUndefined();
+    expect(statusOf('framework', { status: '404' })).toBeUndefined();
   });
 });
 
 describe('reportFor', () => {
-  it('logs missing pages at debug and shows Page not found', () => {
-    for (const kind of kinds) expect(reportFor(kind, 404)).toEqual({ status: 404, level: 'debug', publicMessage: 'Page not found' });
-  });
-  it('logs every server failure and every unknown error at error level', () => {
+  it('always logs unknown errors as errors and hides their message', () => {
     fc.assert(
-      fc.property(fc.constantFrom(...kinds), fc.integer({ min: 500, max: 599 }), (kind, status) => {
-        expect(reportFor(kind, status).level).toBe('error');
+      fc.property(fc.option(fc.integer({ min: 100, max: 599 }), { nil: undefined }), status => {
+        expect(reportFor('unknown', status)).toEqual({ level: 'error', publicMessage: 'Something went wrong' });
       })
     );
-    expect(reportFor('unknown', 400)).toEqual({ status: 400, level: 'error', publicMessage: 'Something went wrong' });
-    expect(reportFor('app', 503)).toEqual({ status: 503, level: 'error', publicMessage: 'Something went wrong' });
   });
-  it('logs client errors other than 404 as warnings', () => {
+  it('passes app, framework and validation messages through, at the level their status deserves', () => {
     fc.assert(
-      fc.property(fc.constantFrom<CaughtKind>('app', 'framework', 'validation'), fc.integer({ min: 400, max: 499 }).filter(s => s !== 404), (kind, status) => {
-        expect(reportFor(kind, status)).toEqual({ status, level: 'warn', publicMessage: 'Something went wrong' });
+      fc.property(fc.constantFrom<CaughtKind>('app', 'framework', 'validation'), fc.integer({ min: 100, max: 599 }), (kind, status) => {
+        expect(reportFor(kind, status)).toEqual({ level: levelForStatus(status) });
       })
     );
+  });
+  it('logs a caught error with no known status as a warning', () => {
+    expect(reportFor('app', undefined)).toEqual({ level: 'warn' });
   });
 });

@@ -2,10 +2,14 @@ import { z } from 'zod';
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const;
 
+const origin = z
+  .url({ protocol: /^https?$/, abort: true })
+  .refine(value => new URL(value).origin === value, 'must be a bare origin such as https://app.example.com, with no path, query or trailing slash');
+
 const coreSchema = z.object({
-  ORIGIN: z.url({ protocol: /^https?$/ }),
+  ORIGIN: origin,
   LOG_LEVEL: z.enum(logLevels).default('debug'),
-  SOURCE_COMMIT: z.string().regex(/^(?:local|[a-f0-9]{40})$/i, 'must be a full GitHub commit SHA or local').default('local')
+  SOURCE_COMMIT: z.string().regex(/^(?:local|[a-fA-F0-9]{40})$/, 'must be a full GitHub commit SHA or local').default('local')
 });
 
 export type CoreEnv = z.infer<typeof coreSchema>;
@@ -32,6 +36,13 @@ export function loadCoreEnv(source: Record<string, string | undefined> = process
   return parseEnv(coreSchema, source);
 }
 
-export function readLogLevel(source: Record<string, string | undefined> = process.env): LogLevel {
-  return parseEnv(coreSchema.pick({ LOG_LEVEL: true }), source).LOG_LEVEL;
+/** The configured log level, or undefined when LOG_LEVEL is invalid (startup validation then reports it). */
+export function logLevelOf(source: Record<string, string | undefined> = process.env): LogLevel | undefined {
+  const result = coreSchema.shape.LOG_LEVEL.safeParse(source.LOG_LEVEL);
+  return result.success ? result.data : undefined;
+}
+
+/** Validates a build marker the same way the runtime does. */
+export function sourceCommitOf(source: Record<string, string | undefined> = process.env): string {
+  return parseEnv(coreSchema.pick({ SOURCE_COMMIT: true }), source).SOURCE_COMMIT;
 }

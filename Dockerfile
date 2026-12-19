@@ -8,12 +8,14 @@ RUN --mount=type=secret,id=build_ca \
 COPY vite.config.ts tsconfig.json ./
 COPY src ./src
 COPY static ./static
-ARG SOURCE_COMMIT=local
+ARG SOURCE_COMMIT
+RUN test -n "$SOURCE_COMMIT" || { echo "Pass --build-arg SOURCE_COMMIT=<full commit SHA or local>" >&2; exit 1; }
 RUN npm run check && npm run build && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM node:24.19.0-slim
 WORKDIR /app
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
+ARG SOURCE_COMMIT
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 SOURCE_COMMIT=$SOURCE_COMMIT
 COPY --from=build --chown=node:node /app/build ./build
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json

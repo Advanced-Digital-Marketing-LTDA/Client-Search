@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadCoreEnv, parseEnv, readLogLevel } from './env.js';
+import { ConfigError, loadCoreEnv, logLevelOf, parseEnv, sourceCommitOf } from './env.js';
 
 describe('loadCoreEnv', () => {
   it('reads a complete environment', () => {
@@ -53,6 +53,18 @@ describe('loadCoreEnv', () => {
     }
   });
 
+  it('accepts only bare origins', () => {
+    fc.assert(
+      fc.property(fc.webUrl({ withQueryParameters: true, withFragments: true }), url => {
+        const isBare = new URL(url).origin === url;
+        if (isBare) expect(loadCoreEnv({ ORIGIN: url }).ORIGIN).toBe(url);
+        else expect(() => loadCoreEnv({ ORIGIN: url })).toThrow(/ORIGIN: must be a bare origin/);
+      })
+    );
+    expect(() => loadCoreEnv({ ORIGIN: 'https://a.example/' })).toThrow(/bare origin/);
+    expect(loadCoreEnv({ ORIGIN: 'https://a.example:8443' }).ORIGIN).toBe('https://a.example:8443');
+  });
+
   it('rejects a missing origin', () => {
     expect(() => loadCoreEnv({})).toThrow(/ORIGIN/);
   });
@@ -83,13 +95,26 @@ describe('parseEnv', () => {
   });
 });
 
-describe('readLogLevel', () => {
-  it('accepts each pino level and rejects anything else', () => {
-    for (const level of ['fatal', 'error', 'warn', 'info', 'debug', 'trace']) expect(readLogLevel({ LOG_LEVEL: level })).toBe(level);
+describe('logLevelOf', () => {
+  it('returns each pino level, debug when unset, and undefined for anything else', () => {
+    for (const level of ['fatal', 'error', 'warn', 'info', 'debug', 'trace']) expect(logLevelOf({ LOG_LEVEL: level })).toBe(level);
+    expect(logLevelOf({})).toBe('debug');
     fc.assert(
       fc.property(fc.string().filter(value => !['fatal', 'error', 'warn', 'info', 'debug', 'trace'].includes(value)), value => {
-        expect(() => readLogLevel({ LOG_LEVEL: value })).toThrow(ConfigError);
+        expect(logLevelOf({ LOG_LEVEL: value })).toBeUndefined();
       })
     );
+  });
+});
+
+describe('sourceCommitOf', () => {
+  it('accepts exactly what startup validation accepts', () => {
+    const upper = 'ABCDEF0123'.repeat(4);
+    expect(sourceCommitOf({ SOURCE_COMMIT: upper })).toBe(upper);
+    expect(sourceCommitOf({})).toBe('local');
+    for (const value of ['', 'LOCAL', 'Local', 'g'.repeat(40)]) {
+      expect(() => sourceCommitOf({ SOURCE_COMMIT: value })).toThrow(ConfigError);
+      expect(() => loadCoreEnv({ ORIGIN: 'https://a.example', SOURCE_COMMIT: value })).toThrow(ConfigError);
+    }
   });
 });

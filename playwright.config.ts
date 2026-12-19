@@ -8,10 +8,12 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
+  outputDir: 'test-results',
   reporter: process.env.CI ? [['list'], ['html', { open: 'never', outputFolder: 'reports/e2e' }]] : 'list',
   use: {
     baseURL,
-    trace: 'off',
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
     launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}
   },
   projects: [

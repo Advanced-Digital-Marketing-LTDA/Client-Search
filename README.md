@@ -14,7 +14,7 @@ npm test
 npm run dev
 ```
 
-`npm run test:mutation` runs Stryker over `src/lib`. Tests cover functionality, properties and mutation only.
+`npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
 
 ## Build and run
 
@@ -24,7 +24,7 @@ npm start
 ```
 
 ```sh
-docker build -t clientsearch .
+docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
 docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 clientsearch
 ```
 

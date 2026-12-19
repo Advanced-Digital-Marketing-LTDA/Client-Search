@@ -73,6 +73,15 @@ jobs:
         run: |
           npx --no-install playwright install --with-deps chromium
           npm run test:e2e
+      - name: Upload E2E report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            reports/e2e
+            test-results
+          retention-days: 14
       - name: Container logs
         if: always()
         run: docker logs clientsearch || true

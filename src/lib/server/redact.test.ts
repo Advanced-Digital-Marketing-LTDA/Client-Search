@@ -1,0 +1,90 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { isSecretKey, REDACTED, scrub } from './redact.js';
+
+const secretKeys = ['password', 'Password', 'apiKey', 'api_key', 'x-api-key', 'token', 'accessToken', 'authorization', 'Authorization', 'cookie', 'set-cookie', 'clientSecret', 'privateKey', 'credentials'];
+const safeKeys = ['inputTokens', 'outputTokens', 'tokenCount', 'url', 'status', 'message', 'query', 'maxTokens'];
+
+function nest(depth: number, key: string, value: unknown): unknown {
+  let current: unknown = { [key]: value };
+  for (let i = 0; i < depth; i += 1) current = i % 2 === 0 ? { level: current } : [current];
+  return current;
+}
+
+describe('isSecretKey', () => {
+  it('flags credential names and leaves counters and ordinary fields alone', () => {
+    for (const key of secretKeys) expect(isSecretKey(key)).toBe(true);
+    for (const key of safeKeys) expect(isSecretKey(key)).toBe(false);
+  });
+});
+
+describe('scrub', () => {
+  it('never lets a secret value through, at any depth up to the limit', () => {
+    fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), fc.integer({ min: 0, max: 6 }), fc.string({ minLength: 8 }).map(s => `SECRET-${s}`), (key, depth, secret) => {
+        expect(JSON.stringify(scrub(nest(depth, key, secret)))).not.toContain(secret);
+      })
+    );
+  });
+
+  it('keeps ordinary values unchanged', () => {
+    fc.assert(
+      fc.property(fc.constantFrom(...safeKeys), fc.integer({ min: 0, max: 6 }), fc.oneof(fc.integer(), fc.string().filter(s => !/(Bearer|Basic)\s/.test(s))), (key, depth, value) => {
+        expect(scrub(nest(depth, key, value))).toEqual(nest(depth, key, value));
+      })
+    );
+  });
+
+  it('masks bearer and basic credentials inside strings', () => {
+    expect(scrub('call failed with Bearer abc.def-123 and Basic dXNlcjpwYXNz')).toBe(`call failed with Bearer ${REDACTED} and Basic ${REDACTED}`);
+  });
+
+  it('serialises errors with type, message, stack, own fields and causes, and drops HTTP client transport details', () => {
+    const cause = new TypeError('socket hang up');
+    const error = Object.assign(new Error('provider failed', { cause }), {
+      status: 502,
+      config: { headers: { authorization: 'Bearer leaked' } },
+      request: { path: '/x' },
+      response: { data: 'body' }
+    });
+    const out = scrub(error) as Record<string, unknown>;
+    expect(out.type).toBe('Error');
+    expect(out.message).toBe('provider failed');
+    expect(out.stack).toBe(error.stack);
+    expect(out.status).toBe(502);
+    expect(out.config).toBe(REDACTED);
+    expect(out.request).toBe(REDACTED);
+    expect(out.response).toBe(REDACTED);
+    expect((out.cause as Record<string, unknown>).type).toBe('TypeError');
+    expect((out.cause as Record<string, unknown>).message).toBe('socket hang up');
+    expect(JSON.stringify(out)).not.toContain('leaked');
+  });
+
+  it('keeps transport-named fields on plain objects, since only errors carry client internals', () => {
+    expect(scrub({ request: { path: '/a' }, response: 200 })).toEqual({ request: { path: '/a' }, response: 200 });
+  });
+
+  it('marks cycles and stops at the depth limit instead of recursing forever', () => {
+    const loop: Record<string, unknown> = { name: 'loop' };
+    loop.self = loop;
+    expect(scrub(loop)).toEqual({ name: 'loop', self: '[circular]' });
+    expect(JSON.stringify(scrub(nest(12, 'x', 1)))).toContain('[truncated]');
+    expect(JSON.stringify(scrub(nest(7, 'x', 1)))).not.toContain('[truncated]');
+  });
+
+  it('keeps eight levels of nested objects and truncates the ninth', () => {
+    const objects = (depth: number): unknown => (depth === 0 ? 1 : { x: objects(depth - 1) });
+    expect(JSON.stringify(scrub(objects(8)))).not.toContain('[truncated]');
+    expect(JSON.stringify(scrub(objects(9)))).toContain('[truncated]');
+  });
+
+  it('adds no cause to an error that has none', () => {
+    expect(Object.keys(scrub(new Error('alone')) as object)).not.toContain('cause');
+  });
+
+  it('passes primitives through', () => {
+    expect(scrub(null)).toBeNull();
+    expect(scrub(42)).toBe(42);
+    expect(scrub(undefined)).toBeUndefined();
+  });
+});
