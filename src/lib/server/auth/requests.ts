@@ -8,6 +8,8 @@ export async function readJson<T extends z.ZodType>(event: Pick<RequestEvent, 'r
   try {
     body = await event.request.json();
   } catch (err) {
+    // Only a parse failure is the caller's fault; a body that failed to arrive is passed on.
+    if (!(err instanceof SyntaxError)) throw err;
     event.locals.log.warn({ err }, 'Request body is not JSON');
     httpError(event.locals, 400, 'The request body must be JSON.');
   }

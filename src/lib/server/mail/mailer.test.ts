@@ -1,7 +1,8 @@
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
-import { createMailer, smtpOptions } from './mailer.js';
+import { createMailer, smtpOptions, withoutAddresses } from './mailer.js';
 
 let catcher: MailCatcher;
 beforeAll(async () => {
@@ -10,6 +11,17 @@ beforeAll(async () => {
 afterAll(() => catcher.close());
 
 const mail = { to: 'person@clientsearch.example', subject: 'Hello', text: 'Plain body', html: '<p>Html body</p>' };
+
+describe('withoutAddresses', () => {
+  it('hides every email address a server echoes back, and keeps the rest', async () => {
+    expect(withoutAddresses('550 5.1.1 <nobody@clientsearch.example>: Recipient address rejected')).toBe('550 5.1.1 <[address]>: Recipient address rejected');
+    await fc.assert(
+      fc.property(fc.emailAddress(), fc.string(), fc.string(), (address, before, after) => {
+        expect(withoutAddresses(`${before} ${address} ${after}`)).not.toContain(address);
+      })
+    );
+  });
+});
 
 describe('smtpOptions', () => {
   it('uses TLS from the start for smtps:// and requires STARTTLS for smtp:// to another machine', () => {
@@ -33,8 +45,14 @@ describe('createMailer', () => {
     expect(capture.raw()).not.toContain(mail.to);
   });
 
-  it('fails loudly when the server refuses the recipient', async () => {
-    await expect(createMailer(catcher.url, 'alerts@clientsearch.example', captureLogs().logger).send({ ...mail, to: 'nobody@clientsearch.example' }, 'test')).rejects.toThrow(/550/);
+  it('fails loudly when the server refuses the recipient, logging the purpose and server but not the recipient', async () => {
+    const logs = captureLogs();
+    const sent = createMailer(catcher.url, 'alerts@clientsearch.example', logs.logger).send({ ...mail, to: 'nobody@clientsearch.example' }, 'test');
+    await expect(sent).rejects.toMatchObject({ name: 'MailNotSent', purpose: 'test', code: 'EENVELOPE', responseCode: 550, message: expect.stringMatching(/^The test email was not sent: .*550/) });
+    expect(JSON.stringify(await sent.catch((err: unknown) => ({ ...(err as object), message: (err as Error).message })))).not.toContain('nobody@clientsearch.example');
+    const failed = logs.lines().filter(line => line.msg === 'Email not sent');
+    expect(failed).toMatchObject([{ level: 40, purpose: 'test', host: '127.0.0.1', port: catcher.port, err: { message: expect.stringMatching(/550/) } }]);
+    expect(JSON.stringify(logs.lines())).not.toContain('nobody@clientsearch.example');
   });
 
   it('fails loudly when no mail server answers', async () => {

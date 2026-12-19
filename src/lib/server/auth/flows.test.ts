@@ -1,13 +1,13 @@
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { memberships, securityEvents, sessions, users, workspaces } from '../db/schema.js';
-import { authDeps, uniqueEmail } from '../testing/auth.js';
+import { authDeps, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
 import { readSession } from './sessions.js';
-import { startTotpSetup, checkTotp } from './totp-credentials.js';
+import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
 import { PASSWORD_FAILURE_LIMIT } from './throttle.js';
 
@@ -60,6 +60,19 @@ describe('signUpWithPassword', () => {
 });
 
 describe('verifyEmail', () => {
+  it('works until 24 hours have passed, and not at 24 hours', async () => {
+    const now = new Date();
+    const email = uniqueEmail();
+    await signUpWithPassword(deps(now), email, PASSWORD);
+    const first = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
+    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000)), first)).toBe(false);
+    expect(await signInWithPassword(deps(now), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    const mails = catcher.messages().filter(mail => mail.to.includes(email) && mail.subject === 'Confirm your email for ClientSearch');
+    const second = String(linkIn(mails.at(-1)!, '/verify-email').searchParams.get('token'));
+    expect(second).not.toBe(first);
+    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000 - 1)), second)).toBe(true);
+  });
+
   it('confirms once; the same link then fails and is logged', async () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(), email, PASSWORD);
@@ -92,7 +105,7 @@ describe('signInWithPassword', () => {
   it('waits for the second factor when the user has an authenticator app', async () => {
     const user = await confirmedUser();
     const now = new Date();
-    const key = await startTotpSetup(db, captureLogs().logger, KEY, user.id);
+    const key = await startTotp(db, captureLogs().logger, KEY, user.id);
     expect(await checkTotp(db, captureLogs().logger, KEY, user.id, hotp(key, totpStep(now)), now, false)).toBe(true);
     expect(await signInWithPassword(deps(), user.email, PASSWORD)).toMatchObject({ kind: 'signed_in', issued: { session: { stage: 'second_factor' } } });
   });
@@ -127,6 +140,14 @@ describe('signInWithPassword', () => {
     expect((await eventsFor(user.email)).at(-1)).toMatchObject({ succeeded: false, details: { reason: 'paused after too many failures' } });
     expect((await signInWithPassword(deps(new Date(Date.now() + 15 * 60 * 1000 + 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
   });
+
+  it('stops counting a failure once it is exactly 15 minutes old', async () => {
+    const user = await confirmedUser();
+    const then = new Date();
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(then), user.email, `wrong ${i}`)).toEqual({ kind: 'wrong' });
+    expect((await signInWithPassword(deps(new Date(then.getTime() + 15 * 60 * 1000 - 1)), user.email, PASSWORD)).kind).toBe('paused');
+    expect((await signInWithPassword(deps(new Date(then.getTime() + 15 * 60 * 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
+  });
 });
 
 describe('sign-in links', () => {
@@ -152,6 +173,15 @@ describe('sign-in links', () => {
     expect(await signInWithLink(deps(now), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
     expect(await db.query.users.findFirst({ where: eq(users.email, email) })).toMatchObject({ emailVerifiedAt: now, passwordHash: expect.stringMatching(/^\$argon2id\$/) });
     expect((await signInWithPassword(deps(), email, PASSWORD)).kind).toBe('signed_in');
+  });
+
+  it('waits for the second factor when the user has an authenticator app', async () => {
+    const user = await confirmedUser();
+    const key = await startTotp(db, captureLogs().logger, KEY, user.id);
+    expect(await checkTotp(db, captureLogs().logger, KEY, user.id, hotp(key, totpStep(new Date())), new Date(), false)).toBe(true);
+    await requestSignInLink(deps(), user.email);
+    const issued = await signInWithLink(deps(), String(linkIn(await catcher.waitFor(user.email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')));
+    expect(issued?.session.stage).toBe('second_factor');
   });
 
   it('expires after 15 minutes', async () => {
@@ -180,6 +210,16 @@ describe('password reset', () => {
     expect((await signInWithPassword(deps(), email, 'a brand new long password')).kind).toBe('signed_in');
     expect(await resetPassword(deps(), token, 'yet another long password')).toBe(false);
     expect((await eventsFor(email)).filter(event => event.event === 'password_reset').map(event => [event.succeeded, event.details])).toEqual([[true, { sessionsEnded: 1 }]]);
+  });
+
+  it('works until 30 minutes have passed, and not at 30 minutes', async () => {
+    const user = await confirmedUser();
+    const now = new Date();
+    await requestPasswordReset(deps(now), user.email);
+    await requestPasswordReset(deps(now), user.email);
+    const [late, early] = catcher.messages().filter(mail => mail.to.includes(user.email) && mail.subject === 'Reset your ClientSearch password').slice(-2).map(mail => String(linkIn(mail, '/reset-password/new').searchParams.get('token')));
+    expect(await resetPassword(deps(new Date(now.getTime() + 30 * 60 * 1000)), String(late), 'a brand new long password')).toBe(false);
+    expect(await resetPassword(deps(new Date(now.getTime() + 30 * 60 * 1000 - 1)), String(early), 'a brand new long password')).toBe(true);
   });
 
   it('sends nothing for an email without an account, and logs the request', async () => {

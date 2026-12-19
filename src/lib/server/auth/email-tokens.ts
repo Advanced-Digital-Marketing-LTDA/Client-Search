@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import type { Database } from '../db/client.js';
+import type { Database, Queryable } from '../db/client.js';
 import { emailTokens } from '../db/schema.js';
 import { hashToken, newToken } from './tokens.js';
 
@@ -34,7 +34,7 @@ export async function issueEmailToken(db: Database, logger: Logger, request: Ema
  * Uses a link token once. Returns its row if it was unused, unexpired and for this purpose; marking it used and checking
  * that happen in one statement, so two clicks can't both succeed.
  */
-export async function consumeEmailToken(db: Database, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
+export async function consumeEmailToken(db: Queryable, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
   const [row] = await db
     .update(emailTokens)
     .set({ usedAt: now })

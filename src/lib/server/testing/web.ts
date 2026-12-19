@@ -82,7 +82,7 @@ export interface EventOptions {
   method?: string;
   form?: Record<string, string>;
   json?: unknown;
-  body?: string;
+  body?: string | ReadableStream<Uint8Array>;
   token?: string;
   routeId?: string;
 }
@@ -93,7 +93,7 @@ export async function webEvent(connection: Connection, path: string, { method = 
   const init: RequestInit = { method };
   if (form) init.body = new URLSearchParams(form);
   if (json !== undefined) init.body = JSON.stringify(json);
-  if (body !== undefined) init.body = body;
+  if (body !== undefined) Object.assign(init, { body, duplex: 'half' });
   if (json !== undefined || body !== undefined) init.headers = { 'content-type': 'application/json' };
   const request = new Request(new URL(path, ORIGIN), init);
   const cookies = new CookieJar();

@@ -1,4 +1,4 @@
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
@@ -68,29 +68,34 @@ export async function readSession(db: Database, logger: Logger, token: string, n
 
 /**
  * Finishes the second-factor step: the waiting session is deleted and a new signed-in one issued, so a token seen before
- * the second factor is worth nothing after it.
+ * the second factor is worth nothing after it. Returns undefined when the waiting session is already gone, because
+ * another request finished or ended it first.
  */
-export async function completeSecondFactor(db: Database, logger: Logger, waiting: Session, now: Date): Promise<IssuedSession> {
+export async function completeSecondFactor(db: Database, logger: Logger, waiting: Session, now: Date): Promise<IssuedSession | undefined> {
   return db.transaction(async tx => {
     const deleted = await tx.delete(sessions).where(and(eq(sessions.id, waiting.id), eq(sessions.stage, 'second_factor'))).returning({ id: sessions.id });
-    if (deleted.length === 0) throw new Error('The session waiting for a second factor no longer exists');
+    if (deleted.length === 0) {
+      logger.warn({ userId: waiting.userId }, 'Second factor accepted, but its waiting session was already finished or ended');
+      return undefined;
+    }
     return createSession(tx, logger, waiting.userId, 'signed_in', now);
   });
 }
 
 /**
- * Counts a wrong second factor. Returns true when the attempts are used up, in which case the session is deleted and
- * the person must sign in again.
+ * Counts a wrong second factor in the database, so answers sent at the same time are all counted. Returns true when
+ * the attempts are used up, or the waiting session is already gone, in which case the person must sign in again.
  */
 export async function failSecondFactor(db: Database, logger: Logger, waiting: Session): Promise<boolean> {
-  const updated = single(
-    await db
-      .update(sessions)
-      .set({ secondFactorFailures: waiting.secondFactorFailures + 1 })
-      .where(eq(sessions.id, waiting.id))
-      .returning({ failures: sessions.secondFactorFailures }),
-    'Counting a second-factor failure'
-  );
+  const [updated] = await db
+    .update(sessions)
+    .set({ secondFactorFailures: sql`${sessions.secondFactorFailures} + 1` })
+    .where(eq(sessions.id, waiting.id))
+    .returning({ failures: sessions.secondFactorFailures });
+  if (!updated) {
+    logger.warn({ userId: waiting.userId }, 'Wrong second factor for a waiting session that was already finished or ended');
+    return true;
+  }
   if (updated.failures < SECOND_FACTOR_ATTEMPTS) return false;
   await db.delete(sessions).where(eq(sessions.id, waiting.id));
   logger.warn({ userId: waiting.userId, failures: updated.failures }, 'Second-factor attempts used up; session ended');
@@ -103,7 +108,7 @@ export async function endSession(db: Database, logger: Logger, session: Session)
 }
 
 /** Ends every session of a user, optionally keeping one, after a password reset or on request. */
-export async function endAllSessions(db: Database, logger: Logger, userId: string, keep?: Session): Promise<number> {
+export async function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
   const ended = await db
     .delete(sessions)
     .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))

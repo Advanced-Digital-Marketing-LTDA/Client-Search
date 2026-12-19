@@ -33,10 +33,13 @@ export interface SecurityEvent {
   userId?: string;
   email?: string;
   details?: Record<string, unknown>;
+  /** When it happened; the database's clock if left out. */
+  at?: Date;
 }
 
 /** Writes one entry to the security audit log. A failed write fails the request, so no sign-in goes unrecorded. */
 export async function recordEvent(db: Database, logger: Logger, context: RequestContext, entry: SecurityEvent): Promise<void> {
-  await db.insert(securityEvents).values({ ...entry, ip: context.ip, userAgent: context.userAgent });
+  const { at, ...fields } = entry;
+  await db.insert(securityEvents).values({ ...fields, createdAt: at, ip: context.ip, userAgent: context.userAgent });
   logger[entry.succeeded ? 'debug' : 'warn']({ event: entry.event, succeeded: entry.succeeded, userId: entry.userId, details: entry.details }, 'Security event recorded');
 }
