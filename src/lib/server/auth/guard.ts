@@ -48,6 +48,23 @@ function refuse(path: string, location: string, status: number, message: string)
   return Response.json({ message }, { status });
 }
 
+/**
+ * The path as the router matches it: SvelteKit decodes escapes such as %73 before matching routes, so /%73ettings
+ * reaches /settings and must be guarded as /settings. Undefined when it cannot be decoded, which the router refuses.
+ */
+// Stryker disable BlockStatement: an emptied catch block also returns undefined, so that mutant is equivalent.
+export function routedPath(pathname: string): string | undefined {
+  try {
+    // The same decoding as SvelteKit's router (decode_pathname in @sveltejs/kit, not exported): %25 stays escaped.
+    return pathname.split('%25').map(decodeURI).join('%25');
+  } catch (err) {
+    // Stryker disable next-line ConditionalExpression: decodeURI throws only URIError, so passing others on is unreachable.
+    if (!(err instanceof URIError)) throw err;
+    return undefined;
+  }
+}
+// Stryker restore BlockStatement
+
 function signInPath(url: URL): string {
   const params = new URLSearchParams({ next: url.pathname + url.search });
   return `/signin?${params}`;
@@ -69,7 +86,11 @@ export function createAuthHandle(database: () => Database, adminEmails: () => re
         if (valid.renewed) setSessionCookie(cookies, url, { token, session: valid.session });
       } else clearSessionCookie(cookies, url);
     }
-    const path = url.pathname;
+    const path = routedPath(url.pathname);
+    if (path === undefined) {
+      locals.log.debug({ path: url.pathname }, 'Path cannot be decoded; the router refuses it');
+      return resolve(event);
+    }
     const { session, user } = locals;
     if (SIGNED_IN.some(pattern => pattern.test(path))) {
       // Stryker disable next-line LogicalOperator: the hook above sets session and user together, so && and || agree.

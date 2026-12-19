@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { captureLogs } from '../testing/log-capture.js';
 import { localsFor } from '../testing/request-event.js';
-import { linkToken, readJson, signedIn } from './requests.js';
+import { linkToken, readJson, signedIn, waitingForSecondFactor } from './requests.js';
 
 const schema = z.object({ name: z.string().min(1) });
 
@@ -54,6 +54,15 @@ describe('signedIn', () => {
     expect(() => signedIn({ locals })).toThrow('A guarded route ran without a session; the auth hook did not run');
     expect(() => signedIn({ locals: { ...locals, session: { id: 's' } as never } })).toThrow('the auth hook did not run');
     expect(() => signedIn({ locals: { ...locals, user: { id: 'u' } as never } })).toThrow('the auth hook did not run');
-    expect(signedIn({ locals: { ...locals, session: { id: 's' } as never, user: { id: 'u' } as never } })).toEqual({ session: { id: 's' }, user: { id: 'u' } });
+    expect(signedIn({ locals: { ...locals, session: { id: 's', stage: 'signed_in' } as never, user: { id: 'u' } as never } })).toEqual({ session: { id: 's', stage: 'signed_in' }, user: { id: 'u' } });
+  });
+
+  it('refuses a session that is still waiting for its second factor, or the reverse for the second-factor step', () => {
+    const locals = localsFor(captureLogs().logger);
+    const at = (stage: string) => ({ locals: { ...locals, session: { id: 's', stage } as never, user: { id: 'u' } as never } });
+    expect(() => signedIn(at('second_factor'))).toThrow('A signed_in route ran for a second_factor session; the auth hook did not guard it');
+    expect(waitingForSecondFactor(at('second_factor'))).toEqual({ session: { id: 's', stage: 'second_factor' }, user: { id: 'u' } });
+    expect(() => waitingForSecondFactor(at('signed_in'))).toThrow('A second_factor route ran for a signed_in session; the auth hook did not guard it');
+    expect(() => waitingForSecondFactor({ locals })).toThrow('A guarded route ran without a session; the auth hook did not run');
   });
 });

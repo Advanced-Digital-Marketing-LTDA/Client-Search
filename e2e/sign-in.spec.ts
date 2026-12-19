@@ -38,6 +38,12 @@ async function signOut(page: Page) {
   await expect(page).toHaveURL(/\/signin\?notice=signed_out$/);
 }
 
+test('a protected path written with escapes is guarded like the page it reaches', async ({ request }) => {
+  const response = await request.get('/%73ettings/security', { maxRedirects: 0 });
+  expect(response.status()).toBe(303);
+  expect(response.headers().location).toBe(`/signin?${new URLSearchParams({ next: '/%73ettings/security' })}`);
+});
+
 test('a protected page sends a signed-out visitor to sign in, then back to it', async ({ page }) => {
   await page.goto('/settings/security');
   await expect(page).toHaveURL(/\/signin\?next=%2Fsettings%2Fsecurity$/);

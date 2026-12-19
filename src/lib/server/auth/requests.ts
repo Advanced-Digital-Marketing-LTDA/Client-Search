@@ -1,6 +1,7 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { httpError } from '../http-error.js';
+import type { SessionStage } from './sessions.js';
 
 /** Reads a JSON body against a schema; malformed JSON or a body that doesn't fit is a 400 naming the problem. */
 export async function readJson<T extends z.ZodType>(event: Pick<RequestEvent, 'request' | 'locals'>, schema: T): Promise<z.infer<T>> {
@@ -26,11 +27,22 @@ export function linkToken(url: URL): { token: string } {
   return { token: url.searchParams.get('token') ?? '' };
 }
 
-/** The session and user the auth hook found; the guard has already refused requests without them. */
-export function signedIn(event: Pick<RequestEvent, 'locals'>) {
+/** The session and user the auth hook found at this stage; the guard has already refused requests without them. */
+function sessionAt(event: Pick<RequestEvent, 'locals'>, stage: SessionStage) {
   const { session, user } = event.locals;
   if (!session || !user) throw new Error('A guarded route ran without a session; the auth hook did not run');
+  if (session.stage !== stage) throw new Error(`A ${stage} route ran for a ${session.stage} session; the auth hook did not guard it`);
   return { session, user };
+}
+
+/** The signed-in session and user. */
+export function signedIn(event: Pick<RequestEvent, 'locals'>) {
+  return sessionAt(event, 'signed_in');
+}
+
+/** The session waiting for its second factor, and its user. */
+export function waitingForSecondFactor(event: Pick<RequestEvent, 'locals'>) {
+  return sessionAt(event, 'second_factor');
 }
 
 /** How long after signing in a session may change how the account signs in, so a stolen session cookie cannot swap the second factors. */
