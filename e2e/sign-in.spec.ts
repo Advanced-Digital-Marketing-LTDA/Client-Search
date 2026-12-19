@@ -23,6 +23,15 @@ async function signInByLink(page: Page, address: string) {
   await page.waitForURL(url => url.pathname !== '/signin/link');
 }
 
+/** Signs up with the shared password and waits for the answer, so the next navigation cannot cut off the form post. */
+async function signUp(page: Page, address: string) {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(address);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('status')).toContainText(`Check ${address} for a link to confirm your email`);
+}
+
 async function signOut(page: Page) {
   await page.goto('/app');
   await page.getByRole('button', { name: /^Sign out of / }).click();
@@ -43,11 +52,7 @@ test('a protected page sends a signed-out visitor to sign in, then back to it', 
 
 test('sign up with a password, confirm the email, sign in and out', async ({ page }) => {
   const address = email('password');
-  await page.goto('/signup');
-  await page.getByLabel('Email').fill(address);
-  await page.getByLabel('Password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page.getByRole('status')).toContainText(`Check ${address} for a link to confirm your email`);
+  await signUp(page, address);
   await page.goto(linkPath(await waitForMail(address, 'Confirm your email for ClientSearch'), '/verify-email'));
   await page.getByLabel('The password you chose when you signed up').fill(PASSWORD);
   await page.getByRole('button', { name: 'Confirm my email' }).click();
@@ -81,10 +86,7 @@ test.describe('wrong password', () => {
 
   test('confirming an email needs the password chosen at sign-up', async ({ page }) => {
     const address = email('confirm');
-    await page.goto('/signup');
-    await page.getByLabel('Email').fill(address);
-    await page.getByLabel('Password').fill(PASSWORD);
-    await page.getByRole('button', { name: 'Create account' }).click();
+    await signUp(page, address);
     await page.goto(linkPath(await waitForMail(address, 'Confirm your email for ClientSearch'), '/verify-email'));
     await page.getByLabel('The password you chose when you signed up').fill('not the sign-up password');
     await page.getByRole('button', { name: 'Confirm my email' }).click();
