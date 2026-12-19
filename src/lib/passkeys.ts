@@ -1,18 +1,9 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
+import { readJsonAnswer } from './passkey-answers.js';
 
-/** Posts JSON to the app and returns the JSON answer; any other answer throws with the server's message or its status. */
+/** Posts JSON to the app and returns its JSON answer. */
 async function postJson<T>(path: string, body: unknown = {}): Promise<T> {
-  const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  if (!response.headers.get('content-type')?.startsWith('application/json')) throw new Error(`The server answered ${response.status} without JSON. Reload the page and try again.`);
-  const answer = (await response.json()) as T & { message?: string };
-  if (!response.ok) throw new Error(answer.message ?? `The server answered ${response.status}`);
-  return answer;
-}
-
-/** A message for a person when a passkey prompt fails in the browser or on the server. */
-export function passkeyErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.name === 'NotAllowedError') return 'The passkey prompt was closed or timed out. Try again.';
-  return error instanceof Error ? error.message : String(error);
+  return readJsonAnswer<T>(await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 }
 
 export async function addPasskey(name: string): Promise<void> {

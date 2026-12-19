@@ -2,7 +2,8 @@
   import { submitting } from '#lib/forms.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { passkeyErrorMessage, passkeySecondFactor } from '#lib/passkeys.js';
+  import { passkeyErrorMessage } from '#lib/passkey-answers.js';
+  import { passkeySecondFactor } from '#lib/passkeys.js';
   let { data, form } = $props();
   let busy = $state<'' | 'totp' | 'recovery' | 'passkey'>('');
   let passkeyError = $state('');
