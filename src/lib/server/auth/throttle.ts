@@ -1,4 +1,4 @@
-import { and, count, eq, gt } from 'drizzle-orm';
+import { and, count, eq, gt, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { securityEvents } from '../db/schema.js';
@@ -7,13 +7,19 @@ import { securityEvents } from '../db/schema.js';
 export const PASSWORD_FAILURE_LIMIT = 10;
 export const PASSWORD_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 
-/** Whether an email has had too many wrong passwords recently, counted from the audit log. */
+/** The audit reason of a wrong email or password, the only refusal that counts toward the pause. */
+export const WRONG_PASSWORD = 'wrong email or password';
+
+/**
+ * Whether an email has had too many wrong passwords recently, counted from the audit log. Attempts refused while paused
+ * or for an unconfirmed email don't count, so repeating them can't keep an account paused.
+ */
 export async function passwordSignInPaused(db: Database, email: string, now: Date): Promise<boolean> {
   const since = new Date(now.getTime() - PASSWORD_FAILURE_WINDOW_MS);
   const failures = single(
     await db
       .select({ n: count() })
       .from(securityEvents)
-      .where(and(eq(securityEvents.email, email), eq(securityEvents.event, 'sign_in_password'), eq(securityEvents.succeeded, false), gt(securityEvents.createdAt, since))));
+      .where(and(eq(securityEvents.email, email), eq(securityEvents.event, 'sign_in_password'), eq(securityEvents.succeeded, false), sql`${securityEvents.details}->>'reason' = ${WRONG_PASSWORD}`, gt(securityEvents.createdAt, since))));
   return failures.n >= PASSWORD_FAILURE_LIMIT;
 }
