@@ -12,8 +12,15 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 /** The only query settings a database URL may carry; any other would let the driver override the checked host, role or TLS. */
 const DATABASE_QUERY_KEYS = new Set(['sslmode', 'sslrootcert']);
 
-/** A % that does not start a two-digit hex escape, which the driver could not decode. */
-const BARE_PERCENT = /%(?![0-9A-Fa-f]{2})/;
+/** Whether the driver can decode a URL part: a bare % or an escape that is not UTF-8, such as %FF, cannot be. */
+function decodes(part: string): boolean {
+  try {
+    decodeURIComponent(part);
+  } catch {
+    return false;
+  }
+  return true;
+}
 
 export const databaseUrl = z.url({ protocol: /^postgres(?:ql)?$/, abort: true }).superRefine((value, context) => {
   const url = new URL(value);
@@ -24,7 +31,7 @@ export const databaseUrl = z.url({ protocol: /^postgres(?:ql)?$/, abort: true })
   const mode = url.searchParams.get('sslmode');
   if (url.username === '' || url.password === '') context.addIssue('must name the database role and its password');
   if (url.pathname.length < 2) context.addIssue('must name the database');
-  if ([url.username, url.password, url.pathname].some(part => BARE_PERCENT.test(part))) context.addIssue('must percent-encode reserved characters in the role, password and database, writing % as %25');
+  if (![url.username, url.password, url.pathname].every(decodes)) context.addIssue('must percent-encode the role, password and database as UTF-8, writing % as %25');
   if (mode === 'verify-full' && url.searchParams.get('sslrootcert')) return;
   if (mode === 'disable' && LOCAL_HOSTS.has(url.hostname)) return;
   context.addIssue('must use sslmode=verify-full with sslrootcert=<CA file>; sslmode=disable is allowed only for a database on this machine');

@@ -138,10 +138,11 @@ describe('database URLs', () => {
     expect(web('postgres://app:secret@127.0.0.1:5432/x?sslmode=disable')().DATABASE_URL).toBe('postgres://app:secret@127.0.0.1:5432/x?sslmode=disable');
   });
 
-  it('refuses a role, password or database with a bare %, which the driver could not decode', () => {
-    for (const url of ['postgres://a%zz:secret@127.0.0.1/cs?sslmode=disable', 'postgres://app:50%off@127.0.0.1/cs?sslmode=disable', 'postgres://app:secret@127.0.0.1/c%s?sslmode=disable']) {
-      expect(web(url)).toThrow('DATABASE_URL: must percent-encode reserved characters in the role, password and database, writing % as %25');
+  it('refuses a role, password or database with a bare % or an escape that is not UTF-8, which the driver could not decode', () => {
+    for (const url of ['postgres://a%zz:secret@127.0.0.1/cs?sslmode=disable', 'postgres://app:50%off@127.0.0.1/cs?sslmode=disable', 'postgres://app:secret@127.0.0.1/c%s?sslmode=disable', 'postgres://a%FF:secret@127.0.0.1/cs?sslmode=disable', 'postgres://app:x%C3@127.0.0.1/cs?sslmode=disable', 'postgres://app:secret@127.0.0.1/c%FFs?sslmode=disable']) {
+      expect(web(url)).toThrow('DATABASE_URL: must percent-encode the role, password and database as UTF-8, writing % as %25');
     }
+    expect(web('postgres://app:caf%C3%A9@127.0.0.1/cs?sslmode=disable')().DATABASE_URL).toBe('postgres://app:caf%C3%A9@127.0.0.1/cs?sslmode=disable');
     expect(web('postgres://app:a%2fB%2F%40@127.0.0.1/cs?sslmode=disable')().DATABASE_URL).toBe('postgres://app:a%2fB%2F%40@127.0.0.1/cs?sslmode=disable');
     expect(web('postgres://app:50%25off@127.0.0.1/cs?sslmode=disable')().DATABASE_URL).toBe('postgres://app:50%25off@127.0.0.1/cs?sslmode=disable');
   });
