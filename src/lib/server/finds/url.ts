@@ -21,7 +21,7 @@ export function normalizeUrl(value: string): string | undefined {
   const host = url.hostname.replace(/^www\./, '') + (url.port === '' ? '' : `:${url.port}`);
   const params = new URLSearchParams([...url.searchParams].filter(([name]) => !tracks(name)));
   params.sort();
-  const path = url.pathname.replace(/\/+$/, '').replace(/%[0-9a-f]{2}/gi, escape => escape.toUpperCase()) || '/';
+  const path = withoutTrailingSlashes(url.pathname).replace(/%[0-9a-f]{2}/gi, escape => escape.toUpperCase()) || '/';
   const query = params.size > 0 ? `?${params}` : '';
   return `https://${host}${path}${query}`;
 }
@@ -29,4 +29,11 @@ export function normalizeUrl(value: string): string | undefined {
 /** The hash stored for a normalized link, in finds, the expired list and the removal list. */
 export function urlHash(normalized: string): string {
   return sha256Hex(normalized);
+}
+
+/** The path without its trailing slashes, found by scanning back, which a /\/+$/ regex would do in quadratic time. */
+function withoutTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (path[end - 1] === '/') end -= 1;
+  return path.slice(0, end);
 }

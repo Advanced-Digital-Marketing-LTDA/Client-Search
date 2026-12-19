@@ -46,6 +46,11 @@ describe('normalizeUrl', () => {
     }
   });
 
+  it('handles a path of many slashes in linear time', () => {
+    const slashes = '/'.repeat(200_000);
+    expect(normalizeUrl(`https://example.com${slashes}a${slashes}`)).toBe(`https://example.com${slashes}a`);
+  }, 2000);
+
   it('is stable: normalizing a normalized link changes nothing, and no tracking parameter or fragment survives', async () => {
     const param = fc.tuple(fc.constantFrom('utm_source', 'utm_campaign', 'fbclid', 'gclid', 'si', 'q', 'page', 'id', 'ref'), fc.string({ maxLength: 8 }));
     await fc.assert(

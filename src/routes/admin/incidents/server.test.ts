@@ -113,7 +113,7 @@ describe('the incident register', () => {
     ] as const) {
       await expect(run(action as Run, built)).rejects.toThrow('A guarded route ran without a session; the auth hook did not run');
     }
-    expect((await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).length).toBe(before);
+    expect(await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).toHaveLength(before);
     expect((await app.connection.db.select({ summary: securityIncidents.summary }).from(securityIncidents).where(eq(securityIncidents.id, id)))[0]!.summary).toBe(FORM.summary);
   });
 
@@ -134,7 +134,7 @@ describe('the incident register', () => {
     expect(await run(list.default as Run, event('/admin/incidents', memberToken, FORM))).toEqual({ error: { status: 404, message: 'Not Found' } });
     expect(await run(detailLoad as Run, event(`/admin/incidents/${id}`, memberToken, undefined, id))).toEqual({ error: { status: 404, message: 'Not Found' } });
     expect(await run(detail.default as Run, event(`/admin/incidents/${id}`, memberToken, { ...FORM, summary: 'Changed' }, id))).toEqual({ error: { status: 404, message: 'Not Found' } });
-    expect((await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).length).toBe(before);
+    expect(await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).toHaveLength(before);
     expect((await app.connection.db.select({ summary: securityIncidents.summary }).from(securityIncidents).where(eq(securityIncidents.id, id)))[0]!.summary).toBe(FORM.summary);
   });
 
