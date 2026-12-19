@@ -23,7 +23,7 @@ The end-to-end suite starts its own mail catcher; run the built app against it w
 
 `npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
 
-`npm run scan:secrets` checks every tracked file for keys and passwords; CI also runs it, with `npm audit`, on each pull request.
+`npm run scan:secrets` checks every file that `.gitignore` does not exclude for keys and passwords, and fails if it finds no files; CI also runs it, with `npm audit`, on each pull request.
 
 ## Build and run
 
