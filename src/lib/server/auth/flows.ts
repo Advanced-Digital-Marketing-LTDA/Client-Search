@@ -122,10 +122,19 @@ export async function signInWithLink(deps: AuthDeps, token: string): Promise<Iss
     return undefined;
   }
   let user = await findUserByEmail(deps.db, link.email);
+  const details: Record<string, unknown> = {};
   if (!user) user = await createUser(deps.db, deps.logger, { email: link.email, passwordHash: null, verified: true }, deps.now);
-  else if (!user.emailVerifiedAt) await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, user.id));
+  else if (!user.emailVerifiedAt) {
+    // Anyone could have signed up with this email and a password of their choosing; the link proves only the inbox, so
+    // that password goes. Its owner can set one again with a reset link.
+    await deps.db.update(users).set({ emailVerifiedAt: deps.now, passwordHash: null, updatedAt: deps.now }).where(eq(users.id, user.id));
+    if (user.passwordHash) {
+      deps.logger.info({ userId: user.id }, 'Unconfirmed password removed at first link sign-in');
+      details.unconfirmedPasswordRemoved = true;
+    }
+  }
   const issued = await startSession(deps, user);
-  await audit(deps, 'sign_in_link', true, { userId: user.id, email: user.email, details: { stage: issued.session.stage } });
+  await audit(deps, 'sign_in_link', true, { userId: user.id, email: user.email, details: { stage: issued.session.stage, ...details } });
   return issued;
 }
 

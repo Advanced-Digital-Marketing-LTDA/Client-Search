@@ -169,7 +169,7 @@ describe('sign out', () => {
     expect(await run(signout.default!, event)).toEqual({ redirect: { status: 303, location: '/signin?notice=signed_out' } });
     expect(await app.connection.db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
     expect(event.cookies.deleted.has('session')).toBe(true);
-    expect((await app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, user.id))).at(-1)).toMatchObject({ event: 'sign_out', succeeded: true });
+    expect((await app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, user.id)).orderBy(securityEvents.id)).at(-1)).toMatchObject({ event: 'sign_out', succeeded: true });
     const anonymous = await webEvent(app.connection, '/signout', { method: 'POST' });
     expect(await run(signout.default!, anonymous)).toEqual({ redirect: { status: 303, location: '/signin?notice=signed_out' } });
     expect(await outcomeOf(() => signoutLoad({} as never))).toEqual({ redirect: { status: 303, location: '/' } });

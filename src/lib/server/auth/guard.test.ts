@@ -100,6 +100,7 @@ describe('the auth hook', () => {
     expect(await visit('/api/passkeys/registration/options', token, 'POST')).toMatchObject({ status: 200, resolved: true });
     expect(await visit('/api/passkeys/registration', token, 'POST')).toMatchObject({ status: 200, resolved: true });
     expect(await visit('/settings/security/other', token)).toMatchObject({ status: 303, location: '/settings/security?required=1' });
+    expect(await visit('/api/passkeys/registration/other', token, 'POST')).toMatchObject({ status: 403, location: null, body: { message: 'Turn on two-factor sign-in first.' }, resolved: false });
     const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
     await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id, hotp(key, totpStep(new Date())), new Date(), false);
     expect(await visit('/app', token)).toMatchObject({ status: 200, resolved: true });
