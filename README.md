@@ -17,6 +17,10 @@ TEST_DATABASE_SETUP_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?ssl
 npm run dev
 ```
 
+Sign-in mail needs an SMTP server. For development, run any mail catcher on this machine and point `SMTP_URL` at it, such as `smtp://127.0.0.1:1025`.
+
+The end-to-end suite starts its own mail catcher; run the built app against it with `SMTP_URL=smtp://127.0.0.1:2525` and `ORIGIN=http://localhost:4330`, then `APP_URL=http://localhost:4330 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> npm run test:e2e`.
+
 `npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
 
 ## Build and run
@@ -28,7 +32,7 @@ npm start
 
 ```sh
 docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
-docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... clientsearch
+docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... -e SMTP_URL=... -e EMAIL_FROM=... -e TOTP_ENCRYPTION_KEY=... -e ADMIN_EMAILS=... clientsearch
 ```
 
 Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); the database setup is in [docs/DATABASE.md](docs/DATABASE.md).

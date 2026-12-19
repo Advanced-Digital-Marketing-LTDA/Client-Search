@@ -22,6 +22,28 @@ All three are Postgres connection URLs. Each must name a role and its password a
 | `MIGRATION_DATABASE_URL` | `db:migrate`, `db:setup` | The owner role that runs migrations. The web server never reads it. |
 | `DATABASE_SETUP_URL` | `db:setup` only | A superuser connection, used once to create both roles and the database. Remove it after setup. |
 
+## Sign-in and email
+
+The web server reads these. Sign-in links, email confirmations and password resets go out through the SMTP server; a message counts as sent only when the server accepts it, and a refusal is logged with its reason, and the user sees an error page with the request id it was logged under.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `SMTP_URL` | Yes | The outgoing mail server, as `smtps://user:password@smtp.example.com:465` (TLS from the start) or `smtp://user:password@smtp.example.com:587` (STARTTLS, which is then required). Percent-encode the user and password, writing `%` as `%25`. Leave out `user:password@` for a relay that trusts the server's address. The port defaults to 465 for `smtps` and 587 for `smtp`. Mail goes without TLS only to `localhost`, `127.0.0.1` or `[::1]`, for development and tests. Any provider works. |
+| `EMAIL_FROM` | Yes | The sender, as `signin@example.com` or `ClientSearch <signin@example.com>`. The SMTP provider must allow this address. |
+| `TOTP_ENCRYPTION_KEY` | Yes | 32 random bytes in base64 that encrypt authenticator-app secrets in the database. Make one with `openssl rand -base64 32`. Changing it turns off every authenticator app already set up, so keep it with the database backups. |
+| `ADMIN_EMAILS` | Yes | Comma-separated emails of the operators, such as `owner@example.com,ops@example.com`. These accounts must turn on an authenticator app or a passkey before they can use the app. |
+
+Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
+
+## Behind Coolify's proxy
+
+Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `ADDRESS_HEADER` | Yes in Coolify | `X-Forwarded-For`, so the visitor's address is read from the header Coolify's proxy sets. Leave it unset when nothing sits in front of the app. |
+| `XFF_DEPTH` | Yes in Coolify | `1`, the number of proxies in front of the app. |
+
 ## Tests
 
 These are read only by the test tooling, never by the app.
@@ -29,6 +51,8 @@ These are read only by the test tooling, never by the app.
 | Variable | Required | What it does |
 | --- | --- | --- |
 | `TEST_DATABASE_SETUP_URL` | Yes for `npm test` | Superuser connection to a test Postgres, such as `postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable`. Each run creates its own database and roles there and drops them afterwards. |
-| `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://127.0.0.1:4330`. |
+| `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://localhost:4330`. Use a host name, not an IP address, since passkeys refuse IP addresses; the app's `ORIGIN` must be the same address. |
 | `EXPECTED_COMMIT` | Yes for `npm run test:e2e` | Commit the image was built from; the suite checks `/build.json` against it. |
+| `E2E_SMTP_PORT` | Yes for `npm run test:e2e` | Port the suite's own mail catcher listens on at `127.0.0.1`. The app under test must send there: `SMTP_URL=smtp://127.0.0.1:<port>`. |
+| `E2E_ADMIN_EMAIL` | Yes for `npm run test:e2e` | One address from the app's `ADMIN_EMAILS`, used to check that an admin must turn on two-factor sign-in. |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | No | Path to a Chromium binary to use instead of the one Playwright installs. |
