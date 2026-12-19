@@ -1,5 +1,5 @@
-/** Source files Stryker does not mutate: tests, type declarations, test helpers and the hooks that only wire modules together, which the E2E suite covers. */
-export const unmutated = ['src/**/*.test.ts', 'src/**/*.d.ts', 'src/lib/server/testing/**', 'src/hooks.client.ts', 'src/hooks.server.ts'];
+/** Source files Stryker does not mutate: tests, type declarations, test helpers and the hooks and command entry points that only wire modules together, which the E2E suite covers. */
+export const unmutated = ['src/**/*.test.ts', 'src/**/*.d.ts', 'src/lib/server/testing/**', 'src/hooks.client.ts', 'src/hooks.server.ts', 'src/cli/**'];
 
 /** @type {import('@stryker-mutator/api/core').PartialStrykerOptions} */
 export default {

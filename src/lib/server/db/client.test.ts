@@ -1,0 +1,126 @@
+import { randomBytes } from 'node:crypto';
+import { createServer, type Socket } from 'node:net';
+import { describe, expect, inject, it } from 'vitest';
+import { urlFor } from '../testing/global-setup.js';
+import { captureLogs } from '../testing/log-capture.js';
+import { closingAfter, connect, withClient } from './client.js';
+import { checkDatabase } from './health.js';
+
+const quiet = captureLogs('setup').logger;
+
+describe('connect', () => {
+  it('names the connection, cancels slow statements after 15 seconds and logs each new connection', async () => {
+    const capture = captureLogs();
+    const { pool } = connect(inject('databaseUrl'), capture.logger, { applicationName: 'clientsearch-client-test' });
+    try {
+      const { rows } = await pool.query<{ name: string; timeout: string }>("select current_setting('application_name') as name, current_setting('statement_timeout') as timeout");
+      expect(rows).toEqual([{ name: 'clientsearch-client-test', timeout: '15s' }]);
+      expect(capture.lines()).toMatchObject([{ level: 20, msg: 'Database connection opened', applicationName: 'clientsearch-client-test' }]);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('holds at most the given number of connections', async () => {
+    const { pool } = connect(inject('databaseUrl'), captureLogs().logger, { applicationName: 'clientsearch-client-test', max: 1 });
+    try {
+      expect(pool.options.max).toBe(1);
+      await Promise.all([pool.query('select pg_sleep(0.05)'), pool.query('select pg_sleep(0.05)')]);
+      expect(pool.totalCount).toBe(1);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('uses ten connections unless told otherwise', async () => {
+    const { pool } = connect(inject('databaseUrl'), captureLogs().logger, { applicationName: 'clientsearch-client-test' });
+    expect(pool.options.max).toBe(10);
+    await pool.end();
+  });
+
+  it('logs an idle connection the server kills at error, and keeps working', async () => {
+    const capture = captureLogs();
+    const { pool } = connect(inject('databaseUrl'), capture.logger, { applicationName: 'clientsearch-client-test' });
+    try {
+      const pid = (await pool.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
+      await withClient(inject('setupDatabaseUrl'), quiet, admin => admin.query('select pg_terminate_backend($1)', [pid]));
+      await expect.poll(() => capture.lines().some(line => line.msg === 'Idle database connection failed and was discarded')).toBe(true);
+      expect(capture.lines().find(line => line.level === 50)).toMatchObject({ applicationName: 'clientsearch-client-test', err: { message: expect.stringContaining('terminat') } });
+      expect((await pool.query('select 1 as n')).rows).toEqual([{ n: 1 }]);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('gives up on a server that accepts the connection but never answers, after 5 seconds', { timeout: 10_000 }, async () => {
+    const sockets: Socket[] = [];
+    const silent = createServer(socket => sockets.push(socket));
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+    const address = silent.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    const { pool } = connect(`postgres://app:secret@127.0.0.1:${address.port}/cs?sslmode=disable`, captureLogs().logger, { applicationName: 'clientsearch-client-test' });
+    const started = Date.now();
+    try {
+      await expect(checkDatabase(pool)).rejects.toThrow(/timeout/i);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
+      expect(Date.now() - started).toBeLessThan(8_000);
+    } finally {
+      await pool.end();
+      for (const socket of sockets) socket.destroy();
+      silent.close();
+    }
+  });
+
+  it('closes idle connections after 30 seconds', async () => {
+    const { pool } = connect(inject('databaseUrl'), captureLogs().logger, { applicationName: 'clientsearch-client-test' });
+    expect(pool.options.idleTimeoutMillis).toBe(30000);
+    await pool.end();
+  });
+
+  it('connects with a password made of URL-reserved characters', async () => {
+    const setupUrl = inject('setupDatabaseUrl');
+    const role = `cs_reserved_${randomBytes(4).toString('hex')}`;
+    const password = "p@ss:w/rd'%x #?&=";
+    await withClient(setupUrl, quiet, admin => admin.query(`create role ${role} login password ${admin.escapeLiteral(password)}`));
+    try {
+      const url = new URL(urlFor(setupUrl, role, 'placeholder', 'postgres'));
+      url.password = encodeURIComponent(password);
+      const { pool } = connect(url.href, captureLogs().logger, { applicationName: 'clientsearch-client-test' });
+      try {
+        expect((await pool.query<{ role: string }>('select current_user as role')).rows).toEqual([{ role }]);
+      } finally {
+        await pool.end();
+      }
+    } finally {
+      await withClient(setupUrl, quiet, admin => admin.query(`drop role ${role}`));
+    }
+  });
+});
+
+describe('closingAfter', () => {
+  const url = 'postgres://app:hunter2hunter2@db:5432/cs?sslmode=disable';
+
+  it('returns the work result and closes afterwards', async () => {
+    const order: string[] = [];
+    const result = await closingAfter(url, quiet, async () => { order.push('work'); return 7; }, async () => { order.push('close'); });
+    expect(result).toBe(7);
+    expect(order).toEqual(['work', 'close']);
+  });
+
+  it('throws the work error, not a close error, and logs the close error at warn without the password', async () => {
+    const capture = captureLogs();
+    await expect(closingAfter(url, capture.logger, async () => { throw new Error('migration failed'); }, async () => { throw new Error('socket closed'); })).rejects.toThrow('migration failed');
+    expect(capture.lines()).toMatchObject([{ level: 40, msg: 'Closing the database connection failed after an earlier error', host: 'db:5432', database: 'cs', role: 'app', err: { message: 'socket closed' } }]);
+    expect(capture.raw()).not.toContain('hunter2');
+  });
+
+  it('throws a close error when the work succeeded', async () => {
+    await expect(closingAfter(url, quiet, async () => 1, async () => { throw new Error('socket closed'); })).rejects.toThrow('socket closed');
+  });
+
+  it('still closes after the work fails', async () => {
+    let closed = false;
+    await expect(closingAfter(url, quiet, async () => { throw new Error('boom'); }, async () => { closed = true; })).rejects.toThrow('boom');
+    expect(closed).toBe(true);
+  });
+});

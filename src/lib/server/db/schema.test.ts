@@ -1,0 +1,99 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { afterAll, describe, expect, it } from 'vitest';
+import { appConnection } from '../testing/database.js';
+import { finds, workspaceFinds, workspaces } from './schema.js';
+
+const { db, pool } = appConnection();
+afterAll(() => pool.end());
+
+const hash = () => randomBytes(32).toString('hex');
+const pgCode = (promise: Promise<unknown>) =>
+  promise.then(
+    () => 'no error',
+    (error: unknown) => {
+      const cause = (error as { cause?: { code?: string } }).cause ?? (error as { code?: string });
+      return cause.code;
+    }
+  );
+
+async function newFind(urlHash = hash()) {
+  const [row] = await db.insert(finds).values({ url: `https://example.com/${urlHash}`, urlHash, site: 'example.com', title: 'Need a pool builder', snippet: 'Looking for quotes' }).returning();
+  if (!row) throw new Error('insert returned no find');
+  return row;
+}
+
+async function newWorkspace() {
+  const [row] = await db.insert(workspaces).values({ name: `Workspace ${randomUUID()}` }).returning();
+  if (!row) throw new Error('insert returned no workspace');
+  return row;
+}
+
+describe('finds', () => {
+  it('stores a URL once: a second find with the same URL hash is refused', async () => {
+    const urlHash = hash();
+    await newFind(urlHash);
+    expect(await pgCode(newFind(urlHash))).toBe('23505');
+  });
+
+  it('refuses a URL hash that is not a lower-case SHA-256 hex digest', async () => {
+    for (const bad of ['abc', hash().toUpperCase(), `${hash()}0`, 'g'.repeat(64)]) {
+      expect(await pgCode(newFind(bad))).toBe('23514');
+    }
+  });
+
+  it('records when it was first seen', async () => {
+    const before = Date.now();
+    const find = await newFind();
+    expect(find.firstSeenAt.getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(find.publishedAt).toBeNull();
+  });
+});
+
+describe('workspace finds', () => {
+  it('starts new and unsaved, and keeps status, notes, value won and saved time per workspace', async () => {
+    const [find, first, second] = [await newFind(), await newWorkspace(), await newWorkspace()];
+    await db.insert(workspaceFinds).values([
+      { workspaceId: first.id, findId: find.id },
+      { workspaceId: second.id, findId: find.id, status: 'won', notes: 'Signed', valueWonCents: 250_000, savedAt: new Date() }
+    ]);
+    const rows = await db.select().from(workspaceFinds).where(eq(workspaceFinds.findId, find.id));
+    const byWorkspace = new Map(rows.map(row => [row.workspaceId, row]));
+    expect(byWorkspace.get(first.id)).toMatchObject({ status: 'new', notes: null, valueWonCents: null, savedAt: null });
+    expect(byWorkspace.get(second.id)).toMatchObject({ status: 'won', notes: 'Signed', valueWonCents: 250_000 });
+    expect(byWorkspace.get(second.id)?.savedAt).toBeInstanceOf(Date);
+  });
+
+  it('refuses a negative value won and an unknown status', async () => {
+    const [find, workspace] = [await newFind(), await newWorkspace()];
+    expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id, valueWonCents: -1 }))).toBe('23514');
+    expect(await pgCode(pool.query('insert into workspace_finds (workspace_id, find_id, status) values ($1, $2, $3)', [workspace.id, find.id, 'archived']))).toBe('22P02');
+  });
+
+  it('allows one row per workspace and find', async () => {
+    const [find, workspace] = [await newFind(), await newWorkspace()];
+    await db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id });
+    expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id }))).toBe('23505');
+  });
+
+  it('keeps a saved find: deleting the find it points to is refused', async () => {
+    const [find, workspace] = [await newFind(), await newWorkspace()];
+    await db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id, savedAt: new Date() });
+    expect(await pgCode(db.delete(finds).where(eq(finds.id, find.id)))).toBe('23503');
+    expect(await db.select().from(finds).where(eq(finds.id, find.id))).toHaveLength(1);
+  });
+
+  it('deletes a workspace with its own rows and leaves the shared find', async () => {
+    const [find, workspace] = [await newFind(), await newWorkspace()];
+    await db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id, savedAt: new Date() });
+    await db.delete(workspaces).where(eq(workspaces.id, workspace.id));
+    expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspace.id))).toEqual([]);
+    expect(await db.select().from(finds).where(eq(finds.id, find.id))).toHaveLength(1);
+  });
+
+  it('refuses a row for a workspace or find that does not exist', async () => {
+    const [find, workspace] = [await newFind(), await newWorkspace()];
+    expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: randomUUID(), findId: find.id }))).toBe('23503');
+    expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: randomUUID() }))).toBe('23503');
+  });
+});
