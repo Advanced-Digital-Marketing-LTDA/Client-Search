@@ -7,10 +7,13 @@ Built on SvelteKit with adapter-node, Node 24.19.0 and npm 11.9.0.
 ## Develop
 
 ```sh
-cp .env.example .env
+cp .env.example .env   # then set real passwords
 npm ci --ignore-scripts
+npm run build
+npm run db:setup       # once, creates the roles and database
+npm run db:migrate
 npm run check
-npm test
+TEST_DATABASE_SETUP_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable npm test
 npm run dev
 ```
 
@@ -25,10 +28,10 @@ npm start
 
 ```sh
 docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
-docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 clientsearch
+docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... clientsearch
 ```
 
-Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); the database setup is in [docs/DATABASE.md](docs/DATABASE.md).
 
 ## Logs
 

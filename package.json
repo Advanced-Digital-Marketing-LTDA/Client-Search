@@ -10,11 +10,14 @@
   "scripts": {
     "dev": "node --env-file=.env node_modules/vite/bin/vite.js dev --host 127.0.0.1",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.cli.config.ts",
     "start": "node --env-file-if-exists=.env build/index.js",
     "test": "vitest run",
     "test:mutation": "stryker run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "db:generate": "drizzle-kit generate",
+    "db:setup": "node --env-file-if-exists=.env build/cli/setup-database.js",
+    "db:migrate": "node --env-file-if-exists=.env build/cli/migrate.js"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
@@ -24,6 +27,8 @@
     "@sveltejs/kit": "3.5.3",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@types/node": "24.19.1",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
     "fast-check": "5.0.1",
     "svelte": "5.62.0",
     "svelte-check": "4.8.1",
@@ -32,6 +37,8 @@
     "vitest": "5.1.2"
   },
   "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1",
     "pino": "10.4.0",
     "zod": "4.6.7"
   },
