@@ -1,0 +1,12 @@
+node_modules
+.svelte-kit
+build
+.git
+.env
+.env.*
+*.log
+reports
+.stryker-tmp
+test-results
+e2e
+playwright.config.ts
