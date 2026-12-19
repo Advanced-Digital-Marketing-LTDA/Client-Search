@@ -210,6 +210,15 @@ describe('second-factor attempts', () => {
 });
 
 describe('recovery codes', () => {
+  it('leaves exactly one set when replacements overlap, so codes from an earlier set stop working', async () => {
+    const user = await newUser();
+    const sets = await Promise.all(Array.from({ length: 4 }, () => replaceRecoveryCodes(db, quiet(), user.id)));
+    expect(await recoveryCodesLeft(db, user.id)).toBe(RECOVERY_CODE_COUNT);
+    const working = [];
+    for (const set of sets) if (await useRecoveryCode(db, quiet(), user.id, set[0] ?? '', new Date())) working.push(set);
+    expect(working).toHaveLength(1);
+  });
+
   it('makes ten distinct codes stored only as hashes, each usable once, typed with or without the dash', async () => {
     const user = await newUser();
     const codes = await replaceRecoveryCodes(db, quiet(), user.id);
