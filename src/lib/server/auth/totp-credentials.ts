@@ -55,11 +55,12 @@ export async function checkTotp(db: Database, logger: Logger, encryptionKey: Buf
     logger.debug({ userId, confirmed }, 'Authenticator code refused');
     return false;
   }
-  // The step condition makes two requests with the same code race to one winner.
+  // The step condition makes two requests with the same code race to one winner, and the secret condition keeps a setup
+  // restarted meanwhile from being confirmed by a code for the secret it replaced.
   const updated = await db
     .update(totpCredentials)
     .set(confirmed ? { lastUsedStep: step } : { lastUsedStep: step, confirmedAt: now })
-    .where(and(eq(totpCredentials.userId, userId), or(isNull(totpCredentials.lastUsedStep), lt(totpCredentials.lastUsedStep, step))))
+    .where(and(eq(totpCredentials.userId, userId), eq(totpCredentials.secret, row.secret), or(isNull(totpCredentials.lastUsedStep), lt(totpCredentials.lastUsedStep, step))))
     .returning({ userId: totpCredentials.userId });
   logger.debug({ userId, confirmed, accepted: updated.length > 0 }, 'Authenticator code checked');
   return updated.length > 0;

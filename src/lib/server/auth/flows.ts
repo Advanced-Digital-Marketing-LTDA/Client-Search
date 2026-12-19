@@ -105,7 +105,7 @@ export type PasswordSignIn = { kind: 'signed_in'; issued: IssuedSession } | { ki
  * a new confirmation link. After ten wrong passwords in 15 minutes the email can only sign in by link until the window passes.
  */
 export async function signInWithPassword(deps: AuthDeps, email: string, password: string): Promise<PasswordSignIn> {
-  if (await passwordSignInPaused(deps.db, email, deps.now)) {
+  if (await passwordSignInPaused(deps.db, deps.logger, email, deps.now)) {
     await audit(deps, 'sign_in_password', false, { email, details: { reason: 'paused after too many failures' } });
     return { kind: 'paused' };
   }
