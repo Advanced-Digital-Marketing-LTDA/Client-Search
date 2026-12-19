@@ -1,6 +1,6 @@
 {
   "extends": "$app/tsconfig",
-  "include": [".svelte-kit/types/**/$types.d.ts", "vite.config.ts", "src/**/*.js", "src/**/*.ts", "src/**/*.svelte"],
+  "include": [".svelte-kit/types/**/$types.d.ts", "vite.config.ts", "playwright.config.ts", "e2e/**/*.ts", "src/**/*.js", "src/**/*.ts", "src/**/*.svelte"],
   "exclude": ["node_modules"],
   "compilerOptions": {
     "allowJs": true,

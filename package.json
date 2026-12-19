@@ -13,9 +13,11 @@
     "build": "vite build",
     "start": "node --env-file-if-exists=.env build/index.js",
     "test": "vitest run",
-    "test:mutation": "stryker run"
+    "test:mutation": "stryker run",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@stryker-mutator/core": "10.2.0",
     "@stryker-mutator/vitest-runner": "10.2.0",
     "@sveltejs/adapter-node": "6.0.7",
