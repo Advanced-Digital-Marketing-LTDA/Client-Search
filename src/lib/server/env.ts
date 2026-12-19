@@ -6,7 +6,7 @@ const origin = z
   .url({ protocol: /^https?$/, abort: true })
   .refine(value => new URL(value).origin === value, 'must be a bare origin such as https://app.example.com, with no path, query or trailing slash');
 
-/** Hosts where a database may be reached without TLS: the same machine, for development and tests. */
+/** Hosts reached without TLS only on the same machine: a database or mail catcher for development and tests. */
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** The only query settings a database URL may carry; any other would let the driver override the checked host, role or TLS. */
@@ -43,7 +43,51 @@ const coreSchema = z.object({
   SOURCE_COMMIT: z.string().regex(/^(?:local|[a-fA-F0-9]{40})$/, 'must be a full GitHub commit SHA or local')
 });
 
-const webSchema = coreSchema.extend({ DATABASE_URL: databaseUrl });
+/**
+ * smtps:// for TLS from the first byte, or smtp:// which then requires STARTTLS; mail goes without TLS only to this
+ * machine. A role and password are optional, for relays that trust the server's address, but come together.
+ */
+export const smtpUrl = z.url({ protocol: /^smtps?$/, abort: true }).superRefine((value, context) => {
+  const url = new URL(value);
+  if (url.search !== '') context.addIssue('must not carry query settings; TLS follows from smtps:// or smtp://');
+  if ((url.username === '') !== (url.password === '')) context.addIssue('must give both the user and the password, or neither');
+  if (![url.username, url.password].every(decodes)) context.addIssue('must percent-encode the user and password as UTF-8, writing % as %25');
+  if (url.pathname !== '' && url.pathname !== '/') context.addIssue('must not have a path');
+});
+
+/** Whether mail to this SMTP URL may skip STARTTLS. */
+export function smtpAllowsPlainText(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === 'smtp:' && LOCAL_HOSTS.has(url.hostname);
+}
+
+const emailAddress = z.email().transform(value => value.toLowerCase());
+
+/** A sender such as alerts@example.com or ClientSearch <alerts@example.com>. */
+const emailFrom = z.string().refine(value => {
+  const match = /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(value);
+  return z.email().safeParse(match ? match[1] : value).success;
+}, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+
+/** 32 random bytes in base64, as `openssl rand -base64 32` prints them. */
+const encryptionKey = z
+  .string()
+  .regex(/^[A-Za-z0-9+/]{43}=$/, 'must be 32 random bytes in base64; make one with: openssl rand -base64 32')
+  .transform(value => Buffer.from(value, 'base64'));
+
+/** Comma-separated emails of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
+const adminEmails = z
+  .string()
+  .transform(value => value.split(',').map(part => part.trim()))
+  .pipe(z.array(emailAddress));
+
+const webSchema = coreSchema.extend({
+  DATABASE_URL: databaseUrl,
+  SMTP_URL: smtpUrl,
+  EMAIL_FROM: emailFrom,
+  TOTP_ENCRYPTION_KEY: encryptionKey,
+  ADMIN_EMAILS: adminEmails
+});
 const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 

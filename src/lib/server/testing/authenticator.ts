@@ -1,0 +1,77 @@
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
+import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
+
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest();
+const b64url = (data: Uint8Array) => Buffer.from(data).toString('base64url');
+
+/**
+ * A software passkey: a real P-256 key that makes the same registration and sign-in responses a browser authenticator
+ * would, so the server's WebAuthn checks run unchanged in tests.
+ */
+export class SoftwareAuthenticator {
+  readonly id = randomBytes(16);
+  private readonly privateKey: KeyObject;
+  private readonly publicKey: KeyObject;
+  counter = 0;
+
+  constructor(private readonly origin: string) {
+    const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    this.privateKey = pair.privateKey;
+    this.publicKey = pair.publicKey;
+  }
+
+  get credentialId(): string {
+    return b64url(this.id);
+  }
+
+  private authData(rpId: string, flags: number, attested?: Buffer): Buffer {
+    const count = Buffer.alloc(4);
+    count.writeUInt32BE(this.counter);
+    return Buffer.concat([sha256(rpId), Buffer.from([flags]), count, ...(attested ? [attested] : [])]);
+  }
+
+  private clientData(type: string, challenge: string, origin: string): Buffer {
+    return Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+  }
+
+  create(options: PublicKeyCredentialCreationOptionsJSON, origin = this.origin): RegistrationResponseJSON {
+    const jwk = this.publicKey.export({ format: 'jwk' });
+    const cose = isoCBOR.encode(
+      new Map<number, number | Uint8Array>([
+        [1, 2],
+        [3, -7],
+        [-1, 1],
+        [-2, Buffer.from(String(jwk.x), 'base64url')],
+        [-3, Buffer.from(String(jwk.y), 'base64url')]
+      ])
+    );
+    const idLength = Buffer.alloc(2);
+    idLength.writeUInt16BE(this.id.length);
+    const attested = Buffer.concat([Buffer.alloc(16), idLength, this.id, Buffer.from(cose)]);
+    const authData = this.authData(options.rp.id ?? new URL(origin).hostname, 0x45, attested);
+    const entries: [string, string | Uint8Array | Map<string, never>][] = [['fmt', 'none'], ['attStmt', new Map<string, never>()], ['authData', authData]];
+    const attestationObject = isoCBOR.encode(new Map(entries));
+    return {
+      id: this.credentialId,
+      rawId: this.credentialId,
+      type: 'public-key',
+      response: { clientDataJSON: b64url(this.clientData('webauthn.create', options.challenge, origin)), attestationObject: b64url(attestationObject), transports: ['internal'] },
+      clientExtensionResults: {}
+    };
+  }
+
+  get(options: PublicKeyCredentialRequestOptionsJSON, origin = this.origin): AuthenticationResponseJSON {
+    this.counter += 1;
+    const authData = this.authData(options.rpId ?? new URL(origin).hostname, 0x05);
+    const clientData = this.clientData('webauthn.get', options.challenge, origin);
+    const signature = sign('sha256', Buffer.concat([authData, sha256(clientData)]), this.privateKey);
+    return {
+      id: this.credentialId,
+      rawId: this.credentialId,
+      type: 'public-key',
+      response: { clientDataJSON: b64url(clientData), authenticatorData: b64url(authData), signature: b64url(signature) },
+      clientExtensionResults: {}
+    };
+  }
+}

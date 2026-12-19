@@ -1,0 +1,180 @@
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
+import { eq } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import type { Database } from '../db/client.js';
+import { users } from '../db/schema.js';
+import type { Mailer } from '../mail/mailer.js';
+import { accountExistsMessage, linkTo, resetPasswordMessage, signInLinkMessage, verifyEmailMessage } from '../mail/messages.js';
+import { recordEvent, type RequestContext, type SecurityEventName } from './audit.js';
+import { consumeEmailToken, issueEmailToken } from './email-tokens.js';
+import { finishAuthentication, type RelyingParty } from './passkeys.js';
+import { hashPassword, verifyPassword } from './password.js';
+import { useRecoveryCode } from './recovery-codes.js';
+import { completeSecondFactor, createSession, endAllSessions, failSecondFactor, type IssuedSession, type Session } from './sessions.js';
+import { passwordSignInPaused } from './throttle.js';
+import { checkTotp } from './totp-credentials.js';
+import { createUser, findUserByEmail, hasSecondFactor, type User } from './users.js';
+
+/** What every sign-in step needs: the database, a request logger, the mailer, the app's origin, the caller and the time. */
+export interface AuthDeps {
+  db: Database;
+  logger: Logger;
+  mailer: Mailer;
+  origin: string;
+  context: RequestContext;
+  now: Date;
+}
+
+export const PATHS = { signIn: '/signin', signInLink: '/signin/link', verifyEmail: '/verify-email', resetPassword: '/reset-password/new' } as const;
+
+/** Verified against when an email has no password, so a wrong email takes as long as a wrong password. */
+let decoyHash: Promise<string> | undefined;
+function decoy(): Promise<string> {
+  decoyHash ??= hashPassword('a decoy password that matches nothing');
+  return decoyHash;
+}
+
+function audit(deps: AuthDeps, event: SecurityEventName, succeeded: boolean, fields: { userId?: string; email?: string; details?: Record<string, unknown> } = {}) {
+  return recordEvent(deps.db, deps.logger, deps.context, { event, succeeded, ...fields });
+}
+
+/** Opens a session after the first factor: waiting for a second one if the user has any, otherwise signed in. */
+async function startSession(deps: AuthDeps, user: User): Promise<IssuedSession> {
+  const stage = (await hasSecondFactor(deps.db, user.id)) ? 'second_factor' : 'signed_in';
+  return createSession(deps.db, deps.logger, user.id, stage, deps.now);
+}
+
+async function sendConfirmation(deps: AuthDeps, user: User): Promise<void> {
+  const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'verify_email', email: user.email, userId: user.id }, deps.now);
+  await deps.mailer.send(verifyEmailMessage(user.email, linkTo(deps.origin, PATHS.verifyEmail, token)), 'verify_email');
+}
+
+/**
+ * Creates an account with a password and emails a confirmation link. For an email that already has an account it
+ * emails a note instead, so the form's answer is the same either way and reveals nothing.
+ */
+export async function signUpWithPassword(deps: AuthDeps, email: string, password: string): Promise<void> {
+  const existing = await findUserByEmail(deps.db, email);
+  if (existing) {
+    await deps.mailer.send(accountExistsMessage(email, new URL(PATHS.signIn, deps.origin).href), 'account_exists');
+    await audit(deps, 'sign_up', false, { userId: existing.id, email, details: { reason: 'email already has an account' } });
+    return;
+  }
+  const user = await createUser(deps.db, deps.logger, { email, passwordHash: await hashPassword(password), verified: false }, deps.now);
+  await sendConfirmation(deps, user);
+  await audit(deps, 'sign_up', true, { userId: user.id, email });
+}
+
+export async function verifyEmail(deps: AuthDeps, token: string): Promise<boolean> {
+  const link = await consumeEmailToken(deps.db, deps.logger, token, 'verify_email', deps.now);
+  if (!link?.userId) {
+    await audit(deps, 'email_verified', false, { details: { reason: 'link invalid, used or expired' } });
+    return false;
+  }
+  await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
+  await audit(deps, 'email_verified', true, { userId: link.userId, email: link.email });
+  return true;
+}
+
+export type PasswordSignIn = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong' } | { kind: 'paused' } | { kind: 'unconfirmed' };
+
+/**
+ * Signs in with an email and password. A wrong email and a wrong password get the same answer. An unconfirmed email gets
+ * a new confirmation link. After ten wrong passwords in 15 minutes the email can only sign in by link until the window passes.
+ */
+export async function signInWithPassword(deps: AuthDeps, email: string, password: string): Promise<PasswordSignIn> {
+  if (await passwordSignInPaused(deps.db, email, deps.now)) {
+    await audit(deps, 'sign_in_password', false, { email, details: { reason: 'paused after too many failures' } });
+    return { kind: 'paused' };
+  }
+  const user = await findUserByEmail(deps.db, email);
+  const matches = await verifyPassword(user?.passwordHash ?? (await decoy()), password);
+  if (!user || !user.passwordHash || !matches) {
+    await audit(deps, 'sign_in_password', false, { userId: user?.id, email, details: { reason: 'wrong email or password' } });
+    return { kind: 'wrong' };
+  }
+  if (!user.emailVerifiedAt) {
+    await sendConfirmation(deps, user);
+    await audit(deps, 'sign_in_password', false, { userId: user.id, email, details: { reason: 'email not confirmed' } });
+    return { kind: 'unconfirmed' };
+  }
+  const issued = await startSession(deps, user);
+  await audit(deps, 'sign_in_password', true, { userId: user.id, email, details: { stage: issued.session.stage } });
+  return { kind: 'signed_in', issued };
+}
+
+/** Emails a sign-in link, which also creates the account if the email has none. */
+export async function requestSignInLink(deps: AuthDeps, email: string): Promise<void> {
+  const user = await findUserByEmail(deps.db, email);
+  const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'sign_in', email, userId: user?.id ?? null }, deps.now);
+  await deps.mailer.send(signInLinkMessage(email, linkTo(deps.origin, PATHS.signInLink, token)), 'sign_in');
+  await audit(deps, 'sign_in_link_sent', true, { userId: user?.id, email });
+}
+
+/** Signs in with an emailed link, creating the account on first use; the link proves the email, so it is marked confirmed. */
+export async function signInWithLink(deps: AuthDeps, token: string): Promise<IssuedSession | undefined> {
+  const link = await consumeEmailToken(deps.db, deps.logger, token, 'sign_in', deps.now);
+  if (!link) {
+    await audit(deps, 'sign_in_link', false, { details: { reason: 'link invalid, used or expired' } });
+    return undefined;
+  }
+  let user = await findUserByEmail(deps.db, link.email);
+  if (!user) user = await createUser(deps.db, deps.logger, { email: link.email, passwordHash: null, verified: true }, deps.now);
+  else if (!user.emailVerifiedAt) await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, user.id));
+  const issued = await startSession(deps, user);
+  await audit(deps, 'sign_in_link', true, { userId: user.id, email: user.email, details: { stage: issued.session.stage } });
+  return issued;
+}
+
+/** Emails a reset link if the email has an account; the answer is the same either way. */
+export async function requestPasswordReset(deps: AuthDeps, email: string): Promise<void> {
+  const user = await findUserByEmail(deps.db, email);
+  if (!user) {
+    await audit(deps, 'password_reset_requested', false, { email, details: { reason: 'no account' } });
+    return;
+  }
+  const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'reset_password', email, userId: user.id }, deps.now);
+  await deps.mailer.send(resetPasswordMessage(email, linkTo(deps.origin, PATHS.resetPassword, token)), 'reset_password');
+  await audit(deps, 'password_reset_requested', true, { userId: user.id, email });
+}
+
+/** Sets a new password from a reset link, confirms the email, and signs out every session. */
+export async function resetPassword(deps: AuthDeps, token: string, password: string): Promise<boolean> {
+  const link = await consumeEmailToken(deps.db, deps.logger, token, 'reset_password', deps.now);
+  if (!link?.userId) {
+    await audit(deps, 'password_reset', false, { details: { reason: 'link invalid, used or expired' } });
+    return false;
+  }
+  await deps.db.update(users).set({ passwordHash: await hashPassword(password), emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
+  const ended = await endAllSessions(deps.db, deps.logger, link.userId);
+  await audit(deps, 'password_reset', true, { userId: link.userId, email: link.email, details: { sessionsEnded: ended } });
+  return true;
+}
+
+export type SecondFactorResult = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong'; reason: string } | { kind: 'restart' };
+
+async function settleSecondFactor(deps: AuthDeps, session: Session, event: SecurityEventName, accepted: boolean, reason: string): Promise<SecondFactorResult> {
+  if (accepted) {
+    const issued = await completeSecondFactor(deps.db, deps.logger, session, deps.now);
+    await audit(deps, event, true, { userId: session.userId });
+    return { kind: 'signed_in', issued };
+  }
+  const restart = await failSecondFactor(deps.db, deps.logger, session);
+  await audit(deps, event, false, { userId: session.userId, details: { reason, restart } });
+  return restart ? { kind: 'restart' } : { kind: 'wrong', reason };
+}
+
+export async function secondFactorWithTotp(deps: AuthDeps, encryptionKey: Buffer, session: Session, code: string): Promise<SecondFactorResult> {
+  const accepted = await checkTotp(deps.db, deps.logger, encryptionKey, session.userId, code, deps.now, true);
+  return settleSecondFactor(deps, session, 'second_factor_totp', accepted, 'That code is wrong or was already used.');
+}
+
+export async function secondFactorWithRecoveryCode(deps: AuthDeps, session: Session, code: string): Promise<SecondFactorResult> {
+  const accepted = await useRecoveryCode(deps.db, deps.logger, session.userId, code, deps.now);
+  return settleSecondFactor(deps, session, 'second_factor_recovery_code', accepted, 'That recovery code is wrong or was already used.');
+}
+
+export async function secondFactorWithPasskey(deps: AuthDeps, rp: RelyingParty, session: Session, response: AuthenticationResponseJSON): Promise<SecondFactorResult> {
+  const outcome = await finishAuthentication(deps.db, deps.logger, rp, session, response, deps.now);
+  return settleSecondFactor(deps, session, 'second_factor_passkey', outcome.ok, outcome.ok ? '' : outcome.reason);
+}
