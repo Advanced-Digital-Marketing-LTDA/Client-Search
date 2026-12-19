@@ -5,6 +5,8 @@ import { connectionConfig, describeTarget } from './config.js';
 import * as schema from './schema.js';
 
 export type Database = NodePgDatabase<typeof schema>;
+/** The database or an open transaction on it, for functions that run inside either. */
+export type Queryable = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export interface Connection {
   pool: pg.Pool;

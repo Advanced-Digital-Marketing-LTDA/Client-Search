@@ -1,0 +1,45 @@
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import type { Database } from '../db/client.js';
+import { emailTokens } from '../db/schema.js';
+import { hashToken, newToken } from './tokens.js';
+
+export type EmailTokenPurpose = (typeof emailTokens.$inferSelect)['purpose'];
+export type EmailToken = typeof emailTokens.$inferSelect;
+
+const MINUTE = 60 * 1000;
+
+/** How long each kind of link works: a day to confirm an address, 15 minutes to sign in, 30 to reset a password. */
+export const EMAIL_TOKEN_LIFETIME_MS: Record<EmailTokenPurpose, number> = {
+  verify_email: 24 * 60 * MINUTE,
+  sign_in: 15 * MINUTE,
+  reset_password: 30 * MINUTE
+};
+
+export interface EmailTokenRequest {
+  purpose: EmailTokenPurpose;
+  email: string;
+  userId: string | null;
+}
+
+/** Stores a new single-use link token and returns it for the email; only its hash is stored. */
+export async function issueEmailToken(db: Database, logger: Logger, request: EmailTokenRequest, now: Date): Promise<string> {
+  const token = newToken();
+  await db.insert(emailTokens).values({ ...request, id: hashToken(token), expiresAt: new Date(now.getTime() + EMAIL_TOKEN_LIFETIME_MS[request.purpose]) });
+  logger.debug({ purpose: request.purpose, userId: request.userId }, 'Email link issued');
+  return token;
+}
+
+/**
+ * Uses a link token once. Returns its row if it was unused, unexpired and for this purpose; marking it used and checking
+ * that happen in one statement, so two clicks can't both succeed.
+ */
+export async function consumeEmailToken(db: Database, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
+  const [row] = await db
+    .update(emailTokens)
+    .set({ usedAt: now })
+    .where(and(eq(emailTokens.id, hashToken(token)), eq(emailTokens.purpose, purpose), isNull(emailTokens.usedAt), gt(emailTokens.expiresAt, now)))
+    .returning();
+  logger.debug({ purpose, accepted: row !== undefined }, 'Email link checked');
+  return row;
+}

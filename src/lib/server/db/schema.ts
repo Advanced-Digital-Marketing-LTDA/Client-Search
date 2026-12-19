@@ -1,5 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 
 /** The account that owns all data. Every row a user can see belongs to one workspace. */
 export const workspaces = pgTable('workspaces', {
@@ -51,5 +55,152 @@ export const workspaceFinds = pgTable(
     index('workspace_finds_find_id_idx').on(table.findId),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
     check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`)
+  ]
+);
+
+/** A person who signs in. The email is stored lower-cased; the password hash is Argon2id and absent for link-only accounts. */
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull().unique(),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    passwordHash: text('password_hash'),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  table => [check('users_email_is_lower_case', sql`${table.email} = lower(${table.email})`), check('users_password_hash_is_argon2id', sql`${table.passwordHash} like '$argon2id$%'`)]
+);
+
+export const membershipRole = pgEnum('membership_role', ['owner', 'member']);
+
+/** Who belongs to which workspace. A user's first sign-in creates their workspace and makes them its owner. */
+export const memberships = pgTable(
+  'memberships',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: membershipRole('role').notNull(),
+    createdAt: createdAt()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.userId] }), index('memberships_user_id_idx').on(table.userId)]
+);
+
+export const sessionStage = pgEnum('session_stage', ['second_factor', 'signed_in']);
+
+/**
+ * A browser's sign-in, keyed by the SHA-256 of the cookie token so a database leak gives no usable session. A session
+ * in the second_factor stage has passed the password or link and is waiting for a code or passkey.
+ */
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    stage: sessionStage('stage').notNull(),
+    secondFactorFailures: integer('second_factor_failures').notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
+  },
+  table => [index('sessions_user_id_idx').on(table.userId), index('sessions_expires_at_idx').on(table.expiresAt), check('sessions_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
+);
+
+export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password']);
+
+/** A single-use link sent by email, keyed by the SHA-256 of its token. */
+export const emailTokens = pgTable(
+  'email_tokens',
+  {
+    id: text('id').primaryKey(),
+    purpose: emailTokenPurpose('purpose').notNull(),
+    email: text('email').notNull(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true })
+  },
+  table => [index('email_tokens_email_idx').on(table.email), check('email_tokens_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
+);
+
+/** A user's authenticator-app secret, encrypted with TOTP_ENCRYPTION_KEY. It counts as a second factor once confirmed. */
+export const totpCredentials = pgTable('totp_credentials', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  secret: bytea('secret').notNull(),
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+  lastUsedStep: bigint('last_used_step', { mode: 'number' }),
+  createdAt: createdAt()
+});
+
+/** A WebAuthn credential registered as a second factor, keyed by its base64url credential id. */
+export const passkeys = pgTable(
+  'passkeys',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    publicKey: bytea('public_key').notNull(),
+    counter: bigint('counter', { mode: 'number' }).notNull(),
+    transports: text('transports').array().notNull(),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true })
+  },
+  table => [index('passkeys_user_id_idx').on(table.userId)]
+);
+
+export const challengePurpose = pgEnum('challenge_purpose', ['register', 'authenticate']);
+
+/** The one open WebAuthn challenge for a session, deleted when it is answered. */
+export const webauthnChallenges = pgTable('webauthn_challenges', {
+  sessionId: text('session_id')
+    .primaryKey()
+    .references(() => sessions.id, { onDelete: 'cascade' }),
+  purpose: challengePurpose('purpose').notNull(),
+  challenge: text('challenge').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
+});
+
+/** One-time codes that stand in for a second factor, stored as SHA-256 hashes. */
+export const recoveryCodes = pgTable(
+  'recovery_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeHash: text('code_hash').notNull().unique(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: createdAt()
+  },
+  table => [index('recovery_codes_user_id_idx').on(table.userId)]
+);
+
+/** The security audit log: sign-ins, failures, second-factor changes and resets. */
+export const securityEvents = pgTable(
+  'security_events',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    event: text('event').notNull(),
+    succeeded: boolean('succeeded').notNull(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
+    email: text('email'),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: createdAt()
+  },
+  table => [
+    index('security_events_email_created_at_idx').on(table.email, table.createdAt),
+    index('security_events_user_id_created_at_idx').on(table.userId, table.createdAt),
+    index('security_events_created_at_idx').on(table.createdAt)
   ]
 );

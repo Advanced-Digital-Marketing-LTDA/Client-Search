@@ -1,10 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, sourceCommitOf } from './env.js';
+import { ConfigError, loadMigrationEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
-const db = { DATABASE_URL: LOCAL_DB };
+const KEY = Buffer.alloc(32, 7);
+const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example' };
+const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'] };
 
 describe('loadWebEnv', () => {
   it('reads a complete environment', () => {
@@ -13,12 +15,13 @@ describe('loadWebEnv', () => {
       ORIGIN: 'https://clientsearch.example',
       LOG_LEVEL: 'info',
       SOURCE_COMMIT: sha,
-      DATABASE_URL: LOCAL_DB
+      DATABASE_URL: LOCAL_DB,
+      ...parsedRest
     });
   });
 
   it('uses debug logging when LOG_LEVEL is unset', () => {
-    expect(loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local' })).toEqual({ ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'debug', SOURCE_COMMIT: 'local', DATABASE_URL: LOCAL_DB });
+    expect(loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local' })).toEqual({ ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'debug', SOURCE_COMMIT: 'local', DATABASE_URL: LOCAL_DB, ...parsedRest });
   });
 
   it('refuses to start without a build marker', () => {
@@ -96,7 +99,7 @@ describe('loadWebEnv', () => {
 });
 
 describe('database URLs', () => {
-  const web = (url: string | undefined) => () => loadWebEnv({ ORIGIN: 'https://a.example', SOURCE_COMMIT: 'local', DATABASE_URL: url });
+  const web = (url: string | undefined) => () => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: 'local', DATABASE_URL: url });
   const verified = 'postgresql://app:secret@clientsearch-db:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/db-ca.crt';
 
   it('accepts a verified TLS connection to any host', () => {
@@ -165,6 +168,57 @@ describe('database URLs', () => {
     expect(() => loadMigrationEnv({ MIGRATION_DATABASE_URL: 'postgres://o:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: MIGRATION_DATABASE_URL: /);
     expect(loadSetupEnv({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB })).toEqual({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB });
     expect(() => loadSetupEnv({})).toThrow(/DATABASE_SETUP_URL.*MIGRATION_DATABASE_URL.*DATABASE_URL/);
+  });
+});
+
+describe('mail and sign-in settings', () => {
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: 'local', ...overrides });
+
+  it('accepts smtps:// and smtp:// to any host, with or without a login', () => {
+    for (const url of ['smtps://mailer:pass@smtp.example:465', 'smtp://mailer:pass@smtp.example:587', 'smtp://relay.example:25', 'smtp://127.0.0.1:2525', 'smtps://mailer:p%40ss@smtp.example']) {
+      expect(web({ SMTP_URL: url })().SMTP_URL).toBe(url);
+    }
+  });
+
+  it('refuses an SMTP URL with a user but no password or the reverse, a query, a path, a bad escape or another scheme', () => {
+    expect(web({ SMTP_URL: 'smtps://mailer@smtp.example' })).toThrow('SMTP_URL: must give both the user and the password, or neither');
+    expect(web({ SMTP_URL: 'smtps://:pass@smtp.example' })).toThrow('SMTP_URL: must give both the user and the password, or neither');
+    expect(web({ SMTP_URL: 'smtp://smtp.example?secure=false' })).toThrow('SMTP_URL: must not carry query settings; TLS follows from smtps:// or smtp://');
+    expect(web({ SMTP_URL: 'smtp://smtp.example/x' })).toThrow('SMTP_URL: must not have a path');
+    expect(web({ SMTP_URL: 'smtps://mailer:50%off@smtp.example' })).toThrow('SMTP_URL: must percent-encode the user and password as UTF-8, writing % as %25');
+    expect(web({ SMTP_URL: 'smtps://a%FF:pass@smtp.example' })).toThrow('SMTP_URL: must percent-encode the user and password as UTF-8, writing % as %25');
+    for (const url of ['https://smtp.example', 'xsmtp://smtp.example', 'smtpx://smtp.example', undefined]) expect(web({ SMTP_URL: url })).toThrow(/^Invalid environment: SMTP_URL: /);
+  });
+
+  it('lets mail skip STARTTLS only for plain smtp:// to this machine', () => {
+    for (const url of ['smtp://127.0.0.1:2525', 'smtp://localhost:1025', 'smtp://[::1]:25']) expect(smtpAllowsPlainText(url)).toBe(true);
+    for (const url of ['smtps://127.0.0.1:465', 'smtp://smtp.example:587', 'smtp://127.0.0.2:25', 'smtp://localhost.example:25']) expect(smtpAllowsPlainText(url)).toBe(false);
+  });
+
+  it('accepts a sender as a bare address or a name with an address', () => {
+    for (const from of ['alerts@clientsearch.example', 'ClientSearch <alerts@clientsearch.example>', 'Client Search Alerts <a.b@mail.clientsearch.example>']) expect(web({ EMAIL_FROM: from })().EMAIL_FROM).toBe(from);
+    for (const from of ['ClientSearch', 'ClientSearch <not-an-email>', '<alerts@clientsearch.example> x', 'A\r\nBcc: x@y.example <alerts@clientsearch.example>', 'A <b@c.example> <d@e.example>', '', undefined]) {
+      expect(web({ EMAIL_FROM: from })).toThrow(/^Invalid environment: EMAIL_FROM: /);
+    }
+    expect(web({ EMAIL_FROM: 'nope' })).toThrow('EMAIL_FROM: must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+  });
+
+  it('decodes a 32-byte base64 encryption key and refuses any other length or text', async () => {
+    await fc.assert(
+      fc.property(fc.uint8Array({ minLength: 32, maxLength: 32 }), bytes => {
+        expect(web({ TOTP_ENCRYPTION_KEY: Buffer.from(bytes).toString('base64') })().TOTP_ENCRYPTION_KEY).toEqual(Buffer.from(bytes));
+      })
+    );
+    for (const length of [16, 31, 33, 64]) expect(web({ TOTP_ENCRYPTION_KEY: Buffer.alloc(length, 1).toString('base64') })).toThrow('TOTP_ENCRYPTION_KEY: must be 32 random bytes in base64; make one with: openssl rand -base64 32');
+    const key = KEY.toString('base64');
+    for (const value of [`x${key}`, `${key}x`, key.replace('=', ''), ` ${key}`, undefined]) expect(web({ TOTP_ENCRYPTION_KEY: value })).toThrow(/^Invalid environment: TOTP_ENCRYPTION_KEY: /);
+  });
+
+  it('reads admin emails as a lower-cased list and needs at least one valid address', () => {
+    expect(web({ ADMIN_EMAILS: ' A@x.example , b@Y.example' })().ADMIN_EMAILS).toEqual(['a@x.example', 'b@y.example']);
+    expect(web({ ADMIN_EMAILS: '' })).toThrow(/^Invalid environment: ADMIN_EMAILS\.0: /);
+    expect(web({ ADMIN_EMAILS: 'a@x.example,nope' })).toThrow(/^Invalid environment: ADMIN_EMAILS\.1: /);
+    expect(web({ ADMIN_EMAILS: undefined })).toThrow(/^Invalid environment: ADMIN_EMAILS: /);
   });
 });
 

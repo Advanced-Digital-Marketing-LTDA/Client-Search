@@ -1,0 +1,44 @@
+import type { Logger } from 'pino';
+import type { RequestEvent } from '@sveltejs/kit';
+import type { RequestContext } from './auth/audit.js';
+import type { AuthDeps } from './auth/flows.js';
+import { relyingPartyFor, type RelyingParty } from './auth/passkeys.js';
+import type { Database } from './db/client.js';
+import { webDatabase } from './db/web.js';
+import type { WebEnv } from './env.js';
+import { createMailer, type Mailer } from './mail/mailer.js';
+
+/** What request handlers need beyond the database: settings, the mailer and the passkey site. */
+export interface AppServices {
+  origin: string;
+  adminEmails: readonly string[];
+  totpKey: Buffer;
+  mailer: Mailer;
+  rp: RelyingParty;
+}
+
+let current: AppServices | undefined;
+
+/** Builds the services from the validated environment, once, at startup. */
+export function configureApp(env: WebEnv, logger: Logger): AppServices {
+  if (current) throw new Error('The app is already configured');
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN) };
+  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length }, 'App services configured');
+  return current;
+}
+
+export function appServices(): AppServices {
+  if (!current) throw new Error('App services were used before the server configured them');
+  return current;
+}
+
+/** The caller's address and browser, for the audit log. */
+export function requestContext(event: Pick<RequestEvent, 'getClientAddress' | 'request'>): RequestContext {
+  return { ip: event.getClientAddress(), userAgent: event.request.headers.get('user-agent') };
+}
+
+/** Sign-in dependencies for one request. */
+export function authDepsFor(event: Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals'>, db: Database = webDatabase().db): AuthDeps {
+  const services = appServices();
+  return { db, logger: event.locals.log, mailer: services.mailer, origin: services.origin, context: requestContext(event), now: new Date() };
+}
