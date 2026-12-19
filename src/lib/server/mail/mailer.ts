@@ -50,7 +50,8 @@ export class MailNotSent extends Error {
 
 export function createMailer(smtpUrl: string, from: string, logger: Logger): Mailer {
   const options = smtpOptions(smtpUrl);
-  const transport = createTransport(options);
+  // smtpOptions requires TLS (smtps, or STARTTLS on smtp) for every host but loopback.
+  const transport = createTransport(options); // NOSONAR
   const { host, port } = options;
   return {
     async send(mail, purpose) {
