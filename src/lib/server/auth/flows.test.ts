@@ -106,7 +106,7 @@ describe('verifyEmail', () => {
     expect(await verifyEmail(deps(), token, 'a password the address owner guessed')).toBe('wrong_password');
     const user = await db.query.users.findFirst({ where: eq(users.email, email) });
     expect(user?.emailVerifiedAt).toBeNull();
-    expect(await signInWithPassword(deps(), email, PASSWORD)).toMatchObject({ kind: 'unconfirmed' });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
     expect((await eventsFor(email)).filter(row => row.event === 'email_verified')).toMatchObject([{ succeeded: false, userId: user?.id, details: { reason: 'wrong password' } }]);
     expect(await verifyEmail(deps(), token, PASSWORD)).toBe('confirmed');
   });
@@ -203,8 +203,9 @@ describe('signInWithPassword', () => {
   it('does not count sign-ins refused for an unconfirmed email as wrong passwords', async () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(), email, PASSWORD);
-    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), email, PASSWORD)).toMatchObject({ kind: 'unconfirmed' });
-    expect(await signInWithPassword(deps(), email, PASSWORD)).toMatchObject({ kind: 'unconfirmed' });
+    const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
   });
 });
 
