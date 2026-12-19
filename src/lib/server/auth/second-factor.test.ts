@@ -8,7 +8,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { secondFactorWithPasskey, secondFactorWithRecoveryCode, secondFactorWithTotp } from './flows.js';
 import { authenticationOptions, CHALLENGE_LIFETIME_MS, checked, finishAuthentication, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
-import { recoveryCodesLeft, replaceRecoveryCodes, useRecoveryCode, normalizeRecoveryCode, RECOVERY_CODE_COUNT } from './recovery-codes.js';
+import { recoveryCodesLeft, removeRecoveryCodes, replaceRecoveryCodes, useRecoveryCode, normalizeRecoveryCode, RECOVERY_CODE_COUNT } from './recovery-codes.js';
 import { completeSecondFactor, createSession, endAllSessions, endSession, failSecondFactor, readSession, SECOND_FACTOR_ATTEMPTS, type Session } from './sessions.js';
 import { checkTotp, pendingTotpKey, removeTotp, startTotpSetup } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
@@ -421,10 +421,13 @@ describe('what the session steps log', () => {
     const [code = ''] = await replaceRecoveryCodes(db, logs.logger, user.id);
     await useRecoveryCode(db, logs.logger, user.id, code, new Date());
     await useRecoveryCode(db, logs.logger, user.id, code, new Date());
+    expect(await removeRecoveryCodes(db, logs.logger, user.id)).toBe(RECOVERY_CODE_COUNT);
+    expect(await recoveryCodesLeft(db, user.id)).toBe(0);
     expect(logs.lines().map(({ level, msg, userId, count, accepted }) => ({ level, msg, userId, count, accepted }))).toEqual([
       { level: 30, msg: 'Recovery codes replaced', userId: user.id, count: RECOVERY_CODE_COUNT },
       { level: 20, msg: 'Recovery code checked', userId: user.id, accepted: true },
-      { level: 20, msg: 'Recovery code checked', userId: user.id, accepted: false }
+      { level: 20, msg: 'Recovery code checked', userId: user.id, accepted: false },
+      { level: 30, msg: 'Recovery codes removed', userId: user.id, count: RECOVERY_CODE_COUNT }
     ]);
     expect(logs.raw()).not.toContain(code);
     expect(normalizeRecoveryCode(' ABCDE-fghjk ')).toBe('abcdefghjk');

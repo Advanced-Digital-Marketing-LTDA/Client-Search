@@ -18,7 +18,12 @@ export const test = base.extend<Options & { browserProblems: string[] }>({
         if (status && allowedStatuses.includes(Number(status))) return;
         problems.push(`console error: ${message.text()} at ${message.location().url}`);
       });
-      page.on('requestfailed', request => problems.push(`request failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`));
+      page.on('requestfailed', request => {
+        // The browser fetches the icon on its own and drops that fetch when the test moves to the next page; a missing
+        // icon still fails through the response check below and the site icon test.
+        if (new URL(request.url()).pathname === '/favicon.svg' && request.failure()?.errorText === 'net::ERR_ABORTED') return;
+        problems.push(`request failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
+      });
       page.on('response', response => {
         if (response.status() >= 400 && !allowedStatuses.includes(response.status())) {
           problems.push(`response ${response.status()}: ${response.request().method()} ${response.url()}`);

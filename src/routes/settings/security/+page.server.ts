@@ -4,7 +4,7 @@ import { recordEvent, type SecurityEvent } from '#lib/server/auth/audit.js';
 import { base32 } from '#lib/server/auth/base32.js';
 import { passkeysOf, removePasskey } from '#lib/server/auth/passkeys.js';
 import { qrDataUrl } from '#lib/server/auth/qr.js';
-import { recoveryCodesLeft, replaceRecoveryCodes } from '#lib/server/auth/recovery-codes.js';
+import { recoveryCodesLeft, removeRecoveryCodes, replaceRecoveryCodes } from '#lib/server/auth/recovery-codes.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { endAllSessions } from '#lib/server/auth/sessions.js';
 import { checkTotp, pendingTotpKey, removeTotp, startTotpSetup } from '#lib/server/auth/totp-credentials.js';
@@ -49,6 +49,14 @@ async function firstRecoveryCodes(event: Event, userId: string): Promise<string[
   return codes;
 }
 
+/** Recovery codes stand in for a second factor, so they go with the last one; the next factor added brings new ones. */
+async function dropCodesWithoutFactor(event: Event, userId: string): Promise<void> {
+  const { db } = webDatabase();
+  if (await hasSecondFactor(db, userId)) return;
+  const removed = await removeRecoveryCodes(db, event.locals.log, userId);
+  if (removed > 0) await audit(event, { event: 'recovery_codes_removed', succeeded: true, userId, details: { removed } });
+}
+
 export const actions: Actions = {
   totp_start: async event => {
     const { user } = signedIn(event);
@@ -70,6 +78,7 @@ export const actions: Actions = {
     const removed = await removeTotp(webDatabase().db, event.locals.log, user.id);
     await audit(event, { event: 'totp_removed', succeeded: removed, userId: user.id });
     if (!removed) return formError(404, 'No authenticator app is set up.');
+    await dropCodesWithoutFactor(event, user.id);
     return { totpRemoved: true };
   },
   passkey_added: async event => {
@@ -84,6 +93,7 @@ export const actions: Actions = {
     const removed = await removePasskey(webDatabase().db, event.locals.log, user.id, form.data.id);
     await audit(event, { event: 'passkey_removed', succeeded: removed, userId: user.id, details: { passkeyId: form.data.id } });
     if (!removed) return formError(404, 'That passkey is not on your account.');
+    await dropCodesWithoutFactor(event, user.id);
     return { passkeyRemoved: true };
   },
   recovery_create: async event => {
