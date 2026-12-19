@@ -28,7 +28,7 @@ const userBy = (email: string) => app.connection.db.query.users.findFirst({ wher
 async function signUpAndConfirm(email = uniqueEmail()) {
   expect(await run(signup.default!, await webEvent(app.connection, '/signup', { method: 'POST', form: { email, password: PASSWORD } }))).toEqual({ data: { sent: email } });
   const token = String(linkIn(await app.catcher.waitFor(email), '/verify-email').searchParams.get('token'));
-  expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token } }))).toEqual({ data: { confirmed: true } });
+  expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token, password: PASSWORD } }))).toEqual({ data: { confirmed: true } });
   return email;
 }
 
@@ -61,10 +61,24 @@ describe('verify email', () => {
   it('shows the token from the link without using it, and refuses a missing or used token', async () => {
     expect(await outcomeOf(async () => verifyLoad((await webEvent(app.connection, '/verify-email?token=abc')) as never))).toEqual({ data: { token: 'abc' } });
     expect(await outcomeOf(async () => verifyLoad((await webEvent(app.connection, '/verify-email')) as never))).toEqual({ data: { token: '' } });
-    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token: '' } }))).toMatchObject({ failure: { status: 400, data: { errors: { token: 'This link has no token. Sign in to get a new one.' } } } });
-    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token: 'used-or-made-up' } }))).toMatchObject({
+    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token: '', password: PASSWORD } }))).toMatchObject({ failure: { status: 400, data: { errors: { token: 'This link has no token. Sign in to get a new one.' } } } });
+    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token: 'used-or-made-up', password: PASSWORD } }))).toMatchObject({
       failure: { status: 400, data: { errors: { form: 'This confirmation link was already used or has expired. Sign in with your password to get a new one.' } } }
     });
+  });
+
+  it('needs the sign-up password, never echoes it, and leaves the account unconfirmed when it is wrong', async () => {
+    const email = uniqueEmail();
+    await run(signup.default!, await webEvent(app.connection, '/signup', { method: 'POST', form: { email, password: PASSWORD } }));
+    const token = String(linkIn(await app.catcher.waitFor(email), '/verify-email').searchParams.get('token'));
+    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token } }))).toEqual({
+      failure: { status: 400, data: { errors: { password: 'Enter the password you chose when you signed up.' }, values: { token } } }
+    });
+    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token, password: 'not the sign-up password' } }))).toEqual({
+      failure: { status: 400, data: { errors: { password: 'That is not the password this account was created with. If you did not create it, ignore the email, or sign in with an email link instead.' }, values: {} } }
+    });
+    expect((await userBy(email))?.emailVerifiedAt).toBeNull();
+    expect(await run(verify.default!, await webEvent(app.connection, '/verify-email', { method: 'POST', form: { token, password: PASSWORD } }))).toEqual({ data: { confirmed: true } });
   });
 });
 

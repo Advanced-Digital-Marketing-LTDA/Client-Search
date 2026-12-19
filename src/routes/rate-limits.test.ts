@@ -71,7 +71,7 @@ describe('sign-in limits per address', () => {
   it('limits sign-in links, email confirmations and password resets', async () => {
     const cases: [Handler, string, Record<string, string>, string][] = [
       [link.default!, '/signin/link', { token: 'made-up' }, 'This sign-in link was already used or has expired. Request a new one.'],
-      [verify.default!, '/verify-email', { token: 'made-up' }, 'This confirmation link was already used or has expired. Sign in with your password to get a new one.'],
+      [verify.default!, '/verify-email', { token: 'made-up', password: 'any password' }, 'This confirmation link was already used or has expired. Sign in with your password to get a new one.'],
       [resetNew.default!, '/reset-password/new', { token: 'made-up', password: 'a long enough password' }, 'This reset link was already used or has expired. Request a new one.']
     ];
     for (const [handler, path, form, wrong] of cases) {

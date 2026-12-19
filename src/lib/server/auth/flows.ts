@@ -7,7 +7,7 @@ import { users } from '../db/schema.js';
 import type { Mailer } from '../mail/mailer.js';
 import { accountExistsMessage, linkTo, resetPasswordMessage, signInLinkMessage, verifyEmailMessage } from '../mail/messages.js';
 import { recordEvent, type RequestContext, type SecurityEventName } from './audit.js';
-import { consumeEmailToken, issueEmailToken } from './email-tokens.js';
+import { consumeEmailToken, findEmailToken, issueEmailToken } from './email-tokens.js';
 import { finishAuthentication, type RelyingParty } from './passkeys.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { useRecoveryCode } from './recovery-codes.js';
@@ -67,15 +67,35 @@ export async function signUpWithPassword(deps: AuthDeps, email: string, password
   await audit(deps, 'sign_up', true, { userId: user.id, email });
 }
 
-export async function verifyEmail(deps: AuthDeps, token: string): Promise<boolean> {
-  const link = await consumeEmailToken(deps.db, deps.logger, token, 'verify_email', deps.now);
-  if (!link?.userId) {
-    await audit(deps, 'email_verified', false, { details: { reason: 'link invalid, used or expired' } });
-    return false;
+export type EmailConfirmation = 'confirmed' | 'invalid' | 'wrong_password';
+
+/**
+ * Confirms an email from its sign-up link, but only with the password chosen at sign-up. Anyone can sign up with someone
+ * else's address, so without this the address owner could confirm an account whose password the person who signed up
+ * knows. A wrong password leaves the link usable; the owner can still sign in by email link, which drops that password.
+ */
+export async function verifyEmail(deps: AuthDeps, token: string, password: string): Promise<EmailConfirmation> {
+  const link = await findEmailToken(deps.db, deps.logger, token, 'verify_email', deps.now);
+  if (!link?.userId) return invalidConfirmation(deps);
+  const userId = link.userId;
+  const user = single(await deps.db.select().from(users).where(eq(users.id, userId)));
+  if (!(await verifyPassword(user.passwordHash ?? (await decoy()), password))) {
+    await audit(deps, 'email_verified', false, { userId, email: link.email, details: { reason: 'wrong password' } });
+    return 'wrong_password';
   }
-  single(await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId)).returning({ id: users.id }));
-  await audit(deps, 'email_verified', true, { userId: link.userId, email: link.email });
-  return true;
+  const confirmed = await deps.db.transaction(async tx => {
+    if (!(await consumeEmailToken(tx, deps.logger, token, 'verify_email', deps.now))) return false;
+    single(await tx.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)).returning({ id: users.id }));
+    return true;
+  });
+  if (!confirmed) return invalidConfirmation(deps);
+  await audit(deps, 'email_verified', true, { userId, email: link.email });
+  return 'confirmed';
+}
+
+async function invalidConfirmation(deps: AuthDeps): Promise<'invalid'> {
+  await audit(deps, 'email_verified', false, { details: { reason: 'link invalid, used or expired' } });
+  return 'invalid';
 }
 
 export type PasswordSignIn = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong' } | { kind: 'paused' } | { kind: 'unconfirmed' };
