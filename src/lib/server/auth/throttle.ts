@@ -14,8 +14,6 @@ export async function passwordSignInPaused(db: Database, email: string, now: Dat
     await db
       .select({ n: count() })
       .from(securityEvents)
-      .where(and(eq(securityEvents.email, email), eq(securityEvents.event, 'sign_in_password'), eq(securityEvents.succeeded, false), gt(securityEvents.createdAt, since))),
-    'Counting password failures'
-  );
+      .where(and(eq(securityEvents.email, email), eq(securityEvents.event, 'sign_in_password'), eq(securityEvents.succeeded, false), gt(securityEvents.createdAt, since))));
   return failures.n >= PASSWORD_FAILURE_LIMIT;
 }

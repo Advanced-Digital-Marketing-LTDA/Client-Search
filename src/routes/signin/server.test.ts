@@ -49,6 +49,12 @@ describe('sign up', () => {
     const token = await tokenFor(app.connection, (await userBy(email))!);
     expect(await outcomeOf(async () => signupLoad((await webEvent(app.connection, '/signup', { token })) as never))).toEqual({ redirect: { status: 303, location: '/app' } });
   });
+
+  it('shows the form to a signed-out visitor and to one still waiting for a second factor', async () => {
+    const user = (await userBy(await signUpAndConfirm()))!;
+    expect(await outcomeOf(async () => signupLoad((await webEvent(app.connection, '/signup')) as never))).toEqual({ data: undefined });
+    expect(await outcomeOf(async () => signupLoad((await webEvent(app.connection, '/signup', { token: await tokenFor(app.connection, user, 'second_factor') })) as never))).toEqual({ data: undefined });
+  });
 });
 
 describe('verify email', () => {

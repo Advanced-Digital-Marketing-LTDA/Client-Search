@@ -10,11 +10,11 @@ export const load: PageServerLoad = () => redirect(303, '/');
 
 export const actions: Actions = {
   default: async event => {
-    const { session, user } = event.locals;
-    if (session && user) {
+    const { session } = event.locals;
+    if (session) {
       const { db } = webDatabase();
       await endSession(db, event.locals.log, session);
-      await recordEvent(db, event.locals.log, requestContext(event), { event: 'sign_out', succeeded: true, userId: user.id });
+      await recordEvent(db, event.locals.log, requestContext(event), { event: 'sign_out', succeeded: true, userId: session.userId });
     }
     clearSessionCookie(event.cookies, event.url);
     redirect(303, '/signin?notice=signed_out');

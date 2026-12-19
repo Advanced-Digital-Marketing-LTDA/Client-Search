@@ -9,6 +9,7 @@ export type FormResult<T> = { ok: true; data: T } | { ok: false; failure: Action
  * Reads a form post against a schema. On bad input it returns a 400 failure naming each bad field and echoing what was
  * typed, except fields named in `secret`, such as passwords, which are never sent back.
  */
+// Stryker disable next-line ArrayDeclaration: no form has a field named like the mutant's entry, so that default is equivalent.
 export async function readForm<T extends z.ZodObject>(request: Request, schema: T, secret: readonly string[] = []): Promise<FormResult<z.infer<T>>> {
   const form = await request.formData();
   const values: Record<string, string> = {};

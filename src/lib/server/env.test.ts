@@ -175,7 +175,7 @@ describe('mail and sign-in settings', () => {
   const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: 'local', ...overrides });
 
   it('accepts smtps:// and smtp:// to any host, with or without a login', () => {
-    for (const url of ['smtps://mailer:pass@smtp.example:465', 'smtp://mailer:pass@smtp.example:587', 'smtp://relay.example:25', 'smtp://127.0.0.1:2525', 'smtps://mailer:p%40ss@smtp.example']) {
+    for (const url of ['smtps://mailer:pass@smtp.example:465', 'smtp://mailer:pass@smtp.example:587', 'smtp://relay.example:25', 'smtp://127.0.0.1:2525', 'smtps://mailer:p%40ss@smtp.example', 'smtps://smtp.example/']) {
       expect(web({ SMTP_URL: url })().SMTP_URL).toBe(url);
     }
   });
@@ -196,7 +196,7 @@ describe('mail and sign-in settings', () => {
   });
 
   it('accepts a sender as a bare address or a name with an address', () => {
-    for (const from of ['alerts@clientsearch.example', 'ClientSearch <alerts@clientsearch.example>', 'Client Search Alerts <a.b@mail.clientsearch.example>']) expect(web({ EMAIL_FROM: from })().EMAIL_FROM).toBe(from);
+    for (const from of ['alerts@clientsearch.example', 'ClientSearch <alerts@clientsearch.example>', 'Client Search Alerts <a.b@mail.clientsearch.example>', '<alerts@clientsearch.example>']) expect(web({ EMAIL_FROM: from })().EMAIL_FROM).toBe(from);
     for (const from of ['ClientSearch', 'ClientSearch <not-an-email>', '<alerts@clientsearch.example> x', 'A\r\nBcc: x@y.example <alerts@clientsearch.example>', 'A <b@c.example> <d@e.example>', '', undefined]) {
       expect(web({ EMAIL_FROM: from })).toThrow(/^Invalid environment: EMAIL_FROM: /);
     }

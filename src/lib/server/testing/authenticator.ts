@@ -15,10 +15,21 @@ export class SoftwareAuthenticator {
   private readonly publicKey: KeyObject;
   counter = 0;
 
-  constructor(private readonly origin: string) {
+  /**
+   * `userVerified` says whether the person proved who they are to the device (a PIN or fingerprint) or only touched it;
+   * `transports` are the ways the browser says it can reach the device, which some browsers leave out (an empty list here).
+   */
+  constructor(
+    private readonly origin: string,
+    private readonly device: { userVerified?: boolean; transports?: string[] } = {}
+  ) {
     const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     this.privateKey = pair.privateKey;
     this.publicKey = pair.publicKey;
+  }
+
+  private get flags(): number {
+    return this.device.userVerified === false ? 0x01 : 0x05;
   }
 
   get credentialId(): string {
@@ -49,21 +60,21 @@ export class SoftwareAuthenticator {
     const idLength = Buffer.alloc(2);
     idLength.writeUInt16BE(this.id.length);
     const attested = Buffer.concat([Buffer.alloc(16), idLength, this.id, Buffer.from(cose)]);
-    const authData = this.authData(options.rp.id ?? new URL(origin).hostname, 0x45, attested);
+    const authData = this.authData(options.rp.id ?? new URL(origin).hostname, this.flags | 0x40, attested);
     const entries: [string, string | Uint8Array | Map<string, never>][] = [['fmt', 'none'], ['attStmt', new Map<string, never>()], ['authData', authData]];
     const attestationObject = isoCBOR.encode(new Map(entries));
     return {
       id: this.credentialId,
       rawId: this.credentialId,
       type: 'public-key',
-      response: { clientDataJSON: b64url(this.clientData('webauthn.create', options.challenge, origin)), attestationObject: b64url(attestationObject), transports: ['internal'] },
+      response: { clientDataJSON: b64url(this.clientData('webauthn.create', options.challenge, origin)), attestationObject: b64url(attestationObject), ...(this.device.transports?.length === 0 ? {} : { transports: (this.device.transports ?? ['internal']) as never }) },
       clientExtensionResults: {}
     };
   }
 
   get(options: PublicKeyCredentialRequestOptionsJSON, origin = this.origin): AuthenticationResponseJSON {
     this.counter += 1;
-    const authData = this.authData(options.rpId ?? new URL(origin).hostname, 0x05);
+    const authData = this.authData(options.rpId ?? new URL(origin).hostname, this.flags);
     const clientData = this.clientData('webauthn.get', options.challenge, origin);
     const signature = sign('sha256', Buffer.concat([authData, sha256(clientData)]), this.privateKey);
     return {

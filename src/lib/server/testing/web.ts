@@ -57,7 +57,7 @@ interface SetCookie {
 export class CookieJar {
   readonly values = new Map<string, string>();
   readonly sets = new Map<string, SetCookie>();
-  readonly deleted = new Set<string>();
+  readonly deleted = new Map<string, CookieOptions>();
 
   get(name: string) {
     return this.values.get(name);
@@ -69,9 +69,9 @@ export class CookieJar {
     this.values.set(name, value);
     this.sets.set(name, { value, options });
   }
-  delete(name: string) {
+  delete(name: string, options: CookieOptions) {
     this.values.delete(name);
-    this.deleted.add(name);
+    this.deleted.set(name, options);
   }
   serialize(name: string, value: string) {
     return `${name}=${value}`;
