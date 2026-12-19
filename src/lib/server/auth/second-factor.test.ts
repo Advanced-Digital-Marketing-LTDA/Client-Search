@@ -80,6 +80,30 @@ describe('authenticator apps', () => {
     expect(await secondFactorsOf(db, confirmed.id)).toEqual({ totp: true, passkeys: 0 });
   });
 
+  it('does not confirm a secret that a restarted setup put in place after the code was checked', async () => {
+    const user = await newUser();
+    const first = await startTotp(db, quiet(), KEY, user.id);
+    let second: Buffer | undefined;
+    // The real database, with setup restarted in another tab between reading the secret and recording the code.
+    const restartingSetup = Object.create(db, {
+      query: {
+        value: {
+          totpCredentials: {
+            findFirst: async (...args: Parameters<typeof db.query.totpCredentials.findFirst>) => {
+              const row = await db.query.totpCredentials.findFirst(...args);
+              second = await startTotp(db, quiet(), KEY, user.id);
+              return row;
+            }
+          }
+        }
+      }
+    }) as typeof db;
+    const now = new Date();
+    expect(await checkTotp(restartingSetup, quiet(), KEY, user.id, hotp(first, totpStep(now)), now, false)).toBe(false);
+    expect(await secondFactorsOf(db, user.id)).toEqual({ totp: false, passkeys: 0 });
+    expect(await pendingTotpKey(db, KEY, user.id)).toEqual(second);
+  });
+
   it('refuses a replayed code, a code for no secret, and works again after removal and a new setup', async () => {
     const now = new Date();
     const { user, key } = await withTotp(now);

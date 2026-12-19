@@ -172,7 +172,9 @@ describe('signInWithPassword', () => {
   it('pauses password sign-in after ten wrong passwords in 15 minutes, even for the right one, and resumes after', async () => {
     const user = await confirmedUser();
     for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), user.email, `wrong ${i}`)).toEqual({ kind: 'wrong' });
-    expect(await signInWithPassword(deps(), user.email, PASSWORD)).toEqual({ kind: 'paused' });
+    const logs = captureLogs();
+    expect(await signInWithPassword(authDeps(db, logs, catcher), user.email, PASSWORD)).toEqual({ kind: 'paused' });
+    expect(logs.lines().filter(line => line.msg === 'Password pause checked').map(({ recentWrongPasswords, paused }) => ({ recentWrongPasswords, paused }))).toEqual([{ recentWrongPasswords: PASSWORD_FAILURE_LIMIT, paused: true }]);
     expect((await eventsFor(user.email)).at(-1)).toMatchObject({ event: 'sign_in_password', succeeded: false, details: { reason: 'paused after too many failures' } });
     expect((await signInWithPassword(deps(new Date(Date.now() + 15 * 60 * 1000 + 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
   });
@@ -313,6 +315,7 @@ function trail() {
     events: async () =>
       (await db.select().from(securityEvents).where(eq(securityEvents.userAgent, userAgent)).orderBy(securityEvents.id)).map(({ event, succeeded, userId, email, details }) => ({ event, succeeded, userId, email, details })),
     mailPurposes: () => logs.lines().filter(line => line.msg === 'Sending email').map(line => line.purpose),
+    created: () => logs.lines().filter(line => line.msg === 'User and workspace created').map(({ userId, verified }) => ({ userId, verified })),
     links: () =>
       logs
         .lines()
@@ -323,7 +326,7 @@ function trail() {
 
 describe('the audit trail', () => {
   it('records each step of a password account, with the emails it sent', async () => {
-    const { deps: at, events, mailPurposes, links } = trail();
+    const { deps: at, events, mailPurposes, links, created } = trail();
     const email = uniqueEmail();
     await signUpWithPassword(at(), email, PASSWORD);
     const confirm = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
@@ -351,6 +354,7 @@ describe('the audit trail', () => {
       { event: 'password_reset', succeeded: true, userId: user.id, email, details: { sessionsEnded: 1 } }
     ]);
     expect(mailPurposes()).toEqual(['verify_email', 'account_exists', 'reset_password']);
+    expect(created()).toEqual([{ userId: user.id, verified: false }]);
     expect(links()).toEqual([
       { msg: 'Email link issued', purpose: 'verify_email', userId: user.id },
       { msg: 'Email link looked up', purpose: 'verify_email', found: false },

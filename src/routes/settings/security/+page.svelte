@@ -1,6 +1,7 @@
 <script lang="ts">
   import { submitting } from '#lib/forms.js';
-  import { addPasskey, passkeyErrorMessage } from '#lib/passkeys.js';
+  import { passkeyErrorMessage } from '#lib/passkey-answers.js';
+  import { addPasskey } from '#lib/passkeys.js';
   let { data, form } = $props();
   let busy = $state('');
   let passkeyName = $state('');
