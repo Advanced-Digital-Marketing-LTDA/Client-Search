@@ -6,6 +6,7 @@ import { authDeps, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
+import { issueEmailToken } from './email-tokens.js';
 import { hashToken } from './tokens.js';
 import { type AuthDeps, requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
 import { readSession } from './sessions.js';
@@ -217,6 +218,15 @@ describe('sign-in links', () => {
     expect(await db.query.users.findFirst({ where: eq(users.email, email) })).toMatchObject({ passwordHash: null, emailVerifiedAt: now });
     expect(await signInWithLink(deps(), token)).toBeUndefined();
     expect((await eventsFor(email)).map(event => [event.event, event.succeeded])).toEqual([['sign_in_link_sent', true], ['sign_in_link', true]]);
+  });
+
+  it('leaves the link usable when the account cannot be made, so a failed first sign-in can be retried', async () => {
+    // The users table holds lower-case emails only, so a link for this address fails when it makes the account.
+    const email = uniqueEmail().toUpperCase();
+    const token = await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email, userId: null }, new Date());
+    await expect(signInWithLink(deps(), token)).rejects.toThrow();
+    expect(await db.query.emailTokens.findFirst({ where: eq(emailTokens.id, hashToken(token)) })).toMatchObject({ usedAt: null });
+    expect(await db.query.users.findFirst({ where: eq(users.email, email) })).toBeUndefined();
   });
 
   it('confirms an unconfirmed password account and drops its password, which whoever signed up may have chosen', async () => {

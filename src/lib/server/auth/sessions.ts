@@ -33,7 +33,7 @@ function lifetimeOf(stage: SessionStage): number {
 /** Starts a session and returns the token for the cookie; only its hash is stored. */
 export async function createSession(db: Queryable, logger: Logger, userId: string, stage: SessionStage, now: Date): Promise<IssuedSession> {
   const token = newToken();
-  const session = single(await db.insert(sessions).values({ id: hashToken(token), userId, stage, expiresAt: new Date(now.getTime() + lifetimeOf(stage)) }).returning());
+  const session = single(await db.insert(sessions).values({ id: hashToken(token), userId, stage, createdAt: now, expiresAt: new Date(now.getTime() + lifetimeOf(stage)) }).returning());
   logger.debug({ userId, stage, expiresAt: session.expiresAt }, 'Session created');
   return { token, session };
 }

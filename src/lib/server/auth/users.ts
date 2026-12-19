@@ -1,7 +1,7 @@
 import { and, count, eq, isNotNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import type { Database } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { memberships, passkeys, totpCredentials, users, workspaces } from '../db/schema.js';
 
@@ -14,7 +14,7 @@ export const emailField = z
   .toLowerCase()
   .pipe(z.email('Enter a valid email address').max(254, 'Enter a valid email address'));
 
-export function findUserByEmail(db: Database, email: string): Promise<User | undefined> {
+export function findUserByEmail(db: Queryable, email: string): Promise<User | undefined> {
   return db.query.users.findFirst({ where: eq(users.email, email) });
 }
 
@@ -25,7 +25,7 @@ export interface NewUser {
 }
 
 /** Creates a user with their own workspace, which they own. All three rows are written together or not at all. */
-export async function createUser(db: Database, logger: Logger, { email, passwordHash, verified }: NewUser, now: Date): Promise<User> {
+export async function createUser(db: Queryable, logger: Logger, { email, passwordHash, verified }: NewUser, now: Date): Promise<User> {
   const user = await db.transaction(async tx => {
     const created = single(await tx.insert(users).values({ email, passwordHash, emailVerifiedAt: verified ? now : null }).returning());
     const workspace = single(await tx.insert(workspaces).values({ name: 'My workspace' }).returning({ id: workspaces.id }));
@@ -37,13 +37,13 @@ export async function createUser(db: Database, logger: Logger, { email, password
 }
 
 /** The second factors a user has set up; an unconfirmed authenticator app does not count. */
-export async function secondFactorsOf(db: Database, userId: string): Promise<{ totp: boolean; passkeys: number }> {
+export async function secondFactorsOf(db: Queryable, userId: string): Promise<{ totp: boolean; passkeys: number }> {
   const totp = single(await db.select({ n: count() }).from(totpCredentials).where(and(eq(totpCredentials.userId, userId), isNotNull(totpCredentials.confirmedAt))));
   const keys = single(await db.select({ n: count() }).from(passkeys).where(eq(passkeys.userId, userId)));
   return { totp: totp.n > 0, passkeys: keys.n };
 }
 
-export async function hasSecondFactor(db: Database, userId: string): Promise<boolean> {
+export async function hasSecondFactor(db: Queryable, userId: string): Promise<boolean> {
   const factors = await secondFactorsOf(db, userId);
   return factors.totp || factors.passkeys > 0;
 }
