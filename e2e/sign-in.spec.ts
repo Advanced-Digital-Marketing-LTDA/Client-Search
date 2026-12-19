@@ -134,12 +134,17 @@ test('turn on an authenticator app, then sign in with a code and with a recovery
   await expect(page.getByText('9 unused codes.')).toBeVisible();
 });
 
-test('add a passkey, then sign in with it as the second factor', async ({ page }) => {
+/** Gives the browser a platform passkey that answers prompts by itself. */
+async function addVirtualPasskey(page: Page) {
   const client = await page.context().newCDPSession(page);
   await client.send('WebAuthn.enable');
   await client.send('WebAuthn.addVirtualAuthenticator', {
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true }
   });
+}
+
+test('add a passkey, then sign in with it as the second factor', async ({ page }) => {
+  await addVirtualPasskey(page);
   const address = email('passkey');
   await signInByLink(page, address);
   await page.goto('/settings/security');
@@ -155,10 +160,22 @@ test('add a passkey, then sign in with it as the second factor', async ({ page }
   await expect(page).toHaveURL(/\/app$/);
 });
 
-test('an admin is sent to turn on two-factor sign-in before using the app', async ({ page }) => {
+// The suite has one admin account, so this test runs in one browser project only and leaves the account as it found it.
+test('an admin must add a second factor, can add a passkey as the first, and then uses the app', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'the suite has one shared admin account');
   const admin = process.env.E2E_ADMIN_EMAIL;
   if (!admin) throw new Error('Set E2E_ADMIN_EMAIL to an address in the app’s ADMIN_EMAILS');
+  await addVirtualPasskey(page);
   await signInByLink(page, admin);
   await expect(page).toHaveURL(/\/settings\/security\?required=1$/);
   await expect(page.getByRole('alert')).toHaveText('Admins must use two-factor sign-in. Add an authenticator app or a passkey to continue.');
+  await page.getByLabel('Name for the new passkey').fill('Admin key');
+  await page.getByRole('button', { name: 'Add a passkey' }).click();
+  await expect(page.getByRole('button', { name: 'Remove passkey Admin key' })).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Recovery codes' }).locator('code')).toHaveCount(10);
+  await page.goto('/app');
+  await expect(page).toHaveURL(/\/app$/);
+  await page.goto('/settings/security');
+  await page.getByRole('button', { name: 'Remove passkey Admin key' }).click();
+  await expect(page.getByRole('button', { name: 'Remove passkey Admin key' })).toHaveCount(0);
 });
