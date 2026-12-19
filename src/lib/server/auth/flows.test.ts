@@ -9,6 +9,7 @@ import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catc
 import { hashToken } from './tokens.js';
 import { type AuthDeps, requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
 import { readSession } from './sessions.js';
+import { createUser } from './users.js';
 import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
 import { PASSWORD_FAILURE_LIMIT } from './throttle.js';
@@ -167,13 +168,35 @@ describe('sign-in links', () => {
     expect((await eventsFor(email)).map(event => [event.event, event.succeeded])).toEqual([['sign_in_link_sent', true], ['sign_in_link', true]]);
   });
 
-  it('confirms an unconfirmed password account and keeps its password', async () => {
+  it('confirms an unconfirmed password account and drops its password, which whoever signed up may have chosen', async () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(), email, PASSWORD);
     await requestSignInLink(deps(), email);
     const now = new Date();
-    expect(await signInWithLink(deps(now), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
-    expect(await db.query.users.findFirst({ where: eq(users.email, email) })).toMatchObject({ emailVerifiedAt: now, passwordHash: expect.stringMatching(/^\$argon2id\$/) });
+    const logs = captureLogs();
+    const at = { ...deps(now), logger: logs.logger };
+    expect(await signInWithLink(at, String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
+    const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+    expect(user).toMatchObject({ emailVerifiedAt: now, passwordHash: null });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Unconfirmed password removed at first link sign-in', userId: user!.id }));
+    expect((await eventsFor(email)).at(-1)).toMatchObject({ event: 'sign_in_link', succeeded: true, details: { stage: 'signed_in', unconfirmedPasswordRemoved: true } });
+    expect((await signInWithPassword(deps(), email, PASSWORD)).kind).toBe('wrong');
+  });
+
+  it('records no removed password for an unconfirmed account that had none', async () => {
+    const email = uniqueEmail();
+    await createUser(db, captureLogs().logger, { email, passwordHash: null, verified: false }, new Date());
+    await requestSignInLink(deps(), email);
+    expect(await signInWithLink(deps(), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
+    expect((await eventsFor(email)).at(-1)?.details).toEqual({ stage: 'signed_in' });
+  });
+
+  it('keeps the password of an account that was already confirmed', async () => {
+    const { email } = await confirmedUser();
+    await requestSignInLink(deps(), email);
+    expect(await signInWithLink(deps(), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
+    expect((await eventsFor(email)).at(-1)).toMatchObject({ event: 'sign_in_link', details: { stage: 'signed_in' } });
+    expect((await eventsFor(email)).at(-1)?.details).not.toHaveProperty('unconfirmedPasswordRemoved');
     expect((await signInWithPassword(deps(), email, PASSWORD)).kind).toBe('signed_in');
   });
 

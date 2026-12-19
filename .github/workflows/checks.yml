@@ -112,9 +112,12 @@ jobs:
           docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
       - name: Refuse to start when the database does not answer
+        env:
+          # Port 1 refuses every connection, so the role and password are never checked.
+          UNREACHABLE_DATABASE_URL: postgres://clientsearch_app:unreachable@127.0.0.1:1/clientsearch?sslmode=disable
         run: |
           set +e
-          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e 'DATABASE_URL=postgres://clientsearch_app:unreachable@127.0.0.1:1/clientsearch?sslmode=disable' clientsearch > startup.log 2>&1
+          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e "DATABASE_URL=$UNREACHABLE_DATABASE_URL" clientsearch > startup.log 2>&1
           status=$?
           cat startup.log
           if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then echo "The server did not exit with an error (status $status)"; exit 1; fi
