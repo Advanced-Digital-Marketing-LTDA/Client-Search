@@ -3,7 +3,7 @@ import { and, count, eq, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { recoveryCodes } from '../db/schema.js';
+import { recoveryCodes, users } from '../db/schema.js';
 import { hashToken } from './tokens.js';
 
 export const RECOVERY_CODE_COUNT = 10;
@@ -25,6 +25,8 @@ export function normalizeRecoveryCode(input: string): string {
 export async function replaceRecoveryCodes(db: Database, logger: Logger, userId: string): Promise<string[]> {
   const codes = Array.from({ length: RECOVERY_CODE_COUNT }, newCode);
   await db.transaction(async tx => {
+    // Locks the user's row so overlapping replacements run one after another and leave exactly one set.
+    await tx.select().from(users).where(eq(users.id, userId)).for('update');
     await tx.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId));
     await tx.insert(recoveryCodes).values(codes.map(code => ({ userId, codeHash: hashToken(normalizeRecoveryCode(code)) })));
   });
