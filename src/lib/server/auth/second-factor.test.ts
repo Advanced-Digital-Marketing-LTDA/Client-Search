@@ -7,7 +7,7 @@ import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { secondFactorWithPasskey, secondFactorWithRecoveryCode, secondFactorWithTotp } from './flows.js';
-import { authenticationOptions, CHALLENGE_LIFETIME_MS, checked, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
+import { authenticationOptions, CHALLENGE_LIFETIME_MS, checked, finishAuthentication, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
 import { recoveryCodesLeft, replaceRecoveryCodes, useRecoveryCode, normalizeRecoveryCode, RECOVERY_CODE_COUNT } from './recovery-codes.js';
 import { completeSecondFactor, createSession, endAllSessions, endSession, failSecondFactor, readSession, SECOND_FACTOR_ATTEMPTS, type Session } from './sessions.js';
 import { checkTotp, pendingTotpKey, removeTotp, startTotpSetup } from './totp-credentials.js';
@@ -100,6 +100,28 @@ describe('authenticator apps', () => {
     expect(results.filter(Boolean)).toHaveLength(1);
   });
 
+  it('refuses a code whose step another request used while this one was checking it', async () => {
+    const now = new Date();
+    const { user, key } = await withTotp(now);
+    const step = totpStep(now) + 1;
+    const other = appConnection();
+    const rival = await other.pool.connect();
+    try {
+      await rival.query('begin');
+      await rival.query('update totp_credentials set last_used_step = $1 where user_id = $2', [step, user.id]);
+      const logs = captureLogs();
+      const checking = checkTotp(db, logs.logger, KEY, user.id, hotp(key, step), now, true);
+      const waitingOnLock = async () => (await other.pool.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%totp_credentials%'")).rows[0]?.n;
+      await expect.poll(waitingOnLock).toBe(1);
+      await rival.query('commit');
+      expect(await checking).toBe(false);
+      expect(logs.lines()).toMatchObject([{ msg: 'Authenticator code checked', userId: user.id, accepted: false }]);
+    } finally {
+      rival.release();
+      await other.pool.end();
+    }
+  });
+
   it('refuses a code from a step before the last one used', async () => {
     const now = new Date();
     const { user, key } = await withTotp(now);
@@ -110,7 +132,10 @@ describe('authenticator apps', () => {
   it('names the key when a stored secret no longer decrypts', async () => {
     const { user } = await withTotp();
     const logs = captureLogs();
-    await expect(checkTotp(db, logs.logger, Buffer.alloc(32, 1), user.id, '000000', new Date(), true)).rejects.toThrow('The authenticator secret could not be decrypted; TOTP_ENCRYPTION_KEY may have changed');
+    await expect(checkTotp(db, logs.logger, Buffer.alloc(32, 1), user.id, '000000', new Date(), true)).rejects.toMatchObject({
+      message: `The authenticator secret could not be decrypted; TOTP_ENCRYPTION_KEY may have changed (user ${user.id})`,
+      cause: expect.objectContaining({ message: 'Unsupported state or unable to authenticate data' })
+    });
     const pending = await newUser();
     await startTotp(db, quiet(), KEY, pending.id);
     await expect(pendingTotpKey(db, Buffer.alloc(32, 1), pending.id)).rejects.toThrow('TOTP_ENCRYPTION_KEY may have changed');
@@ -223,7 +248,7 @@ describe('passkeys', () => {
     expect(options.allowCredentials).toMatchObject([{ id: authenticator.credentialId }]);
     const response = authenticator.get(options);
     const now = new Date();
-    expect((await secondFactorWithPasskey(deps(now), rp, session, response)).kind).toBe('signed_in');
+    expect(await finishAuthentication(db, quiet(), rp, session, response, now)).toEqual({ ok: true, passkey: expect.objectContaining({ id: authenticator.credentialId, userId: user.id, counter: 1, lastUsedAt: now }) });
     expect(await passkeysOf(db, user.id)).toMatchObject([{ counter: 1, lastUsedAt: now }]);
     const again = await waiting(user.id);
     await authenticationOptions(db, quiet(), rp, again, new Date());

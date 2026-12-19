@@ -79,6 +79,7 @@ describe('the auth hook', () => {
   it('keeps the second-factor step for waiting sessions only', async () => {
     const user = await newUser();
     expect(await visit('/signin/two-factor')).toMatchObject({ status: 303, location: '/signin' });
+    expect(await visit('/signin/two-factor', await tokenFor(app.connection, user))).toMatchObject({ status: 303, location: '/app', resolved: false });
     expect(await visit('/api/passkeys/authentication/options', await tokenFor(app.connection, user), 'POST')).toMatchObject({ status: 409, location: null, body: { message: 'You are already signed in.' }, resolved: false });
   });
 

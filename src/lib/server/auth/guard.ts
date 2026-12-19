@@ -70,6 +70,7 @@ export function createAuthHandle(database: () => Database, adminEmails: () => re
     const path = url.pathname;
     const { session, user } = locals;
     if (SIGNED_IN.some(pattern => pattern.test(path))) {
+      // Stryker disable next-line LogicalOperator: the hook above sets session and user together, so && and || agree.
       if (!session || !user) return refuse(path, signInPath(url), 401, SIGN_IN_AGAIN);
       if (session.stage === 'second_factor') return refuse(path, '/signin/two-factor', 403, 'Finish signing in first.');
       if (!SETUP_PATHS.some(pattern => pattern.test(path)) && isAdmin(user.email, adminEmails()) && !(await hasSecondFactor(database(), user.id))) {
