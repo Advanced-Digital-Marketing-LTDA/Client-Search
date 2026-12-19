@@ -18,6 +18,7 @@ export type SecurityEventName =
   | 'passkey_added'
   | 'passkey_removed'
   | 'recovery_codes_created'
+  | 'recovery_codes_removed'
   | 'sign_out'
   | 'sign_out_everywhere';
 

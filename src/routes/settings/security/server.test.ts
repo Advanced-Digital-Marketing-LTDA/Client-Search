@@ -35,7 +35,8 @@ const signedInAs = async (token: string | undefined) => {
   const valid = await readSession(app.connection.db, captureLogs().logger, token, new Date());
   return valid?.session.stage === 'signed_in' ? valid.user.id : undefined;
 };
-const lastEvent = async (userId: string) => (await app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, userId))).at(-1);
+const eventsOf = (userId: string) => app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, userId)).orderBy(securityEvents.id);
+const lastEvent = async (userId: string) => (await eventsOf(userId)).at(-1);
 
 async function page(token: string, path = '/settings/security') {
   const outcome = await outcomeOf(async () => load((await webEvent(app.connection, path, { token })) as never));
@@ -80,7 +81,7 @@ describe('security settings', () => {
     expect(await page(token)).toMatchObject({ factors: { totp: true, passkeys: 0 }, pendingTotp: null, recoveryCodesLeft: 10 });
     expect(await run(actions.totp_start!, await webEvent(app.connection, '/settings/security?/totp_start', { method: 'POST', token }))).toEqual({ failure: { status: 409, data: { errors: { form: 'An authenticator app is already set up. Remove it first.' }, values: {} } } });
     expect(await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }))).toEqual({ data: { totpRemoved: true } });
-    expect(await lastEvent(user.id)).toMatchObject({ event: 'totp_removed', succeeded: true });
+    expect((await eventsOf(user.id)).slice(-2)).toMatchObject([{ event: 'totp_removed', succeeded: true }, { event: 'recovery_codes_removed', details: { removed: 10 } }]);
     expect(await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }))).toEqual({ failure: { status: 404, data: { errors: { form: 'No authenticator app is set up.' }, values: {} } } });
   });
 
@@ -97,6 +98,27 @@ describe('security settings', () => {
     expect(first).toEqual({ data: { passkeyAdded: true, recoveryCodes: expect.any(Array) } });
     expect((first as { data: { recoveryCodes: string[] } }).data.recoveryCodes).toHaveLength(10);
     expect(await added()).toEqual({ data: { passkeyAdded: true, recoveryCodes: undefined } });
+  });
+
+  it('drops the recovery codes when the last second factor goes, and gives new ones with the next', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    const key = decodeBase32((await enableTotp(token, user.id)).secret);
+    const now = new Date();
+    await run(actions.totp_confirm!, await webEvent(app.connection, '/settings/security?/totp_confirm', { method: 'POST', token, form: { code: hotp(key, totpStep(now)) } }));
+    const authenticator = new SoftwareAuthenticator(ORIGIN);
+    const options = await (await registrationOptions((await webEvent(app.connection, '/api/passkeys/registration/options', { method: 'POST', token })) as never)).json();
+    await registration((await webEvent(app.connection, '/api/passkeys/registration', { method: 'POST', token, json: { name: 'Laptop', response: authenticator.create(options) } })) as never);
+    await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }));
+    expect(await recoveryCodesLeft(app.connection.db, user.id)).toBe(10);
+    await run(actions.passkey_remove!, await webEvent(app.connection, '/settings/security?/passkey_remove', { method: 'POST', token, form: { id: authenticator.credentialId } }));
+    expect(await recoveryCodesLeft(app.connection.db, user.id)).toBe(0);
+    expect(await lastEvent(user.id)).toMatchObject({ event: 'recovery_codes_removed', succeeded: true, details: { removed: 10 } });
+    const again = decodeBase32((await enableTotp(token, user.id)).secret);
+    const confirmed = await run(actions.totp_confirm!, await webEvent(app.connection, '/settings/security?/totp_confirm', { method: 'POST', token, form: { code: hotp(again, totpStep(now) + 1) } }));
+    expect((confirmed as { data: { recoveryCodes: string[] } }).data.recoveryCodes).toHaveLength(10);
+    await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }));
+    expect(await recoveryCodesLeft(app.connection.db, user.id)).toBe(0);
   });
 
   it("refuses a passkey answer made for another user's prompt", async () => {

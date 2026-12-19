@@ -32,6 +32,13 @@ export async function replaceRecoveryCodes(db: Database, logger: Logger, userId:
   return codes;
 }
 
+/** Deletes a user's recovery codes, used when their last second factor is removed. Returns how many there were. */
+export async function removeRecoveryCodes(db: Database, logger: Logger, userId: string): Promise<number> {
+  const removed = await db.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId)).returning({ id: recoveryCodes.id });
+  logger.info({ userId, count: removed.length }, 'Recovery codes removed');
+  return removed.length;
+}
+
 /** Uses one of a user's recovery codes, once. Returns whether it was valid and unused. */
 export async function useRecoveryCode(db: Database, logger: Logger, userId: string, input: string, now: Date): Promise<boolean> {
   const used = await db
