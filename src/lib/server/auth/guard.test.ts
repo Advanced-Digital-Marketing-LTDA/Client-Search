@@ -149,7 +149,7 @@ describe('routedPath', () => {
 describe('safeNext', () => {
   it('keeps same-site paths and turns everything else into /app', () => {
     expect(safeNext('/settings/security?x=1')).toBe('/settings/security?x=1');
-    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app', '/\t/evil.example', '/\n/evil.example', '/.//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/a/..//evil.example']) expect(safeNext(value)).toBe('/app');
+    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app', '/\t/evil.example', '/\n/evil.example', '/.//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/a/..//evil.example', '//[', '//a b']) expect(safeNext(value)).toBe('/app');
   });
 
   it('never leaves the site, whatever the value', async () => {
