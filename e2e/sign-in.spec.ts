@@ -95,6 +95,24 @@ test.describe('rate limits', () => {
     expect(Number(response.headers()['retry-after'])).toBeGreaterThan(800);
     await expect(page.getByRole('alert')).toHaveText('Too many attempts. Try again in 15 minutes.');
   });
+
+  for (const { name, path, form, button } of [
+    { name: 'password reset', path: '/reset-password', form: (address: string) => ({ email: address }), button: 'Email me a reset link' },
+    { name: 'sign-up', path: '/signup', form: (address: string) => ({ email: address, password: PASSWORD }), button: 'Create account' }
+  ]) {
+    test(`after 5 emails to one address, the ${name} page says to wait`, async ({ page, request, baseURL }) => {
+      const address = email('flood');
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect((await request.post(path, { form: form(address), headers: { origin: baseURL! } })).status()).toBe(200);
+      }
+      await page.goto(path);
+      await page.getByLabel('Email').fill(address);
+      if (name === 'sign-up') await page.getByLabel('Password').fill(PASSWORD);
+      await page.getByRole('button', { name: button }).click();
+      await expect(page.getByRole('alert')).toHaveText('Too many attempts. Try again in 15 minutes.');
+      await expect(page.getByLabel('Email')).toHaveValue(address);
+    });
+  }
 });
 
 test('sign in by email link creates the account', async ({ page }) => {

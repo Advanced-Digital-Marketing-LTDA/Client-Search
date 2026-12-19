@@ -32,7 +32,9 @@ export const test = base.extend<Options & { browserProblems: string[] }>({
       });
       page.on('response', response => {
         if (response.status() >= 400 && !allowedStatuses.includes(response.status())) {
-          problems.push(`response ${response.status()}: ${response.request().method()} ${response.url()}`);
+          // An unexpected 429 most likely means the app ignores X-Forwarded-For, so every test shares one address.
+          const hint = response.status() === 429 ? ' (is the app running with ADDRESS_HEADER=X-Forwarded-For and XFF_DEPTH=1?)' : '';
+          problems.push(`response ${response.status()}: ${response.request().method()} ${response.url()}${hint}`);
         }
       });
       await use(problems);
