@@ -39,7 +39,7 @@
   {#if data.factors.totp}
     <form method="POST" action="?/totp{query}" class="card stack" {@attach track('totp')}>
       <h2>Authenticator app</h2>
-      <label>6-digit code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required /></label>
+      <label>6-digit code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern={"[0-9]{6}"} maxlength="6" required /></label>
       {#if form?.errors?.code && busy === ''}<p class="error">{form.errors.code}</p>{/if}
       <button class="primary" disabled={busy !== ''}>{busy === 'totp' ? 'Checking…' : 'Confirm code'}</button>
     </form>

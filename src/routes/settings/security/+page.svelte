@@ -1,6 +1,5 @@
 <script lang="ts">
   import { submitting } from '#lib/forms.js';
-  import { invalidateAll } from '$app/navigation';
   import { addPasskey, passkeyErrorMessage } from '#lib/passkeys.js';
   let { data, form } = $props();
   let busy = $state('');
@@ -16,7 +15,6 @@
       await addPasskey(passkeyName.trim() || 'Passkey');
       passkeyName = '';
       passkeyAddedForm?.requestSubmit();
-      await invalidateAll();
     } catch (error) {
       passkeyError = passkeyErrorMessage(error);
     } finally {
@@ -53,7 +51,7 @@
       <img src={data.pendingTotp.qr} width="240" height="240" alt="QR code for your authenticator app" />
       <p>Key: <code data-testid="totp-secret">{data.pendingTotp.secret}</code></p>
       <form method="POST" action="?/totp_confirm" class="stack" {@attach track('totp_confirm')}>
-        <label>6-digit code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required /></label>
+        <label>6-digit code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern={"[0-9]{6}"} maxlength="6" required /></label>
         {#if form?.errors?.code}<p class="error">{form.errors.code}</p>{/if}
         <button class="primary" disabled={busy !== ''}>{busy === 'totp_confirm' ? 'Checking…' : 'Turn on authenticator app'}</button>
       </form>
