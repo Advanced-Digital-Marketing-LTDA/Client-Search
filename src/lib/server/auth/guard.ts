@@ -26,13 +26,15 @@ export function clearSessionCookie(cookies: Cookies, url: URL): void {
 }
 
 /**
- * A same-site path to return to after signing in; anything else, such as //evil.example or a full URL, becomes /app.
+ * A same-site path to return to after signing in; anything else, such as //evil.example, /.//evil.example or a full URL, becomes /app.
  * The value is read the way a browser reads it, which drops tabs and newlines and treats \\ as /, and returned in that form.
  */
 export function safeNext(value: string | null): string {
   if (value === null || !value.startsWith('/')) return '/app';
   const url = URL.parse(value, PROBE_ORIGIN);
   if (url?.origin !== PROBE_ORIGIN) return '/app';
+  // Dot segments such as /.//evil.example normalize to a path that a browser reads as another site.
+  if (url.pathname.startsWith('//')) return '/app';
   return url.pathname + url.search + url.hash;
 }
 

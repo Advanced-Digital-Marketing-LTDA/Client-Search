@@ -124,11 +124,11 @@ describe('the session cookie', () => {
 describe('safeNext', () => {
   it('keeps same-site paths and turns everything else into /app', () => {
     expect(safeNext('/settings/security?x=1')).toBe('/settings/security?x=1');
-    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app', '/\t/evil.example', '/\n/evil.example']) expect(safeNext(value)).toBe('/app');
+    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app', '/\t/evil.example', '/\n/evil.example', '/.//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/a/..//evil.example']) expect(safeNext(value)).toBe('/app');
   });
 
   it('never leaves the site, whatever the value', async () => {
-    const near = fc.constantFrom('/', '//', '/\\', '\\', '\t', '\n', '\r', ' ', 'evil.example', '@', ':', '%2F', '.', '?', '#');
+    const near = fc.constantFrom('/', '//', '/\\', '\\', '\t', '\n', '\r', ' ', 'evil.example', '@', ':', '%2F', '.', '..', '/./', '/../', '%2e', '?', '#');
     const value = fc.oneof(fc.string(), fc.array(fc.oneof(near, fc.string({ maxLength: 3 })), { maxLength: 8 }).map(parts => parts.join('')));
     await fc.assert(
       fc.property(value, text => {
