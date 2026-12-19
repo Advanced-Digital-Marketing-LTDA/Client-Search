@@ -13,8 +13,12 @@ describe('loadCoreEnv', () => {
     });
   });
 
-  it('uses debug logging and a local build marker when those are unset', () => {
-    expect(loadCoreEnv({ ORIGIN: 'http://localhost:3000' })).toEqual({ ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'debug', SOURCE_COMMIT: 'local' });
+  it('uses debug logging when LOG_LEVEL is unset', () => {
+    expect(loadCoreEnv({ ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local' })).toEqual({ ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'debug', SOURCE_COMMIT: 'local' });
+  });
+
+  it('refuses to start without a build marker', () => {
+    expect(() => loadCoreEnv({ ORIGIN: 'http://localhost:3000' })).toThrow(/^Invalid environment: SOURCE_COMMIT: /);
   });
 
   it('names every invalid setting in one error', () => {
@@ -57,12 +61,12 @@ describe('loadCoreEnv', () => {
     fc.assert(
       fc.property(fc.webUrl({ withQueryParameters: true, withFragments: true }), url => {
         const isBare = new URL(url).origin === url;
-        if (isBare) expect(loadCoreEnv({ ORIGIN: url }).ORIGIN).toBe(url);
+        if (isBare) expect(loadCoreEnv({ ORIGIN: url, SOURCE_COMMIT: 'local' }).ORIGIN).toBe(url);
         else expect(() => loadCoreEnv({ ORIGIN: url })).toThrow(/ORIGIN: must be a bare origin/);
       })
     );
     expect(() => loadCoreEnv({ ORIGIN: 'https://a.example/' })).toThrow(/bare origin/);
-    expect(loadCoreEnv({ ORIGIN: 'https://a.example:8443' }).ORIGIN).toBe('https://a.example:8443');
+    expect(loadCoreEnv({ ORIGIN: 'https://a.example:8443', SOURCE_COMMIT: 'local' }).ORIGIN).toBe('https://a.example:8443');
   });
 
   it('rejects a missing origin', () => {
@@ -111,8 +115,8 @@ describe('sourceCommitOf', () => {
   it('accepts exactly what startup validation accepts', () => {
     const upper = 'ABCDEF0123'.repeat(4);
     expect(sourceCommitOf({ SOURCE_COMMIT: upper })).toBe(upper);
-    expect(sourceCommitOf({})).toBe('local');
-    for (const value of ['', 'LOCAL', 'Local', 'g'.repeat(40)]) {
+    expect(sourceCommitOf({ SOURCE_COMMIT: 'local' })).toBe('local');
+    for (const value of [undefined, '', 'LOCAL', 'Local', 'g'.repeat(40)]) {
       expect(() => sourceCommitOf({ SOURCE_COMMIT: value })).toThrow(ConfigError);
       expect(() => loadCoreEnv({ ORIGIN: 'https://a.example', SOURCE_COMMIT: value })).toThrow(ConfigError);
     }

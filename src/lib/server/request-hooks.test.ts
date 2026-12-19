@@ -2,7 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { describe, expect, it } from 'vitest';
 import { createHandle, createHandleError } from './request-hooks.js';
 import { captureLogs } from './testing/log-capture.js';
-import { requestEvent } from './testing/request-event.js';
+import { localsFor, requestEvent } from './testing/request-event.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -58,16 +58,16 @@ describe('createHandle', () => {
 });
 
 describe('createHandleError', () => {
-  function setup(locals: Partial<App.Locals> = {}) {
+  function setup(withLocals = true) {
     const capture = captureLogs();
     const handleError = createHandleError(capture.logger, () => 'fresh-id');
+    const locals = withLocals ? localsFor(capture.logger, 'req-1') : {};
     const event = requestEvent(new Request('https://a.example/x'), '/x', locals) as RequestEvent;
     return { capture, handleError, event };
   }
 
   it('hides an unknown error message from the visitor and logs it at error with the stack', async () => {
-    const { capture, handleError, event } = setup({ requestId: 'req-1', log: undefined });
-    event.locals.log = capture.logger.child({ requestId: 'req-1' });
+    const { capture, handleError, event } = setup();
     const result = await handleError({ kind: 'unknown', error: new Error('db password=hunter2 failed'), event });
     expect(result).toStrictEqual({ message: 'Something went wrong', requestId: 'req-1' });
     const line = capture.lines()[0];
@@ -78,8 +78,8 @@ describe('createHandleError', () => {
   it('keeps an app error message for the visitor and logs it as a warning', async () => {
     const { capture, handleError, event } = setup();
     const result = await handleError({ kind: 'app', error: { status: 403, message: 'Plan limit reached', requestId: 'r' }, event });
-    expect(result).toStrictEqual({ requestId: 'fresh-id' });
-    expect(capture.lines()[0]).toMatchObject({ level: 40, kind: 'app', requestId: 'fresh-id' });
+    expect(result).toStrictEqual({ requestId: 'req-1' });
+    expect(capture.lines()[0]).toMatchObject({ level: 40, kind: 'app', requestId: 'req-1' });
   });
 
   it('logs a framework 404 at debug and other framework errors at their status level', async () => {
@@ -104,10 +104,13 @@ describe('createHandleError', () => {
     expect(capture.lines()[0]).toMatchObject({ level: 40, issues: [{ path: ['email'], message: 'Invalid email' }], remote: { name: 'signIn' } });
   });
 
-  it('uses a fresh id and the base logger when the error happened before handle ran', async () => {
-    const { capture, handleError, event } = setup();
-    const result = await handleError({ kind: 'unknown', error: new Error('early'), event });
-    expect(result).toStrictEqual({ message: 'Something went wrong', requestId: 'fresh-id' });
-    expect(capture.lines()[0]).toMatchObject({ requestId: 'fresh-id', method: 'GET', path: '/x' });
+  it('logs loudly, with a fresh id, an error raised before handle set up the request', async () => {
+    const { capture, handleError, event } = setup(false);
+    const result = await handleError({ kind: 'framework', error: { status: 404, message: 'Not Found' }, event });
+    expect(result).toStrictEqual({ requestId: 'fresh-id' });
+    expect(capture.lines()).toMatchObject([
+      { level: 50, requestId: 'fresh-id', method: 'GET', path: '/x', route: '/x', msg: 'Error raised before the request hook set a request id' },
+      { level: 20, requestId: 'fresh-id', status: 404, msg: 'Request error' }
+    ]);
   });
 });

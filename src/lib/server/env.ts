@@ -9,7 +9,7 @@ const origin = z
 const coreSchema = z.object({
   ORIGIN: origin,
   LOG_LEVEL: z.enum(logLevels).default('debug'),
-  SOURCE_COMMIT: z.string().regex(/^(?:local|[a-fA-F0-9]{40})$/, 'must be a full GitHub commit SHA or local').default('local')
+  SOURCE_COMMIT: z.string().regex(/^(?:local|[a-fA-F0-9]{40})$/, 'must be a full GitHub commit SHA or local')
 });
 
 export type CoreEnv = z.infer<typeof coreSchema>;

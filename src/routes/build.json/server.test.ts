@@ -15,9 +15,14 @@ describe('GET /build.json', () => {
     expect(await response.json()).toEqual({ commit: sha });
   });
 
-  it('reports local when no commit is set', async () => {
-    vi.stubEnv('SOURCE_COMMIT', undefined);
+  it('reports local on a developer build', async () => {
+    vi.stubEnv('SOURCE_COMMIT', 'local');
     expect(await GET().json()).toEqual({ commit: 'local' });
+  });
+
+  it('fails the prerender when no commit is set', () => {
+    vi.stubEnv('SOURCE_COMMIT', undefined);
+    expect(() => GET()).toThrow(/SOURCE_COMMIT: /);
   });
 
   it('fails the prerender when the commit is not a full SHA', () => {

@@ -6,7 +6,7 @@ on:
 
 jobs:
   rewardguard:
-    uses: Advanced-Digital-Marketing-LTDA/workflows/.github/workflows/rewardguard.yml@v0 # reviewed shared release channel
+    uses: Advanced-Digital-Marketing-LTDA/workflows/.github/workflows/rewardguard.yml@5b7a49893625eec143f8c73818b8a7d0315639a7 # v0
     permissions:
       contents: read
       pull-requests: write

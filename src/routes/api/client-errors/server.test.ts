@@ -37,6 +37,16 @@ describe('POST /api/client-errors', () => {
     expect(lines[0]).toMatchObject({ level: 50, msg: 'Browser error', client: { requestId: report.requestId, kind: 'unknown', routeId: '/inbox' } });
   });
 
+  it('logs a report at the level the server uses for the same error', async () => {
+    const levels = [];
+    for (const extra of [{ kind: 'framework', status: 404 }, { kind: 'framework', status: 500 }, { kind: 'app' }, { kind: 'unknown', status: 404 }]) {
+      const { status, lines } = await post(JSON.stringify({ ...report, ...extra }));
+      expect(status).toBe(204);
+      levels.push(lines[0]?.level);
+    }
+    expect(levels).toEqual([20, 50, 40, 50]);
+  });
+
   it('accepts JSON with a charset', async () => {
     expect((await post(JSON.stringify(report), 'application/json; charset=utf-8')).status).toBe(204);
   });

@@ -1,7 +1,7 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 import { randomUUID } from 'node:crypto';
 import type { Logger } from 'pino';
-import { levelForStatus, reportFor, statusOf } from './errors.js';
+import { levelForStatus, reportFor, statusOf } from '#lib/errors.js';
 
 /** Gives each request an id, logs it on arrival and completion at a level set by its status, and returns the id as x-request-id. */
 export function createHandle(logger: Logger, newId: () => string = randomUUID): Handle {
@@ -24,8 +24,12 @@ export function createHandle(logger: Logger, newId: () => string = randomUUID): 
 export function createHandleError(logger: Logger, newId: () => string = randomUUID): HandleServerError {
   return input => {
     const { kind, error, event } = input;
-    const requestId = event.locals.requestId ?? newId();
-    const requestLog = event.locals.log ?? logger.child({ requestId, method: event.request.method, path: event.url.pathname });
+    let { requestId, log: requestLog } = event.locals;
+    if (requestLog === undefined) {
+      requestId = newId();
+      requestLog = logger.child({ requestId, method: event.request.method, path: event.url.pathname });
+      requestLog.error({ route: event.route.id }, 'Error raised before the request hook set a request id');
+    }
     const status = statusOf(kind, error);
     const report = reportFor(kind, status);
     const fields: Record<string, unknown> = { err: error, kind, status, route: event.route.id };

@@ -11,8 +11,8 @@
 
 <main>
   <h1>{title}</h1>
-  {#if !notFound && page.error}
-    <p>{page.error.message}</p>
+  {#if page.error}
+    {#if !notFound}<p>{page.error.message}</p>{/if}
     <p class="muted">Reference: <code>{page.error.requestId}</code></p>
   {/if}
   <p><a href="/">Return home</a></p>

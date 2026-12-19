@@ -19,9 +19,10 @@ test('every response carries its own v4 request id', async ({ request }) => {
 test.describe('missing page', () => {
   test.use({ allowedStatuses: [404] });
 
-  test('returns 404 and its link goes home without reloading the page', async ({ page }) => {
+  test('returns 404, shows the request id it was logged under, and its link goes home without reloading the page', async ({ page }) => {
     const response = await page.goto('/not-a-page', { waitUntil: 'networkidle' });
     expect(response?.status()).toBe(404);
+    await expect(page.getByText('Reference:').locator('code')).toHaveText(response?.headers()['x-request-id'] ?? 'missing x-request-id');
     const documentLoads: string[] = [];
     page.on('request', request => {
       if (request.resourceType() === 'document') documentLoads.push(request.url());
