@@ -3,19 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { levelForStatus, reportFor, statusOf, type CaughtKind } from './errors.js';
 
 describe('levelForStatus', () => {
-  it('logs server failures as errors, 404s and successes at debug, and other client errors as warnings', () => {
+  it('logs server failures as errors, 404s and successes at debug, and other client errors as warnings', async () => {
     expect(levelForStatus(500)).toBe('error');
     expect(levelForStatus(499)).toBe('warn');
     expect(levelForStatus(404)).toBe('debug');
     expect(levelForStatus(400)).toBe('warn');
     expect(levelForStatus(399)).toBe('debug');
-    fc.assert(fc.property(fc.integer({ min: 500, max: 599 }), status => {
+    await fc.assert(fc.property(fc.integer({ min: 500, max: 599 }), status => {
       expect(levelForStatus(status)).toBe('error');
     }));
-    fc.assert(fc.property(fc.integer({ min: 400, max: 499 }).filter(s => s !== 404), status => {
+    await fc.assert(fc.property(fc.integer({ min: 400, max: 499 }).filter(s => s !== 404), status => {
       expect(levelForStatus(status)).toBe('warn');
     }));
-    fc.assert(fc.property(fc.integer({ min: 100, max: 399 }), status => {
+    await fc.assert(fc.property(fc.integer({ min: 100, max: 399 }), status => {
       expect(levelForStatus(status)).toBe('debug');
     }));
   });
@@ -39,15 +39,15 @@ describe('statusOf', () => {
 });
 
 describe('reportFor', () => {
-  it('always logs unknown errors as errors and hides their message', () => {
-    fc.assert(
+  it('always logs unknown errors as errors and hides their message', async () => {
+    await fc.assert(
       fc.property(fc.option(fc.integer({ min: 100, max: 599 }), { nil: undefined }), status => {
         expect(reportFor('unknown', status)).toEqual({ level: 'error', publicMessage: 'Something went wrong' });
       })
     );
   });
-  it('passes app, framework and validation messages through, at the level their status deserves', () => {
-    fc.assert(
+  it('passes app, framework and validation messages through, at the level their status deserves', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom<CaughtKind>('app', 'framework', 'validation'), fc.integer({ min: 100, max: 599 }), (kind, status) => {
         expect(reportFor(kind, status)).toEqual({ level: levelForStatus(status) });
       })

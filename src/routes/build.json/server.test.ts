@@ -25,8 +25,8 @@ describe('GET /build.json', () => {
     expect(() => GET()).toThrow(/SOURCE_COMMIT: /);
   });
 
-  it('fails the prerender when the commit is not a full SHA', () => {
-    fc.assert(
+  it('fails the prerender when the commit is not a full SHA', async () => {
+    await fc.assert(
       fc.property(fc.string().filter(value => value !== 'local' && !/^[a-fA-F0-9]{40}$/.test(value)), value => {
         vi.stubEnv('SOURCE_COMMIT', value);
         expect(() => GET()).toThrow('SOURCE_COMMIT: must be a full GitHub commit SHA or local');

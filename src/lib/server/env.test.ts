@@ -57,8 +57,8 @@ describe('loadCoreEnv', () => {
     }
   });
 
-  it('accepts only bare origins', () => {
-    fc.assert(
+  it('accepts only bare origins', async () => {
+    await fc.assert(
       fc.property(fc.webUrl({ withQueryParameters: true, withFragments: true }), url => {
         const isBare = new URL(url).origin === url;
         if (isBare) expect(loadCoreEnv({ ORIGIN: url, SOURCE_COMMIT: 'local' }).ORIGIN).toBe(url);
@@ -77,13 +77,13 @@ describe('loadCoreEnv', () => {
     expect(() => loadCoreEnv({ ORIGIN: 'ftp://clientsearch.example' })).toThrow(/ORIGIN/);
   });
 
-  it('accepts only a full 40-character hex commit or local', () => {
-    fc.assert(
+  it('accepts only a full 40-character hex commit or local', async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: fc.constantFrom(...'0123456789abcdefABCDEF'), minLength: 40, maxLength: 40 }), sha => {
         expect(loadCoreEnv({ ORIGIN: 'https://a.example', SOURCE_COMMIT: sha }).SOURCE_COMMIT).toBe(sha);
       })
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit: fc.constantFrom(...'0123456789abcdef'), minLength: 1, maxLength: 39 }), short => {
         expect(() => loadCoreEnv({ ORIGIN: 'https://a.example', SOURCE_COMMIT: short })).toThrow(ConfigError);
       })
@@ -100,10 +100,10 @@ describe('parseEnv', () => {
 });
 
 describe('logLevelOf', () => {
-  it('returns each pino level, debug when unset, and undefined for anything else', () => {
+  it('returns each pino level, debug when unset, and undefined for anything else', async () => {
     for (const level of ['fatal', 'error', 'warn', 'info', 'debug', 'trace']) expect(logLevelOf({ LOG_LEVEL: level })).toBe(level);
     expect(logLevelOf({})).toBe('debug');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string().filter(value => !['fatal', 'error', 'warn', 'info', 'debug', 'trace'].includes(value)), value => {
         expect(logLevelOf({ LOG_LEVEL: value })).toBeUndefined();
       })

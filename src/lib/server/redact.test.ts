@@ -19,16 +19,16 @@ describe('isSecretKey', () => {
 });
 
 describe('scrub', () => {
-  it('never lets a secret value through, at any depth up to the limit', () => {
-    fc.assert(
+  it('never lets a secret value through, at any depth up to the limit', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...secretKeys), fc.integer({ min: 0, max: 6 }), fc.string({ minLength: 8 }).map(s => `SECRET-${s}`), (key, depth, secret) => {
         expect(JSON.stringify(scrub(nest(depth, key, secret)))).not.toContain(secret);
       })
     );
   });
 
-  it('keeps ordinary values unchanged', () => {
-    fc.assert(
+  it('keeps ordinary values unchanged', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...safeKeys), fc.integer({ min: 0, max: 6 }), fc.oneof(fc.integer(), fc.string().filter(s => !/(Bearer|Basic)\s/.test(s))), (key, depth, value) => {
         expect(scrub(nest(depth, key, value))).toEqual(nest(depth, key, value));
       })
