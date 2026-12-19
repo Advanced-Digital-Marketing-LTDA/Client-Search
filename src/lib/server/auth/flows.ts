@@ -12,7 +12,7 @@ import { finishAuthentication, type RelyingParty } from './passkeys.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { useRecoveryCode } from './recovery-codes.js';
 import { completeSecondFactor, createSession, endAllSessions, failSecondFactor, type IssuedSession, type Session } from './sessions.js';
-import { passwordSignInPaused } from './throttle.js';
+import { passwordSignInPaused, WRONG_PASSWORD } from './throttle.js';
 import { checkTotp } from './totp-credentials.js';
 import { createUser, findUserByEmail, hasSecondFactor, type User } from './users.js';
 
@@ -113,7 +113,7 @@ export async function signInWithPassword(deps: AuthDeps, email: string, password
   const matches = await verifyPassword(user?.passwordHash ?? (await decoy()), password);
   // Stryker disable next-line ConditionalExpression: a missing user or password was checked against the decoy, which never matches, so these two only narrow the type.
   if (!user || !user.passwordHash || !matches) {
-    await audit(deps, 'sign_in_password', false, { userId: user?.id, email, details: { reason: 'wrong email or password' } });
+    await audit(deps, 'sign_in_password', false, { userId: user?.id, email, details: { reason: WRONG_PASSWORD } });
     return { kind: 'wrong' };
   }
   if (!user.emailVerifiedAt) {

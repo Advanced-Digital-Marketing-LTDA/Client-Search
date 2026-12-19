@@ -83,9 +83,11 @@ describe('verifyEmail', () => {
     const now = new Date();
     expect(await verifyEmail(deps(now), token, PASSWORD)).toBe('confirmed');
     expect((await db.query.users.findFirst({ where: eq(users.email, email) }))?.emailVerifiedAt).toEqual(now);
-    expect(await verifyEmail(deps(), token, PASSWORD)).toBe('invalid');
-    const failures = await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_verified'), eq(securityEvents.succeeded, false)));
-    expect(failures.at(-1)).toMatchObject({ userId: null, details: { reason: 'link invalid, used or expired' } });
+    // A time no other test uses, since this failure names no user or email to find it by.
+    const retried = new Date(now.getTime() + 1234);
+    expect(await verifyEmail(deps(retried), token, PASSWORD)).toBe('invalid');
+    const failures = await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_verified'), eq(securityEvents.succeeded, false), eq(securityEvents.createdAt, retried)));
+    expect(failures).toMatchObject([{ userId: null, details: { reason: 'link invalid, used or expired' } }]);
   });
 
   it('refuses a sign-in link used as a confirmation link', async () => {
@@ -181,6 +183,22 @@ describe('signInWithPassword', () => {
     for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(then), user.email, `wrong ${i}`)).toEqual({ kind: 'wrong' });
     expect((await signInWithPassword(deps(new Date(then.getTime() + 15 * 60 * 1000 - 1)), user.email, PASSWORD)).kind).toBe('paused');
     expect((await signInWithPassword(deps(new Date(then.getTime() + 15 * 60 * 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
+  });
+
+  it('does not extend the pause for attempts made while paused, so nobody can hold an account paused', async () => {
+    const user = await confirmedUser();
+    const then = new Date();
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(then), user.email, `wrong ${i}`)).toEqual({ kind: 'wrong' });
+    const later = new Date(then.getTime() + 14 * 60 * 1000);
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(later), user.email, `wrong again ${i}`)).toEqual({ kind: 'paused' });
+    expect((await signInWithPassword(deps(new Date(then.getTime() + 15 * 60 * 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
+  });
+
+  it('does not count sign-ins refused for an unconfirmed email as wrong passwords', async () => {
+    const email = uniqueEmail();
+    await signUpWithPassword(deps(), email, PASSWORD);
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
   });
 });
 
