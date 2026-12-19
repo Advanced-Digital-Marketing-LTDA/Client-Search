@@ -19,9 +19,11 @@ npm run dev
 
 Sign-in mail needs an SMTP server. For development, run any mail catcher on this machine and point `SMTP_URL` at it, such as `smtp://127.0.0.1:1025`.
 
-The end-to-end suite starts its own mail catcher; run the built app against it with `SMTP_URL=smtp://127.0.0.1:2525` and `ORIGIN=http://localhost:4330`, then `APP_URL=http://localhost:4330 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> npm run test:e2e`.
+The end-to-end suite starts its own mail catcher; run the built app against it with `SMTP_URL=smtp://127.0.0.1:2525`, `ORIGIN=http://localhost:4330`, `ADDRESS_HEADER=X-Forwarded-For` and `XFF_DEPTH=1` (each test sends its own address, so rate limits stay per test), then `APP_URL=http://localhost:4330 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> npm run test:e2e`.
 
 `npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
+
+`npm run scan:secrets` checks every tracked file for keys and passwords; CI also runs it, with `npm audit`, on each pull request.
 
 ## Build and run
 

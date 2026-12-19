@@ -37,7 +37,7 @@ Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made
 
 ## Behind Coolify's proxy
 
-Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's.
+Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one.
 
 | Variable | Required | What it does |
 | --- | --- | --- |

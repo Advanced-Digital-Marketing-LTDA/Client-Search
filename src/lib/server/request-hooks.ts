@@ -3,7 +3,21 @@ import { randomUUID } from 'node:crypto';
 import type { Logger } from 'pino';
 import { levelForStatus, reportFor, statusOf } from '#lib/errors.js';
 
-/** Gives each request an id, logs it on arrival and completion at a level set by its status, and returns the id as x-request-id. */
+/**
+ * Headers sent on every response. The content security policy is set by SvelteKit, which adds each page's nonces and
+ * hashes. The referrer policy is same-origin rather than no-referrer because with no-referrer browsers send
+ * `Origin: null` on form posts, which SvelteKit's cross-site check refuses; links out still send no referrer.
+ */
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'same-origin',
+  'x-frame-options': 'DENY',
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-resource-policy': 'same-origin',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)'
+};
+
+/** Gives each request an id, logs it on arrival and completion at a level set by its status, returns the id as x-request-id and adds the security headers. */
 export function createHandle(logger: Logger, newId: () => string = randomUUID): Handle {
   return async ({ event, resolve }) => {
     const requestId = newId();
@@ -15,6 +29,9 @@ export function createHandle(logger: Logger, newId: () => string = randomUUID): 
     // Responses passed through from fetch() or Response.redirect() have immutable headers.
     const response = new Response(resolved.body, { status: resolved.status, statusText: resolved.statusText, headers: new Headers(resolved.headers) });
     response.headers.set('x-request-id', requestId);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
+    // Browsers ignore HSTS over plain http, and sending it there would pin a local or test host to https.
+    if (event.url.protocol === 'https:') response.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     event.locals.log[levelForStatus(response.status)]({ status: response.status, ms: Math.round(performance.now() - started) }, 'Request completed');
     return response;
   };

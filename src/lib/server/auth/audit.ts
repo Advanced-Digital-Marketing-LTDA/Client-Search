@@ -20,7 +20,8 @@ export type SecurityEventName =
   | 'recovery_codes_created'
   | 'recovery_codes_removed'
   | 'sign_out'
-  | 'sign_out_everywhere';
+  | 'sign_out_everywhere'
+  | 'rate_limited';
 
 /** Where a request came from, as the audit log records it. */
 export interface RequestContext {

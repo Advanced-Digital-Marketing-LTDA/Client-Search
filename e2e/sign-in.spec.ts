@@ -79,6 +79,24 @@ test.describe('wrong password', () => {
   });
 });
 
+test.describe('rate limits', () => {
+  test.use({ allowedStatuses: [400, 429] });
+
+  test('after 30 password attempts from one address, the next is refused with the wait', async ({ page, request, baseURL }) => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const response = await request.post('/signin?/password', { form: { email: email('flood'), password: 'not the password at all' }, headers: { origin: baseURL! } });
+      expect(response.status()).toBe(400);
+    }
+    await page.goto('/signin');
+    await page.locator('form', { hasText: 'With your password' }).getByLabel('Email').fill(email('flood'));
+    await page.getByLabel('Password').fill('not the password at all');
+    const [response] = await Promise.all([page.waitForResponse(response => response.request().method() === 'POST'), page.getByRole('button', { name: 'Sign in with password' }).click()]);
+    expect(response.status()).toBe(429);
+    expect(Number(response.headers()['retry-after'])).toBeGreaterThan(800);
+    await expect(page.getByRole('alert')).toHaveText('Too many attempts. Try again in 15 minutes.');
+  });
+});
+
 test('sign in by email link creates the account', async ({ page }) => {
   await signInByLink(page, email('link'));
   await expect(page).toHaveURL(/\/app$/);

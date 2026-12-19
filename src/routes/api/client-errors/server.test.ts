@@ -1,11 +1,18 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { isHttpError } from '@sveltejs/kit';
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { localsFor, requestEvent } from '#lib/server/testing/request-event.js';
+import { startWebApp, testAddress, type WebApp } from '#lib/server/testing/web.js';
 import { POST } from './+server.js';
+
+let app: WebApp;
+beforeAll(async () => {
+  app = await startWebApp();
+});
+afterAll(() => app.close());
 
 const report = {
   requestId: '3f1c2b9a-6d1e-4c3b-9a7f-2e8d4c6b1a90',
@@ -20,12 +27,15 @@ async function post(body: string, contentType: string | null = 'application/json
   const capture = captureLogs();
   const headers: Record<string, string> = contentType === null ? {} : { 'content-type': contentType };
   const request = new Request('https://a.example/api/client-errors', { method: 'POST', headers, body: new TextEncoder().encode(body) });
-  const event = requestEvent(request, '/api/client-errors', localsFor(capture.logger));
+  const address = testAddress();
+  const event = { ...requestEvent(request, '/api/client-errors', localsFor(capture.logger)), getClientAddress: () => address };
+  // The rate limit's own line comes first; these tests are about the report.
+  const lines = () => capture.lines().filter(line => line.msg !== 'Rate limit counted');
   try {
     const response = await POST(event as RequestEvent<Record<string, never>, '/api/client-errors'>);
-    return { status: response.status, lines: capture.lines() };
+    return { status: response.status, lines: lines() };
   } catch (thrown) {
-    if (isHttpError(thrown)) return { status: thrown.status, message: thrown.body.message, lines: capture.lines() };
+    if (isHttpError(thrown)) return { status: thrown.status, message: thrown.body.message, lines: lines() };
     throw thrown;
   }
 }

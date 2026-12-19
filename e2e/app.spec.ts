@@ -16,6 +16,22 @@ test('every response carries its own v4 request id', async ({ request }) => {
   expect(second).not.toBe(first);
 });
 
+test('pages carry the security headers and a nonce-based content security policy', async ({ request }) => {
+  const headers = (await request.get('/signin')).headers();
+  expect(headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY', 'cross-origin-opener-policy': 'same-origin' });
+  const policy = Object.fromEntries(headers['content-security-policy']!.split(';').map(part => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values]));
+  expect(policy['script-src']).toEqual(["'self'", expect.stringMatching(/^'nonce-[A-Za-z0-9+/=]+'$/)]);
+  expect(policy).toMatchObject({ 'default-src': ["'self'"], 'frame-ancestors': ["'none'"], 'form-action': ["'self'"], 'object-src': ["'none'"], 'base-uri': ["'none'"] });
+  const again = (await request.get('/signin')).headers()['content-security-policy'];
+  expect(again).not.toBe(headers['content-security-policy']);
+});
+
+test('a form post from another site is refused', async ({ request }) => {
+  const response = await request.post('/signin?/password', { form: { email: 'a@e2e.clientsearch.example', password: 'not the password at all' }, headers: { origin: 'https://cross-site.example' } });
+  expect(response.status()).toBe(403);
+  expect(await response.text()).toBe('Cross-site POST form submissions are forbidden');
+});
+
 test.describe('missing page', () => {
   test.use({ allowedStatuses: [404] });
 

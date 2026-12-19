@@ -117,7 +117,7 @@ describe('sign in with a password', () => {
       failure: { status: 400, data: { errors: { email: 'Enter a valid email address', password: 'Enter your password' }, values: { email: '' } } }
     });
     const email = uniqueEmail();
-    await run(signin.password!, await webEvent(app.connection, '/signin?/password', { method: 'POST', form: { email, password: PASSWORD } }));
+    await run(signin.password!, await webEvent(app.connection, '/signin?/password', { method: 'POST', form: { email, password: PASSWORD }, ip: '198.51.100.4' }));
     expect(await app.connection.db.query.securityEvents.findFirst({ where: eq(securityEvents.email, email) })).toMatchObject({ ip: '198.51.100.4', userAgent: null });
     const token = await tokenFor(app.connection, (await userBy(await signUpAndConfirm()))!);
     expect(await outcomeOf(async () => signinLoad((await webEvent(app.connection, '/signin?next=%2Fsettings%2Fsecurity', { token })) as never))).toEqual({ redirect: { status: 303, location: '/settings/security' } });
