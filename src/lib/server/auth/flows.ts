@@ -2,6 +2,7 @@ import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
+import { single } from '../db/rows.js';
 import { users } from '../db/schema.js';
 import type { Mailer } from '../mail/mailer.js';
 import { accountExistsMessage, linkTo, resetPasswordMessage, signInLinkMessage, verifyEmailMessage } from '../mail/messages.js';
@@ -35,7 +36,7 @@ function decoy(): Promise<string> {
 }
 
 function audit(deps: AuthDeps, event: SecurityEventName, succeeded: boolean, fields: { userId?: string; email?: string; details?: Record<string, unknown> } = {}) {
-  return recordEvent(deps.db, deps.logger, deps.context, { event, succeeded, ...fields });
+  return recordEvent(deps.db, deps.logger, deps.context, { event, succeeded, at: deps.now, ...fields });
 }
 
 /** Opens a session after the first factor: waiting for a second one if the user has any, otherwise signed in. */
@@ -71,7 +72,7 @@ export async function verifyEmail(deps: AuthDeps, token: string): Promise<boolea
     await audit(deps, 'email_verified', false, { details: { reason: 'link invalid, used or expired' } });
     return false;
   }
-  await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
+  single(await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId)).returning({ id: users.id }), 'Confirming an email');
   await audit(deps, 'email_verified', true, { userId: link.userId, email: link.email });
   return true;
 }
@@ -140,14 +141,20 @@ export async function requestPasswordReset(deps: AuthDeps, email: string): Promi
 
 /** Sets a new password from a reset link, confirms the email, and signs out every session. */
 export async function resetPassword(deps: AuthDeps, token: string, password: string): Promise<boolean> {
-  const link = await consumeEmailToken(deps.db, deps.logger, token, 'reset_password', deps.now);
-  if (!link?.userId) {
+  const passwordHash = await hashPassword(password);
+  // One transaction, so a failed update leaves the link unused for another try.
+  const reset = await deps.db.transaction(async tx => {
+    const link = await consumeEmailToken(tx, deps.logger, token, 'reset_password', deps.now);
+    if (!link?.userId) return undefined;
+    const userId = link.userId;
+    single(await tx.update(users).set({ passwordHash, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)).returning({ id: users.id }), 'Setting a new password');
+    return { userId, email: link.email, ended: await endAllSessions(tx, deps.logger, userId) };
+  });
+  if (!reset) {
     await audit(deps, 'password_reset', false, { details: { reason: 'link invalid, used or expired' } });
     return false;
   }
-  await deps.db.update(users).set({ passwordHash: await hashPassword(password), emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
-  const ended = await endAllSessions(deps.db, deps.logger, link.userId);
-  await audit(deps, 'password_reset', true, { userId: link.userId, email: link.email, details: { sessionsEnded: ended } });
+  await audit(deps, 'password_reset', true, { userId: reset.userId, email: reset.email, details: { sessionsEnded: reset.ended } });
   return true;
 }
 
@@ -156,8 +163,8 @@ export type SecondFactorResult = { kind: 'signed_in'; issued: IssuedSession } | 
 async function settleSecondFactor(deps: AuthDeps, session: Session, event: SecurityEventName, accepted: boolean, reason: string): Promise<SecondFactorResult> {
   if (accepted) {
     const issued = await completeSecondFactor(deps.db, deps.logger, session, deps.now);
-    await audit(deps, event, true, { userId: session.userId });
-    return { kind: 'signed_in', issued };
+    await audit(deps, event, issued !== undefined, { userId: session.userId, details: issued ? undefined : { reason: 'the sign-in step was already finished or ended' } });
+    return issued ? { kind: 'signed_in', issued } : { kind: 'restart' };
   }
   const restart = await failSecondFactor(deps.db, deps.logger, session);
   await audit(deps, event, false, { userId: session.userId, details: { reason, restart } });

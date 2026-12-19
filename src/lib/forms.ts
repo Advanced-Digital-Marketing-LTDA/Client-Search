@@ -9,8 +9,11 @@ export function submitting(busy: (on: boolean) => void) {
   const submit: SubmitFunction<Record<string, unknown> | undefined, Record<string, unknown> | undefined> = () => {
     busy(true);
     return async ({ update }) => {
-      await update();
-      busy(false);
+      try {
+        await update();
+      } finally {
+        busy(false);
+      }
     };
   };
   return fromAction(enhance, () => submit);

@@ -52,7 +52,8 @@ async function firstRecoveryCodes(event: Event, userId: string): Promise<string[
 export const actions: Actions = {
   totp_start: async event => {
     const { user } = signedIn(event);
-    await startTotpSetup(webDatabase().db, event.locals.log, appServices().totpKey, user.id);
+    const key = await startTotpSetup(webDatabase().db, event.locals.log, appServices().totpKey, user.id);
+    if (!key) return formError(409, 'An authenticator app is already set up. Remove it first.');
     return { started: true };
   },
   totp_confirm: async event => {
@@ -68,10 +69,12 @@ export const actions: Actions = {
     const { user } = signedIn(event);
     const removed = await removeTotp(webDatabase().db, event.locals.log, user.id);
     await audit(event, { event: 'totp_removed', succeeded: removed, userId: user.id });
-    return { totpRemoved: removed };
+    if (!removed) return formError(404, 'No authenticator app is set up.');
+    return { totpRemoved: true };
   },
   passkey_added: async event => {
     const { user } = signedIn(event);
+    if ((await passkeysOf(webDatabase().db, user.id)).length === 0) return formError(400, 'No passkey was added. Try again.');
     return { passkeyAdded: true, recoveryCodes: await firstRecoveryCodes(event, user.id) };
   },
   passkey_remove: async event => {

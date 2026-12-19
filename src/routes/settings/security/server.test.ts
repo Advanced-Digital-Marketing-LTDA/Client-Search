@@ -4,6 +4,8 @@ import { checkTotp } from '#lib/server/auth/totp-credentials.js';
 import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { base32 } from '#lib/server/auth/base32.js';
 import { createUser } from '#lib/server/auth/users.js';
+import { passkeysOf } from '#lib/server/auth/passkeys.js';
+import { recoveryCodesLeft } from '#lib/server/auth/recovery-codes.js';
 import { securityEvents, sessions } from '#lib/server/db/schema.js';
 import { SoftwareAuthenticator } from '#lib/server/testing/authenticator.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
@@ -68,9 +70,42 @@ describe('security settings', () => {
     expect(confirmed).toEqual({ data: { totpAdded: true, recoveryCodes: expect.arrayContaining([expect.stringMatching(/^\w{5}-\w{5}$/)]) } });
     expect(((confirmed as { data: { recoveryCodes: string[] } }).data.recoveryCodes)).toHaveLength(10);
     expect(await page(token)).toMatchObject({ factors: { totp: true, passkeys: 0 }, pendingTotp: null, recoveryCodesLeft: 10 });
-    expect(await run(actions.passkey_added!, await webEvent(app.connection, '/settings/security?/passkey_added', { method: 'POST', token }))).toEqual({ data: { passkeyAdded: true, recoveryCodes: undefined } });
+    expect(await run(actions.totp_start!, await webEvent(app.connection, '/settings/security?/totp_start', { method: 'POST', token }))).toEqual({ failure: { status: 409, data: { errors: { form: 'An authenticator app is already set up. Remove it first.' }, values: {} } } });
     expect(await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }))).toEqual({ data: { totpRemoved: true } });
     expect(await lastEvent(user.id)).toMatchObject({ event: 'totp_removed', succeeded: true });
+    expect(await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }))).toEqual({ failure: { status: 404, data: { errors: { form: 'No authenticator app is set up.' }, values: {} } } });
+  });
+
+  it('gives recovery codes for a first passkey only once one is saved', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    const added = async () => run(actions.passkey_added!, await webEvent(app.connection, '/settings/security?/passkey_added', { method: 'POST', token }));
+    expect(await added()).toEqual({ failure: { status: 400, data: { errors: { form: 'No passkey was added. Try again.' }, values: {} } } });
+    expect(await recoveryCodesLeft(app.connection.db, user.id)).toBe(0);
+    const authenticator = new SoftwareAuthenticator(ORIGIN);
+    const options = await (await registrationOptions((await webEvent(app.connection, '/api/passkeys/registration/options', { method: 'POST', token })) as never)).json();
+    await registration((await webEvent(app.connection, '/api/passkeys/registration', { method: 'POST', token, json: { name: 'Laptop', response: authenticator.create(options) } })) as never);
+    const first = await added();
+    expect(first).toEqual({ data: { passkeyAdded: true, recoveryCodes: expect.any(Array) } });
+    expect((first as { data: { recoveryCodes: string[] } }).data.recoveryCodes).toHaveLength(10);
+    expect(await added()).toEqual({ data: { passkeyAdded: true, recoveryCodes: undefined } });
+  });
+
+  it("refuses a passkey answer made for another user's prompt", async () => {
+    const owner = await newUser();
+    const other = await newUser();
+    const options = await (await registrationOptions((await webEvent(app.connection, '/api/passkeys/registration/options', { method: 'POST', token: await tokenFor(app.connection, owner) })) as never)).json();
+    const response = new SoftwareAuthenticator(ORIGIN).create(options);
+    const refused = await registration((await webEvent(app.connection, '/api/passkeys/registration', { method: 'POST', token: await tokenFor(app.connection, other), json: { name: 'Laptop', response } })) as never);
+    expect([refused.status, await refused.json()]).toEqual([400, { message: 'The passkey prompt expired. Try again.' }]);
+    expect(await passkeysOf(app.connection.db, owner.id)).toEqual([]);
+    expect(await passkeysOf(app.connection.db, other.id)).toEqual([]);
+  });
+
+  it('passes on a request body that fails to arrive instead of calling it bad JSON', async () => {
+    const token = await tokenFor(app.connection, await newUser());
+    const broken = new ReadableStream({ pull: controller => controller.error(new Error('client went away')) });
+    await expect(outcomeOf(async () => registration((await webEvent(app.connection, '/api/passkeys/registration', { method: 'POST', token, body: broken })) as never))).rejects.toThrow('client went away');
   });
 
   it('makes new recovery codes only for a user with a second factor', async () => {
@@ -136,10 +171,15 @@ describe('second-factor sign-in', () => {
     const waiting = await tokenFor(app.connection, user, 'second_factor');
     expect(await outcomeOf(async () => twoFactorLoad((await webEvent(app.connection, '/signin/two-factor', { token: waiting })) as never))).toEqual({ data: { factors: { totp: false, passkeys: 1 } } });
     const options = await (await authenticationOptions((await webEvent(app.connection, '/api/passkeys/authentication/options', { method: 'POST', token: waiting })) as never)).json();
-    const event = await webEvent(app.connection, '/api/passkeys/authentication', { method: 'POST', token: waiting, json: { response: authenticator.get(options), next: '/settings/security' } });
+    const offSite = await webEvent(app.connection, '/api/passkeys/authentication', { method: 'POST', token: waiting, json: { response: authenticator.get(options), next: '//evil.example/' } });
+    const kept = await authentication(offSite as never);
+    expect([kept.status, await kept.json()]).toEqual([200, { location: '/app' }]);
+    const again = await tokenFor(app.connection, user, 'second_factor');
+    const retry = await (await authenticationOptions((await webEvent(app.connection, '/api/passkeys/authentication/options', { method: 'POST', token: again })) as never)).json();
+    const event = await webEvent(app.connection, '/api/passkeys/authentication', { method: 'POST', token: again, json: { response: authenticator.get(retry), next: '/settings/security' } });
     const answer = await authentication(event as never);
     expect([answer.status, await answer.json()]).toEqual([200, { location: '/settings/security' }]);
-    expect(event.cookies.sets.get('session')?.value).not.toBe(waiting);
+    expect(event.cookies.sets.get('session')?.value).not.toBe(again);
   });
 
   it('answers a wrong passkey with its reason and ends the step after five failures', async () => {
@@ -180,7 +220,9 @@ describe('second-factor sign-in', () => {
     const now = new Date();
     await run(actions.totp_confirm!, await webEvent(app.connection, '/settings/security?/totp_confirm', { method: 'POST', token, form: { code: hotp(key, totpStep(now) - 1) } }));
     const waiting = await tokenFor(app.connection, user, 'second_factor');
-    expect(await run(twoFactor.totp!, await webEvent(app.connection, '/signin/two-factor?/totp', { method: 'POST', token: waiting, form: { code: hotp(key, totpStep(now)) } }))).toEqual({ redirect: { status: 303, location: '/app' } });
+    expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: 'https://evil.example/' })}`, { method: 'POST', token: waiting, form: { code: hotp(key, totpStep(now)) } }))).toEqual({ redirect: { status: 303, location: '/app' } });
+    const next = await tokenFor(app.connection, user, 'second_factor');
+    expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: '/settings/security' })}`, { method: 'POST', token: next, form: { code: hotp(key, totpStep(now) + 1) } }))).toEqual({ redirect: { status: 303, location: '/settings/security' } });
   });
 });
 

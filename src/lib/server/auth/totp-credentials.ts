@@ -5,8 +5,11 @@ import { totpCredentials } from '../db/schema.js';
 import { open, seal } from './secret-box.js';
 import { newTotpKey, verifyTotp } from './totp.js';
 
-/** Starts setting up an authenticator app, replacing any unconfirmed secret. Returns the secret to show as a QR code. */
-export async function startTotpSetup(db: Database, logger: Logger, encryptionKey: Buffer, userId: string): Promise<Buffer> {
+/**
+ * Starts setting up an authenticator app, replacing any unconfirmed secret. Returns the secret to show as a QR code, or
+ * undefined when an app is already turned on and must be removed first.
+ */
+export async function startTotpSetup(db: Database, logger: Logger, encryptionKey: Buffer, userId: string): Promise<Buffer | undefined> {
   const key = newTotpKey();
   const secret = seal(encryptionKey, key);
   const written = await db
@@ -14,15 +17,27 @@ export async function startTotpSetup(db: Database, logger: Logger, encryptionKey
     .values({ userId, secret })
     .onConflictDoUpdate({ target: totpCredentials.userId, set: { secret, lastUsedStep: null }, setWhere: isNull(totpCredentials.confirmedAt) })
     .returning({ userId: totpCredentials.userId });
-  if (written.length === 0) throw new Error('An authenticator app is already set up; remove it before adding another');
+  if (written.length === 0) {
+    logger.info({ userId }, 'Authenticator app setup refused; one is already turned on');
+    return undefined;
+  }
   logger.debug({ userId }, 'Authenticator app setup started');
   return key;
+}
+
+/** Decrypts a stored secret; a failure names the key, since a changed TOTP_ENCRYPTION_KEY is the usual cause. */
+function openSecret(encryptionKey: Buffer, sealed: Buffer, userId: string): Buffer {
+  try {
+    return open(encryptionKey, sealed);
+  } catch (cause) {
+    throw new Error(`The authenticator secret could not be decrypted; TOTP_ENCRYPTION_KEY may have changed (user ${userId})`, { cause });
+  }
 }
 
 /** The secret of a setup that hasn't been confirmed yet, to show again, or undefined. */
 export async function pendingTotpKey(db: Database, encryptionKey: Buffer, userId: string): Promise<Buffer | undefined> {
   const row = await db.query.totpCredentials.findFirst({ where: and(eq(totpCredentials.userId, userId), isNull(totpCredentials.confirmedAt)) });
-  return row ? open(encryptionKey, row.secret) : undefined;
+  return row ? openSecret(encryptionKey, row.secret, userId) : undefined;
 }
 
 /**
@@ -35,7 +50,7 @@ export async function checkTotp(db: Database, logger: Logger, encryptionKey: Buf
     logger.debug({ userId, confirmed }, 'No authenticator app to check a code against');
     return false;
   }
-  const step = verifyTotp(open(encryptionKey, row.secret), code, now, row.lastUsedStep);
+  const step = verifyTotp(openSecret(encryptionKey, row.secret, userId), code, now, row.lastUsedStep);
   if (step === undefined) {
     logger.debug({ userId, confirmed }, 'Authenticator code refused');
     return false;

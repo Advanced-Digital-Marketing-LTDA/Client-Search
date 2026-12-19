@@ -1,7 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { securityEvents, sessions, users } from '#lib/server/db/schema.js';
-import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { startTotp, uniqueEmail } from '#lib/server/testing/auth.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { checkTotp } from '#lib/server/auth/totp-credentials.js';
+import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { linkIn } from '#lib/server/testing/mail-catcher.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { actions as resetNew, load as resetNewLoad } from '../reset-password/new/+page.server.js';
@@ -69,6 +72,18 @@ describe('sign in with a password', () => {
     const row = await app.connection.db.query.sessions.findFirst({ where: eq(sessions.userId, (await userBy(email))!.id) });
     expect(row?.stage).toBe('signed_in');
     expect(row?.id).not.toBe(cookie?.value);
+  });
+
+  it('sends a user with an authenticator app to the second-factor step, keeping next', async () => {
+    const email = await signUpAndConfirm();
+    const user = (await userBy(email))!;
+    const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), user.id);
+    expect(await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), user.id, hotp(key, totpStep(new Date())), new Date(), false)).toBe(true);
+    const event = await webEvent(app.connection, '/signin?/password&next=%2Fsettings%2Fsecurity', { method: 'POST', form: { email, password: PASSWORD } });
+    expect(await run(signin.password!, event)).toEqual({ redirect: { status: 303, location: '/signin/two-factor?next=%2Fsettings%2Fsecurity' } });
+    const row = await app.connection.db.query.sessions.findFirst({ where: eq(sessions.userId, user.id) });
+    expect(row?.stage).toBe('second_factor');
+    expect(event.cookies.sets.get('session')?.options?.expires).toEqual(row?.expiresAt);
   });
 
   it('ignores a next that leaves the site', async () => {

@@ -30,6 +30,24 @@ export function smtpOptions(value: string) {
   };
 }
 
+/** Replaces anything shaped like an email address, which SMTP servers often echo in their refusals. */
+export function withoutAddresses(text: string): string {
+  return text.replace(/[^\s<>@]+@[^\s<>"']+/g, '[address]');
+}
+
+/** A send the mail server or the connection refused; it carries no recipient. */
+export class MailNotSent extends Error {
+  constructor(
+    readonly purpose: string,
+    reason: string,
+    readonly code: string | undefined,
+    readonly responseCode: number | undefined
+  ) {
+    super(`The ${purpose} email was not sent: ${reason}`);
+    this.name = 'MailNotSent';
+  }
+}
+
 export function createMailer(smtpUrl: string, from: string, logger: Logger): Mailer {
   const options = smtpOptions(smtpUrl);
   const transport = createTransport(options);
@@ -37,11 +55,13 @@ export function createMailer(smtpUrl: string, from: string, logger: Logger): Mai
   return {
     async send(mail, purpose) {
       logger.debug({ purpose, host, port }, 'Sending email');
-      const info = await transport.sendMail({ from, ...mail });
-      const rejected = info.rejected ?? [];
-      if (rejected.length > 0 || !(info.accepted ?? []).includes(mail.to)) {
-        throw new Error(`The mail server did not accept the ${purpose} email: ${String(info.response)}`);
-      }
+      const info = await transport.sendMail({ from, ...mail }).catch((cause: unknown) => {
+        // Nodemailer rejects with an Error that lists the recipients, so only its code and a redacted message go on.
+        const failure = cause as Error & { code?: string; responseCode?: number };
+        const err = new MailNotSent(purpose, withoutAddresses(failure.message), failure.code, failure.responseCode);
+        logger.warn({ err, purpose, host, port }, 'Email not sent');
+        throw err;
+      });
       logger.debug({ purpose, messageId: info.messageId }, 'Email sent');
     }
   };

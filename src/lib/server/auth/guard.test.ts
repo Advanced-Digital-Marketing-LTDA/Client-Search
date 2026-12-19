@@ -1,12 +1,13 @@
 import type { RequestEvent } from '@sveltejs/kit';
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ORIGIN, uniqueEmail } from '../testing/auth.js';
+import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
 import { localsFor } from '../testing/request-event.js';
 import { createAuthHandle, safeNext } from './guard.js';
 import { createSession } from './sessions.js';
-import { startTotpSetup, checkTotp } from './totp-credentials.js';
+import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
 import { createUser, findUserByEmail } from './users.js';
 
@@ -25,14 +26,15 @@ async function visit(path: string, token?: string, method = 'GET') {
   const event = { url: new URL(path, ORIGIN), request: new Request(new URL(path, ORIGIN), { method }), cookies, locals: localsFor(logs.logger) } as unknown as RequestEvent;
   let resolved = false;
   const response = await handle()({ event, resolve: async () => ((resolved = true), new Response('page')) });
-  return { status: response.status, location: response.headers.get('location'), resolved, cookies, locals: event.locals, logs };
+  const body = response.headers.get('content-type')?.startsWith('application/json') ? await response.json() : undefined;
+  return { status: response.status, location: response.headers.get('location'), body, resolved, cookies, locals: event.locals, logs };
 }
 
 const newUser = (email = uniqueEmail()) => createUser(app.connection.db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
 
 describe('the auth hook', () => {
-  it('sends a signed-out visitor of each protected path to sign in, keeping the path and query', async () => {
-    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/api/passkeys/registration', '/api/passkeys/registration/options']) {
+  it('sends a signed-out visitor of each protected page to sign in, keeping the path and query', async () => {
+    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security']) {
       expect(await visit(path, undefined, 'POST')).toMatchObject({ status: 303, location: `/signin?${new URLSearchParams({ next: path })}`, resolved: false });
     }
   });
@@ -77,7 +79,14 @@ describe('the auth hook', () => {
   it('keeps the second-factor step for waiting sessions only', async () => {
     const user = await newUser();
     expect(await visit('/signin/two-factor')).toMatchObject({ status: 303, location: '/signin' });
-    expect(await visit('/api/passkeys/authentication/options', await tokenFor(app.connection, user), 'POST')).toMatchObject({ status: 303, location: '/app' });
+    expect(await visit('/api/passkeys/authentication/options', await tokenFor(app.connection, user), 'POST')).toMatchObject({ status: 409, location: null, body: { message: 'You are already signed in.' }, resolved: false });
+  });
+
+  it('answers the JSON endpoints with JSON errors instead of redirects', async () => {
+    const user = await newUser();
+    expect(await visit('/api/passkeys/registration/options', undefined, 'POST')).toMatchObject({ status: 401, location: null, body: { message: 'Your sign-in expired. Sign in again.' }, resolved: false });
+    expect(await visit('/api/passkeys/authentication', undefined, 'POST')).toMatchObject({ status: 401, location: null, body: { message: 'Your sign-in expired. Sign in again.' }, resolved: false });
+    expect(await visit('/api/passkeys/registration', await tokenFor(app.connection, user, 'second_factor'), 'POST')).toMatchObject({ status: 403, location: null, body: { message: 'Finish signing in first.' }, resolved: false });
   });
 
   it('sends an admin without two-factor sign-in to set it up, and lets them in once they have it', async () => {
@@ -87,7 +96,10 @@ describe('the auth hook', () => {
     expect(sent).toMatchObject({ status: 303, location: '/settings/security?required=1' });
     expect(sent.logs.lines()).toMatchObject([{ msg: 'Admin sent to set up two-factor sign-in', userId: admin.id }]);
     expect(await visit('/settings/security', token)).toMatchObject({ status: 200, resolved: true });
-    const key = await startTotpSetup(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
+    expect(await visit('/api/passkeys/registration/options', token, 'POST')).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/api/passkeys/registration', token, 'POST')).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/settings/security/other', token)).toMatchObject({ status: 303, location: '/settings/security?required=1' });
+    const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
     await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id, hotp(key, totpStep(new Date())), new Date(), false);
     expect(await visit('/app', token)).toMatchObject({ status: 200, resolved: true });
   });
@@ -96,6 +108,18 @@ describe('the auth hook', () => {
 describe('safeNext', () => {
   it('keeps same-site paths and turns everything else into /app', () => {
     expect(safeNext('/settings/security?x=1')).toBe('/settings/security?x=1');
-    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app']) expect(safeNext(value)).toBe('/app');
+    for (const value of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'app', '/\t/evil.example', '/\n/evil.example']) expect(safeNext(value)).toBe('/app');
+  });
+
+  it('never leaves the site, whatever the value', async () => {
+    const near = fc.constantFrom('/', '//', '/\\', '\\', '\t', '\n', '\r', ' ', 'evil.example', '@', ':', '%2F', '.', '?', '#');
+    const value = fc.oneof(fc.string(), fc.array(fc.oneof(near, fc.string({ maxLength: 3 })), { maxLength: 8 }).map(parts => parts.join('')));
+    await fc.assert(
+      fc.property(value, text => {
+        const next = safeNext(text);
+        expect(next.startsWith('/')).toBe(true);
+        expect(new URL(next, ORIGIN).origin).toBe(ORIGIN);
+      })
+    );
   });
 });

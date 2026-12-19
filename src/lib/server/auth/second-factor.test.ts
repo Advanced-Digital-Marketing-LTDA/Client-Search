@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { passkeys, sessions, totpCredentials, webauthnChallenges } from '../db/schema.js';
 import { SoftwareAuthenticator } from '../testing/authenticator.js';
-import { authDeps, ORIGIN, uniqueEmail } from '../testing/auth.js';
+import { authDeps, ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
@@ -39,7 +39,7 @@ async function waiting(userId: string, now = new Date()): Promise<Session> {
 
 async function withTotp(now = new Date()) {
   const user = await newUser();
-  const key = await startTotpSetup(db, quiet(), KEY, user.id);
+  const key = await startTotp(db, quiet(), KEY, user.id);
   expect(await checkTotp(db, quiet(), KEY, user.id, hotp(key, totpStep(now) - 1), now, false)).toBe(true);
   return { user, key };
 }
@@ -56,7 +56,7 @@ async function withPasskey(now = new Date()) {
 describe('authenticator apps', () => {
   it('stores the secret encrypted and counts it only once a code confirms it', async () => {
     const user = await newUser();
-    const key = await startTotpSetup(db, quiet(), KEY, user.id);
+    const key = await startTotp(db, quiet(), KEY, user.id);
     const row = await db.query.totpCredentials.findFirst({ where: eq(totpCredentials.userId, user.id) });
     expect(row?.secret.includes(key)).toBe(false);
     expect(await pendingTotpKey(db, KEY, user.id)).toEqual(key);
@@ -71,12 +71,13 @@ describe('authenticator apps', () => {
 
   it('restarting setup replaces an unconfirmed secret but never a confirmed one', async () => {
     const user = await newUser();
-    const first = await startTotpSetup(db, quiet(), KEY, user.id);
-    const second = await startTotpSetup(db, quiet(), KEY, user.id);
+    const first = await startTotp(db, quiet(), KEY, user.id);
+    const second = await startTotp(db, quiet(), KEY, user.id);
     expect(second.equals(first)).toBe(false);
     expect(await pendingTotpKey(db, KEY, user.id)).toEqual(second);
     const { user: confirmed } = await withTotp();
-    await expect(startTotpSetup(db, quiet(), KEY, confirmed.id)).rejects.toThrow('An authenticator app is already set up; remove it before adding another');
+    expect(await startTotpSetup(db, quiet(), KEY, confirmed.id)).toBeUndefined();
+    expect(await secondFactorsOf(db, confirmed.id)).toEqual({ totp: true, passkeys: 0 });
   });
 
   it('refuses a replayed code, a code for no secret, and works again after removal and a new setup', async () => {
@@ -97,6 +98,22 @@ describe('authenticator apps', () => {
     const code = hotp(key, totpStep(now) + 1);
     const results = await Promise.all([checkTotp(db, quiet(), KEY, user.id, code, now, true), checkTotp(db, quiet(), KEY, user.id, code, now, true)]);
     expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('refuses a code from a step before the last one used', async () => {
+    const now = new Date();
+    const { user, key } = await withTotp(now);
+    expect(await checkTotp(db, quiet(), KEY, user.id, hotp(key, totpStep(now) + 1), now, true)).toBe(true);
+    expect(await checkTotp(db, quiet(), KEY, user.id, hotp(key, totpStep(now)), now, true)).toBe(false);
+  });
+
+  it('names the key when a stored secret no longer decrypts', async () => {
+    const { user } = await withTotp();
+    const logs = captureLogs();
+    await expect(checkTotp(db, logs.logger, Buffer.alloc(32, 1), user.id, '000000', new Date(), true)).rejects.toThrow('The authenticator secret could not be decrypted; TOTP_ENCRYPTION_KEY may have changed');
+    const pending = await newUser();
+    await startTotp(db, quiet(), KEY, pending.id);
+    await expect(pendingTotpKey(db, Buffer.alloc(32, 1), pending.id)).rejects.toThrow('TOTP_ENCRYPTION_KEY may have changed');
   });
 
   it('signs in with a current code, swapping the waiting session for a new one', async () => {
@@ -121,6 +138,25 @@ describe('second-factor attempts', () => {
     }
     expect(await secondFactorWithTotp(deps(), KEY, session, '000000')).toEqual({ kind: 'restart' });
     expect(await db.select().from(sessions).where(eq(sessions.id, session.id))).toEqual([]);
+  });
+
+  it('counts wrong answers sent at the same time, so six at once end the session', async () => {
+    const { user } = await withTotp();
+    const session = await waiting(user.id);
+    const results = await Promise.all(Array.from({ length: SECOND_FACTOR_ATTEMPTS + 1 }, () => secondFactorWithTotp(deps(), KEY, session, '000000')));
+    const kinds = results.map(result => result.kind);
+    expect(kinds.filter(kind => kind === 'wrong')).toHaveLength(SECOND_FACTOR_ATTEMPTS - 1);
+    expect(kinds.filter(kind => kind === 'restart')).toHaveLength(2);
+    expect(await db.select().from(sessions).where(eq(sessions.id, session.id))).toEqual([]);
+  });
+
+  it('signs in only once when two right answers arrive together; the other must sign in again', async () => {
+    const user = await newUser();
+    const [first = '', second = ''] = await replaceRecoveryCodes(db, quiet(), user.id);
+    const session = await waiting(user.id);
+    const results = await Promise.all([secondFactorWithRecoveryCode(deps(), session, first), secondFactorWithRecoveryCode(deps(), session, second)]);
+    expect(results.map(result => result.kind).sort()).toEqual(['restart', 'signed_in']);
+    expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toHaveLength(1);
   });
 });
 

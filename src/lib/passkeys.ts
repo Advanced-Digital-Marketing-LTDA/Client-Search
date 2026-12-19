@@ -1,8 +1,9 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 
-/** Posts JSON to the app and returns the JSON answer; a non-2xx answer throws with the server's message. */
+/** Posts JSON to the app and returns the JSON answer; any other answer throws with the server's message or its status. */
 async function postJson<T>(path: string, body: unknown = {}): Promise<T> {
   const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.headers.get('content-type')?.startsWith('application/json')) throw new Error(`The server answered ${response.status} without JSON. Reload the page and try again.`);
   const answer = (await response.json()) as T & { message?: string };
   if (!response.ok) throw new Error(answer.message ?? `The server answered ${response.status}`);
   return answer;
