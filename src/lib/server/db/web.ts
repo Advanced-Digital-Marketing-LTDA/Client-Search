@@ -1,24 +1,30 @@
 import type { Logger } from 'pino';
-import { connect, type Connection } from './client.js';
+import { closeAfterFailure, connect, type Connection } from './client.js';
 import { describeTarget } from './config.js';
 import { checkDatabase } from './health.js';
 
 let current: Connection | undefined;
+let connecting = false;
 
 /** Opens the web server's pool at startup and proves the database answers, so a bad connection stops the start. */
 export async function connectWebDatabase(url: string, logger: Logger): Promise<Connection> {
-  if (current) throw new Error('The web database is already connected');
-  const connection = connect(url, logger, { applicationName: 'clientsearch-web' });
+  if (current || connecting) throw new Error('The web database is already connected or connecting');
+  connecting = true;
   try {
-    await checkDatabase(connection.pool);
-  } catch (err) {
-    logger.error({ err, ...describeTarget(url) }, 'Database did not answer at startup');
-    await connection.pool.end();
-    throw err;
+    const connection = connect(url, logger, { applicationName: 'clientsearch-web' });
+    try {
+      await checkDatabase(connection.pool);
+    } catch (err) {
+      logger.error({ err, ...describeTarget(url) }, 'Database did not answer at startup');
+      await closeAfterFailure(url, logger, () => connection.pool.end());
+      throw err;
+    }
+    current = connection;
+    logger.info(describeTarget(url), 'Database reachable');
+    return connection;
+  } finally {
+    connecting = false;
   }
-  current = connection;
-  logger.info(describeTarget(url), 'Database reachable');
-  return connection;
 }
 
 /** The web server's connection. Throws if startup has not connected it, which means init did not run. */

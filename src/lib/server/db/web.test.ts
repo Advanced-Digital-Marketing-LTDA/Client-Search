@@ -23,12 +23,15 @@ describe('the web database', () => {
 
   it('connects once, proves the database answers and logs it', async () => {
     const capture = captureLogs();
-    const connection = await connectWebDatabase(inject('databaseUrl'), capture.logger);
+    const [first, second] = await Promise.allSettled([connectWebDatabase(inject('databaseUrl'), capture.logger), connectWebDatabase(inject('databaseUrl'), captureLogs().logger)]);
+    expect(second).toMatchObject({ status: 'rejected', reason: { message: 'The web database is already connected or connecting' } });
+    if (first.status === 'rejected') throw first.reason;
+    const connection = first.value;
     expect(webDatabase()).toBe(connection);
     const target = new URL(inject('databaseUrl'));
     expect(capture.lines()).toMatchObject([{ msg: 'Database connection opened' }, { level: 30, msg: 'Database reachable', host: target.host, database: target.pathname.slice(1), role: target.username }]);
     expect((await connection.pool.query("select current_setting('application_name') as name")).rows).toEqual([{ name: 'clientsearch-web' }]);
-    await expect(connectWebDatabase(inject('databaseUrl'), capture.logger)).rejects.toThrow('The web database is already connected');
+    await expect(connectWebDatabase(inject('databaseUrl'), capture.logger)).rejects.toThrow('The web database is already connected or connecting');
   });
 });
 

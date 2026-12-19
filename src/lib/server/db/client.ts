@@ -18,8 +18,9 @@ export interface PoolOptions {
 }
 
 /**
- * A connection pool for a URL the env module has already validated. Queries that run longer than 15 seconds are
- * cancelled, and a broken idle connection is logged instead of crashing the process.
+ * A connection pool for a URL the env module has already validated. Postgres cancels statements that run longer than
+ * 15 seconds; a query that gets no answer at all, such as on a dead network link, fails here after 20 seconds and its
+ * connection is discarded. A broken idle connection is logged instead of crashing the process.
  */
 export function connect(url: string, logger: Logger, { applicationName, max = 10 }: PoolOptions): Connection {
   const pool = new pg.Pool({
@@ -28,7 +29,8 @@ export function connect(url: string, logger: Logger, { applicationName, max = 10
     max,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
-    statement_timeout: 15_000
+    statement_timeout: 15_000,
+    query_timeout: 20_000
   });
   pool.on('connect', () => logger.debug({ applicationName }, 'Database connection opened'));
   pool.on('error', err => logger.error({ err, applicationName }, 'Idle database connection failed and was discarded'));
@@ -44,11 +46,16 @@ export async function closingAfter<T>(url: string, logger: Logger, work: () => P
   try {
     result = await work();
   } catch (err) {
-    await close().catch((closeError: unknown) => logger.warn({ err: closeError, ...describeTarget(url) }, 'Closing the database connection failed after an earlier error'));
+    await closeAfterFailure(url, logger, close);
     throw err;
   }
   await close();
   return result;
+}
+
+/** Closes a connection after other work failed. A failure to close is logged, so the caller can throw the first error. */
+export async function closeAfterFailure(url: string, logger: Logger, close: () => Promise<void>): Promise<void> {
+  await close().catch((closeError: unknown) => logger.warn({ err: closeError, ...describeTarget(url) }, 'Closing the database connection failed after an earlier error'));
 }
 
 /** Runs work on a single connection and always closes it. */
