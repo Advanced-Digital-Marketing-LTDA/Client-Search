@@ -3,6 +3,8 @@ const SECRET_KEY = /(password|passwd|secret|token|apikey|api_key|api-key|authori
 /** Parts of HTTP client errors that carry request headers and bodies. */
 const TRANSPORT_KEYS = new Set(['config', 'request', 'response']);
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g;
+/** The password in a URL's user info, such as postgres://role:password@host, up to the last @ before the host. */
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]*@/gi;
 const MAX_DEPTH = 8;
 
 export const REDACTED = '[redacted]';
@@ -13,8 +15,9 @@ export function isSecretKey(key: string): boolean {
 
 /** Returns a copy safe to log: secret-named keys and auth header values are replaced, cycles and depth are bounded. */
 export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new WeakSet()): unknown {
-  if (typeof value === 'string') return value.replace(BEARER, `$1 ${REDACTED}`);
+  if (typeof value === 'string') return value.replace(BEARER, `$1 ${REDACTED}`).replace(URL_PASSWORD, `$1${REDACTED}@`);
   if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
   if (seen.has(value)) return '[circular]';
   if (depth >= MAX_DEPTH) return '[truncated]';
   seen.add(value);

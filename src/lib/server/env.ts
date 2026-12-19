@@ -6,13 +6,92 @@ const origin = z
   .url({ protocol: /^https?$/, abort: true })
   .refine(value => new URL(value).origin === value, 'must be a bare origin such as https://app.example.com, with no path, query or trailing slash');
 
+/** Hosts reached without TLS only on the same machine: a database or mail catcher for development and tests. */
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** The only query settings a database URL may carry; any other would let the driver override the checked host, role or TLS. */
+const DATABASE_QUERY_KEYS = new Set(['sslmode', 'sslrootcert']);
+
+/** Whether the driver can decode a URL part: a bare % or an escape that is not UTF-8, such as %FF, cannot be. */
+function decodes(part: string): boolean {
+  try {
+    decodeURIComponent(part);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+export const databaseUrl = z.url({ protocol: /^postgres(?:ql)?$/, abort: true }).superRefine((value, context) => {
+  const url = new URL(value);
+  for (const key of new Set(url.searchParams.keys())) {
+    if (!DATABASE_QUERY_KEYS.has(key)) context.addIssue(`must not set ${key}; only sslmode and sslrootcert are allowed`);
+    else if (url.searchParams.getAll(key).length > 1) context.addIssue(`must set ${key} only once`);
+  }
+  const mode = url.searchParams.get('sslmode');
+  if (url.username === '' || url.password === '') context.addIssue('must name the database role and its password');
+  if (url.pathname.length < 2) context.addIssue('must name the database');
+  if (![url.username, url.password, url.pathname].every(decodes)) context.addIssue('must percent-encode the role, password and database as UTF-8, writing % as %25');
+  if (mode === 'verify-full' && url.searchParams.get('sslrootcert')) return;
+  if (mode === 'disable' && LOCAL_HOSTS.has(url.hostname)) return;
+  context.addIssue('must use sslmode=verify-full with sslrootcert=<CA file>; sslmode=disable is allowed only for a database on this machine');
+});
+
 const coreSchema = z.object({
   ORIGIN: origin,
   LOG_LEVEL: z.enum(logLevels).default('debug'),
   SOURCE_COMMIT: z.string().regex(/^(?:local|[a-fA-F0-9]{40})$/, 'must be a full GitHub commit SHA or local')
 });
 
-export type CoreEnv = z.infer<typeof coreSchema>;
+/**
+ * smtps:// for TLS from the first byte, or smtp:// which then requires STARTTLS; mail goes without TLS only to this
+ * machine. A role and password are optional, for relays that trust the server's address, but come together.
+ */
+export const smtpUrl = z.url({ protocol: /^smtps?$/, abort: true }).superRefine((value, context) => {
+  const url = new URL(value);
+  if (url.search !== '') context.addIssue('must not carry query settings; TLS follows from smtps:// or smtp://');
+  if ((url.username === '') !== (url.password === '')) context.addIssue('must give both the user and the password, or neither');
+  if (![url.username, url.password].every(decodes)) context.addIssue('must percent-encode the user and password as UTF-8, writing % as %25');
+  if (url.pathname !== '' && url.pathname !== '/') context.addIssue('must not have a path');
+});
+
+/** Whether mail to this SMTP URL may skip STARTTLS. */
+export function smtpAllowsPlainText(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === 'smtp:' && LOCAL_HOSTS.has(url.hostname);
+}
+
+const emailAddress = z.email().transform(value => value.toLowerCase());
+
+/** A sender such as alerts@example.com or ClientSearch <alerts@example.com>. */
+const emailFrom = z.string().refine(value => {
+  const match = /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(value);
+  return z.email().safeParse(match ? match[1] : value).success;
+}, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+
+/** 32 random bytes in base64, as `openssl rand -base64 32` prints them. */
+const encryptionKey = z
+  .string()
+  .regex(/^[A-Za-z0-9+/]{43}=$/, 'must be 32 random bytes in base64; make one with: openssl rand -base64 32')
+  .transform(value => Buffer.from(value, 'base64'));
+
+/** Comma-separated emails of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
+const adminEmails = z
+  .string()
+  .transform(value => value.split(',').map(part => part.trim()))
+  .pipe(z.array(emailAddress));
+
+const webSchema = coreSchema.extend({
+  DATABASE_URL: databaseUrl,
+  SMTP_URL: smtpUrl,
+  EMAIL_FROM: emailFrom,
+  TOTP_ENCRYPTION_KEY: encryptionKey,
+  ADMIN_EMAILS: adminEmails
+});
+const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
+const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
+
+export type WebEnv = z.infer<typeof webSchema>;
 export type LogLevel = (typeof logLevels)[number];
 
 export class ConfigError extends Error {
@@ -32,8 +111,19 @@ export function parseEnv<T extends z.ZodType>(schema: T, source: Record<string, 
   throw new ConfigError(result.error.issues.map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`));
 }
 
-export function loadCoreEnv(source: Record<string, string | undefined> = process.env): CoreEnv {
-  return parseEnv(coreSchema, source);
+/** Everything the web server needs, validated together so one error names every bad variable. */
+export function loadWebEnv(source: Record<string, string | undefined> = process.env): WebEnv {
+  return parseEnv(webSchema, source);
+}
+
+/** The owner-role connection that runs migrations; the web server never reads it. */
+export function loadMigrationEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof migrationSchema> {
+  return parseEnv(migrationSchema, source);
+}
+
+/** The one-time setup needs a superuser connection and the two role connections it creates. */
+export function loadSetupEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof setupSchema> {
+  return parseEnv(setupSchema, source);
 }
 
 /** The configured log level, or undefined when LOG_LEVEL is invalid (startup validation then reports it). */

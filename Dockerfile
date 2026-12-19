@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm install --global npm@11.9.0 --ignore-scripts && npm ci --ignore-scripts
-COPY vite.config.ts tsconfig.json ./
+COPY vite.config.ts vite.cli.config.ts drizzle.config.ts tsconfig.json ./
 COPY src ./src
 COPY static ./static
 ARG SOURCE_COMMIT
@@ -19,6 +19,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 SOURCE_COMMIT=$SOURCE_COMMIT
 COPY --from=build --chown=node:node /app/build ./build
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
+COPY --chown=node:node drizzle ./drizzle
 COPY LICENSE ./LICENSE
 USER node
 EXPOSE 3000

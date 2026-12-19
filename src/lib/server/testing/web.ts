@@ -1,0 +1,141 @@
+import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
+import { inject } from 'vitest';
+import { configureApp } from '../app.js';
+import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
+import { connectWebDatabase } from '../db/web.js';
+import { loadWebEnv } from '../env.js';
+import { captureLogs, type CapturedLogs } from './log-capture.js';
+import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
+import { localsFor } from './request-event.js';
+import { ORIGIN } from './auth.js';
+import type { User } from '../auth/users.js';
+import type { Connection } from '../db/client.js';
+
+export const ADMIN_EMAIL = 'admin@clientsearch.example';
+
+export interface WebApp {
+  connection: Connection;
+  catcher: MailCatcher;
+  logs: CapturedLogs;
+  close: () => Promise<void>;
+}
+
+/** Connects the web database and configures the app services exactly as server init does, with mail going to a local catcher. */
+export async function startWebApp(): Promise<WebApp> {
+  const logs = captureLogs();
+  const catcher = await startMailCatcher();
+  const env = loadWebEnv({
+    ORIGIN,
+    SOURCE_COMMIT: 'local',
+    DATABASE_URL: inject('databaseUrl'),
+    SMTP_URL: catcher.url,
+    EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
+    TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
+    ADMIN_EMAILS: ADMIN_EMAIL
+  });
+  const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
+  configureApp(env, logs.logger);
+  return {
+    connection,
+    catcher,
+    logs,
+    close: async () => {
+      await catcher.close();
+      await connection.pool.end();
+    }
+  };
+}
+
+type CookieOptions = Parameters<Cookies['set']>[2];
+
+interface SetCookie {
+  value: string;
+  options: CookieOptions;
+}
+
+/** Cookies kept in memory, recording each set and delete with its options so tests can check them. */
+export class CookieJar {
+  readonly values = new Map<string, string>();
+  readonly sets = new Map<string, SetCookie>();
+  readonly deleted = new Map<string, CookieOptions>();
+
+  get(name: string) {
+    return this.values.get(name);
+  }
+  getAll() {
+    return [...this.values].map(([name, value]) => ({ name, value }));
+  }
+  set(name: string, value: string, options: CookieOptions) {
+    this.values.set(name, value);
+    this.sets.set(name, { value, options });
+  }
+  delete(name: string, options: CookieOptions) {
+    this.values.delete(name);
+    this.deleted.set(name, options);
+  }
+  serialize(name: string, value: string) {
+    return `${name}=${value}`;
+  }
+}
+
+export interface EventOptions {
+  method?: string;
+  form?: Record<string, string>;
+  json?: unknown;
+  body?: string | ReadableStream<Uint8Array>;
+  token?: string;
+  routeId?: string;
+}
+
+/** A RequestEvent built from a real Request, with the session the auth hook would have read from the token. */
+export async function webEvent(connection: Connection, path: string, { method = 'GET', form, json, body, token, routeId = path }: EventOptions = {}): Promise<RequestEvent & { cookies: CookieJar }> {
+  const logs = captureLogs();
+  const init: RequestInit = { method };
+  if (form) init.body = new URLSearchParams(form);
+  if (json !== undefined) init.body = JSON.stringify(json);
+  if (body !== undefined) Object.assign(init, { body, duplex: 'half' });
+  if (json !== undefined || body !== undefined) init.headers = { 'content-type': 'application/json' };
+  const request = new Request(new URL(path, ORIGIN), init);
+  const cookies = new CookieJar();
+  const locals: App.Locals = localsFor(logs.logger);
+  if (token !== undefined) {
+    cookies.values.set('session', token);
+    const valid = await readSession(connection.db, logs.logger, token, new Date());
+    if (valid) Object.assign(locals, { session: valid.session, user: valid.user });
+  }
+  return {
+    request,
+    url: new URL(request.url),
+    route: { id: routeId },
+    params: {},
+    locals,
+    cookies,
+    getClientAddress: () => '198.51.100.4',
+    setHeaders: () => {},
+    platform: undefined,
+    isDataRequest: false,
+    isSubRequest: false,
+    isRemoteRequest: false,
+    fetch
+  } as unknown as RequestEvent & { cookies: CookieJar };
+}
+
+/** A session token for a user at the given stage. */
+export async function tokenFor(connection: Connection, user: User, stage: SessionStage = 'signed_in'): Promise<string> {
+  return (await createSession(connection.db, captureLogs().logger, user.id, stage, new Date())).token;
+}
+
+export type Outcome = { redirect: { status: number; location: string } } | { failure: { status: number; data: unknown } } | { error: { status: number; message: string } } | { data: unknown };
+
+/** Runs a load, action or endpoint and turns SvelteKit's thrown redirects and errors into values. */
+export async function outcomeOf(run: () => unknown): Promise<Outcome> {
+  try {
+    const data = await run();
+    if (isActionFailure(data)) return { failure: { status: data.status, data: data.data } };
+    return { data };
+  } catch (thrown) {
+    if (isRedirect(thrown)) return { redirect: { status: thrown.status, location: thrown.location } };
+    if (isHttpError(thrown)) return { error: { status: thrown.status, message: thrown.body.message } };
+    throw thrown;
+  }
+}

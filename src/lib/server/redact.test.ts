@@ -35,6 +35,15 @@ describe('scrub', () => {
     );
   });
 
+  it('writes dates as ISO times at any depth, and says so when a date is invalid', async () => {
+    await fc.assert(
+      fc.property(fc.date({ noInvalidDate: true }), date => {
+        expect(scrub({ at: date, nested: { list: [date] } })).toEqual({ at: date.toISOString(), nested: { list: [date.toISOString()] } });
+      })
+    );
+    expect(scrub({ at: new Date(Number.NaN) })).toEqual({ at: 'Invalid Date' });
+  });
+
   it('masks bearer and basic credentials inside strings', () => {
     expect(scrub('call failed with Bearer abc.def-123 and Basic dXNlcjpwYXNz')).toBe(`call failed with Bearer ${REDACTED} and Basic ${REDACTED}`);
   });
@@ -80,6 +89,26 @@ describe('scrub', () => {
 
   it('adds no cause to an error that has none', () => {
     expect(Object.keys(scrub(new Error('alone')) as object)).not.toContain('cause');
+  });
+
+  it('masks the password in any URL inside a string and keeps the rest', async () => {
+    expect(scrub('connect postgres://app:s3cr%40t@db:5432/cs?sslmode=disable failed')).toBe('connect postgres://app:[redacted]@db:5432/cs?sslmode=disable failed');
+    expect(scrub('postgresql://owner:pw@a/x and https://u:p@b.example/y')).toBe('postgresql://owner:[redacted]@a/x and https://u:[redacted]@b.example/y');
+    expect(scrub('https://b.example/a:b@c')).toBe('https://b.example/a:b@c');
+    expect(scrub('postgres://app@db/cs')).toBe('postgres://app@db/cs');
+    expect(scrub('postgres://app:p@ss@word@db:5432/cs')).toBe('postgres://app:[redacted]@db:5432/cs');
+    await fc.assert(
+      fc.property(fc.string({ minLength: 1, unit: 'grapheme' }).filter(password => !/[\s/]/.test(password)), password => {
+        expect(scrub(`postgres://app:${password}@db/cs`)).toBe('postgres://app:[redacted]@db/cs');
+      })
+    );
+    await fc.assert(
+      fc.property(fc.string({ minLength: 1, unit: 'grapheme' }), password => {
+        const url = new URL('postgres://app@db/cs');
+        url.password = encodeURIComponent(password);
+        expect(String(scrub(`failed: ${url.href}`))).toBe('failed: postgres://app:[redacted]@db/cs');
+      })
+    );
   });
 
   it('passes primitives through', () => {

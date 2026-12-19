@@ -48,3 +48,10 @@ label { display: grid; gap: .3rem; font-weight: 500; }
 .error { color: var(--danger); }
 .success { color: var(--ok); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+main.narrow { max-width: 32rem; }
+.stack { display: grid; gap: .85rem; }
+.stack > h2 { margin: 0; }
+.bar { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; }
+.bar nav { display: flex; gap: 1rem; align-items: center; }
+section.card, form.card { margin-bottom: 1rem; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }

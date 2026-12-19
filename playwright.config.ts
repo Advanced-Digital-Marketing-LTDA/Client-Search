@@ -5,6 +5,7 @@ if (!baseURL) throw new Error('Set APP_URL to the running app, for example http:
 
 export default defineConfig({
   testDir: 'e2e',
+  globalSetup: './e2e/global-setup.ts',
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
