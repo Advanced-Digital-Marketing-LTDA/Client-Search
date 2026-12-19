@@ -91,12 +91,14 @@ describe('startServer', () => {
 
   it('loads the built server and logs its refused cross-site requests', async () => {
     const logs = captureLogs();
-    const loaded = await startServer(entry('good', "import { createServer } from 'node:http'; export const server = createServer((req, res) => res.writeHead(403).end());"), logs.logger);
+    const file = entry('good', "import { createServer } from 'node:http'; export const server = createServer((req, res) => res.writeHead(403).end());");
+    const loaded = await startServer(file, logs.logger);
     server = loaded;
     await new Promise<void>(resolve => loaded.listen(0, '127.0.0.1', resolve));
     await fetch(`http://127.0.0.1:${(loaded.address() as AddressInfo).port}/signin`, { method: 'POST' });
     await new Promise(resolve => setImmediate(resolve));
     expect(logs.lines().map(line => line.msg)).toEqual(['Loading the web server', 'Logging cross-site requests the app refuses', 'Cross-site request refused']);
+    expect(logs.lines()[0]).toMatchObject({ level: 20, entry: file });
   });
 
   it('logs and rethrows when the server fails to load', async () => {
