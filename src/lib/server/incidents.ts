@@ -53,13 +53,19 @@ const brasiliaTime = z.string().transform((value, context) => {
   return time!;
 });
 
+const AFTER_DISCOVERY = 'Use a time after it was discovered';
+
+/** Whether an optional time is unset or no earlier than the start. */
+const notBefore = (time: Date | undefined, start: Date) => time === undefined || time.getTime() >= start.getTime();
+
 /** The incident form. Times are typed in Brasília time. */
 export function incidentForm(now: Date) {
+  const passed = brasiliaTime.refine(time => time.getTime() <= now.getTime(), 'Use a time that has passed');
   return z
     .object({
       summary: text('what happened'),
       occurredAt: blankAsUndefined(brasiliaTime),
-      discoveredAt: brasiliaTime.refine(time => time.getTime() <= now.getTime(), 'Use a time that has passed'),
+      discoveredAt: passed,
       dataAffected: text('the personal data affected'),
       peopleAffected: blankAsUndefined(z.coerce.number<string>().int('Enter a whole number').min(0, 'Enter 0 or more').max(2_000_000_000, 'Enter a smaller number')),
       risks: text('the risks to the people affected'),
@@ -67,12 +73,14 @@ export function incidentForm(now: Date) {
       decision: z.enum(['undecided', 'report', 'no_report'], 'Choose whether to report it'),
       decisionReason: blankAsUndefined(z.string().max(4000, 'Use at most 4,000 characters')),
       delayReason: blankAsUndefined(z.string().max(4000, 'Use at most 4,000 characters')),
-      reportedToAnpdAt: blankAsUndefined(brasiliaTime),
-      usersNotifiedAt: blankAsUndefined(brasiliaTime)
+      reportedToAnpdAt: blankAsUndefined(passed),
+      usersNotifiedAt: blankAsUndefined(passed)
     })
     .refine(value => value.occurredAt === undefined || value.occurredAt.getTime() <= value.discoveredAt.getTime(), { path: ['occurredAt'], message: 'Use a time before it was discovered' })
     .refine(value => value.decision === 'undecided' || value.decisionReason !== undefined, { path: ['decisionReason'], message: 'Give the reason for the decision' })
-    .refine(value => value.reportedToAnpdAt === undefined || value.decision === 'report', { path: ['reportedToAnpdAt'], message: 'Choose to report it before recording the notice' });
+    .refine(value => value.reportedToAnpdAt === undefined || value.decision === 'report', { path: ['reportedToAnpdAt'], message: 'Choose to report it before recording the notice' })
+    .refine(value => notBefore(value.reportedToAnpdAt, value.discoveredAt), { path: ['reportedToAnpdAt'], message: AFTER_DISCOVERY })
+    .refine(value => notBefore(value.usersNotifiedAt, value.discoveredAt), { path: ['usersNotifiedAt'], message: AFTER_DISCOVERY });
 }
 
 export type IncidentValues = z.infer<ReturnType<typeof incidentForm>>;

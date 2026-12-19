@@ -1,5 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { isSecretKey, REDACTED, scrub } from './redact.js';
 
 const secretKeys = ['password', 'Password', 'apiKey', 'api_key', 'x-api-key', 'token', 'accessToken', 'authorization', 'Authorization', 'cookie', 'set-cookie', 'clientSecret', 'privateKey', 'credentials'];
@@ -42,6 +43,24 @@ describe('scrub', () => {
       })
     );
     expect(scrub({ at: new Date(Number.NaN) })).toEqual({ at: 'Invalid Date' });
+  });
+
+  it('keeps the query of a failed database call but never its parameters, in the message, the stack or the fields', async () => {
+    await fc.assert(
+      fc.property(fc.array(fc.string({ minLength: 1 }).map(s => `PARAM-${s}`), { minLength: 1, maxLength: 4 }), params => {
+        const query = 'insert into "access_logs" ("ip") values ($1)';
+        const out = scrub(new DrizzleQueryError(query, params, new Error('connect ECONNREFUSED'))) as Record<string, unknown>;
+        for (const param of params) expect(JSON.stringify(out)).not.toContain(param);
+        expect(out).toMatchObject({ type: 'DrizzleQueryError', message: `Failed query: ${query}`, query, params: REDACTED, cause: { message: 'connect ECONNREFUSED' } });
+        expect(out.stack).toMatch(new RegExp(`^Error: Failed query: insert into "access_logs" \\("ip"\\) values \\(\\$1\\)\\n {4}at `));
+      })
+    );
+  });
+
+  it('serialises a failed database call whose stack was dropped', () => {
+    const error = new DrizzleQueryError('select 1', ['PARAM-x'], new Error('down'));
+    delete error.stack;
+    expect(scrub(error)).toMatchObject({ message: 'Failed query: select 1', stack: undefined, params: REDACTED });
   });
 
   it('masks bearer and basic credentials inside strings', () => {

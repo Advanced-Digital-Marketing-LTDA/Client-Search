@@ -82,4 +82,13 @@ describe('removeFromClientSearch', () => {
     expect(await removeFromClientSearch(db, captureLogs().logger, { kind: 'handle', normalized: handle })).toEqual({ alreadyListed: false, findsDeleted: 0 });
     expect(await db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).toEqual([{ id: find.id }]);
   });
+
+  it('lists a link once and deletes its find once when the same request arrives twice at the same time', async () => {
+    const normalized = `https://reddit.com/r/pools/comments/${crypto.randomUUID()}`;
+    await newFind(db, { urlHash: urlHash(normalized) });
+    const results = await Promise.all([1, 2].map(() => removeFromClientSearch(db, captureLogs().logger, { kind: 'url', normalized })));
+    expect(results.map(result => result.alreadyListed).sort()).toEqual([false, true]);
+    expect(results.reduce((sum, result) => sum + result.findsDeleted, 0)).toBe(1);
+    expect(await db.select({ kind: removals.kind }).from(removals).where(eq(removals.hash, urlHash(normalized)))).toEqual([{ kind: 'url' }]);
+  });
 });

@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
-import { finds, workspaceFinds, workspaces } from './schema.js';
+import { accessLogs, expiredFinds, finds, removals, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -86,5 +86,30 @@ describe('workspace finds', () => {
     const [find, workspace] = [await newFind(), await newWorkspace()];
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: randomUUID(), findId: find.id }))).toBe('23503');
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: randomUUID() }))).toBe('23503');
+  });
+});
+
+describe('LGPD records', () => {
+  it('refuses a removal or expired-find hash that is not a lower-case SHA-256 hex digest', async () => {
+    for (const bad of ['abc', hash().toUpperCase(), `${hash()}0`]) {
+      expect(await pgCode(db.insert(removals).values({ hash: bad, kind: 'url' }))).toBe('23514');
+      expect(await pgCode(db.insert(expiredFinds).values({ urlHash: bad, expiredAt: new Date() }))).toBe('23514');
+    }
+    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url' }))).toBe('no error');
+  });
+
+  it('keeps an incident consistent: a reason for each decision, a notice only when reporting, no negative count', async () => {
+    const incident = { summary: 'Leak', discoveredAt: new Date(), dataAffected: 'Emails', risks: 'Phishing', measures: 'Closed' };
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'no_report' }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'no_report', decisionReason: 'Low risk', reportedToAnpdAt: new Date() }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, peopleAffected: -1 }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'report', decisionReason: 'Emails at risk', reportedToAnpdAt: new Date(), peopleAffected: 0 }))).toBe('no error');
+  });
+
+  it('keeps the access log of an account after the account is deleted, for its legal hold', async () => {
+    const [user] = await db.insert(users).values({ email: `gone-${randomUUID()}@clientsearch.example` }).returning();
+    await db.insert(accessLogs).values({ userId: user!.id, ip: '203.0.113.9', method: 'GET', route: '/app' });
+    await db.delete(users).where(eq(users.id, user!.id));
+    expect(await db.select({ ip: accessLogs.ip }).from(accessLogs).where(eq(accessLogs.userId, user!.id))).toEqual([{ ip: '203.0.113.9' }]);
   });
 });

@@ -4,7 +4,8 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, finds, securityEvents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, removals, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { sha256Hex } from './hash.js';
 import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
 import { newFind, newWorkspace } from './testing/finds.js';
@@ -105,14 +106,27 @@ describe('sweepRetention', () => {
     expect(new Set(expired.map(row => row.urlHash))).toEqual(new Set([unsavedOnly.urlHash, heldByNobody.urlHash]));
     expect(expired.map(row => row.expiredAt)).toEqual([NOW, NOW]);
 
-    expect(logs.lines().map(({ level, msg }) => ({ level, msg }))).toEqual([
-      { level: 20, msg: 'Retention sweep starting' },
-      { level: 30, msg: 'Retention sweep finished' }
+    expect(logs.lines().map(({ level, msg, step, deleted }) => ({ level, msg, step, deleted }))).toEqual([
+      { level: 20, msg: 'Retention sweep starting', step: undefined, deleted: undefined },
+      ...Object.entries(counts).map(([step, deleted]) => ({ level: 20, msg: 'Retention sweep step done', step, deleted })),
+      { level: 30, msg: 'Retention sweep finished', step: undefined, deleted: undefined }
     ]);
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
-    expect(logs.lines()[1]).toMatchObject(counts);
+    expect(logs.lines().at(-1)).toMatchObject(counts);
 
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+  });
+
+  it('never deletes the removal list, the incident register or the hashes of expired finds, however old', async () => {
+    const long = new Date('1990-01-01T00:00:00Z');
+    const hash = sha256Hex(`kept-${crypto.randomUUID()}`);
+    await db.insert(removals).values({ hash, kind: 'handle', createdAt: long });
+    await db.insert(expiredFinds).values({ urlHash: hash, expiredAt: long });
+    const [incident] = await db.insert(securityIncidents).values({ summary: 'Old', discoveredAt: long, dataAffected: 'Emails', risks: 'Low', measures: 'Closed', createdAt: long, updatedAt: long }).returning();
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ hash: removals.hash }).from(removals).where(eq(removals.hash, hash))).toEqual([{ hash }]);
+    expect(await db.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, hash))).toEqual([{ urlHash: hash }]);
+    expect(await db.select({ id: securityIncidents.id }).from(securityIncidents).where(eq(securityIncidents.id, incident!.id))).toEqual([{ id: incident!.id }]);
   });
 
   it('keeps the first expiry time when a link to the same post expires again', async () => {
@@ -154,11 +168,13 @@ describe('runRetention', () => {
     expect(await runRetention(inject('databaseUrl'), logs.logger, NOW)).toMatchObject({ sessions: expect.any(Number) as number });
     const open = await pool.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where application_name = 'clientsearch-retention'");
     expect(open.rows).toEqual([{ count: 0 }]);
-    expect(logs.lines().map(line => line.msg)).toEqual(['Retention sweep starting', 'Database connection opened', 'Retention sweep finished']);
-    expect(logs.lines()[1]).toMatchObject({ applicationName: 'clientsearch-retention' });
+    expect(logs.lines().filter(line => (line.level as number) >= 30).map(line => line.msg)).toEqual(['Retention sweep finished']);
+    expect(logs.lines().find(line => line.msg === 'Database connection opened')).toMatchObject({ applicationName: 'clientsearch-retention' });
   });
 
-  it('fails loudly when the database cannot be reached', async () => {
-    await expect(runRetention(unreachableUrl(), quiet(), NOW)).rejects.toMatchObject({ message: expect.stringMatching(/^Failed query: delete from "sessions"/) as string, cause: { code: 'ECONNREFUSED' } });
+  it('fails loudly when the database cannot be reached, naming the step that failed', async () => {
+    const logs = captureLogs('retention');
+    await expect(runRetention(unreachableUrl(), logs.logger, NOW)).rejects.toMatchObject({ message: expect.stringMatching(/^Failed query: delete from "sessions"/) as string, cause: { code: 'ECONNREFUSED' } });
+    expect(logs.lines().filter(line => (line.level as number) >= 40)).toMatchObject([{ level: 50, msg: 'Retention sweep step failed', step: 'sessions' }]);
   });
 });

@@ -126,4 +126,11 @@ describe('incidentForm', () => {
     expect(errors({ reportedToAnpdAt: '2026-12-19T11:30' })).toEqual({ reportedToAnpdAt: 'Choose to report it before recording the notice' });
     expect(errors({ decision: 'no_report', decisionReason: 'Low risk', reportedToAnpdAt: '2026-12-19T11:30' })).toEqual({ reportedToAnpdAt: 'Choose to report it before recording the notice' });
   });
+
+  it('needs the notice and the message to users to fall between the discovery and now', () => {
+    const reported = { decision: 'report', decisionReason: 'Emails at risk' };
+    expect(errors({ ...reported, reportedToAnpdAt: '2026-12-19T10:59', usersNotifiedAt: '2026-12-19T10:59' })).toEqual({ reportedToAnpdAt: 'Use a time after it was discovered', usersNotifiedAt: 'Use a time after it was discovered' });
+    expect(errors({ ...reported, reportedToAnpdAt: '2026-12-19T12:01', usersNotifiedAt: '2026-12-19T12:01' })).toEqual({ reportedToAnpdAt: 'Use a time that has passed', usersNotifiedAt: 'Use a time that has passed' });
+    expect(errors({ ...reported, reportedToAnpdAt: '2026-12-19T11:00', usersNotifiedAt: '2026-12-19T12:00' })).toEqual({});
+  });
 });

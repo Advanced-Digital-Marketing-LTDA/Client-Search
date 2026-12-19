@@ -9,6 +9,11 @@ import { accessLogs } from './db/schema.js';
  */
 export async function recordAccess(db: Database, event: Pick<RequestEvent, 'getClientAddress' | 'request' | 'route' | 'locals'>, userId: string): Promise<void> {
   const entry = { userId, ip: event.getClientAddress(), method: event.request.method, route: event.route.id };
-  await db.insert(accessLogs).values(entry);
+  try {
+    await db.insert(accessLogs).values(entry);
+  } catch (err) {
+    event.locals.log.error({ err, userId, method: entry.method, route: entry.route }, 'Access log write failed');
+    throw err;
+  }
   event.locals.log.debug({ userId, method: entry.method, route: entry.route }, 'Access recorded');
 }

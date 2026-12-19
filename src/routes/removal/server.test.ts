@@ -45,7 +45,9 @@ describe('the removal page', () => {
     expect(await submit('two words', { actions: portuguese })).toEqual({
       failure: { status: 400, data: { errors: { target: 'Informe um link como https://www.reddit.com/r/… ou um perfil como @seunome.' }, values: { target: 'two words' } } }
     });
-    const long = `https://example.org/${'a'.repeat(2030)}`;
+    const longest = `https://example.org/${'a'.repeat(2048 - 'https://example.org/'.length)}`;
+    expect(await submit(longest)).toMatchObject({ data: { removed: { kind: 'url' } } });
+    const long = `${longest}a`;
     expect(await submit(long, { actions: portuguese })).toEqual({ failure: { status: 400, data: { errors: { target: 'Use no máximo 2.048 caracteres.' }, values: { target: long } } } });
     expect(await submit('')).toMatchObject({ failure: { status: 400, data: { errors: { target: 'Enter a link such as https://www.reddit.com/r/… or a handle such as @yourname.' } } } });
   });
@@ -63,5 +65,11 @@ describe('the removal page', () => {
     expect(await submit(handle, { ip })).toEqual({ failure: { status: 429, data: { errors: { form: 'Too many requests from your network. Try again in 15 minutes.' }, values: { target: handle } } } });
     expect(await app.connection.db.select().from(removals).where(eq(removals.hash, sha256Hex(handle)))).toEqual([]);
     expect(await submit(handle)).toMatchObject({ data: { removed: { kind: 'handle', alreadyListed: false } } });
+  });
+
+  it('does not count input it refuses toward the limit', async () => {
+    const ip = testAddress();
+    for (let hit = 0; hit < 25; hit += 1) expect(await submit('two words', { ip })).toMatchObject({ failure: { status: 400 } });
+    expect(await submit(`counted-${crypto.randomUUID()}`, { ip })).toMatchObject({ data: { removed: { kind: 'handle', alreadyListed: false } } });
   });
 });

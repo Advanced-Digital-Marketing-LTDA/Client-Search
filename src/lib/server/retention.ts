@@ -38,21 +38,36 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date): P
   const logCutoff = monthsBefore(now, LOG_MONTHS);
   const findCutoff = new Date(now.getTime() - UNSAVED_FIND_DAYS * DAY_MS);
   logger.debug({ now, logCutoff, findCutoff }, 'Retention sweep starting');
-  const count = async (rows: Promise<unknown[]>) => (await rows).length;
-  const counts: SweepCounts = {
-    sessions: await count(db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id })),
-    emailTokens: await count(db.delete(emailTokens).where(lt(emailTokens.expiresAt, now)).returning({ id: emailTokens.id })),
-    webauthnChallenges: await count(db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, now)).returning({ id: webauthnChallenges.sessionId })),
-    securityEvents: await count(db.delete(securityEvents).where(lt(securityEvents.createdAt, logCutoff)).returning({ id: securityEvents.id })),
-    accessLogs: await count(db.delete(accessLogs).where(lt(accessLogs.createdAt, logCutoff)).returning({ id: accessLogs.id })),
-    unsavedFinds: await count(
-      db
-        .delete(workspaceFinds)
-        .where(sql`${workspaceFinds.savedAt} is null and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${findCutoff})`)
-        .returning({ findId: workspaceFinds.findId })
-    ),
-    finds: await expireFinds(db, findCutoff, now)
-  };
+  const rows = async (deleted: PromiseLike<unknown[]>) => (await deleted).length;
+  const steps: [keyof SweepCounts, () => Promise<number>][] = [
+    ['sessions', () => rows(db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id }))],
+    ['emailTokens', () => rows(db.delete(emailTokens).where(lt(emailTokens.expiresAt, now)).returning({ id: emailTokens.id }))],
+    ['webauthnChallenges', () => rows(db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, now)).returning({ id: webauthnChallenges.sessionId }))],
+    ['securityEvents', () => rows(db.delete(securityEvents).where(lt(securityEvents.createdAt, logCutoff)).returning({ id: securityEvents.id }))],
+    ['accessLogs', () => rows(db.delete(accessLogs).where(lt(accessLogs.createdAt, logCutoff)).returning({ id: accessLogs.id }))],
+    [
+      'unsavedFinds',
+      () =>
+        rows(
+          db
+            .delete(workspaceFinds)
+            .where(sql`${workspaceFinds.savedAt} is null and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${findCutoff})`)
+            .returning({ findId: workspaceFinds.findId })
+        )
+    ],
+    ['finds', () => expireFinds(db, findCutoff, now)]
+  ];
+  // Each step commits on its own, so a failure names its step and leaves the earlier steps' deletions done.
+  const counts = {} as SweepCounts;
+  for (const [step, run] of steps) {
+    try {
+      counts[step] = await run();
+    } catch (err) {
+      logger.error({ err, step }, 'Retention sweep step failed');
+      throw err;
+    }
+    logger.debug({ step, deleted: counts[step] }, 'Retention sweep step done');
+  }
   logger.info({ ...counts }, 'Retention sweep finished');
   return counts;
 }

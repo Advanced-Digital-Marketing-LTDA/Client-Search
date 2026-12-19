@@ -95,6 +95,28 @@ describe('the incident register', () => {
     expect((await run(detailLoad as Run, event(`/admin/incidents/${id}`, adminToken, undefined, id))) as { data: { values: Record<string, string> } }).toMatchObject({ data: { values: update } });
   });
 
+  it('keeps who recorded an incident when it is updated', async () => {
+    const id = await record();
+    await app.connection.db.update(securityIncidents).set({ recordedBy: null }).where(eq(securityIncidents.id, id));
+    expect(await run(detail.default as Run, event(`/admin/incidents/${id}`, adminToken, { ...FORM, summary: 'Changed' }, id))).toEqual({ data: { saved: true } });
+    expect(await app.connection.db.select({ recordedBy: securityIncidents.recordedBy, summary: securityIncidents.summary }).from(securityIncidents).where(eq(securityIncidents.id, id))).toEqual([{ recordedBy: null, summary: 'Changed' }]);
+  });
+
+  it('refuses to run for a signed-out visitor, and records nothing', async () => {
+    const id = await record();
+    const before = (await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).length;
+    for (const [action, built] of [
+      [listLoad, event('/admin/incidents', undefined)],
+      [list.default, event('/admin/incidents', undefined, FORM)],
+      [detailLoad, event(`/admin/incidents/${id}`, undefined, undefined, id)],
+      [detail.default, event(`/admin/incidents/${id}`, undefined, { ...FORM, summary: 'Changed' }, id)]
+    ] as const) {
+      await expect(run(action as Run, built)).rejects.toThrow('A guarded route ran without a session; the auth hook did not run');
+    }
+    expect((await app.connection.db.select({ id: securityIncidents.id }).from(securityIncidents)).length).toBe(before);
+    expect((await app.connection.db.select({ summary: securityIncidents.summary }).from(securityIncidents).where(eq(securityIncidents.id, id)))[0]!.summary).toBe(FORM.summary);
+  });
+
   it('refuses a bad update, and answers 404 for an unknown or malformed id', async () => {
     const id = await record();
     expect(await run(detail.default as Run, event(`/admin/incidents/${id}`, adminToken, { ...FORM, discoveredAt: 'yesterday' }, id))).toMatchObject({ failure: { status: 400, data: { errors: { discoveredAt: 'Enter a date and time' } } } });

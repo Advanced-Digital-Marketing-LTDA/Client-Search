@@ -2,7 +2,10 @@ import type { RequestEvent } from '@sveltejs/kit';
 import * as fc from 'fast-check';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { recordAccess } from '../access-log.js';
+import { connect } from '../db/client.js';
 import { accessLogs } from '../db/schema.js';
+import { unreachableUrl } from '../testing/database.js';
 import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
@@ -157,6 +160,19 @@ describe('the access log', () => {
     const result = await visit('/app', await tokenFor(app.connection, user), 'GET', '/app');
     expect(result.logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Access recorded', userId: user.id, method: 'GET', route: '/app' }));
     expect(result.logs.raw()).not.toContain(VISITOR_IP);
+  });
+
+  it('logs a failed write with the user and route, without the address, and fails the request', async () => {
+    const logs = captureLogs();
+    const down = connect(unreachableUrl(), logs.logger, { applicationName: 'clientsearch-test', max: 1 });
+    const event = { request: new Request(new URL('/app', ORIGIN)), route: { id: '/app' }, locals: localsFor(logs.logger), getClientAddress: () => VISITOR_IP } as unknown as RequestEvent;
+    try {
+      await expect(recordAccess(down.db, event, 'f0f0f0f0-0000-4000-8000-000000000001')).rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } });
+    } finally {
+      await down.pool.end();
+    }
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Access log write failed', userId: 'f0f0f0f0-0000-4000-8000-000000000001', method: 'GET', route: '/app' }));
+    expect(logs.raw()).not.toContain(VISITOR_IP);
   });
 });
 
