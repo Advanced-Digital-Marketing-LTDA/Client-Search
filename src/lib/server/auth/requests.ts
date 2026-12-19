@@ -33,6 +33,23 @@ export function signedIn(event: Pick<RequestEvent, 'locals'>) {
   return { session, user };
 }
 
+/** How long after signing in a session may change how the account signs in, so a stolen session cookie cannot swap the second factors. */
+export const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
+export const RECENT_SIGN_IN_MESSAGE = 'Changes to two-factor sign-in need a sign-in from the last 15 minutes. Sign out, sign in again, then make the change.';
+
+/** Whether a session signed in recently enough to change how the account signs in. Signed-in sessions are made new at each full sign-in. */
+export function signedInRecently(session: { createdAt: Date }, now: Date): boolean {
+  return now.getTime() - session.createdAt.getTime() <= RECENT_SIGN_IN_MS;
+}
+
+/** The session and user when they signed in recently enough to change how the account signs in; otherwise logs the refusal and returns undefined. */
+export function recentlySignedIn(event: Pick<RequestEvent, 'locals'>, now: Date) {
+  const current = signedIn(event);
+  if (signedInRecently(current.session, now)) return current;
+  event.locals.log.warn({ userId: current.user.id, signedInAt: current.session.createdAt }, 'Two-factor change refused: the sign-in is older than 15 minutes');
+  return undefined;
+}
+
 const base64url = z.string().regex(/^[A-Za-z0-9_-]+$/);
 
 /** The shape of a browser's WebAuthn answer; @simplewebauthn/server checks the contents. */

@@ -1,10 +1,11 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { checkTotp } from '#lib/server/auth/totp-credentials.js';
 import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { base32 } from '#lib/server/auth/base32.js';
 import { createUser } from '#lib/server/auth/users.js';
 import { readSession } from '#lib/server/auth/sessions.js';
+import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
 import { passkeysOf } from '#lib/server/auth/passkeys.js';
 import { recoveryCodesLeft } from '#lib/server/auth/recovery-codes.js';
 import { securityEvents, sessions } from '#lib/server/db/schema.js';
@@ -61,7 +62,7 @@ describe('security settings', () => {
   it('shows a new user no second factors, and flags a required visit', async () => {
     const user = await newUser();
     const token = await tokenFor(app.connection, user);
-    expect(await page(token, '/settings/security?required=1')).toEqual({ email: user.email, admin: false, required: true, factors: { totp: false, passkeys: 0 }, pendingTotp: null, passkeys: [], recoveryCodesLeft: 0 });
+    expect(await page(token, '/settings/security?required=1')).toEqual({ email: user.email, admin: false, required: true, factors: { totp: false, passkeys: 0 }, pendingTotp: null, passkeys: [], recoveryCodesLeft: 0, recentSignIn: true });
   });
 
   it('sets up an authenticator app with a QR code, turns it on with a code, and gives the first recovery codes once', async () => {
@@ -184,6 +185,73 @@ describe('security settings', () => {
     expect(await run(actions.signout_everywhere!, await webEvent(app.connection, '/settings/security?/signout_everywhere', { method: 'POST', token }))).toEqual({ data: { signedOutOthers: 2 } });
     expect(await app.connection.db.select().from(sessions).where(eq(sessions.userId, user.id))).toHaveLength(1);
     expect(await lastEvent(user.id)).toMatchObject({ event: 'sign_out_everywhere', succeeded: true, details: { sessionsEnded: 2 } });
+  });
+});
+
+describe('changes to two-factor sign-in need a recent sign-in', () => {
+  const MINUTE = 60_000;
+  const signedInAt = new Date('2026-12-19T10:00:00Z');
+  const at = (ms: number) => vi.setSystemTime(new Date(signedInAt.getTime() + ms));
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A user and a session that signed in at signedInAt, with the clock then moved on by `age`. */
+  async function signedInAgo(age: number) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    at(0);
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    at(age);
+    return { user, token };
+  }
+  const post = (action: string, token: string, form?: Record<string, string>) => webEvent(app.connection, `/settings/security?/${action}`, { method: 'POST', token, form });
+  const refused = { failure: { status: 403, data: { errors: { form: RECENT_SIGN_IN_MESSAGE }, values: {} } } };
+
+  it('allows a change exactly 15 minutes after signing in and refuses it a millisecond later, saying why on the page', async () => {
+    const fresh = await signedInAgo(15 * MINUTE);
+    expect((await page(fresh.token)).recentSignIn).toBe(true);
+    expect(await run(actions.totp_start!, await post('totp_start', fresh.token))).toEqual({ data: { started: true } });
+    const stale = await signedInAgo(15 * MINUTE + 1);
+    expect((await page(stale.token)).recentSignIn).toBe(false);
+    const logs = captureLogs();
+    const event = await post('totp_start', stale.token);
+    event.locals.log = logs.logger;
+    expect(await run(actions.totp_start!, event)).toEqual(refused);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Two-factor change refused: the sign-in is older than 15 minutes', userId: stale.user.id, signedInAt: signedInAt.toISOString() }));
+    expect((await page(stale.token)).pendingTotp).toBeNull();
+  });
+
+  it('refuses every change of factors and recovery codes from an old sign-in, and changes nothing', async () => {
+    const { user, token } = await signedInAgo(0);
+    const pending = await enableTotp(token, user.id);
+    const key = decodeBase32(pending.secret);
+    expect(await run(actions.totp_confirm!, await post('totp_confirm', token, { code: hotp(key, totpStep(new Date())) }))).toMatchObject({ data: { totpAdded: true } });
+    const before = await page(token);
+    at(16 * MINUTE);
+    for (const [action, form] of [['totp_start'], ['totp_confirm', { code: '123456' }], ['totp_remove'], ['passkey_added'], ['passkey_remove', { id: 'abc' }], ['recovery_create']] as const) {
+      expect(await run(actions[action]!, await post(action, token, form))).toEqual(refused);
+    }
+    expect(await page(token)).toEqual({ ...before, recentSignIn: false });
+  });
+
+  it('refuses to start or finish adding a passkey from an old sign-in', async () => {
+    const { user, token } = await signedInAgo(16 * MINUTE);
+    const options = await registrationOptions((await webEvent(app.connection, '/api/passkeys/registration/options', { method: 'POST', token })) as never);
+    expect(options.status).toBe(403);
+    expect(await options.json()).toEqual({ message: RECENT_SIGN_IN_MESSAGE });
+    const finish = await registration((await webEvent(app.connection, '/api/passkeys/registration', { method: 'POST', token, json: { name: 'Laptop', response: {} } })) as never);
+    expect(finish.status).toBe(403);
+    expect(await finish.json()).toEqual({ message: RECENT_SIGN_IN_MESSAGE });
+    expect(await passkeysOf(app.connection.db, user.id)).toEqual([]);
+  });
+
+  it('still signs out every other device from an old sign-in', async () => {
+    const { user, token } = await signedInAgo(0);
+    const other = await tokenFor(app.connection, user);
+    at(16 * MINUTE);
+    expect(await run(actions.signout_everywhere!, await post('signout_everywhere', token))).toEqual({ data: { signedOutOthers: 1 } });
+    expect(await signedInAs(other)).toBeUndefined();
   });
 });
 

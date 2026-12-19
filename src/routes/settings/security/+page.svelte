@@ -32,6 +32,13 @@
   {#if data.required}
     <p class="card error" role="alert">Admins must use two-factor sign-in. Add an authenticator app or a passkey to continue.</p>
   {/if}
+  {#if !data.recentSignIn}
+    <section class="card stack" aria-labelledby="recent-heading">
+      <h2 id="recent-heading">Sign in again to make changes</h2>
+      <p>Changes to two-factor sign-in need a sign-in from the last 15 minutes. You can still sign out of other devices.</p>
+      <form method="POST" action="/signout"><button>Sign out of {data.email} to sign in again</button></form>
+    </section>
+  {/if}
   {#if form?.errors?.form}<p class="error" role="alert">{form.errors.form}</p>{/if}
 
   {#if form?.recoveryCodes}

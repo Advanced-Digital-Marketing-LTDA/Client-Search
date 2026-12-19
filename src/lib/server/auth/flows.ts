@@ -1,7 +1,7 @@
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import type { Database } from '../db/client.js';
+import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { users } from '../db/schema.js';
 import type { Mailer } from '../mail/mailer.js';
@@ -41,7 +41,7 @@ function audit(deps: AuthDeps, event: SecurityEventName, succeeded: boolean, fie
 }
 
 /** Opens a session after the first factor: waiting for a second one if the user has any, otherwise signed in. */
-async function startSession(deps: AuthDeps, user: User): Promise<IssuedSession> {
+async function startSession(deps: Pick<AuthDeps, 'logger' | 'now'> & { db: Queryable }, user: User): Promise<IssuedSession> {
   const stage = (await hasSecondFactor(deps.db, user.id)) ? 'second_factor' : 'signed_in';
   return createSession(deps.db, deps.logger, user.id, stage, deps.now);
 }
@@ -136,24 +136,29 @@ export async function requestSignInLink(deps: AuthDeps, email: string): Promise<
 
 /** Signs in with an emailed link, creating the account on first use; the link proves the email, so it is marked confirmed. */
 export async function signInWithLink(deps: AuthDeps, token: string): Promise<IssuedSession | undefined> {
-  const link = await consumeEmailToken(deps.db, deps.logger, token, 'sign_in', deps.now);
-  if (!link) {
+  // One transaction, so a failure making the account or session leaves the link unused for another try.
+  const signedIn = await deps.db.transaction(async tx => {
+    const link = await consumeEmailToken(tx, deps.logger, token, 'sign_in', deps.now);
+    if (!link) return undefined;
+    let user = await findUserByEmail(tx, link.email);
+    const details: Record<string, unknown> = {};
+    if (!user) user = await createUser(tx, deps.logger, { email: link.email, passwordHash: null, verified: true }, deps.now);
+    else if (!user.emailVerifiedAt) {
+      // Anyone could have signed up with this email and a password of their choosing; the link proves only the inbox, so
+      // that password goes. Its owner can set one again with a reset link.
+      await tx.update(users).set({ emailVerifiedAt: deps.now, passwordHash: null, updatedAt: deps.now }).where(eq(users.id, user.id));
+      if (user.passwordHash) {
+        deps.logger.info({ userId: user.id }, 'Unconfirmed password removed at first link sign-in');
+        details.unconfirmedPasswordRemoved = true;
+      }
+    }
+    return { user, details, issued: await startSession({ ...deps, db: tx }, user) };
+  });
+  if (!signedIn) {
     await audit(deps, 'sign_in_link', false, { details: { reason: 'link invalid, used or expired' } });
     return undefined;
   }
-  let user = await findUserByEmail(deps.db, link.email);
-  const details: Record<string, unknown> = {};
-  if (!user) user = await createUser(deps.db, deps.logger, { email: link.email, passwordHash: null, verified: true }, deps.now);
-  else if (!user.emailVerifiedAt) {
-    // Anyone could have signed up with this email and a password of their choosing; the link proves only the inbox, so
-    // that password goes. Its owner can set one again with a reset link.
-    await deps.db.update(users).set({ emailVerifiedAt: deps.now, passwordHash: null, updatedAt: deps.now }).where(eq(users.id, user.id));
-    if (user.passwordHash) {
-      deps.logger.info({ userId: user.id }, 'Unconfirmed password removed at first link sign-in');
-      details.unconfirmedPasswordRemoved = true;
-    }
-  }
-  const issued = await startSession(deps, user);
+  const { user, details, issued } = signedIn;
   await audit(deps, 'sign_in_link', true, { userId: user.id, email: user.email, details: { stage: issued.session.stage, ...details } });
   return issued;
 }
