@@ -46,7 +46,8 @@ async function startSession(deps: Pick<AuthDeps, 'logger' | 'now'> & { db: Query
   return createSession(deps.db, deps.logger, user.id, stage, deps.now);
 }
 
-async function sendConfirmation(deps: AuthDeps, user: User): Promise<void> {
+/** Emails a new link to confirm the user's email. */
+export async function sendConfirmation(deps: AuthDeps, user: User): Promise<void> {
   const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'verify_email', email: user.email, userId: user.id }, deps.now);
   await deps.mailer.send(verifyEmailMessage(user.email, linkTo(deps.origin, PATHS.verifyEmail, token)), 'verify_email');
 }
@@ -98,11 +99,11 @@ async function invalidConfirmation(deps: AuthDeps): Promise<'invalid'> {
   return 'invalid';
 }
 
-export type PasswordSignIn = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong' } | { kind: 'paused' } | { kind: 'unconfirmed' };
+export type PasswordSignIn = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong' } | { kind: 'paused' } | { kind: 'unconfirmed'; user: User };
 
 /**
- * Signs in with an email and password. A wrong email and a wrong password get the same answer. An unconfirmed email gets
- * a new confirmation link. After ten wrong passwords in 15 minutes the email can only sign in by link until the window passes.
+ * Signs in with an email and password. A wrong email and a wrong password get the same answer. An unconfirmed email is
+ * refused with its user, for the caller to send a new confirmation link once its email limits allow. After ten wrong passwords in 15 minutes the email can only sign in by link until the window passes.
  */
 export async function signInWithPassword(deps: AuthDeps, email: string, password: string): Promise<PasswordSignIn> {
   if (await passwordSignInPaused(deps.db, deps.logger, email, deps.now)) {
@@ -117,9 +118,8 @@ export async function signInWithPassword(deps: AuthDeps, email: string, password
     return { kind: 'wrong' };
   }
   if (!user.emailVerifiedAt) {
-    await sendConfirmation(deps, user);
     await audit(deps, 'sign_in_password', false, { userId: user.id, email, details: { reason: 'email not confirmed' } });
-    return { kind: 'unconfirmed' };
+    return { kind: 'unconfirmed', user };
   }
   const issued = await startSession(deps, user);
   await audit(deps, 'sign_in_password', true, { userId: user.id, email, details: { stage: issued.session.stage } });

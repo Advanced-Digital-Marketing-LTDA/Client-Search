@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
 import { configureApp } from '../app.js';
@@ -31,7 +32,8 @@ export async function startWebApp(): Promise<WebApp> {
     SMTP_URL: catcher.url,
     EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
-    ADMIN_EMAILS: ADMIN_EMAIL
+    ADMIN_EMAILS: ADMIN_EMAIL,
+    ADDRESS_HEADER: 'X-Forwarded-For'
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
   configureApp(env, logs.logger);
@@ -85,10 +87,19 @@ export interface EventOptions {
   body?: string | ReadableStream<Uint8Array>;
   token?: string;
   routeId?: string;
+  /** The caller's address; a fresh one by default, so rate limits on one test never reach another. */
+  ip?: string;
 }
 
+/** A random address in the IPv6 documentation range. */
+export function testAddress(): string {
+  return `2001:db8::${randomBytes(6).toString('hex').match(/.{4}/g)!.join(':')}`;
+}
+
+export type TestEvent = RequestEvent & { cookies: CookieJar; sentHeaders: Record<string, string> };
+
 /** A RequestEvent built from a real Request, with the session the auth hook would have read from the token. */
-export async function webEvent(connection: Connection, path: string, { method = 'GET', form, json, body, token, routeId = path }: EventOptions = {}): Promise<RequestEvent & { cookies: CookieJar }> {
+export async function webEvent(connection: Connection, path: string, { method = 'GET', form, json, body, token, routeId = path, ip = testAddress() }: EventOptions = {}): Promise<TestEvent> {
   const logs = captureLogs();
   const init: RequestInit = { method };
   if (form) init.body = new URLSearchParams(form);
@@ -103,6 +114,7 @@ export async function webEvent(connection: Connection, path: string, { method = 
     const valid = await readSession(connection.db, logs.logger, token, new Date());
     if (valid) Object.assign(locals, { session: valid.session, user: valid.user });
   }
+  const sentHeaders: Record<string, string> = {};
   return {
     request,
     url: new URL(request.url),
@@ -110,14 +122,15 @@ export async function webEvent(connection: Connection, path: string, { method = 
     params: {},
     locals,
     cookies,
-    getClientAddress: () => '198.51.100.4',
-    setHeaders: () => {},
+    sentHeaders,
+    getClientAddress: () => ip,
+    setHeaders: (headers: Record<string, string>) => Object.assign(sentHeaders, headers),
     platform: undefined,
     isDataRequest: false,
     isSubRequest: false,
     isRemoteRequest: false,
     fetch
-  } as unknown as RequestEvent & { cookies: CookieJar };
+  } as unknown as TestEvent;
 }
 
 /** A session token for a user at the given stage. */

@@ -3,6 +3,7 @@ import { authDepsFor } from '#lib/server/app.js';
 import { verifyEmail } from '#lib/server/auth/flows.js';
 import { linkToken } from '#lib/server/auth/requests.js';
 import { fieldError, formError, readForm } from '#lib/server/forms.js';
+import { limitForm, signInLimits } from '#lib/server/limits.js';
 import type { Actions, PageServerLoad } from './$types';
 
 /** Shows a form rather than confirming on open, since mail scanners open links. */
@@ -17,6 +18,8 @@ export const actions: Actions = {
   default: async event => {
     const form = await readForm(event.request, confirmForm, ['password']);
     if (!form.ok) return form.failure;
+    const limited = await limitForm(event, signInLimits(event));
+    if (limited) return limited;
     const outcome = await verifyEmail(authDepsFor(event), form.data.token, form.data.password);
     if (outcome === 'confirmed') return { confirmed: true };
     if (outcome === 'wrong_password') return fieldError(400, 'password', 'That is not the password this account was created with. If you did not create it, ignore the email, or sign in with an email link instead.');

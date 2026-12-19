@@ -6,10 +6,10 @@ import { localsFor, requestEvent } from './testing/request-event.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function run(status: number, response?: Response) {
+async function run(status: number, response?: Response, url = 'https://a.example/things?x=1') {
   const capture = captureLogs();
   const handle = createHandle(capture.logger);
-  const event = requestEvent(new Request('https://a.example/things?x=1', { method: 'POST' }), '/things');
+  const event = requestEvent(new Request(url, { method: 'POST' }), '/things');
   const out = await handle({ event, resolve: async () => response ?? new Response('body', { status }) });
   return { out, event, lines: capture.lines() };
 }
@@ -54,6 +54,28 @@ describe('createHandle', () => {
     expect(out.status).toBe(302);
     expect(out.headers.get('location')).toBe('https://a.example/elsewhere');
     expect(out.headers.get('x-request-id')).toMatch(UUID_V4);
+  });
+});
+
+describe('security headers', () => {
+  const expected = {
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'same-origin',
+    'x-frame-options': 'DENY',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)'
+  };
+  const sent = (out: Response) => Object.fromEntries(Object.keys(expected).concat('strict-transport-security').map(name => [name, out.headers.get(name)]));
+
+  it('sends them on every response, with HSTS only over https', async () => {
+    expect(sent((await run(200)).out)).toEqual({ ...expected, 'strict-transport-security': 'max-age=31536000; includeSubDomains' });
+    expect(sent((await run(500)).out)).toEqual({ ...expected, 'strict-transport-security': 'max-age=31536000; includeSubDomains' });
+    expect(sent((await run(200, undefined, 'http://localhost:4330/')).out)).toEqual({ ...expected, 'strict-transport-security': null });
+  });
+
+  it('sends them on responses whose headers were immutable', async () => {
+    expect(sent((await run(0, Response.redirect('https://a.example/elsewhere', 302))).out)).toEqual({ ...expected, 'strict-transport-security': 'max-age=31536000; includeSubDomains' });
   });
 });
 

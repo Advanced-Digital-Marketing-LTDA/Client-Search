@@ -5,8 +5,8 @@ import { ConfigError, loadMigrationEnv, loadSetupEnv, loadWebEnv, logLevelOf, pa
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
-const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example' };
-const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'] };
+const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example', ADDRESS_HEADER: 'X-Forwarded-For' };
+const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'], ADDRESS_HEADER: 'X-Forwarded-For' };
 
 describe('loadWebEnv', () => {
   it('reads a complete environment', () => {
@@ -95,6 +95,31 @@ describe('loadWebEnv', () => {
         expect(() => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: short })).toThrow(ConfigError);
       })
     );
+  });
+});
+
+describe('proxy settings', () => {
+  const { ADDRESS_HEADER: _header, ...direct } = db;
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...direct, SOURCE_COMMIT: 'local', ...overrides });
+
+  it('refuses an https origin without the header that carries the visitor address, since every visitor would then share the proxy address and its rate limits', () => {
+    expect(web({ ORIGIN: 'https://a.example' })).toThrow(/^Invalid environment: ADDRESS_HEADER: must name the header the HTTPS proxy sets with the visitor's address, such as X-Forwarded-For/);
+    for (const header of ['', ' ']) expect(web({ ORIGIN: 'https://a.example', ADDRESS_HEADER: header })).toThrow(/^Invalid environment: ADDRESS_HEADER: /);
+  });
+
+  it('names a missing header together with every other bad setting', () => {
+    expect(web({ ORIGIN: 'https://a.example', LOG_LEVEL: 'loud' })).toThrow(/LOG_LEVEL: .*; ADDRESS_HEADER: /);
+  });
+
+  it('accepts an https origin with a header and any whole number of proxies, and a local http origin with neither', () => {
+    expect(web({ ORIGIN: 'https://a.example', ADDRESS_HEADER: 'X-Forwarded-For', XFF_DEPTH: '2' })()).toMatchObject({ ADDRESS_HEADER: 'X-Forwarded-For', XFF_DEPTH: '2' });
+    expect(web({ ORIGIN: 'https://a.example', ADDRESS_HEADER: 'CF-Connecting-IP' })().ADDRESS_HEADER).toBe('CF-Connecting-IP');
+    expect(web({ ORIGIN: 'http://localhost:3000' })().ADDRESS_HEADER).toBeUndefined();
+  });
+
+  it('refuses a header that is not a header name and a proxy count that is not a whole number above zero', () => {
+    for (const header of ['X Forwarded For', 'X-Forwarded-For:', 'a\nb']) expect(web({ ORIGIN: 'https://a.example', ADDRESS_HEADER: header })).toThrow(/^Invalid environment: ADDRESS_HEADER: must be a header name/);
+    for (const depth of ['0', '-1', '1.5', 'one', '', '01']) expect(web({ ORIGIN: 'https://a.example', ADDRESS_HEADER: 'X-Forwarded-For', XFF_DEPTH: depth })).toThrow(/^Invalid environment: XFF_DEPTH: must be the number of proxies/);
   });
 });
 

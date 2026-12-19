@@ -204,3 +204,14 @@ export const securityEvents = pgTable(
     index('security_events_created_at_idx').on(table.createdAt)
   ]
 );
+
+/**
+ * Request counts for rate limits: one row per limit and caller, holding the current fixed window. The key is an unkeyed
+ * SHA-256 of the limit's name and the caller's address or email. That keeps them out of plain view, but anyone with the
+ * table can find one by hashing guesses, so treat the table as personal data.
+ */
+export const rateLimits = pgTable('rate_limits', {
+  key: text('key').primaryKey(),
+  windowStartedAt: timestamp('window_started_at', { withTimezone: true }).notNull(),
+  hits: integer('hits').notNull()
+});

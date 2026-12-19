@@ -103,6 +103,42 @@ test.describe('wrong password', () => {
   });
 });
 
+test.describe('rate limits', () => {
+  test.use({ allowedStatuses: [400, 429] });
+
+  test('after 30 password attempts from one address, the next is refused with the wait', async ({ page, request, baseURL }) => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const response = await request.post('/signin?/password', { form: { email: email('flood'), password: 'not the password at all' }, headers: { origin: baseURL! } });
+      expect(response.status()).toBe(400);
+    }
+    await page.goto('/signin');
+    await page.locator('form', { hasText: 'With your password' }).getByLabel('Email').fill(email('flood'));
+    await page.getByLabel('Password').fill('not the password at all');
+    const [response] = await Promise.all([page.waitForResponse(response => response.request().method() === 'POST'), page.getByRole('button', { name: 'Sign in with password' }).click()]);
+    expect(response.status()).toBe(429);
+    expect(Number(response.headers()['retry-after'])).toBeGreaterThan(800);
+    await expect(page.getByRole('alert')).toHaveText('Too many attempts. Try again in 15 minutes.');
+  });
+
+  for (const { name, path, form, button } of [
+    { name: 'password reset', path: '/reset-password', form: (address: string) => ({ email: address }), button: 'Email me a reset link' },
+    { name: 'sign-up', path: '/signup', form: (address: string) => ({ email: address, password: PASSWORD }), button: 'Create account' }
+  ]) {
+    test(`after 5 emails to one address, the ${name} page says to wait`, async ({ page, request, baseURL }) => {
+      const address = email('flood');
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect((await request.post(path, { form: form(address), headers: { origin: baseURL! } })).status()).toBe(200);
+      }
+      await page.goto(path);
+      await page.getByLabel('Email').fill(address);
+      if (name === 'sign-up') await page.getByLabel('Password').fill(PASSWORD);
+      await page.getByRole('button', { name: button }).click();
+      await expect(page.getByRole('alert')).toHaveText('Too many attempts. Try again in 15 minutes.');
+      await expect(page.getByLabel('Email')).toHaveValue(address);
+    });
+  }
+});
+
 test('sign in by email link creates the account', async ({ page }) => {
   await signInByLink(page, email('link'));
   await expect(page).toHaveURL(/\/app$/);

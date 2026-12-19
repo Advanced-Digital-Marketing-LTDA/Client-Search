@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { expect, test as base } from '@playwright/test';
 
 type Options = {
@@ -8,6 +9,11 @@ type Options = {
 /** Fails any test whose page throws, logs a console error, loses a request or gets an unexpected error response. */
 export const test = base.extend<Options & { browserProblems: string[] }>({
   allowedStatuses: [[], { option: true }],
+  // Each test comes from its own address, as the app reads it from X-Forwarded-For (ADDRESS_HEADER), so one test's
+  // requests never use up another's rate limits.
+  extraHTTPHeaders: async ({ extraHTTPHeaders }, use) => {
+    await use({ ...extraHTTPHeaders, 'x-forwarded-for': `2001:db8::${randomBytes(6).toString('hex').match(/.{4}/g)!.join(':')}` });
+  },
   browserProblems: [
     async ({ page, allowedStatuses }, use) => {
       const problems: string[] = [];
@@ -26,7 +32,9 @@ export const test = base.extend<Options & { browserProblems: string[] }>({
       });
       page.on('response', response => {
         if (response.status() >= 400 && !allowedStatuses.includes(response.status())) {
-          problems.push(`response ${response.status()}: ${response.request().method()} ${response.url()}`);
+          // An unexpected 429 most likely means the app ignores X-Forwarded-For, so every test shares one address.
+          const hint = response.status() === 429 ? ' (is the app running with ADDRESS_HEADER=X-Forwarded-For and XFF_DEPTH=1?)' : '';
+          problems.push(`response ${response.status()}: ${response.request().method()} ${response.url()}${hint}`);
         }
       });
       await use(problems);

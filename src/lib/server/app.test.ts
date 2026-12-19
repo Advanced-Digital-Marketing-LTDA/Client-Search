@@ -13,7 +13,8 @@ describe('app services', () => {
       SMTP_URL: 'smtp://127.0.0.1:2525',
       EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
       TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-      ADMIN_EMAILS: 'one@clientsearch.example,two@clientsearch.example'
+      ADMIN_EMAILS: 'one@clientsearch.example,two@clientsearch.example',
+      ADDRESS_HEADER: 'X-Forwarded-For'
     });
     const logs = captureLogs();
     const services = configureApp(env, logs.logger);

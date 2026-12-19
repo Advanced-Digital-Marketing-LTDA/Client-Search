@@ -8,7 +8,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { issueEmailToken } from './email-tokens.js';
 import { hashToken } from './tokens.js';
-import { type AuthDeps, requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
+import { type AuthDeps, requestPasswordReset, sendConfirmation, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
 import { readSession } from './sessions.js';
 import { createUser } from './users.js';
 import { checkTotp } from './totp-credentials.js';
@@ -70,7 +70,9 @@ describe('verifyEmail', () => {
     await signUpWithPassword(deps(now), email, PASSWORD);
     const first = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
     expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000)), first, PASSWORD)).toBe('invalid');
-    expect(await signInWithPassword(deps(now), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    const refused = await signInWithPassword(deps(now), email, PASSWORD);
+    if (refused.kind !== 'unconfirmed') throw new Error(`expected unconfirmed, got ${refused.kind}`);
+    await sendConfirmation(deps(now), refused.user);
     const mails = catcher.messages().filter(mail => mail.to.includes(email) && mail.subject === 'Confirm your email for ClientSearch');
     const second = String(linkIn(mails.at(-1)!, '/verify-email').searchParams.get('token'));
     expect(second).not.toBe(first);
@@ -104,7 +106,7 @@ describe('verifyEmail', () => {
     expect(await verifyEmail(deps(), token, 'a password the address owner guessed')).toBe('wrong_password');
     const user = await db.query.users.findFirst({ where: eq(users.email, email) });
     expect(user?.emailVerifiedAt).toBeNull();
-    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
     expect((await eventsFor(email)).filter(row => row.event === 'email_verified')).toMatchObject([{ succeeded: false, userId: user?.id, details: { reason: 'wrong password' } }]);
     expect(await verifyEmail(deps(), token, PASSWORD)).toBe('confirmed');
   });
@@ -160,13 +162,14 @@ describe('signInWithPassword', () => {
     expect((await eventsFor(unknown)).at(-1)?.userId).toBeNull();
   });
 
-  it('sends a new confirmation link instead of signing in an unconfirmed email', async () => {
+  it('refuses an unconfirmed email with its user and sends no email itself', async () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(), email, PASSWORD);
     await catcher.waitFor(email);
     const before = catcher.messages().filter(mail => mail.to.includes(email)).length;
-    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
-    await expect.poll(() => catcher.messages().filter(mail => mail.to.includes(email)).length).toBe(before + 1);
+    const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
+    expect(catcher.messages().filter(mail => mail.to.includes(email))).toHaveLength(before);
     expect((await eventsFor(email)).at(-1)).toMatchObject({ event: 'sign_in_password', succeeded: false, details: { reason: 'email not confirmed' } });
   });
 
@@ -200,8 +203,9 @@ describe('signInWithPassword', () => {
   it('does not count sign-ins refused for an unconfirmed email as wrong passwords', async () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(), email, PASSWORD);
-    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
-    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed', user });
   });
 });
 
