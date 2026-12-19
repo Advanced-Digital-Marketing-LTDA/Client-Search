@@ -15,8 +15,11 @@ export function removalAction(language: Language) {
       .max(2048, text.tooLong)
       .transform((value, context) => {
         const target = removalTarget(value);
-        if (target === undefined) context.addIssue(text.invalid);
-        return target!;
+        if (target === undefined) {
+          context.addIssue(text.invalid);
+          return z.NEVER;
+        }
+        return target;
       })
   });
   return async (event: RequestEvent) => {

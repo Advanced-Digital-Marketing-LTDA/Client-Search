@@ -61,8 +61,9 @@ describe('removeFromClientSearch', () => {
     expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.findId, find.id))).toEqual([]);
     expect(await db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).where(eq(workspaceFinds.workspaceId, second.id))).toEqual([{ findId: other.id }]);
     expect(await db.select({ kind: removals.kind }).from(removals).where(eq(removals.hash, find.urlHash))).toEqual([{ kind: 'url' }]);
-    expect(logs.lines()).toMatchObject([{ level: 30, msg: 'Removal request applied', kind: 'url', hash: find.urlHash, alreadyListed: false, findsDeleted: 1 }]);
+    expect(logs.lines()).toMatchObject([{ level: 30, msg: 'Removal request applied', kind: 'url', alreadyListed: false, findsDeleted: 1 }]);
     expect(logs.raw()).not.toContain('reddit.com');
+    expect(logs.raw()).not.toContain(find.urlHash);
 
     expect(await removeFromClientSearch(db, captureLogs().logger, { kind: 'url', normalized })).toEqual({ alreadyListed: true, findsDeleted: 0 });
   });

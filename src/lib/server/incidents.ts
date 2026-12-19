@@ -49,8 +49,11 @@ const blankAsUndefined = <T extends z.ZodType<unknown, string>>(schema: T) =>
     .pipe(schema.optional());
 const brasiliaTime = z.string().transform((value, context) => {
   const time = fromBrasilia(value);
-  if (time === undefined) context.addIssue('Enter a date and time');
-  return time!;
+  if (time === undefined) {
+    context.addIssue('Enter a date and time');
+    return z.NEVER;
+  }
+  return time;
 });
 
 const AFTER_DISCOVERY = 'Use a time after it was discovered';

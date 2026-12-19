@@ -33,7 +33,7 @@ export interface RemovalResult {
 
 /**
  * Puts a link or handle on the removal list and deletes the stored find for a link, from every workspace. Only the hash
- * is kept and logged. A handle's existing finds are matched when finds record their author.
+ * is kept, and the log names neither. A handle's existing finds are matched when finds record their author.
  */
 export async function removeFromClientSearch(db: Database, logger: Logger, target: RemovalTarget): Promise<RemovalResult> {
   const hash = removalHash(target);
@@ -44,6 +44,7 @@ export async function removeFromClientSearch(db: Database, logger: Logger, targe
     const deleted = await tx.delete(finds).where(eq(finds.urlHash, hash)).returning({ id: finds.id });
     return { alreadyListed: listed.length === 0, findsDeleted: deleted.length };
   });
-  logger.info({ kind: target.kind, hash, ...result }, 'Removal request applied');
+  // A handle's hash can be reversed by trying public handles, so the log never names what was removed.
+  logger.info({ kind: target.kind, ...result }, 'Removal request applied');
   return result;
 }
