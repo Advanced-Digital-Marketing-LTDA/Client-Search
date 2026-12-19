@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { memberships, securityEvents, sessions, users, workspaces } from '../db/schema.js';
+import { emailTokens, memberships, securityEvents, sessions, users, workspaces } from '../db/schema.js';
 import { authDeps, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
-import { requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
+import { hashToken } from './tokens.js';
+import { type AuthDeps, requestPasswordReset, requestSignInLink, resetPassword, signInWithLink, signInWithPassword, signUpWithPassword, verifyEmail } from './flows.js';
 import { readSession } from './sessions.js';
 import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
@@ -130,14 +132,14 @@ describe('signInWithPassword', () => {
     const before = catcher.messages().filter(mail => mail.to.includes(email)).length;
     expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
     await expect.poll(() => catcher.messages().filter(mail => mail.to.includes(email)).length).toBe(before + 1);
-    expect((await eventsFor(email)).at(-1)).toMatchObject({ succeeded: false, details: { reason: 'email not confirmed' } });
+    expect((await eventsFor(email)).at(-1)).toMatchObject({ event: 'sign_in_password', succeeded: false, details: { reason: 'email not confirmed' } });
   });
 
   it('pauses password sign-in after ten wrong passwords in 15 minutes, even for the right one, and resumes after', async () => {
     const user = await confirmedUser();
     for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) expect(await signInWithPassword(deps(), user.email, `wrong ${i}`)).toEqual({ kind: 'wrong' });
     expect(await signInWithPassword(deps(), user.email, PASSWORD)).toEqual({ kind: 'paused' });
-    expect((await eventsFor(user.email)).at(-1)).toMatchObject({ succeeded: false, details: { reason: 'paused after too many failures' } });
+    expect((await eventsFor(user.email)).at(-1)).toMatchObject({ event: 'sign_in_password', succeeded: false, details: { reason: 'paused after too many failures' } });
     expect((await signInWithPassword(deps(new Date(Date.now() + 15 * 60 * 1000 + 1000)), user.email, PASSWORD)).kind).toBe('signed_in');
   });
 
@@ -227,5 +229,83 @@ describe('password reset', () => {
     await requestPasswordReset(deps(), email);
     expect(catcher.messages().some(mail => mail.to.includes(email))).toBe(false);
     expect(await eventsFor(email)).toMatchObject([{ event: 'password_reset_requested', succeeded: false, details: { reason: 'no account' } }]);
+  });
+});
+
+/** Sign-in steps whose audit entries carry a browser name of their own, so a test can read back exactly its own trail. */
+function trail() {
+  const userAgent = `trail-${randomUUID()}`;
+  const logs = captureLogs();
+  return {
+    deps: (now = new Date()): AuthDeps => ({ ...authDeps(db, logs, catcher, now), context: { ip: '203.0.113.9', userAgent } }),
+    events: async () =>
+      (await db.select().from(securityEvents).where(eq(securityEvents.userAgent, userAgent)).orderBy(securityEvents.id)).map(({ event, succeeded, userId, email, details }) => ({ event, succeeded, userId, email, details })),
+    mailPurposes: () => logs.lines().filter(line => line.msg === 'Sending email').map(line => line.purpose),
+    links: () => logs.lines().filter(line => line.msg === 'Email link issued' || line.msg === 'Email link checked').map(({ msg, purpose, userId, accepted }) => ({ msg, purpose, userId, accepted }))
+  };
+}
+
+describe('the audit trail', () => {
+  it('records each step of a password account, with the emails it sent', async () => {
+    const { deps: at, events, mailPurposes, links } = trail();
+    const email = uniqueEmail();
+    await signUpWithPassword(at(), email, PASSWORD);
+    const confirm = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
+    await signUpWithPassword(at(), email, PASSWORD);
+    await catcher.waitFor(email, 'You already have a ClientSearch account');
+    expect(await verifyEmail(at(), 'not-a-token')).toBe(false);
+    expect(await verifyEmail(at(), confirm)).toBe(true);
+    expect(await signInWithPassword(at(), email, 'not the password')).toEqual({ kind: 'wrong' });
+    expect((await signInWithPassword(at(), email, PASSWORD)).kind).toBe('signed_in');
+    await requestPasswordReset(at(), email);
+    const reset = String(linkIn(await catcher.waitFor(email, 'Reset your ClientSearch password'), '/reset-password/new').searchParams.get('token'));
+    expect(await resetPassword(at(), 'not-a-token', 'a brand new long password')).toBe(false);
+    expect(await resetPassword(at(), reset, 'a brand new long password')).toBe(true);
+    const user = (await db.query.users.findFirst({ where: eq(users.email, email) }))!;
+    const none = { userId: null, email: null };
+    expect(await events()).toEqual([
+      { event: 'sign_up', succeeded: true, userId: user.id, email, details: {} },
+      { event: 'sign_up', succeeded: false, userId: user.id, email, details: { reason: 'email already has an account' } },
+      { event: 'email_verified', succeeded: false, ...none, details: { reason: 'link invalid, used or expired' } },
+      { event: 'email_verified', succeeded: true, userId: user.id, email, details: {} },
+      { event: 'sign_in_password', succeeded: false, userId: user.id, email, details: { reason: 'wrong email or password' } },
+      { event: 'sign_in_password', succeeded: true, userId: user.id, email, details: { stage: 'signed_in' } },
+      { event: 'password_reset_requested', succeeded: true, userId: user.id, email, details: {} },
+      { event: 'password_reset', succeeded: false, ...none, details: { reason: 'link invalid, used or expired' } },
+      { event: 'password_reset', succeeded: true, userId: user.id, email, details: { sessionsEnded: 1 } }
+    ]);
+    expect(mailPurposes()).toEqual(['verify_email', 'account_exists', 'reset_password']);
+    expect(links()).toEqual([
+      { msg: 'Email link issued', purpose: 'verify_email', userId: user.id },
+      { msg: 'Email link checked', purpose: 'verify_email', accepted: false },
+      { msg: 'Email link checked', purpose: 'verify_email', accepted: true },
+      { msg: 'Email link issued', purpose: 'reset_password', userId: user.id },
+      { msg: 'Email link checked', purpose: 'reset_password', accepted: false },
+      { msg: 'Email link checked', purpose: 'reset_password', accepted: true }
+    ]);
+  });
+
+  it('records sign-in links, ties a link to an existing account, and keeps the first confirmation time', async () => {
+    const { deps: at, events, mailPurposes } = trail();
+    const email = uniqueEmail();
+    const first = new Date(Date.now() - 60_000);
+    await requestSignInLink(at(first), email);
+    expect(await signInWithLink(at(first), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
+    const user = (await db.query.users.findFirst({ where: eq(users.email, email) }))!;
+    expect(await signInWithLink(at(), 'not-a-token')).toBeUndefined();
+    await requestSignInLink(at(), email);
+    const mails = catcher.messages().filter(mail => mail.to.includes(email));
+    const token = String(linkIn(mails.at(-1)!, '/signin/link').searchParams.get('token'));
+    expect(await db.query.emailTokens.findFirst({ where: eq(emailTokens.id, hashToken(token)) })).toMatchObject({ purpose: 'sign_in', email, userId: user.id });
+    expect(await signInWithLink(at(), token)).toBeDefined();
+    expect((await db.query.users.findFirst({ where: eq(users.id, user.id) }))?.emailVerifiedAt).toEqual(first);
+    expect(await events()).toEqual([
+      { event: 'sign_in_link_sent', succeeded: true, userId: null, email, details: {} },
+      { event: 'sign_in_link', succeeded: true, userId: user.id, email, details: { stage: 'signed_in' } },
+      { event: 'sign_in_link', succeeded: false, userId: null, email: null, details: { reason: 'link invalid, used or expired' } },
+      { event: 'sign_in_link_sent', succeeded: true, userId: user.id, email, details: {} },
+      { event: 'sign_in_link', succeeded: true, userId: user.id, email, details: { stage: 'signed_in' } }
+    ]);
+    expect(mailPurposes()).toEqual(['sign_in', 'sign_in']);
   });
 });

@@ -5,7 +5,7 @@ import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
 import { localsFor } from '../testing/request-event.js';
-import { createAuthHandle, safeNext } from './guard.js';
+import { clearSessionCookie, createAuthHandle, safeNext, setSessionCookie } from './guard.js';
 import { createSession } from './sessions.js';
 import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
@@ -102,6 +102,20 @@ describe('the auth hook', () => {
     const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
     await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id, hotp(key, totpStep(new Date())), new Date(), false);
     expect(await visit('/app', token)).toMatchObject({ status: 200, resolved: true });
+  });
+});
+
+describe('the session cookie', () => {
+  it('is HTTP-only, same-site and sent over HTTPS only when the site uses HTTPS, and is cleared with the same settings', async () => {
+    const user = await newUser();
+    const issued = await createSession(app.connection.db, captureLogs().logger, user.id, 'signed_in', new Date());
+    for (const [origin, secure] of [['https://app.clientsearch.example', true], ['http://localhost:4330', false]] as const) {
+      const cookies = new CookieJar();
+      setSessionCookie(cookies as never, new URL('/app', origin), issued);
+      expect(cookies.sets.get('session')).toEqual({ value: issued.token, options: { path: '/', httpOnly: true, sameSite: 'lax', secure, expires: issued.session.expiresAt } });
+      clearSessionCookie(cookies as never, new URL('/app', origin));
+      expect(cookies.deleted.get('session')).toEqual({ path: '/', httpOnly: true, sameSite: 'lax', secure });
+    }
   });
 });
 

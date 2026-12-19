@@ -1,15 +1,15 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { passkeys, sessions, totpCredentials, webauthnChallenges } from '../db/schema.js';
+import { passkeys, securityEvents, sessions, totpCredentials, webauthnChallenges } from '../db/schema.js';
 import { SoftwareAuthenticator } from '../testing/authenticator.js';
 import { authDeps, ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { secondFactorWithPasskey, secondFactorWithRecoveryCode, secondFactorWithTotp } from './flows.js';
-import { authenticationOptions, CHALLENGE_LIFETIME_MS, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
+import { authenticationOptions, CHALLENGE_LIFETIME_MS, checked, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
 import { recoveryCodesLeft, replaceRecoveryCodes, useRecoveryCode, normalizeRecoveryCode, RECOVERY_CODE_COUNT } from './recovery-codes.js';
-import { createSession, readSession, SECOND_FACTOR_ATTEMPTS, type Session } from './sessions.js';
+import { completeSecondFactor, createSession, endAllSessions, endSession, failSecondFactor, readSession, SECOND_FACTOR_ATTEMPTS, type Session } from './sessions.js';
 import { checkTotp, pendingTotpKey, removeTotp, startTotpSetup } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
 import { createUser, hasSecondFactor, secondFactorsOf } from './users.js';
@@ -240,6 +240,61 @@ describe('passkeys', () => {
     expect(await secondFactorWithPasskey(deps(), rp, { ...session, secondFactorFailures: 1 }, theirs.get(options))).toEqual({ kind: 'wrong', reason: 'The passkey prompt expired. Try again.' });
   });
 
+  it('asks for user verification without requiring it, and accepts a device that was only touched', async () => {
+    const user = await newUser();
+    const now = new Date();
+    const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
+    const options = await registrationOptions(db, quiet(), rp, session, user, now);
+    expect(options.authenticatorSelection).toEqual({ residentKey: 'preferred', userVerification: 'preferred', requireResidentKey: false });
+    const touched = new SoftwareAuthenticator(ORIGIN, { userVerified: false, transports: [] });
+    expect(await finishRegistration(db, quiet(), rp, session, user, touched.create(options), 'Key', now)).toMatchObject({ ok: true, passkey: { transports: [] } });
+    const signingIn = await waiting(user.id);
+    const request = await authenticationOptions(db, quiet(), rp, signingIn, now);
+    expect(request.userVerification).toBe('preferred');
+    expect((await secondFactorWithPasskey(deps(now), rp, signingIn, touched.get(request))).kind).toBe('signed_in');
+  });
+
+  it('treats a check that comes back unverified like a refused one', async () => {
+    const logs = captureLogs();
+    expect(await checked(logs.logger, { userId: 'u1' }, 'Passkey sign-in', () => Promise.resolve({ verified: false }))).toBeUndefined();
+    expect(await checked(logs.logger, { userId: 'u1' }, 'Passkey sign-in', () => Promise.resolve({ verified: true, extra: 1 }))).toEqual({ verified: true, extra: 1 });
+    expect(logs.lines()).toMatchObject([{ level: 40, userId: 'u1', msg: 'Passkey sign-in did not verify' }]);
+  });
+
+  it('logs each passkey step with the user and passkey', async () => {
+    const logs = captureLogs();
+    const user = await newUser();
+    const now = new Date();
+    const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
+    const authenticator = new SoftwareAuthenticator(ORIGIN);
+    const added = await finishRegistration(db, logs.logger, rp, session, user, authenticator.create(await registrationOptions(db, logs.logger, rp, session, user, now)), 'Key', now);
+    if (!added.ok) throw new Error(added.reason);
+    const signingIn = await waiting(user.id);
+    const options = await authenticationOptions(db, logs.logger, rp, signingIn, now);
+    const signature = authenticator.get(options);
+    expect((await secondFactorWithPasskey({ ...deps(now), logger: logs.logger }, rp, signingIn, signature)).kind).toBe('signed_in');
+    const replay = await waiting(user.id);
+    await authenticationOptions(db, quiet(), rp, replay, now);
+    await secondFactorWithPasskey({ ...deps(now), logger: logs.logger }, rp, replay, signature);
+    const stranger = await waiting((await newUser()).id);
+    await authenticationOptions(db, logs.logger, rp, stranger, now);
+    await secondFactorWithPasskey({ ...deps(now), logger: logs.logger }, rp, stranger, authenticator.get(options));
+    await removePasskey(db, logs.logger, stranger.userId, added.passkey.id);
+    await removePasskey(db, logs.logger, user.id, added.passkey.id);
+    const passkeyLines = logs.lines().filter(line => String(line.msg).startsWith('Passkey'));
+    expect(passkeyLines.map(({ level, msg, userId, passkeyId, existing, passkeys: count, removed }) => ({ level, msg, userId, passkeyId, existing, count, removed }))).toEqual([
+      { level: 20, msg: 'Passkey registration started', userId: user.id, existing: 0 },
+      { level: 30, msg: 'Passkey added', userId: user.id, passkeyId: added.passkey.id },
+      { level: 20, msg: 'Passkey sign-in started', userId: user.id, count: 1 },
+      { level: 20, msg: 'Passkey sign-in verified', userId: user.id, passkeyId: added.passkey.id },
+      { level: 40, msg: 'Passkey sign-in was refused', userId: user.id, passkeyId: added.passkey.id },
+      { level: 20, msg: 'Passkey sign-in started', userId: stranger.userId, count: 0 },
+      { level: 40, msg: 'Passkey sign-in used a passkey this user does not have', userId: stranger.userId },
+      { level: 30, msg: 'Passkey removed', userId: stranger.userId, passkeyId: added.passkey.id, removed: false },
+      { level: 30, msg: 'Passkey removed', userId: user.id, passkeyId: added.passkey.id, removed: true }
+    ]);
+  });
+
   it('removes only the owner’s passkey', async () => {
     const { user, authenticator } = await withPasskey();
     const other = await newUser();
@@ -269,5 +324,122 @@ describe('readSession', () => {
     expect(issued.session.expiresAt).toEqual(new Date('2026-03-01T00:10:00Z'));
     expect(await readSession(db, quiet(), issued.token, new Date('2026-03-01T00:09:59Z'))).toMatchObject({ renewed: false, session: { stage: 'second_factor' } });
     expect(await readSession(db, quiet(), issued.token, new Date('2026-03-01T00:10:00Z'))).toBeUndefined();
+  });
+});
+
+describe('what the session steps log', () => {
+  it('logs creating, reading, renewing and ending sessions with the user, never the token', async () => {
+    const logs = captureLogs();
+    const user = await newUser();
+    const start = new Date('2026-05-01T00:00:00Z');
+    const issued = await createSession(db, logs.logger, user.id, 'signed_in', start);
+    await readSession(db, logs.logger, 'not a token', start);
+    await readSession(db, logs.logger, issued.token, new Date('2026-05-20T00:00:00Z'));
+    const other = await createSession(db, logs.logger, user.id, 'signed_in', start);
+    await endSession(db, logs.logger, other.session);
+    await endAllSessions(db, logs.logger, user.id);
+    const expired = await createSession(db, logs.logger, user.id, 'second_factor', start);
+    await readSession(db, logs.logger, expired.token, new Date('2026-05-01T01:00:00Z'));
+    expect(logs.lines().map(({ level, msg, userId, stage, expiresAt, ended }) => ({ level, msg, userId, stage, expiresAt, ended }))).toEqual([
+      { level: 20, msg: 'Session created', userId: user.id, stage: 'signed_in', expiresAt: '2026-05-31T00:00:00.000Z' },
+      { level: 20, msg: 'Session cookie matches no session' },
+      { level: 20, msg: 'Session renewed', userId: user.id, expiresAt: '2026-06-19T00:00:00.000Z' },
+      { level: 20, msg: 'Session created', userId: user.id, stage: 'signed_in', expiresAt: '2026-05-31T00:00:00.000Z' },
+      { level: 20, msg: 'Session ended', userId: user.id },
+      { level: 30, msg: 'Sessions ended', userId: user.id, ended: 1 },
+      { level: 20, msg: 'Session created', userId: user.id, stage: 'second_factor', expiresAt: '2026-05-01T00:10:00.000Z' },
+      { level: 20, msg: 'Expired session deleted', userId: user.id, stage: 'second_factor' }
+    ]);
+    expect(logs.raw()).not.toContain(issued.token);
+  });
+
+  it('logs used-up attempts and answers for a sign-in step that is already over', async () => {
+    const user = await newUser();
+    const logs = captureLogs();
+    const session = await waiting(user.id);
+    for (let attempt = 0; attempt < SECOND_FACTOR_ATTEMPTS; attempt += 1) await failSecondFactor(db, logs.logger, session);
+    expect(await failSecondFactor(db, logs.logger, session)).toBe(true);
+    expect(await completeSecondFactor(db, logs.logger, session, new Date())).toBeUndefined();
+    expect(logs.lines().map(({ level, msg, userId, failures }) => ({ level, msg, userId, failures }))).toEqual([
+      { level: 40, msg: 'Second-factor attempts used up; session ended', userId: user.id, failures: SECOND_FACTOR_ATTEMPTS },
+      { level: 40, msg: 'Wrong second factor for a waiting session that was already finished or ended', userId: user.id },
+      { level: 40, msg: 'Second factor accepted, but its waiting session was already finished or ended', userId: user.id }
+    ]);
+  });
+
+  it('logs authenticator-app checks and removal', async () => {
+    const logs = captureLogs();
+    const now = new Date();
+    const { user, key } = await withTotp(now);
+    const fresh = await newUser();
+    await checkTotp(db, logs.logger, KEY, fresh.id, '000000', now, true);
+    await checkTotp(db, logs.logger, KEY, user.id, hotp(key, totpStep(now) - 1), now, true);
+    await checkTotp(db, logs.logger, KEY, user.id, hotp(key, totpStep(now)), now, true);
+    await startTotpSetup(db, logs.logger, KEY, user.id);
+    await removeTotp(db, logs.logger, fresh.id);
+    await removeTotp(db, logs.logger, user.id);
+    await startTotpSetup(db, logs.logger, KEY, user.id);
+    expect(logs.lines().map(({ level, msg, userId, confirmed, accepted, removed }) => ({ level, msg, userId, confirmed, accepted, removed }))).toEqual([
+      { level: 20, msg: 'No authenticator app to check a code against', userId: fresh.id, confirmed: true },
+      { level: 20, msg: 'Authenticator code refused', userId: user.id, confirmed: true },
+      { level: 20, msg: 'Authenticator code checked', userId: user.id, confirmed: true, accepted: true },
+      { level: 30, msg: 'Authenticator app setup refused; one is already turned on', userId: user.id },
+      { level: 30, msg: 'Authenticator app removed', userId: fresh.id, removed: false },
+      { level: 30, msg: 'Authenticator app removed', userId: user.id, removed: true },
+      { level: 20, msg: 'Authenticator app setup started', userId: user.id }
+    ]);
+  });
+
+  it('logs recovery codes being made and checked, never the codes', async () => {
+    const logs = captureLogs();
+    const user = await newUser();
+    const [code = ''] = await replaceRecoveryCodes(db, logs.logger, user.id);
+    await useRecoveryCode(db, logs.logger, user.id, code, new Date());
+    await useRecoveryCode(db, logs.logger, user.id, code, new Date());
+    expect(logs.lines().map(({ level, msg, userId, count, accepted }) => ({ level, msg, userId, count, accepted }))).toEqual([
+      { level: 30, msg: 'Recovery codes replaced', userId: user.id, count: RECOVERY_CODE_COUNT },
+      { level: 20, msg: 'Recovery code checked', userId: user.id, accepted: true },
+      { level: 20, msg: 'Recovery code checked', userId: user.id, accepted: false }
+    ]);
+    expect(logs.raw()).not.toContain(code);
+    expect(normalizeRecoveryCode(' ABCDE-fghjk ')).toBe('abcdefghjk');
+  });
+});
+
+describe('the second-factor audit trail', () => {
+  it('records each answer with its method, reason and whether the step restarts', async () => {
+    const now = new Date();
+    const { user, key } = await withTotp(now);
+    const [code = ''] = await replaceRecoveryCodes(db, quiet(), user.id);
+    const first = await waiting(user.id, now);
+    await secondFactorWithTotp(deps(now), KEY, first, '000000');
+    await secondFactorWithTotp(deps(now), KEY, first, hotp(key, totpStep(now)));
+    await secondFactorWithRecoveryCode(deps(now), await waiting(user.id, now), code);
+    const events = await db.select().from(securityEvents).where(eq(securityEvents.userId, user.id)).orderBy(securityEvents.id);
+    expect(events.map(({ event, succeeded, details }) => ({ event, succeeded, details }))).toEqual([
+      { event: 'second_factor_totp', succeeded: false, details: { reason: 'That code is wrong or was already used.', restart: false } },
+      { event: 'second_factor_totp', succeeded: true, details: {} },
+      { event: 'second_factor_recovery_code', succeeded: true, details: {} }
+    ]);
+  });
+
+  it('records a passkey answer under its own name', async () => {
+    const { user, authenticator } = await withPasskey();
+    const session = await waiting(user.id);
+    await secondFactorWithPasskey(deps(), rp, session, authenticator.get(await authenticationOptions(db, quiet(), rp, session, new Date())));
+    expect(await db.select({ event: securityEvents.event, succeeded: securityEvents.succeeded }).from(securityEvents).where(eq(securityEvents.userId, user.id))).toEqual([{ event: 'second_factor_passkey', succeeded: true }]);
+  });
+
+  it('records a right answer that came too late as a failure', async () => {
+    const user = await newUser();
+    const [first = '', second = ''] = await replaceRecoveryCodes(db, quiet(), user.id);
+    const session = await waiting(user.id);
+    await secondFactorWithRecoveryCode(deps(), session, first);
+    await secondFactorWithRecoveryCode(deps(), session, second);
+    const events = await db.select().from(securityEvents).where(eq(securityEvents.userId, user.id)).orderBy(securityEvents.id);
+    expect(events.map(({ event, succeeded, details }) => ({ event, succeeded, details }))).toEqual([
+      { event: 'second_factor_recovery_code', succeeded: true, details: {} },
+      { event: 'second_factor_recovery_code', succeeded: false, details: { reason: 'the sign-in step was already finished or ended' } }
+    ]);
   });
 });

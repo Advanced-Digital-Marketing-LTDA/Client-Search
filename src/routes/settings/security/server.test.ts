@@ -4,6 +4,7 @@ import { checkTotp } from '#lib/server/auth/totp-credentials.js';
 import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { base32 } from '#lib/server/auth/base32.js';
 import { createUser } from '#lib/server/auth/users.js';
+import { readSession } from '#lib/server/auth/sessions.js';
 import { passkeysOf } from '#lib/server/auth/passkeys.js';
 import { recoveryCodesLeft } from '#lib/server/auth/recovery-codes.js';
 import { securityEvents, sessions } from '#lib/server/db/schema.js';
@@ -28,6 +29,12 @@ afterAll(() => app.close());
 const KEY = Buffer.alloc(32, 5);
 const run = (action: (event: never) => unknown, event: unknown) => outcomeOf(() => action(event as never));
 const newUser = () => createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+/** The user a session cookie value signs in, or undefined when it signs in no one. */
+const signedInAs = async (token: string | undefined) => {
+  if (token === undefined) return undefined;
+  const valid = await readSession(app.connection.db, captureLogs().logger, token, new Date());
+  return valid?.session.stage === 'signed_in' ? valid.user.id : undefined;
+};
 const lastEvent = async (userId: string) => (await app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, userId))).at(-1);
 
 async function page(token: string, path = '/settings/security') {
@@ -69,6 +76,7 @@ describe('security settings', () => {
     const confirmed = await run(actions.totp_confirm!, await webEvent(app.connection, '/settings/security?/totp_confirm', { method: 'POST', token, form: { code: hotp(key, totpStep(new Date())) } }));
     expect(confirmed).toEqual({ data: { totpAdded: true, recoveryCodes: expect.arrayContaining([expect.stringMatching(/^\w{5}-\w{5}$/)]) } });
     expect(((confirmed as { data: { recoveryCodes: string[] } }).data.recoveryCodes)).toHaveLength(10);
+    expect(await lastEvent(user.id)).toMatchObject({ event: 'recovery_codes_created', succeeded: true });
     expect(await page(token)).toMatchObject({ factors: { totp: true, passkeys: 0 }, pendingTotp: null, recoveryCodesLeft: 10 });
     expect(await run(actions.totp_start!, await webEvent(app.connection, '/settings/security?/totp_start', { method: 'POST', token }))).toEqual({ failure: { status: 409, data: { errors: { form: 'An authenticator app is already set up. Remove it first.' }, values: {} } } });
     expect(await run(actions.totp_remove!, await webEvent(app.connection, '/settings/security?/totp_remove', { method: 'POST', token }))).toEqual({ data: { totpRemoved: true } });
@@ -132,6 +140,7 @@ describe('security settings', () => {
     expect(await run(actions.passkey_remove!, await webEvent(app.connection, '/settings/security?/passkey_remove', { method: 'POST', token: other, form: { id: authenticator.credentialId } }))).toMatchObject({ failure: { status: 404, data: { errors: { form: 'That passkey is not on your account.' } } } });
     expect(await run(actions.passkey_remove!, await webEvent(app.connection, '/settings/security?/passkey_remove', { method: 'POST', token, form: { id: 'not/valid' } }))).toMatchObject({ failure: { status: 400, data: { errors: { id: 'Choose a passkey to remove' } } } });
     expect(await run(actions.passkey_remove!, await webEvent(app.connection, '/settings/security?/passkey_remove', { method: 'POST', token, form: { id: authenticator.credentialId } }))).toEqual({ data: { passkeyRemoved: true } });
+    expect(await lastEvent(user.id)).toMatchObject({ event: 'passkey_removed', succeeded: true, details: { passkeyId: authenticator.credentialId } });
   });
 
   it('refuses a passkey registration without a prompt, with bad JSON or the wrong shape', async () => {
@@ -152,7 +161,7 @@ describe('security settings', () => {
     await tokenFor(app.connection, user);
     expect(await run(actions.signout_everywhere!, await webEvent(app.connection, '/settings/security?/signout_everywhere', { method: 'POST', token }))).toEqual({ data: { signedOutOthers: 2 } });
     expect(await app.connection.db.select().from(sessions).where(eq(sessions.userId, user.id))).toHaveLength(1);
-    expect(await lastEvent(user.id)).toMatchObject({ event: 'sign_out_everywhere', details: { sessionsEnded: 2 } });
+    expect(await lastEvent(user.id)).toMatchObject({ event: 'sign_out_everywhere', succeeded: true, details: { sessionsEnded: 2 } });
   });
 });
 
@@ -179,7 +188,7 @@ describe('second-factor sign-in', () => {
     const event = await webEvent(app.connection, '/api/passkeys/authentication', { method: 'POST', token: again, json: { response: authenticator.get(retry), next: '/settings/security' } });
     const answer = await authentication(event as never);
     expect([answer.status, await answer.json()]).toEqual([200, { location: '/settings/security' }]);
-    expect(event.cookies.sets.get('session')?.value).not.toBe(again);
+    expect(await signedInAs(event.cookies.sets.get('session')?.value)).toBe(user.id);
   });
 
   it('answers a wrong passkey with its reason and ends the step after five failures', async () => {
@@ -207,10 +216,17 @@ describe('second-factor sign-in', () => {
     expect(await run(twoFactor.recovery!, await webEvent(app.connection, '/signin/two-factor?/recovery', { method: 'POST', token: waiting, form: { code: 'wrong-codes' } }))).toMatchObject({ failure: { status: 400, data: { errors: { form: 'That recovery code is wrong or was already used.' } } } });
     const event = await webEvent(app.connection, '/signin/two-factor?/recovery&next=%2Fapp', { method: 'POST', token: waiting, form: { code } });
     expect(await run(twoFactor.recovery!, event)).toEqual({ redirect: { status: 303, location: '/app' } });
+    expect(await signedInAs(event.cookies.sets.get('session')?.value)).toBe(user.id);
     const again = await tokenFor(app.connection, user, 'second_factor');
     let last: unknown;
-    for (let attempt = 0; attempt < 5; attempt += 1) last = await run(twoFactor.totp!, await webEvent(app.connection, '/signin/two-factor?/totp', { method: 'POST', token: again, form: { code: '000000' } }));
+    let attemptEvent = await webEvent(app.connection, '/signin/two-factor?/totp', { method: 'POST', token: again, form: { code: '000000' } });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      attemptEvent = await webEvent(app.connection, '/signin/two-factor?/totp', { method: 'POST', token: again, form: { code: '000000' } });
+      expect(attemptEvent.cookies.deleted.has('session')).toBe(false);
+      last = await run(twoFactor.totp!, attemptEvent);
+    }
     expect(last).toEqual({ redirect: { status: 303, location: '/signin?notice=restart' } });
+    expect(attemptEvent.cookies.deleted.has('session')).toBe(true);
   });
 
   it('completes with an authenticator code', async () => {

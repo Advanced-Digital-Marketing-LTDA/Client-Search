@@ -44,5 +44,5 @@ export async function useRecoveryCode(db: Database, logger: Logger, userId: stri
 }
 
 export async function recoveryCodesLeft(db: Database, userId: string): Promise<number> {
-  return single(await db.select({ n: count() }).from(recoveryCodes).where(and(eq(recoveryCodes.userId, userId), isNull(recoveryCodes.usedAt))), 'Counting recovery codes').n;
+  return single(await db.select({ n: count() }).from(recoveryCodes).where(and(eq(recoveryCodes.userId, userId), isNull(recoveryCodes.usedAt)))).n;
 }

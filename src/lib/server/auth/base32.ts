@@ -9,6 +9,7 @@ export function base32(bytes: Uint8Array): string {
     value = ((value << 8) | byte) & 0xfff;
     bits += 8;
     while (bits >= 5) {
+      // Stryker disable next-line BitwiseOperator: value is masked to 12 bits, so it is never negative and >> equals >>>.
       out += ALPHABET[(value >>> (bits - 5)) & 31];
       bits -= 5;
     }

@@ -74,7 +74,7 @@ const UNCHECKED: PasskeyOutcome = { ok: false, reason: 'That passkey could not b
 const EXPIRED: PasskeyOutcome = { ok: false, reason: 'The passkey prompt expired. Try again.' };
 
 /** Runs a WebAuthn check. A response that fails it, by throwing or by not verifying, is logged and returned as undefined. */
-async function checked<T extends { verified: boolean }>(logger: Logger, fields: Record<string, unknown>, action: string, run: () => Promise<T>): Promise<(T & { verified: true }) | undefined> {
+export async function checked<T extends { verified: boolean }>(logger: Logger, fields: Record<string, unknown>, action: string, run: () => Promise<T>): Promise<(T & { verified: true }) | undefined> {
   let result: T;
   try {
     result = await run();
@@ -100,9 +100,7 @@ export async function finishRegistration(db: Database, logger: Logger, rp: Relyi
     await db
       .insert(passkeys)
       .values({ id: credential.id, userId: user.id, name, publicKey: Buffer.from(credential.publicKey), counter: credential.counter, transports: credential.transports ?? [] })
-      .returning(),
-    'Inserting a passkey'
-  );
+      .returning());
   logger.info({ userId: user.id, passkeyId: passkey.id }, 'Passkey added');
   return { ok: true, passkey };
 }
@@ -130,7 +128,7 @@ export async function finishAuthentication(db: Database, logger: Logger, rp: Rel
     verifyAuthenticationResponse({ response, expectedChallenge: challenge, expectedOrigin: rp.origin, expectedRPID: rp.id, credential, requireUserVerification: false })
   );
   if (!verification) return UNCHECKED;
-  const updated = single(await db.update(passkeys).set({ counter: verification.authenticationInfo.newCounter, lastUsedAt: now }).where(eq(passkeys.id, passkey.id)).returning(), 'Updating a passkey');
+  const updated = single(await db.update(passkeys).set({ counter: verification.authenticationInfo.newCounter, lastUsedAt: now }).where(eq(passkeys.id, passkey.id)).returning());
   logger.debug({ userId: session.userId, passkeyId: passkey.id }, 'Passkey sign-in verified');
   return { ok: true, passkey: updated };
 }

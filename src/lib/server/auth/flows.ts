@@ -31,6 +31,7 @@ export const PATHS = { signIn: '/signin', signInLink: '/signin/link', verifyEmai
 /** Verified against when an email has no password, so a wrong email takes as long as a wrong password. */
 let decoyHash: Promise<string> | undefined;
 function decoy(): Promise<string> {
+  // Stryker disable next-line StringLiteral: any decoy text works, since no stored hash is checked against it.
   decoyHash ??= hashPassword('a decoy password that matches nothing');
   return decoyHash;
 }
@@ -72,7 +73,7 @@ export async function verifyEmail(deps: AuthDeps, token: string): Promise<boolea
     await audit(deps, 'email_verified', false, { details: { reason: 'link invalid, used or expired' } });
     return false;
   }
-  single(await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId)).returning({ id: users.id }), 'Confirming an email');
+  single(await deps.db.update(users).set({ emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId)).returning({ id: users.id }));
   await audit(deps, 'email_verified', true, { userId: link.userId, email: link.email });
   return true;
 }
@@ -90,6 +91,7 @@ export async function signInWithPassword(deps: AuthDeps, email: string, password
   }
   const user = await findUserByEmail(deps.db, email);
   const matches = await verifyPassword(user?.passwordHash ?? (await decoy()), password);
+  // Stryker disable next-line ConditionalExpression: a missing user or password was checked against the decoy, which never matches, so these two only narrow the type.
   if (!user || !user.passwordHash || !matches) {
     await audit(deps, 'sign_in_password', false, { userId: user?.id, email, details: { reason: 'wrong email or password' } });
     return { kind: 'wrong' };
@@ -147,7 +149,7 @@ export async function resetPassword(deps: AuthDeps, token: string, password: str
     const link = await consumeEmailToken(tx, deps.logger, token, 'reset_password', deps.now);
     if (!link?.userId) return undefined;
     const userId = link.userId;
-    single(await tx.update(users).set({ passwordHash, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)).returning({ id: users.id }), 'Setting a new password');
+    single(await tx.update(users).set({ passwordHash, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)).returning({ id: users.id }));
     return { userId, email: link.email, ended: await endAllSessions(tx, deps.logger, userId) };
   });
   if (!reset) {
@@ -160,28 +162,29 @@ export async function resetPassword(deps: AuthDeps, token: string, password: str
 
 export type SecondFactorResult = { kind: 'signed_in'; issued: IssuedSession } | { kind: 'wrong'; reason: string } | { kind: 'restart' };
 
-async function settleSecondFactor(deps: AuthDeps, session: Session, event: SecurityEventName, accepted: boolean, reason: string): Promise<SecondFactorResult> {
-  if (accepted) {
+/** Finishes a second-factor attempt: `refusal` is undefined when the answer was accepted, else the reason to show. */
+async function settleSecondFactor(deps: AuthDeps, session: Session, event: SecurityEventName, refusal: string | undefined): Promise<SecondFactorResult> {
+  if (refusal === undefined) {
     const issued = await completeSecondFactor(deps.db, deps.logger, session, deps.now);
     await audit(deps, event, issued !== undefined, { userId: session.userId, details: issued ? undefined : { reason: 'the sign-in step was already finished or ended' } });
     return issued ? { kind: 'signed_in', issued } : { kind: 'restart' };
   }
   const restart = await failSecondFactor(deps.db, deps.logger, session);
-  await audit(deps, event, false, { userId: session.userId, details: { reason, restart } });
-  return restart ? { kind: 'restart' } : { kind: 'wrong', reason };
+  await audit(deps, event, false, { userId: session.userId, details: { reason: refusal, restart } });
+  return restart ? { kind: 'restart' } : { kind: 'wrong', reason: refusal };
 }
 
 export async function secondFactorWithTotp(deps: AuthDeps, encryptionKey: Buffer, session: Session, code: string): Promise<SecondFactorResult> {
   const accepted = await checkTotp(deps.db, deps.logger, encryptionKey, session.userId, code, deps.now, true);
-  return settleSecondFactor(deps, session, 'second_factor_totp', accepted, 'That code is wrong or was already used.');
+  return settleSecondFactor(deps, session, 'second_factor_totp', accepted ? undefined : 'That code is wrong or was already used.');
 }
 
 export async function secondFactorWithRecoveryCode(deps: AuthDeps, session: Session, code: string): Promise<SecondFactorResult> {
   const accepted = await useRecoveryCode(deps.db, deps.logger, session.userId, code, deps.now);
-  return settleSecondFactor(deps, session, 'second_factor_recovery_code', accepted, 'That recovery code is wrong or was already used.');
+  return settleSecondFactor(deps, session, 'second_factor_recovery_code', accepted ? undefined : 'That recovery code is wrong or was already used.');
 }
 
 export async function secondFactorWithPasskey(deps: AuthDeps, rp: RelyingParty, session: Session, response: AuthenticationResponseJSON): Promise<SecondFactorResult> {
   const outcome = await finishAuthentication(deps.db, deps.logger, rp, session, response, deps.now);
-  return settleSecondFactor(deps, session, 'second_factor_passkey', outcome.ok, outcome.ok ? '' : outcome.reason);
+  return settleSecondFactor(deps, session, 'second_factor_passkey', outcome.ok ? undefined : outcome.reason);
 }

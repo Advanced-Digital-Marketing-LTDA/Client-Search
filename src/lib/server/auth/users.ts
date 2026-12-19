@@ -27,8 +27,8 @@ export interface NewUser {
 /** Creates a user with their own workspace, which they own. All three rows are written together or not at all. */
 export async function createUser(db: Database, logger: Logger, { email, passwordHash, verified }: NewUser, now: Date): Promise<User> {
   const user = await db.transaction(async tx => {
-    const created = single(await tx.insert(users).values({ email, passwordHash, emailVerifiedAt: verified ? now : null }).returning(), 'Inserting a user');
-    const workspace = single(await tx.insert(workspaces).values({ name: 'My workspace' }).returning({ id: workspaces.id }), 'Inserting a workspace');
+    const created = single(await tx.insert(users).values({ email, passwordHash, emailVerifiedAt: verified ? now : null }).returning());
+    const workspace = single(await tx.insert(workspaces).values({ name: 'My workspace' }).returning({ id: workspaces.id }));
     await tx.insert(memberships).values({ workspaceId: workspace.id, userId: created.id, role: 'owner' });
     return created;
   });
@@ -38,8 +38,8 @@ export async function createUser(db: Database, logger: Logger, { email, password
 
 /** The second factors a user has set up; an unconfirmed authenticator app does not count. */
 export async function secondFactorsOf(db: Database, userId: string): Promise<{ totp: boolean; passkeys: number }> {
-  const totp = single(await db.select({ n: count() }).from(totpCredentials).where(and(eq(totpCredentials.userId, userId), isNotNull(totpCredentials.confirmedAt))), 'Counting authenticator apps');
-  const keys = single(await db.select({ n: count() }).from(passkeys).where(eq(passkeys.userId, userId)), 'Counting passkeys');
+  const totp = single(await db.select({ n: count() }).from(totpCredentials).where(and(eq(totpCredentials.userId, userId), isNotNull(totpCredentials.confirmedAt))));
+  const keys = single(await db.select({ n: count() }).from(passkeys).where(eq(passkeys.userId, userId)));
   return { totp: totp.n > 0, passkeys: keys.n };
 }
 

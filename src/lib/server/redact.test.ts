@@ -35,6 +35,15 @@ describe('scrub', () => {
     );
   });
 
+  it('writes dates as ISO times at any depth, and says so when a date is invalid', async () => {
+    await fc.assert(
+      fc.property(fc.date({ noInvalidDate: true }), date => {
+        expect(scrub({ at: date, nested: { list: [date] } })).toEqual({ at: date.toISOString(), nested: { list: [date.toISOString()] } });
+      })
+    );
+    expect(scrub({ at: new Date(Number.NaN) })).toEqual({ at: 'Invalid Date' });
+  });
+
   it('masks bearer and basic credentials inside strings', () => {
     expect(scrub('call failed with Bearer abc.def-123 and Basic dXNlcjpwYXNz')).toBe(`call failed with Bearer ${REDACTED} and Basic ${REDACTED}`);
   });

@@ -21,6 +21,11 @@ export async function readJson<T extends z.ZodType>(event: Pick<RequestEvent, 'r
   return result.data;
 }
 
+/** The token an emailed link carries, or an empty one, for the page to post back. */
+export function linkToken(url: URL): { token: string } {
+  return { token: url.searchParams.get('token') ?? '' };
+}
+
 /** The session and user the auth hook found; the guard has already refused requests without them. */
 export function signedIn(event: Pick<RequestEvent, 'locals'>) {
   const { session, user } = event.locals;
