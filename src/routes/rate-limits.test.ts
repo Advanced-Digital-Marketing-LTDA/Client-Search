@@ -1,10 +1,10 @@
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { securityEvents } from '#lib/server/db/schema.js';
+import { rateLimits, securityEvents } from '#lib/server/db/schema.js';
 import { linkIn } from '#lib/server/testing/mail-catcher.js';
 import { createUser } from '#lib/server/auth/users.js';
 import { LIMITS } from '#lib/server/limits.js';
-import { hitLimit, type Limit } from '#lib/server/rate-limit.js';
+import { hitLimit, limitKey, type Limit } from '#lib/server/rate-limit.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { outcomeOf, startWebApp, testAddress, tokenFor, webEvent, type EventOptions, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -178,6 +178,21 @@ describe('second-factor limits per address', () => {
     await expectLimited(LIMITS.secondFactor, ip, passkeyOptions, '/api/passkeys/authentication/options', () => ({ method: 'POST', ip, token }), outcome => expect((outcome as { data: Response }).data.status).toBe(200), errorRefusal);
     const other = testAddress();
     await expectLimited(LIMITS.secondFactor, other, passkeySignIn, '/api/passkeys/authentication', () => ({ method: 'POST', ip: other, token, json: { response: { id: 'x', rawId: 'x', type: 'public-key', response: { clientDataJSON: 'x', authenticatorData: 'x', signature: 'x' }, clientExtensionResults: {} }, next: null } }), outcome => expect((outcome as { data: Response }).data.status).toBe(400), errorRefusal);
+  });
+});
+
+describe('second-factor limit per account', () => {
+  it('limits answers for one account across addresses and sign-ins', async () => {
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const cases: [Handler, string, Record<string, string> | undefined, (outcome: Outcome) => void, (message: string) => Outcome][] = [
+      [twoFactor.totp!, '/signin/two-factor?/totp', { code: '000000' }, failedWith(400, 'That code is wrong or was already used.'), formRefusal({})],
+      [twoFactor.recovery!, '/signin/two-factor?/recovery', { code: 'wrong-codes' }, failedWith(400, 'That recovery code is wrong or was already used.'), formRefusal({})],
+      [passkeyOptions, '/api/passkeys/authentication/options', undefined, outcome => expect((outcome as { data: Response }).data.status).toBe(200), errorRefusal]
+    ];
+    for (const [handler, path, form, allowed, refusal] of cases) {
+      await app.connection.db.delete(rateLimits).where(eq(rateLimits.key, limitKey(LIMITS.secondFactorPerAccount, user.id)));
+      await expectLimited(LIMITS.secondFactorPerAccount, user.id, handler, path, async () => ({ method: 'POST', token: await tokenFor(app.connection, user, 'second_factor'), form }), allowed, refusal);
+    }
   });
 });
 

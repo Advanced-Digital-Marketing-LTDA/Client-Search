@@ -15,6 +15,8 @@ export const LIMITS = {
   signIn: { name: 'sign_in', max: 30, windowMs: 15 * MINUTE },
   /** Second-factor attempts from one address, on top of the per-session cap. */
   secondFactor: { name: 'second_factor', max: 30, windowMs: 15 * MINUTE },
+  /** Second-factor attempts for one account from any address, so a leaked password can't buy unlimited fresh guesses. */
+  secondFactorPerAccount: { name: 'second_factor_account', max: 20, windowMs: 15 * MINUTE },
   /** Sign-in, reset and sign-up emails sent to one address. */
   emailsTo: { name: 'email', max: 5, windowMs: 15 * MINUTE },
   /** Sign-in, reset and sign-up emails asked for from one caller's address. */
@@ -26,6 +28,14 @@ export const LIMITS = {
 export type LimitCheck = readonly [limit: Limit, subject: string];
 
 type LimitedEvent = Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>;
+
+/** The checks for a second-factor prompt or answer: per caller's address, then per account. */
+export function secondFactorLimits(event: Pick<RequestEvent, 'getClientAddress'>, userId: string): LimitCheck[] {
+  return [
+    [LIMITS.secondFactor, event.getClientAddress()],
+    [LIMITS.secondFactorPerAccount, userId]
+  ];
+}
 
 /** The checks for a request that sends an email: per caller's address, then per recipient. */
 export function emailLimits(event: Pick<RequestEvent, 'getClientAddress'>, email: string): LimitCheck[] {
