@@ -29,6 +29,11 @@ export type LimitCheck = readonly [limit: Limit, subject: string];
 
 type LimitedEvent = Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>;
 
+/** The check for a password, link, confirmation or reset attempt: per caller's address. */
+export function signInLimits(event: Pick<RequestEvent, 'getClientAddress'>): LimitCheck[] {
+  return [[LIMITS.signIn, event.getClientAddress()]];
+}
+
 /** The checks for a second-factor prompt or answer: per caller's address, then per account. */
 export function secondFactorLimits(event: Pick<RequestEvent, 'getClientAddress'>, userId: string): LimitCheck[] {
   return [

@@ -206,8 +206,9 @@ export const securityEvents = pgTable(
 );
 
 /**
- * Request counts for rate limits: one row per limit and caller, holding the current fixed window. The key is a hash of
- * the limit's name and the caller's address or email, so no address or email is stored here.
+ * Request counts for rate limits: one row per limit and caller, holding the current fixed window. The key is an unkeyed
+ * SHA-256 of the limit's name and the caller's address or email. That keeps them out of plain view, but anyone with the
+ * table can find one by hashing guesses, so treat the table as personal data.
  */
 export const rateLimits = pgTable('rate_limits', {
   key: text('key').primaryKey(),

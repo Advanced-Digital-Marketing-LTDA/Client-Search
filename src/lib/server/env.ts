@@ -81,13 +81,26 @@ const adminEmails = z
   .transform(value => value.split(',').map(part => part.trim()))
   .pipe(z.array(emailAddress));
 
-const webSchema = coreSchema.extend({
-  DATABASE_URL: databaseUrl,
-  SMTP_URL: smtpUrl,
-  EMAIL_FROM: emailFrom,
-  TOTP_ENCRYPTION_KEY: encryptionKey,
-  ADMIN_EMAILS: adminEmails
-});
+/** Read by the Node adapter itself; checked here so an app behind an HTTPS proxy cannot start without them. */
+const addressHeader = z.string().regex(/^[A-Za-z0-9-]+$/, 'must be a header name such as X-Forwarded-For');
+const forwardedDepth = z.string().regex(/^[1-9]\d*$/, 'must be the number of proxies in front of the app, such as 1');
+
+const webSchema = coreSchema
+  .extend({
+    DATABASE_URL: databaseUrl,
+    SMTP_URL: smtpUrl,
+    EMAIL_FROM: emailFrom,
+    TOTP_ENCRYPTION_KEY: encryptionKey,
+    ADMIN_EMAILS: adminEmails,
+    ADDRESS_HEADER: addressHeader.optional(),
+    XFF_DEPTH: forwardedDepth.optional()
+  })
+  .refine(value => !String(value.ORIGIN).startsWith('https:') || value.ADDRESS_HEADER !== undefined, {
+    path: ['ADDRESS_HEADER'],
+    message: "must name the header the HTTPS proxy sets with the visitor's address, such as X-Forwarded-For; without it every visitor shares the proxy's address and its rate limits",
+    // Checked even when other settings are bad, so one error still names every bad variable.
+    when: () => true
+  });
 const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 

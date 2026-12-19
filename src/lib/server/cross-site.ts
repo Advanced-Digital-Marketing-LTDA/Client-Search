@@ -1,6 +1,10 @@
 import { Server } from 'node:http';
 import type { Logger } from 'pino';
 
+/** The most of each caller-written value logged, so a flood of long headers can't write long lines. */
+const LOGGED_LENGTH = 200;
+const bounded = (value: string | string[] | undefined) => (value === undefined ? null : String(value).slice(0, LOGGED_LENGTH));
+
 /**
  * Logs each cross-site form post SvelteKit refuses. SvelteKit answers those with 403 before the request hook runs, so
  * they carry no x-request-id and would otherwise leave no trace. The path is logged as sent but without its query, which
@@ -15,10 +19,10 @@ export function logRefusedCrossSite(server: Server, logger: Logger): void {
           method: req.method,
           // As sent, without the query. Not parsed: a target no URL parser accepts must not throw here. A server's
           // requests always have a url; only client-side messages leave it unset.
-          path: req.url!.split('?', 1)[0],
-          origin: req.headers.origin ?? null,
+          path: bounded(req.url!.split('?', 1)[0]),
+          origin: bounded(req.headers.origin),
           address: req.socket.remoteAddress,
-          forwardedFor: req.headers['x-forwarded-for'] ?? null
+          forwardedFor: bounded(req.headers['x-forwarded-for'])
         },
         'Cross-site request refused'
       );

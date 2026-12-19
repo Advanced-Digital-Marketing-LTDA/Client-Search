@@ -32,7 +32,8 @@ export async function startWebApp(): Promise<WebApp> {
     SMTP_URL: catcher.url,
     EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
-    ADMIN_EMAILS: ADMIN_EMAIL
+    ADMIN_EMAILS: ADMIN_EMAIL,
+    ADDRESS_HEADER: 'X-Forwarded-For'
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
   configureApp(env, logs.logger);

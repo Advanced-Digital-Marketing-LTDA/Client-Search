@@ -15,14 +15,13 @@
     "test": "vitest run",
     "test:mutation": "stryker run",
     "test:e2e": "playwright test",
-    "scan:secrets": "git ls-files -z | xargs -0 secretlint",
+    "scan:secrets": "node scripts/scan-secrets.mjs",
     "db:generate": "drizzle-kit generate",
     "db:setup": "node --env-file-if-exists=.env build/cli/setup-database.js",
     "db:migrate": "node --env-file-if-exists=.env build/cli/migrate.js"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
-    "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
     "@stryker-mutator/core": "10.2.0",
     "@stryker-mutator/vitest-runner": "10.2.0",
     "@sveltejs/adapter-node": "6.0.7",

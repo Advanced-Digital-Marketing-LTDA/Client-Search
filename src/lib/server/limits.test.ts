@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { securityEvents } from './db/schema.js';
-import { limitForm, limitRequest, refusal, waitMessage } from './limits.js';
+import { emailLimits, LIMITS, limitForm, limitRequest, refusal, secondFactorLimits, signInLimits, waitMessage } from './limits.js';
 import { outcomeOf, startWebApp, testAddress, webEvent, type WebApp } from './testing/web.js';
 
 let app: WebApp;
@@ -52,6 +52,32 @@ describe('refusal', () => {
   });
 });
 
+describe('LIMITS', () => {
+  const MINUTE = 60;
+  it.each([
+    ['signIn', 'sign_in', 30, 15 * MINUTE],
+    ['secondFactor', 'second_factor', 30, 15 * MINUTE],
+    ['secondFactorPerAccount', 'second_factor_account', 20, 15 * MINUTE],
+    ['emailsTo', 'email', 5, 15 * MINUTE],
+    ['emailsFrom', 'email_ip', 20, 15 * MINUTE],
+    ['clientErrors', 'client_errors', 60, MINUTE]
+  ] as const)('%s allows its stated number of hits, then refuses for its whole window', async (key, name, max, windowSeconds) => {
+    const ip = testAddress();
+    const event = await webEvent(app.connection, '/signin', { ip });
+    const subject = `subject-${Math.random()}`;
+    for (let hit = 0; hit < max; hit += 1) expect(await refusal(event, [[LIMITS[key], subject]], app.connection.db, at(0))).toBeUndefined();
+    expect(await refusal(event, [[LIMITS[key], subject]], app.connection.db, at(0))).toBe(windowSeconds);
+    expect((await auditFor(ip)).map(row => row.details)).toEqual([{ limit: name }]);
+  });
+
+  it('check sign-in by address, second factors by address then account, and emails by address then recipient', async () => {
+    const event = await webEvent(app.connection, '/signin', { ip: '2001:db8::7' });
+    expect(signInLimits(event)).toEqual([[LIMITS.signIn, '2001:db8::7']]);
+    expect(secondFactorLimits(event, 'user-1')).toEqual([[LIMITS.secondFactor, '2001:db8::7'], [LIMITS.secondFactorPerAccount, 'user-1']]);
+    expect(emailLimits(event, 'a@b.example')).toEqual([[LIMITS.emailsFrom, '2001:db8::7'], [LIMITS.emailsTo, 'a@b.example']]);
+  });
+});
+
 describe('waitMessage', () => {
   it('rounds the wait up to whole minutes', () => {
     expect(waitMessage(1)).toBe('Too many attempts. Try again in 1 minute.');
@@ -62,17 +88,23 @@ describe('waitMessage', () => {
 });
 
 describe('limitForm and limitRequest', () => {
+  afterEach(() => vi.useRealTimers());
+
   it('give nothing while allowed, then a 429 form failure that keeps the values, or a thrown 429', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at(0));
     const policy = limit(1);
     const ip = testAddress();
     const event = await webEvent(app.connection, '/signin', { ip });
     expect(await limitForm(event, [[policy, ip]], { email: 'a@b.example' })).toBeUndefined();
+    vi.setSystemTime(at(15_500));
     expect(await outcomeOf(() => limitForm(event, [[policy, ip]], { email: 'a@b.example' }))).toEqual({
       failure: { status: 429, data: { errors: { form: 'Too many attempts. Try again in 1 minute.' }, values: { email: 'a@b.example' } } }
     });
+    expect(event.sentHeaders['retry-after']).toBe('45');
     const other = limit(1);
     await expect(limitRequest(event, [[other, ip]])).resolves.toBeUndefined();
     expect(await outcomeOf(() => limitRequest(event, [[other, ip]]))).toEqual({ error: { status: 429, message: 'Too many attempts. Try again in 1 minute.' } });
-    expect(event.sentHeaders['retry-after']).toMatch(/^(59|60)$/);
+    expect(event.sentHeaders['retry-after']).toBe('60');
   });
 });

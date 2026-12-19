@@ -74,6 +74,13 @@ describe('logRefusedCrossSite', () => {
     expect(await send('/x?status=200')).toBe(200);
   });
 
+  it('cuts the path, origin and forwarded address to 200 characters, since the caller writes them', async () => {
+    const { logs, send } = await serve();
+    const long = (start: string) => start + 'a'.repeat(1000);
+    await send(`${long('/')}?status=403`, { method: 'POST', headers: { origin: long('https://'), 'x-forwarded-for': long('203.0.113.9, ') } });
+    expect(logs.lines()[1]).toMatchObject({ path: long('/').slice(0, 200), origin: long('https://').slice(0, 200), forwardedFor: long('203.0.113.9, ').slice(0, 200) });
+  });
+
   it('records a missing origin or forwarded address as null', async () => {
     const { logs, send } = await serve();
     await send('/signin?status=403', { method: 'POST' });

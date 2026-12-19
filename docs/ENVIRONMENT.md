@@ -37,12 +37,12 @@ Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made
 
 ## Behind Coolify's proxy
 
-Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one.
+Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one. The app refuses to start with an `https` `ORIGIN` and no `ADDRESS_HEADER`.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
-| `ADDRESS_HEADER` | Yes in Coolify | `X-Forwarded-For`, so the visitor's address is read from the header Coolify's proxy sets. Leave it unset when nothing sits in front of the app. |
-| `XFF_DEPTH` | Yes in Coolify | `1`, the number of proxies in front of the app. |
+| `ADDRESS_HEADER` | Yes when `ORIGIN` is `https` | `X-Forwarded-For`, so the visitor's address is read from the header Coolify's proxy sets. Leave it unset when nothing sits in front of the app. |
+| `XFF_DEPTH` | No | The number of proxies in front of the app, a whole number from 1; the adapter uses 1 when it is unset, which is right for Coolify. |
 
 ## Tests
 

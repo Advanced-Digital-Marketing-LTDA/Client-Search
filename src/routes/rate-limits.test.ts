@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { rateLimits, securityEvents } from '#lib/server/db/schema.js';
 import { linkIn } from '#lib/server/testing/mail-catcher.js';
+import { hashPassword } from '#lib/server/auth/password.js';
 import { createUser } from '#lib/server/auth/users.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { hitLimit, limitKey, type Limit } from '#lib/server/rate-limit.js';
@@ -93,6 +94,19 @@ describe('email limits', () => {
       const email = uniqueEmail();
       await expectLimited(LIMITS.emailsTo, email, handler, path, () => ({ method: 'POST', form: form(email) }), sentTo(() => email), formRefusal({ email }));
     }
+  });
+
+  it('limits the confirmation links a password sign-in resends, but not the sign-in of a confirmed account', async () => {
+    const password = 'a long enough password';
+    const unconfirmed = uniqueEmail();
+    await createUser(app.connection.db, captureLogs().logger, { email: unconfirmed, passwordHash: await hashPassword(password), verified: false }, new Date());
+    const resent = (outcome: Outcome) => expect(outcome).toEqual({ failure: { status: 403, data: { errors: { form: 'Confirm your email first. We sent you a new confirmation link.' }, values: { email: unconfirmed } } } });
+    await expectLimited(LIMITS.emailsTo, unconfirmed, signin.password!, '/signin?/password', () => ({ method: 'POST', form: { email: unconfirmed, password } }), resent, formRefusal({ email: unconfirmed }));
+    expect(app.catcher.messages().filter(mail => mail.to.includes(unconfirmed))).toHaveLength(1);
+    const confirmed = uniqueEmail();
+    await createUser(app.connection.db, captureLogs().logger, { email: confirmed, passwordHash: await hashPassword(password), verified: true }, new Date());
+    await spend(LIMITS.emailsTo, confirmed, 0);
+    expect(await outcomeOf(async () => signin.password!((await webEvent(app.connection, '/signin?/password', { method: 'POST', form: { email: confirmed, password } })) as never))).toEqual({ redirect: { status: 303, location: '/app' } });
   });
 
   it('limits the emails one address asks for, whatever the recipient', async () => {
