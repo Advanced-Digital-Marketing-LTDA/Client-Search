@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
@@ -188,7 +188,9 @@ describe('database URLs', () => {
     expect(web(undefined)).toThrow(/DATABASE_URL/);
   });
 
-  it('validates the migration and setup connections the same way', () => {
+  it('validates the migration, retention and setup connections the same way', () => {
+    expect(loadRetentionEnv({ DATABASE_URL: verified, MIGRATION_DATABASE_URL: verified })).toEqual({ DATABASE_URL: verified });
+    expect(() => loadRetentionEnv({ DATABASE_URL: 'postgres://a:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: DATABASE_URL: /);
     expect(loadMigrationEnv({ MIGRATION_DATABASE_URL: verified })).toEqual({ MIGRATION_DATABASE_URL: verified });
     expect(() => loadMigrationEnv({ MIGRATION_DATABASE_URL: 'postgres://o:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: MIGRATION_DATABASE_URL: /);
     expect(loadSetupEnv({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB })).toEqual({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB });

@@ -102,6 +102,7 @@ const webSchema = coreSchema
     when: () => true
   });
 const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
+const retentionSchema = z.object({ DATABASE_URL: databaseUrl });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;
@@ -132,6 +133,11 @@ export function loadWebEnv(source: Record<string, string | undefined> = process.
 /** The owner-role connection that runs migrations; the web server never reads it. */
 export function loadMigrationEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof migrationSchema> {
   return parseEnv(migrationSchema, source);
+}
+
+/** The retention sweep connects as the app role, which may delete rows but not change tables. */
+export function loadRetentionEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof retentionSchema> {
+  return parseEnv(retentionSchema, source);
 }
 
 /** The one-time setup needs a superuser connection and the two role connections it creates. */

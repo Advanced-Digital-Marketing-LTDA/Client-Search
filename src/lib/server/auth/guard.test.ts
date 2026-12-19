@@ -1,6 +1,8 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import * as fc from 'fast-check';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { accessLogs } from '../db/schema.js';
 import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
@@ -19,11 +21,13 @@ afterAll(() => app.close());
 
 const handle = () => createAuthHandle(() => app.connection.db, () => [ADMIN_EMAIL]);
 
-async function visit(path: string, token?: string, method = 'GET') {
+const VISITOR_IP = '2001:db8::77';
+
+async function visit(path: string, token?: string, method = 'GET', routeId: string | null = null) {
   const cookies = new CookieJar();
   if (token !== undefined) cookies.values.set('session', token);
   const logs = captureLogs();
-  const event = { url: new URL(path, ORIGIN), request: new Request(new URL(path, ORIGIN), { method }), cookies, locals: localsFor(logs.logger) } as unknown as RequestEvent;
+  const event = { url: new URL(path, ORIGIN), request: new Request(new URL(path, ORIGIN), { method }), cookies, locals: localsFor(logs.logger), route: { id: routeId }, getClientAddress: () => VISITOR_IP } as unknown as RequestEvent;
   let resolved = false;
   const response = await handle()({ event, resolve: async () => ((resolved = true), new Response('page')) });
   const body = response.headers.get('content-type')?.startsWith('application/json') ? await response.json() : undefined;
@@ -34,13 +38,13 @@ const newUser = (email = uniqueEmail()) => createUser(app.connection.db, capture
 
 describe('the auth hook', () => {
   it('sends a signed-out visitor of each protected page to sign in, keeping the path and query', async () => {
-    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security']) {
+    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/admin', '/admin/incidents/1']) {
       expect(await visit(path, undefined, 'POST')).toMatchObject({ status: 303, location: `/signin?${new URLSearchParams({ next: path })}`, resolved: false });
     }
   });
 
   it('lets anyone reach public pages, and leaves look-alike paths public', async () => {
-    for (const path of ['/', '/signin', '/signup', '/application', '/settingsx', '/healthz']) expect(await visit(path)).toMatchObject({ status: 200, resolved: true });
+    for (const path of ['/', '/signin', '/signup', '/application', '/settingsx', '/administrator', '/removal', '/pt/remocao', '/healthz']) expect(await visit(path)).toMatchObject({ status: 200, resolved: true });
   });
 
   it('reads a live session into locals and lets the user through', async () => {
@@ -112,7 +116,7 @@ describe('the auth hook', () => {
     const token = await tokenFor(app.connection, admin);
     const sent = await visit('/app', token);
     expect(sent).toMatchObject({ status: 303, location: '/settings/security?required=1' });
-    expect(sent.logs.lines()).toMatchObject([{ msg: 'Admin sent to set up two-factor sign-in', userId: admin.id }]);
+    expect(sent.logs.lines()).toMatchObject([{ msg: 'Access recorded', userId: admin.id }, { msg: 'Admin sent to set up two-factor sign-in', userId: admin.id }]);
     expect(await visit('/settings/security', token)).toMatchObject({ status: 200, resolved: true });
     expect(await visit('/api/passkeys/registration/options', token, 'POST')).toMatchObject({ status: 200, resolved: true });
     expect(await visit('/api/passkeys/registration', token, 'POST')).toMatchObject({ status: 200, resolved: true });
@@ -121,6 +125,38 @@ describe('the auth hook', () => {
     const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
     await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id, hotp(key, totpStep(new Date())), new Date(), false);
     expect(await visit('/app', token)).toMatchObject({ status: 200, resolved: true });
+  });
+});
+
+describe('the access log', () => {
+  const accessOf = (userId: string) =>
+    app.connection.db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route }).from(accessLogs).where(eq(accessLogs.userId, userId));
+
+  it('records each request by a signed-in user, or one waiting for a second factor, with its address, method and route', async () => {
+    const user = await newUser();
+    await visit('/settings/security?tab=passkeys', await tokenFor(app.connection, user), 'POST', '/settings/security');
+    await visit('/signin/two-factor', await tokenFor(app.connection, user, 'second_factor'), 'GET', '/signin/two-factor');
+    await visit('/no-such-page', await tokenFor(app.connection, user));
+    expect(await accessOf(user.id)).toEqual([
+      { ip: VISITOR_IP, method: 'POST', route: '/settings/security' },
+      { ip: VISITOR_IP, method: 'GET', route: '/signin/two-factor' },
+      { ip: VISITOR_IP, method: 'GET', route: null }
+    ]);
+  });
+
+  it('records nothing for a signed-out visitor or an expired session', async () => {
+    const user = await newUser();
+    const old = await createSession(app.connection.db, captureLogs().logger, user.id, 'signed_in', new Date(Date.now() - 31 * 24 * 60 * 60 * 1000));
+    await visit('/app', old.token);
+    await visit('/app');
+    expect(await accessOf(user.id)).toEqual([]);
+  });
+
+  it('logs the access at debug level, without the address', async () => {
+    const user = await newUser();
+    const result = await visit('/app', await tokenFor(app.connection, user), 'GET', '/app');
+    expect(result.logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Access recorded', userId: user.id, method: 'GET', route: '/app' }));
+    expect(result.logs.raw()).not.toContain(VISITOR_IP);
   });
 });
 

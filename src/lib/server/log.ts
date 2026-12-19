@@ -3,7 +3,7 @@ import pino, { type DestinationStream, type Logger } from 'pino';
 import { logLevelOf } from './env.js';
 import { scrub } from './redact.js';
 
-export type Service = 'web' | 'worker' | 'migrate' | 'setup';
+export type Service = 'web' | 'worker' | 'migrate' | 'setup' | 'retention';
 
 /**
  * JSON logs on stdout. Every logged object is scrubbed of credentials, and errors are written with

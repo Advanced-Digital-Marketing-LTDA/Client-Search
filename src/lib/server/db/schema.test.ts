@@ -1,13 +1,13 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
+import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
 import { finds, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
-const hash = () => randomBytes(32).toString('hex');
 const pgCode = (promise: Promise<unknown>) =>
   promise.then(
     () => 'no error',
@@ -17,17 +17,8 @@ const pgCode = (promise: Promise<unknown>) =>
     }
   );
 
-async function newFind(urlHash = hash()) {
-  const [row] = await db.insert(finds).values({ url: `https://example.com/${urlHash}`, urlHash, site: 'example.com', title: 'Need a pool builder', snippet: 'Looking for quotes' }).returning();
-  if (!row) throw new Error('insert returned no find');
-  return row;
-}
-
-async function newWorkspace() {
-  const [row] = await db.insert(workspaces).values({ name: `Workspace ${randomUUID()}` }).returning();
-  if (!row) throw new Error('insert returned no workspace');
-  return row;
-}
+const newFind = (urlHash = hash()) => insertFind(db, { urlHash });
+const newWorkspace = () => insertWorkspace(db);
 
 describe('finds', () => {
   it('stores a URL once: a second find with the same URL hash is refused', async () => {

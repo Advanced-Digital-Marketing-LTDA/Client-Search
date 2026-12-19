@@ -2,6 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { httpError } from '../http-error.js';
 import type { SessionStage } from './sessions.js';
+import { isAdmin } from './users.js';
 
 /** Reads a JSON body against a schema; malformed JSON or a body that doesn't fit is a 400 naming the problem. */
 export async function readJson<T extends z.ZodType>(event: Pick<RequestEvent, 'request' | 'locals'>, schema: T): Promise<z.infer<T>> {
@@ -38,6 +39,14 @@ function sessionAt(event: Pick<RequestEvent, 'locals'>, stage: SessionStage) {
 /** The signed-in session and user. */
 export function signedIn(event: Pick<RequestEvent, 'locals'>) {
   return sessionAt(event, 'signed_in');
+}
+
+/** The signed-in admin. Anyone else gets the router's own 404, so the admin pages never show that they exist. */
+export function signedInAdmin(event: Pick<RequestEvent, 'locals'>, adminEmails: readonly string[]) {
+  const current = signedIn(event);
+  if (isAdmin(current.user.email, adminEmails)) return current;
+  event.locals.log.warn({ userId: current.user.id }, 'Admin page refused to a user who is not an admin');
+  httpError(event.locals, 404, 'Not Found');
 }
 
 /** The session waiting for its second factor, and its user. */

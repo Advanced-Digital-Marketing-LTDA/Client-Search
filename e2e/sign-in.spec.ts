@@ -2,25 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { hotp, totpStep } from '../src/lib/server/auth/totp.js';
 import { expect, test } from './fixtures.js';
+import { email, signInByLink } from './accounts.js';
 import { linkPath, waitForMail } from './mail.js';
 
 const PASSWORD = 'a long enough e2e password';
-const email = (label: string) => `${label}-${randomUUID()}@e2e.clientsearch.example`;
 
 function decodeBase32(text: string): Buffer {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const bits = [...text].map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
   return Buffer.from((bits.match(/.{8}/g) ?? []).map(byte => parseInt(byte, 2)));
-}
-
-async function signInByLink(page: Page, address: string) {
-  await page.goto('/signin');
-  await page.locator('form', { hasText: 'With an email link' }).getByLabel('Email').fill(address);
-  await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
-  await expect(page.getByRole('status')).toContainText(`Check ${address} for a sign-in link`);
-  await page.goto(linkPath(await waitForMail(address, 'Your ClientSearch sign-in link'), '/signin/link'));
-  await page.getByRole('button', { name: 'Sign in to ClientSearch' }).click();
-  await page.waitForURL(url => url.pathname !== '/signin/link');
 }
 
 /** Signs up with the shared password and waits for the answer, so the next navigation cannot cut off the form post. */
@@ -220,8 +210,28 @@ test('add a passkey, then sign in with it as the second factor', async ({ page }
   await expect(page).toHaveURL(/\/app$/);
 });
 
+/** Records an incident in the admin register, then records the decision not to report it. */
+async function recordAndUpdateIncident(page: Page) {
+  const summary = `E2E incident ${randomUUID()}`;
+  await page.goto('/admin/incidents');
+  await page.getByLabel('When it was discovered').fill('2026-12-01T09:00');
+  await page.getByLabel('What happened').fill(summary);
+  await page.getByLabel('Personal data affected').fill('Account emails');
+  await page.getByLabel('Risks to the people affected').fill('Phishing');
+  await page.getByLabel('Measures taken to stop it and limit harm').fill('Access closed');
+  await page.getByRole('button', { name: 'Record incident' }).click();
+  await expect(page).toHaveURL(/\/admin\/incidents\/[0-9a-f-]{36}$/);
+  await expect(page.getByText('ANPD notice due by 2026-12-04; full report due by 2026-12-29')).toBeVisible();
+  await page.getByLabel('Report to the ANPD').selectOption('no_report');
+  await page.getByLabel('Why it is or is not reported to the ANPD').fill('No data was readable');
+  await page.getByRole('button', { name: 'Save incident' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await page.getByRole('link', { name: 'All incidents' }).click();
+  await expect(page.getByRole('row', { name: new RegExp(summary) })).toContainText('Not reported');
+}
+
 // The suite has one admin account, so this test runs in one browser project only and leaves the account as it found it.
-test('an admin must add a second factor, can add a passkey as the first, and then uses the app', async ({ page }, testInfo) => {
+test('an admin must add a second factor, can add a passkey as the first, and then uses the app and the incident register', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'the suite has one shared admin account');
   const admin = process.env.E2E_ADMIN_EMAIL;
   if (!admin) throw new Error('Set E2E_ADMIN_EMAIL to an address in the app’s ADMIN_EMAILS');
@@ -235,6 +245,7 @@ test('an admin must add a second factor, can add a passkey as the first, and the
   await expect(page.getByRole('list', { name: 'Recovery codes' }).locator('code')).toHaveCount(10);
   await page.goto('/app');
   await expect(page).toHaveURL(/\/app$/);
+  await recordAndUpdateIncident(page);
   await page.goto('/settings/security');
   await page.getByRole('button', { name: 'Remove passkey Admin key' }).click();
   await expect(page.getByRole('button', { name: 'Remove passkey Admin key' })).toHaveCount(0);

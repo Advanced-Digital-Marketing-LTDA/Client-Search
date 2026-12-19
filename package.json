@@ -18,7 +18,8 @@
     "scan:secrets": "secretlint \"**/*\"",
     "db:generate": "drizzle-kit generate",
     "db:setup": "node --env-file-if-exists=.env build/cli/setup-database.js",
-    "db:migrate": "node --env-file-if-exists=.env build/cli/migrate.js"
+    "db:migrate": "node --env-file-if-exists=.env build/cli/migrate.js",
+    "retention": "node --env-file-if-exists=.env build/cli/retention.js"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

@@ -9,7 +9,7 @@ import { hitLimit, type Limit } from './rate-limit.js';
 
 const MINUTE = 60_000;
 
-/** How often one caller may use each part of sign-in, and how often one browser may report errors. */
+/** How often one caller may use each part of sign-in, report browser errors or ask for a removal. */
 export const LIMITS = {
   /** Password, link, confirmation and reset attempts from one address. */
   signIn: { name: 'sign_in', max: 30, windowMs: 15 * MINUTE },
@@ -21,7 +21,9 @@ export const LIMITS = {
   emailsTo: { name: 'email', max: 5, windowMs: 15 * MINUTE },
   /** Sign-in, reset and sign-up emails asked for from one caller's address. */
   emailsFrom: { name: 'email_ip', max: 20, windowMs: 15 * MINUTE },
-  clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
+  clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE },
+  /** Requests on the public removal page from one address. */
+  removals: { name: 'removal', max: 20, windowMs: 15 * MINUTE }
 } as const satisfies Record<string, Limit>;
 
 /** A limit and who it counts: an address, an email or a user id. */
@@ -66,8 +68,13 @@ export async function refusal(event: LimitedEvent, checks: readonly LimitCheck[]
   return undefined;
 }
 
+/** The whole minutes to tell someone to wait, rounded up so they never come back too early. */
+export function waitMinutes(seconds: number): number {
+  return Math.ceil(seconds / 60);
+}
+
 export function waitMessage(seconds: number): string {
-  const minutes = Math.ceil(seconds / 60);
+  const minutes = waitMinutes(seconds);
   return `Too many attempts. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
 }
 

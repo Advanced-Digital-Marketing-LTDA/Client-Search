@@ -60,7 +60,8 @@ describe('LIMITS', () => {
     ['secondFactorPerAccount', 'second_factor_account', 20, 15 * MINUTE],
     ['emailsTo', 'email', 5, 15 * MINUTE],
     ['emailsFrom', 'email_ip', 20, 15 * MINUTE],
-    ['clientErrors', 'client_errors', 60, MINUTE]
+    ['clientErrors', 'client_errors', 60, MINUTE],
+    ['removals', 'removal', 20, 15 * MINUTE]
   ] as const)('%s allows its stated number of hits, then refuses for its whole window', async (key, name, max, windowSeconds) => {
     const ip = testAddress();
     const event = await webEvent(app.connection, '/signin', { ip });
