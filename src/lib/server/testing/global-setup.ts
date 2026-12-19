@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { Writable } from 'node:stream';
 import type { TestProject } from 'vitest/node';
 import { runMigrations } from '../db/migrate.js';
 import { z } from 'zod';
@@ -28,11 +27,12 @@ export function urlFor(base: string, role: string, password: string, database: s
   return url.href;
 }
 
-const quiet = createLogger('setup', new Writable({ write: (_chunk, _encoding, done) => done() }), { LOG_LEVEL: 'fatal' });
+/** Shows only warnings and errors from setting up and dropping the test database, so its routine steps stay out of the test output. */
+const warnings = createLogger('setup', process.stderr, { LOG_LEVEL: 'warn' });
 
 /** Drops a database and its two roles; used after a run and by tests that make their own. */
 export async function dropDatabase(setupUrl: string, database: string, roles: string[]): Promise<void> {
-  await withClient(setupUrl, quiet, async admin => {
+  await withClient(setupUrl, warnings, async admin => {
     await admin.query(`drop database if exists ${admin.escapeIdentifier(database)} with (force)`);
     for (const role of roles) await admin.query(`drop role if exists ${admin.escapeIdentifier(role)}`);
   });
@@ -51,8 +51,8 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const app = `cs_app_${id}`;
   const migrationUrl = urlFor(setupUrl, owner, randomBytes(16).toString('hex'), database);
   const appUrl = urlFor(setupUrl, app, randomBytes(16).toString('hex'), database);
-  await setupDatabase({ setupUrl, migrationUrl, appUrl, logger: quiet });
-  await runMigrations(migrationUrl, quiet, 'drizzle');
+  await setupDatabase({ setupUrl, migrationUrl, appUrl, logger: warnings });
+  await runMigrations(migrationUrl, warnings, 'drizzle');
   project.provide('databaseUrl', appUrl);
   project.provide('migrationDatabaseUrl', migrationUrl);
   project.provide('setupDatabaseUrl', setupUrl);

@@ -13,7 +13,7 @@ const isSkipped = file => unmutated.some(pattern => matchesGlob(file, pattern));
 const files = changed.filter(file => file.endsWith('.ts') && !isSkipped(file));
 const notMutated = changed.filter(file => !files.includes(file) && !file.endsWith('.test.ts'));
 if (notMutated.length > 0) {
-  console.warn(`WARNING: ${notMutated.length} changed file(s) are not mutation tested; the E2E suite must cover them:\n${notMutated.join('\n')}`);
+  console.warn(`WARNING: ${notMutated.length} changed file(s) are not mutation tested; the E2E suite or the container job must cover them:\n${notMutated.join('\n')}`);
 }
 if (files.length === 0) {
   console.log('No changed TypeScript source files to mutate.');

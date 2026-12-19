@@ -36,8 +36,10 @@ describe('connectionConfig', () => {
   });
 
   it('decodes any role, password and database the URL encodes', async () => {
+    // A URL path cannot hold a database named . or .., even escaped: the parser drops dot segments.
+    const database = fc.string({ minLength: 1, unit: 'grapheme' }).filter(name => name !== '.' && name !== '..');
     await fc.assert(
-      fc.property(fc.string({ minLength: 1, unit: 'grapheme' }), fc.string({ minLength: 1, unit: 'grapheme' }), fc.string({ minLength: 1, unit: 'grapheme' }), (user, password, database) => {
+      fc.property(fc.string({ minLength: 1, unit: 'grapheme' }), fc.string({ minLength: 1, unit: 'grapheme' }), database, (user, password, database) => {
         const url = new URL('postgres://placeholder@127.0.0.1/x?sslmode=disable');
         url.username = encodeURIComponent(user);
         url.password = encodeURIComponent(password);
