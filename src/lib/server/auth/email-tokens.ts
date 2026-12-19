@@ -30,16 +30,24 @@ export async function issueEmailToken(db: Database, logger: Logger, request: Ema
   return token;
 }
 
+/** A token that is unused, unexpired and for this purpose. */
+function usable(token: string, purpose: EmailTokenPurpose, now: Date) {
+  return and(eq(emailTokens.id, hashToken(token)), eq(emailTokens.purpose, purpose), isNull(emailTokens.usedAt), gt(emailTokens.expiresAt, now));
+}
+
+/** Looks up a link token without using it, for a step that must pass a check before the link is spent. */
+export async function findEmailToken(db: Queryable, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
+  const [row] = await db.select().from(emailTokens).where(usable(token, purpose, now));
+  logger.debug({ purpose, found: row !== undefined }, 'Email link looked up');
+  return row;
+}
+
 /**
  * Uses a link token once. Returns its row if it was unused, unexpired and for this purpose; marking it used and checking
  * that happen in one statement, so two clicks can't both succeed.
  */
 export async function consumeEmailToken(db: Queryable, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
-  const [row] = await db
-    .update(emailTokens)
-    .set({ usedAt: now })
-    .where(and(eq(emailTokens.id, hashToken(token)), eq(emailTokens.purpose, purpose), isNull(emailTokens.usedAt), gt(emailTokens.expiresAt, now)))
-    .returning();
+  const [row] = await db.update(emailTokens).set({ usedAt: now }).where(usable(token, purpose, now)).returning();
   logger.debug({ purpose, accepted: row !== undefined }, 'Email link checked');
   return row;
 }

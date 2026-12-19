@@ -32,7 +32,7 @@ const eventsFor = (email: string) => db.select().from(securityEvents).where(eq(s
 async function confirmedUser(email = uniqueEmail()) {
   await signUpWithPassword(deps(), email, PASSWORD);
   const token = linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token');
-  expect(await verifyEmail(deps(), String(token))).toBe(true);
+  expect(await verifyEmail(deps(), String(token), PASSWORD)).toBe('confirmed');
   const user = await db.query.users.findFirst({ where: eq(users.email, email) });
   if (!user) throw new Error('user missing');
   return user;
@@ -68,12 +68,12 @@ describe('verifyEmail', () => {
     const email = uniqueEmail();
     await signUpWithPassword(deps(now), email, PASSWORD);
     const first = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
-    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000)), first)).toBe(false);
+    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000)), first, PASSWORD)).toBe('invalid');
     expect(await signInWithPassword(deps(now), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
     const mails = catcher.messages().filter(mail => mail.to.includes(email) && mail.subject === 'Confirm your email for ClientSearch');
     const second = String(linkIn(mails.at(-1)!, '/verify-email').searchParams.get('token'));
     expect(second).not.toBe(first);
-    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000 - 1)), second)).toBe(true);
+    expect(await verifyEmail(deps(new Date(now.getTime() + 24 * 60 * 60 * 1000 - 1)), second, PASSWORD)).toBe('confirmed');
   });
 
   it('confirms once; the same link then fails and is logged', async () => {
@@ -81,9 +81,9 @@ describe('verifyEmail', () => {
     await signUpWithPassword(deps(), email, PASSWORD);
     const token = String(linkIn(await catcher.waitFor(email), '/verify-email').searchParams.get('token'));
     const now = new Date();
-    expect(await verifyEmail(deps(now), token)).toBe(true);
+    expect(await verifyEmail(deps(now), token, PASSWORD)).toBe('confirmed');
     expect((await db.query.users.findFirst({ where: eq(users.email, email) }))?.emailVerifiedAt).toEqual(now);
-    expect(await verifyEmail(deps(), token)).toBe(false);
+    expect(await verifyEmail(deps(), token, PASSWORD)).toBe('invalid');
     const failures = await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_verified'), eq(securityEvents.succeeded, false)));
     expect(failures.at(-1)).toMatchObject({ userId: null, details: { reason: 'link invalid, used or expired' } });
   });
@@ -91,7 +91,38 @@ describe('verifyEmail', () => {
   it('refuses a sign-in link used as a confirmation link', async () => {
     const email = uniqueEmail();
     await requestSignInLink(deps(), email);
-    expect(await verifyEmail(deps(), String(linkIn(await catcher.waitFor(email), '/signin/link').searchParams.get('token')))).toBe(false);
+    expect(await verifyEmail(deps(), String(linkIn(await catcher.waitFor(email), '/signin/link').searchParams.get('token')), PASSWORD)).toBe('invalid');
+  });
+
+  it('confirms only with the password chosen at sign-up, so the owner of an address someone else signed up cannot adopt their password', async () => {
+    const email = uniqueEmail();
+    await signUpWithPassword(deps(), email, PASSWORD);
+    const token = String(linkIn(await catcher.waitFor(email), '/verify-email').searchParams.get('token'));
+    expect(await verifyEmail(deps(), token, 'a password the address owner guessed')).toBe('wrong_password');
+    const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+    expect(user?.emailVerifiedAt).toBeNull();
+    expect(await signInWithPassword(deps(), email, PASSWORD)).toEqual({ kind: 'unconfirmed' });
+    expect((await eventsFor(email)).filter(row => row.event === 'email_verified')).toMatchObject([{ succeeded: false, userId: user?.id, details: { reason: 'wrong password' } }]);
+    expect(await verifyEmail(deps(), token, PASSWORD)).toBe('confirmed');
+  });
+
+  it('confirms once when the right password is sent twice at the same time', async () => {
+    const email = uniqueEmail();
+    await signUpWithPassword(deps(), email, PASSWORD);
+    const token = String(linkIn(await catcher.waitFor(email), '/verify-email').searchParams.get('token'));
+    expect((await Promise.all([verifyEmail(deps(), token, PASSWORD), verifyEmail(deps(), token, PASSWORD)])).sort()).toEqual(['confirmed', 'invalid']);
+    expect((await eventsFor(email)).filter(row => row.event === 'email_verified').map(row => row.succeeded)).toEqual([true]);
+  });
+
+  it('refuses an account that no longer has a password, and leaves it as it was', async () => {
+    const email = uniqueEmail();
+    await signUpWithPassword(deps(), email, PASSWORD);
+    const token = String(linkIn(await catcher.waitFor(email), '/verify-email').searchParams.get('token'));
+    await requestSignInLink(deps(), email);
+    expect(await signInWithLink(deps(), String(linkIn(await catcher.waitFor(email, 'Your ClientSearch sign-in link'), '/signin/link').searchParams.get('token')))).toBeDefined();
+    const before = await db.query.users.findFirst({ where: eq(users.email, email) });
+    expect(await verifyEmail(deps(), token, PASSWORD)).toBe('wrong_password');
+    expect(await db.query.users.findFirst({ where: eq(users.email, email) })).toEqual(before);
   });
 });
 
@@ -264,7 +295,11 @@ function trail() {
     events: async () =>
       (await db.select().from(securityEvents).where(eq(securityEvents.userAgent, userAgent)).orderBy(securityEvents.id)).map(({ event, succeeded, userId, email, details }) => ({ event, succeeded, userId, email, details })),
     mailPurposes: () => logs.lines().filter(line => line.msg === 'Sending email').map(line => line.purpose),
-    links: () => logs.lines().filter(line => line.msg === 'Email link issued' || line.msg === 'Email link checked').map(({ msg, purpose, userId, accepted }) => ({ msg, purpose, userId, accepted }))
+    links: () =>
+      logs
+        .lines()
+        .filter(line => ['Email link issued', 'Email link looked up', 'Email link checked'].includes(String(line.msg)))
+        .map(({ msg, purpose, userId, found, accepted }) => ({ msg, purpose, userId, found, accepted }))
   };
 }
 
@@ -276,8 +311,8 @@ describe('the audit trail', () => {
     const confirm = String(linkIn(await catcher.waitFor(email, 'Confirm your email for ClientSearch'), '/verify-email').searchParams.get('token'));
     await signUpWithPassword(at(), email, PASSWORD);
     await catcher.waitFor(email, 'You already have a ClientSearch account');
-    expect(await verifyEmail(at(), 'not-a-token')).toBe(false);
-    expect(await verifyEmail(at(), confirm)).toBe(true);
+    expect(await verifyEmail(at(), 'not-a-token', PASSWORD)).toBe('invalid');
+    expect(await verifyEmail(at(), confirm, PASSWORD)).toBe('confirmed');
     expect(await signInWithPassword(at(), email, 'not the password')).toEqual({ kind: 'wrong' });
     expect((await signInWithPassword(at(), email, PASSWORD)).kind).toBe('signed_in');
     await requestPasswordReset(at(), email);
@@ -300,7 +335,8 @@ describe('the audit trail', () => {
     expect(mailPurposes()).toEqual(['verify_email', 'account_exists', 'reset_password']);
     expect(links()).toEqual([
       { msg: 'Email link issued', purpose: 'verify_email', userId: user.id },
-      { msg: 'Email link checked', purpose: 'verify_email', accepted: false },
+      { msg: 'Email link looked up', purpose: 'verify_email', found: false },
+      { msg: 'Email link looked up', purpose: 'verify_email', found: true },
       { msg: 'Email link checked', purpose: 'verify_email', accepted: true },
       { msg: 'Email link issued', purpose: 'reset_password', userId: user.id },
       { msg: 'Email link checked', purpose: 'reset_password', accepted: false },

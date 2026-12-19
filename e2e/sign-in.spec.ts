@@ -49,6 +49,7 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByRole('status')).toContainText(`Check ${address} for a link to confirm your email`);
   await page.goto(linkPath(await waitForMail(address, 'Confirm your email for ClientSearch'), '/verify-email'));
+  await page.getByLabel('The password you chose when you signed up').fill(PASSWORD);
   await page.getByRole('button', { name: 'Confirm my email' }).click();
   await expect(page.getByRole('status')).toHaveText('Your email is confirmed.');
   await page.getByRole('link', { name: 'Sign in' }).click();
@@ -76,6 +77,21 @@ test.describe('wrong password', () => {
     await page.getByRole('button', { name: 'Sign in with password' }).click();
     await expect(page.getByRole('alert')).toHaveText('That email and password don’t match an account.');
     await expect(page.locator('form', { hasText: 'With your password' }).getByLabel('Email')).toHaveValue(address);
+  });
+
+  test('confirming an email needs the password chosen at sign-up', async ({ page }) => {
+    const address = email('confirm');
+    await page.goto('/signup');
+    await page.getByLabel('Email').fill(address);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await page.goto(linkPath(await waitForMail(address, 'Confirm your email for ClientSearch'), '/verify-email'));
+    await page.getByLabel('The password you chose when you signed up').fill('not the sign-up password');
+    await page.getByRole('button', { name: 'Confirm my email' }).click();
+    await expect(page.getByRole('alert')).toHaveText(/^That is not the password this account was created with\./);
+    await page.getByLabel('The password you chose when you signed up').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Confirm my email' }).click();
+    await expect(page.getByRole('status')).toHaveText('Your email is confirmed.');
   });
 });
 
