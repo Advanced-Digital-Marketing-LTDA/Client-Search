@@ -26,3 +26,17 @@ The web server refuses to start if `DATABASE_URL` is missing, uses another TLS m
 Migrations live in `drizzle/` and are generated from `src/lib/server/db/schema.ts` with `npm run db:generate -- --name <what_it_does>`. A migration is never edited, renamed or deleted once it exists; a correction is a new migration.
 
 Backups, encryption of backups and the restore drill are covered in the deploy guide.
+
+## Retention sweep
+
+`npm run retention` deletes what has outlived its purpose and logs how many rows it removed:
+
+- sessions, sign-in links and passkey challenges once they expire;
+- the access log and the security log once they are 6 months old, as the Marco Civil da Internet (art. 15) requires;
+- each workspace's unsaved copy of a find 90 days after the find was first found, and the find itself once no workspace holds it. A saved find is never deleted by the sweep. A deleted find's URL hash goes to `expired_finds`, so the same post is never found again.
+
+It connects with `DATABASE_URL` and is safe to run again at any time. In Coolify, open the app, select **Scheduled Tasks**, then **+ Add**. Name it `Retention sweep`, set the command to `npm run retention` and the frequency to `0 3 * * *` (daily at 03:00 in the server's timezone), and select **Add task**. A sweep that fails exits with an error, so Coolify marks the run as failed under **Recent executions**.
+
+## Incident register
+
+Admins (`ADMIN_EMAILS`) record security incidents at `/admin/incidents`, with the facts an ANPD notice needs, the decision to report or not and its reason. The page shows when the notice (3 business days) and the full report (20 business days) are due; it skips weekends only, so check for holidays.

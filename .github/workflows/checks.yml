@@ -160,6 +160,15 @@ jobs:
         run: |
           npx --no-install playwright install --with-deps chromium
           npm run test:e2e
+      - name: Run the retention sweep from the image, as the scheduled task does
+        env:
+          DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
+        run: |
+          status=0
+          docker run --rm --network host -e DATABASE_URL clientsearch npm run retention > retention.log 2>&1 || status=$?
+          cat retention.log
+          [ "$status" -eq 0 ] || { echo "The sweep exited with status $status"; exit 1; }
+          grep -q '"msg":"Retention sweep finished"' retention.log || { echo 'The sweep did not log its result'; exit 1; }
       - name: Upload E2E report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

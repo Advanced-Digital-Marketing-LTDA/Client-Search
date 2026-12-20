@@ -1,13 +1,13 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
-import { finds, workspaceFinds, workspaces } from './schema.js';
+import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
+import { accessLogs, expiredFinds, finds, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
-const hash = () => randomBytes(32).toString('hex');
 const pgCode = (promise: Promise<unknown>) =>
   promise.then(
     () => 'no error',
@@ -17,17 +17,8 @@ const pgCode = (promise: Promise<unknown>) =>
     }
   );
 
-async function newFind(urlHash = hash()) {
-  const [row] = await db.insert(finds).values({ url: `https://example.com/${urlHash}`, urlHash, site: 'example.com', title: 'Need a pool builder', snippet: 'Looking for quotes' }).returning();
-  if (!row) throw new Error('insert returned no find');
-  return row;
-}
-
-async function newWorkspace() {
-  const [row] = await db.insert(workspaces).values({ name: `Workspace ${randomUUID()}` }).returning();
-  if (!row) throw new Error('insert returned no workspace');
-  return row;
-}
+const newFind = (urlHash = hash()) => insertFind(db, { urlHash });
+const newWorkspace = () => insertWorkspace(db);
 
 describe('finds', () => {
   it('stores a URL once: a second find with the same URL hash is refused', async () => {
@@ -95,5 +86,27 @@ describe('workspace finds', () => {
     const [find, workspace] = [await newFind(), await newWorkspace()];
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: randomUUID(), findId: find.id }))).toBe('23503');
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: randomUUID() }))).toBe('23503');
+  });
+});
+
+describe('LGPD records', () => {
+  it('refuses an expired-find hash that is not a lower-case SHA-256 hex digest', async () => {
+    for (const bad of ['abc', hash().toUpperCase(), `${hash()}0`]) expect(await pgCode(db.insert(expiredFinds).values({ urlHash: bad, expiredAt: new Date() }))).toBe('23514');
+    expect(await pgCode(db.insert(expiredFinds).values({ urlHash: hash(), expiredAt: new Date() }))).toBe('no error');
+  });
+
+  it('keeps an incident consistent: a reason for each decision, a notice only when reporting, no negative count', async () => {
+    const incident = { summary: 'Leak', discoveredAt: new Date(), dataAffected: 'Emails', risks: 'Phishing', measures: 'Closed' };
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'no_report' }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'no_report', decisionReason: 'Low risk', reportedToAnpdAt: new Date() }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, peopleAffected: -1 }))).toBe('23514');
+    expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'report', decisionReason: 'Emails at risk', reportedToAnpdAt: new Date(), peopleAffected: 0 }))).toBe('no error');
+  });
+
+  it('keeps the access log of an account after the account is deleted, for its legal hold', async () => {
+    const [user] = await db.insert(users).values({ email: `gone-${randomUUID()}@clientsearch.example` }).returning();
+    await db.insert(accessLogs).values({ userId: user!.id, ip: '203.0.113.9', method: 'GET', route: '/app' });
+    await db.delete(users).where(eq(users.id, user!.id));
+    expect(await db.select({ ip: accessLogs.ip }).from(accessLogs).where(eq(accessLogs.userId, user!.id))).toEqual([{ ip: '203.0.113.9' }]);
   });
 });

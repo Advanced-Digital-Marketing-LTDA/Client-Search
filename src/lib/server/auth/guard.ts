@@ -1,11 +1,12 @@
 import type { Cookies } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
+import { recordAccess } from '../access-log.js';
 import type { Database } from '../db/client.js';
 import { readSession, SESSION_COOKIE, type IssuedSession } from './sessions.js';
 import { hasSecondFactor, isAdmin } from './users.js';
 
 /** Pages and endpoints that need a signed-in user. */
-const SIGNED_IN = [/^\/app(?:\/|$)/, /^\/settings(?:\/|$)/, /^\/api\/passkeys\/registration(?:\/|$)/];
+const SIGNED_IN = [/^\/app(?:\/|$)/, /^\/settings(?:\/|$)/, /^\/admin(?:\/|$)/, /^\/api\/passkeys\/registration(?:\/|$)/];
 /** Pages and endpoints for a session that has passed the first factor and waits for the second. */
 const SECOND_FACTOR = [/^\/signin\/two-factor(?:\/|$)/, /^\/api\/passkeys\/authentication(?:\/|$)/];
 /** Where an admin without two-factor sign-in may still go: the page that sets it up and the passkey endpoints it calls. */
@@ -71,7 +72,7 @@ function signInPath(url: URL): string {
 }
 
 /**
- * Reads the session cookie into locals and guards the protected pages: signed-out visitors go to sign-in, a session
+ * Reads the session cookie into locals, records the access for the access log, and guards the protected pages: signed-out visitors go to sign-in, a session
  * waiting for its second factor goes to that step, and an admin without two-factor sign-in goes to set it up.
  */
 export function createAuthHandle(database: () => Database, adminEmails: () => readonly string[]): Handle {
@@ -84,6 +85,7 @@ export function createAuthHandle(database: () => Database, adminEmails: () => re
         locals.session = valid.session;
         locals.user = valid.user;
         if (valid.renewed) setSessionCookie(cookies, url, { token, session: valid.session });
+        await recordAccess(database(), event, valid.user.id);
       } else clearSessionCookie(cookies, url);
     }
     const path = routedPath(url.pathname);

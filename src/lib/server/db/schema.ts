@@ -215,3 +215,64 @@ export const rateLimits = pgTable('rate_limits', {
   windowStartedAt: timestamp('window_started_at', { withTimezone: true }).notNull(),
   hits: integer('hits').notNull()
 });
+
+/**
+ * The access log the Marco Civil da Internet (art. 15) requires: when, from which address and on which route a signed-in
+ * user used the app, kept 6 months. The user id has no foreign key, so the log outlives a deleted account for that time.
+ */
+export const accessLogs = pgTable(
+  'access_logs',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    userId: uuid('user_id').notNull(),
+    ip: text('ip').notNull(),
+    method: text('method').notNull(),
+    route: text('route'),
+    createdAt: createdAt()
+  },
+  table => [index('access_logs_created_at_idx').on(table.createdAt), index('access_logs_user_id_created_at_idx').on(table.userId, table.createdAt)]
+);
+
+/** URL hashes of unsaved finds the retention sweep deleted, kept so the same post is never shown or emailed again. */
+export const expiredFinds = pgTable(
+  'expired_finds',
+  {
+    urlHash: text('url_hash').primaryKey(),
+    expiredAt: timestamp('expired_at', { withTimezone: true }).notNull()
+  },
+  table => [check('expired_finds_url_hash_is_sha256', sql`${table.urlHash} ~ '^[0-9a-f]{64}$'`)]
+);
+
+export const incidentDecision = pgEnum('incident_decision', ['undecided', 'report', 'no_report']);
+
+/**
+ * The register of security incidents (ANPD Resolution 15/2024): the facts a notice to the ANPD needs, and the reasoning
+ * for reporting or not, kept for every incident, including the ones not reported.
+ */
+export const securityIncidents = pgTable(
+  'security_incidents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    summary: text('summary').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }),
+    discoveredAt: timestamp('discovered_at', { withTimezone: true }).notNull(),
+    dataAffected: text('data_affected').notNull(),
+    peopleAffected: integer('people_affected'),
+    risks: text('risks').notNull(),
+    measures: text('measures').notNull(),
+    decision: incidentDecision('decision').notNull().default('undecided'),
+    decisionReason: text('decision_reason'),
+    delayReason: text('delay_reason'),
+    reportedToAnpdAt: timestamp('reported_to_anpd_at', { withTimezone: true }),
+    usersNotifiedAt: timestamp('users_notified_at', { withTimezone: true }),
+    recordedBy: uuid('recorded_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  table => [
+    index('security_incidents_discovered_at_idx').on(table.discoveredAt),
+    check('security_incidents_people_affected_not_negative', sql`${table.peopleAffected} >= 0`),
+    check('security_incidents_decision_has_reason', sql`${table.decision} = 'undecided' or ${table.decisionReason} is not null`),
+    check('security_incidents_report_needs_decision', sql`${table.reportedToAnpdAt} is null or ${table.decision} = 'report'`)
+  ]
+);

@@ -19,7 +19,7 @@ describe('runMigrations', () => {
     const { pool } = ownerConnection();
     try {
       const { rows } = await pool.query<{ table_name: string }>("select table_name from information_schema.tables where table_schema = 'public' order by table_name");
-      expect(rows.map(row => row.table_name)).toEqual(['email_tokens', 'finds', 'memberships', 'passkeys', 'rate_limits', 'recovery_codes', 'security_events', 'sessions', 'totp_credentials', 'users', 'webauthn_challenges', 'workspace_finds', 'workspaces']);
+      expect(rows.map(row => row.table_name)).toEqual(['access_logs', 'email_tokens', 'expired_finds', 'finds', 'memberships', 'passkeys', 'rate_limits', 'recovery_codes', 'security_events', 'security_incidents', 'sessions', 'totp_credentials', 'users', 'webauthn_challenges', 'workspace_finds', 'workspaces']);
     } finally {
       await pool.end();
     }

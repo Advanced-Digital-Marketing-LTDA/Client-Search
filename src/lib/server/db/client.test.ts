@@ -45,7 +45,12 @@ describe('connect', () => {
       const pid = (await pool.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
       await withClient(inject('setupDatabaseUrl'), quiet, admin => admin.query('select pg_terminate_backend($1)', [pid]));
       await expect.poll(() => capture.lines().some(line => line.msg === 'Idle database connection failed and was discarded')).toBe(true);
-      expect(capture.lines().find(line => line.level === 50)).toMatchObject({ applicationName: 'clientsearch-client-test', err: { message: expect.stringMatching(/terminat|ECONNRESET/) } });
+      // Postgres says why it closed the connection (57P01, terminated by an administrator), unless the socket dropped first.
+      const failure = capture.lines().find(line => line.level === 50);
+      expect(failure).toMatchObject({ applicationName: 'clientsearch-client-test' });
+      const err = failure?.err as { type?: string };
+      if (err.type === 'DatabaseError') expect(err).toEqual({ type: 'DatabaseError', code: '57P01', severity: 'FATAL' });
+      else expect(err).toMatchObject({ message: expect.stringMatching(/ECONNRESET/) as string });
       expect((await pool.query('select 1 as n')).rows).toEqual([{ n: 1 }]);
     } finally {
       await pool.end();

@@ -1,0 +1,193 @@
+import { eq, inArray } from 'drizzle-orm';
+import * as fc from 'fast-check';
+import { afterAll, describe, expect, inject, it } from 'vitest';
+import { createSession } from './auth/sessions.js';
+import { hashToken, newToken } from './auth/tokens.js';
+import { createUser } from './auth/users.js';
+import { accessLogs, emailTokens, expiredFinds, finds, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { uniqueEmail } from './testing/auth.js';
+import { appConnection, unreachableUrl } from './testing/database.js';
+import { newFind, newWorkspace, randomHash } from './testing/finds.js';
+import { captureLogs } from './testing/log-capture.js';
+import { LOG_MONTHS, monthsBefore, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
+
+const { db, pool } = appConnection();
+afterAll(() => pool.end());
+
+/**
+ * The sweep deletes everything due in the shared test database, so these tests run it on a clock in the year 2000 and
+ * date their own rows before it: no other test file has rows that old, so none of theirs is ever due.
+ */
+const NOW = new Date('2000-01-01T12:00:00.000Z');
+const DAY = 86_400_000;
+const daysBefore = (days: number, ms = 0) => new Date(NOW.getTime() - days * DAY - ms);
+const quiet = () => captureLogs().logger;
+
+describe('monthsBefore', () => {
+  it('goes back calendar months at the same time of day, onto the last day of a shorter month', () => {
+    expect(monthsBefore(new Date('2026-03-15T10:20:30.400Z'), 6)).toEqual(new Date('2025-09-15T10:20:30.400Z'));
+    expect(monthsBefore(new Date('2026-08-31T23:59:59.999Z'), 6)).toEqual(new Date('2026-02-28T23:59:59.999Z'));
+    expect(monthsBefore(new Date('2028-08-31T00:00:00.000Z'), 6)).toEqual(new Date('2028-02-29T00:00:00.000Z'));
+    expect(monthsBefore(new Date('2027-01-30T08:00:00.000Z'), 1)).toEqual(new Date('2026-12-30T08:00:00.000Z'));
+    expect(monthsBefore(new Date('2027-03-31T08:00:00.000Z'), 1)).toEqual(new Date('2027-02-28T08:00:00.000Z'));
+  });
+
+  it('never lands after the time it started from, and never more than the months plus 3 days before it', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.date({ min: new Date('1990-01-01'), max: new Date('2100-01-01'), noInvalidDate: true }), fc.integer({ min: 1, max: 24 }), async (start, months) => {
+        const back = monthsBefore(start, months);
+        expect(back.getTime()).toBeLessThan(start.getTime());
+        expect(back.getUTCHours() * 3_600_000 + back.getUTCMinutes() * 60_000 + back.getUTCSeconds() * 1000 + back.getUTCMilliseconds()).toBe(
+          start.getUTCHours() * 3_600_000 + start.getUTCMinutes() * 60_000 + start.getUTCSeconds() * 1000 + start.getUTCMilliseconds()
+        );
+        const monthsApart = (start.getUTCFullYear() - back.getUTCFullYear()) * 12 + start.getUTCMonth() - back.getUTCMonth();
+        expect(monthsApart).toBe(months);
+      })
+    );
+  });
+});
+
+async function seedUser() {
+  return createUser(db, quiet(), { email: uniqueEmail('retention'), passwordHash: null, verified: true }, daysBefore(400));
+}
+
+describe('sweepRetention', () => {
+  it('deletes expired sessions, links and challenges, logs over 6 months old and unsaved finds over 90 days old, and nothing else', async () => {
+    const user = await seedUser();
+    const expiredSession = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
+    const liveSession = await createSession(db, quiet(), user.id, 'signed_in', daysBefore(1));
+    const token = (expiresAt: Date) => ({ id: hashToken(newToken()), purpose: 'sign_in' as const, email: user.email, userId: user.id, expiresAt });
+    const [expiredLink, liveLink] = [token(daysBefore(0, 1)), token(daysBefore(-1))];
+    await db.insert(emailTokens).values([expiredLink, liveLink]);
+    const challenge = await createSession(db, quiet(), user.id, 'signed_in', daysBefore(1));
+    await db.insert(webauthnChallenges).values([
+      { sessionId: challenge.session.id, purpose: 'register', challenge: 'old', expiresAt: daysBefore(0, 1) },
+      { sessionId: liveSession.session.id, purpose: 'register', challenge: 'live', expiresAt: daysBefore(-1) }
+    ]);
+    const logCutoff = monthsBefore(NOW, LOG_MONTHS);
+    const event = (createdAt: Date) => ({ event: 'sign_out', succeeded: true, userId: user.id, createdAt });
+    const [oldEvent, cutoffEvent] = await db.insert(securityEvents).values([event(new Date(logCutoff.getTime() - 1)), event(logCutoff)]).returning();
+    const access = (createdAt: Date) => ({ userId: user.id, ip: '203.0.113.7', method: 'GET', route: '/app', createdAt });
+    const [oldAccess, cutoffAccess] = await db.insert(accessLogs).values([access(new Date(logCutoff.getTime() - 1)), access(logCutoff)]).returning();
+
+    const [first, second] = [await newWorkspace(db), await newWorkspace(db)];
+    const findCutoff = daysBefore(UNSAVED_FIND_DAYS);
+    const savedSomewhere = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS, 1) });
+    const unsavedOnly = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 30) });
+    const heldByNobody = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    const atCutoff = await newFind(db, { firstSeenAt: findCutoff });
+    const recent = await newFind(db, { firstSeenAt: daysBefore(10) });
+    await db.insert(workspaceFinds).values([
+      { workspaceId: first.id, findId: savedSomewhere.id, status: 'contacted' },
+      { workspaceId: second.id, findId: savedSomewhere.id, savedAt: daysBefore(UNSAVED_FIND_DAYS + 5) },
+      { workspaceId: first.id, findId: unsavedOnly.id, status: 'won' },
+      { workspaceId: first.id, findId: atCutoff.id },
+      { workspaceId: first.id, findId: recent.id }
+    ]);
+
+    const logs = captureLogs();
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2 };
+    expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
+
+    const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
+    expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, user.id))).sort()).toEqual([liveSession.session.id, challenge.session.id].sort());
+    expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expiredSession.session.id)))).toEqual([]);
+    expect(ids(await db.select({ id: emailTokens.id }).from(emailTokens).where(inArray(emailTokens.id, [expiredLink.id, liveLink.id])))).toEqual([liveLink.id]);
+    expect(await db.select({ challenge: webauthnChallenges.challenge }).from(webauthnChallenges).where(inArray(webauthnChallenges.sessionId, [challenge.session.id, liveSession.session.id]))).toEqual([{ challenge: 'live' }]);
+    expect(ids(await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [oldEvent!.id, cutoffEvent!.id])))).toEqual([cutoffEvent!.id]);
+    expect(ids(await db.select({ id: accessLogs.id }).from(accessLogs).where(inArray(accessLogs.id, [oldAccess!.id, cutoffAccess!.id])))).toEqual([cutoffAccess!.id]);
+
+    const held = await db.select({ workspaceId: workspaceFinds.workspaceId, findId: workspaceFinds.findId }).from(workspaceFinds).where(inArray(workspaceFinds.workspaceId, [first.id, second.id]));
+    expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${recent.id}`]));
+    const all = [savedSomewhere, unsavedOnly, heldByNobody, atCutoff, recent];
+    expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, atCutoff.id, recent.id]));
+    const expired = await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, all.map(find => find.urlHash)));
+    expect(new Set(expired.map(row => row.urlHash))).toEqual(new Set([unsavedOnly.urlHash, heldByNobody.urlHash]));
+    expect(expired.map(row => row.expiredAt)).toEqual([NOW, NOW]);
+
+    expect(logs.lines().map(({ level, msg, step, deleted }) => ({ level, msg, step, deleted }))).toEqual([
+      { level: 20, msg: 'Retention sweep starting', step: undefined, deleted: undefined },
+      ...Object.entries(counts).map(([step, deleted]) => ({ level: 20, msg: 'Retention sweep step done', step, deleted })),
+      { level: 30, msg: 'Retention sweep finished', step: undefined, deleted: undefined }
+    ]);
+    expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
+    expect(logs.lines().at(-1)).toMatchObject(counts);
+
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+  });
+
+  it('keeps logs for exactly 6 calendar months and unsaved finds for exactly 90 days, on a fixed calendar', async () => {
+    const user = await seedUser();
+    const at = (iso: string) => new Date(iso);
+    const [logDue, logKept] = await db
+      .insert(securityEvents)
+      .values([at('1999-07-01T11:59:59.999Z'), at('1999-07-01T12:00:00.000Z')].map(createdAt => ({ event: 'sign_out', succeeded: true, userId: user.id, createdAt })))
+      .returning();
+    const findDue = await newFind(db, { firstSeenAt: at('1999-10-03T11:59:59.999Z') });
+    const findKept = await newFind(db, { firstSeenAt: at('1999-10-03T12:00:00.000Z') });
+    await sweepRetention(db, quiet(), NOW);
+    const events = await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [logDue!.id, logKept!.id]));
+    expect(events).toEqual([{ id: logKept!.id }]);
+    expect(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, [findDue.id, findKept.id]))).toEqual([{ id: findKept.id }]);
+  });
+
+  it('never deletes the incident register or the hashes of expired finds, however old', async () => {
+    const long = new Date('1990-01-01T00:00:00Z');
+    const hash = randomHash();
+    await db.insert(expiredFinds).values({ urlHash: hash, expiredAt: long });
+    const [incident] = await db.insert(securityIncidents).values({ summary: 'Old', discoveredAt: long, dataAffected: 'Emails', risks: 'Low', measures: 'Closed', createdAt: long, updatedAt: long }).returning();
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, hash))).toEqual([{ urlHash: hash }]);
+    expect(await db.select({ id: securityIncidents.id }).from(securityIncidents).where(eq(securityIncidents.id, incident!.id))).toEqual([{ id: incident!.id }]);
+  });
+
+  it('keeps the first expiry time when a link to the same post expires again', async () => {
+    const find = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    const firstExpiry = daysBefore(30);
+    await db.insert(expiredFinds).values({ urlHash: find.urlHash, expiredAt: firstExpiry });
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ finds: 1 });
+    expect(await db.select().from(expiredFinds).where(eq(expiredFinds.urlHash, find.urlHash))).toEqual([{ urlHash: find.urlHash, expiredAt: firstExpiry }]);
+  });
+
+  it('never deletes a saved find or its find, and deletes an unsaved one exactly when it is over 90 days old', async () => {
+    // Per workspace: no row for the find, an unsaved row, or a saved one.
+    const holding = fc.constantFrom('none', 'unsaved', 'saved');
+    await fc.assert(
+      fc.asyncProperty(fc.array(holding, { maxLength: 4 }), fc.integer({ min: 0, max: 200 }), async (layout, ageDays) => {
+        const find = await newFind(db, { firstSeenAt: daysBefore(ageDays) });
+        const rows = [];
+        for (const held of layout) {
+          const workspace = await newWorkspace(db);
+          if (held !== 'none') rows.push({ workspaceId: workspace.id, findId: find.id, savedAt: held === 'saved' ? daysBefore(ageDays) : null });
+        }
+        if (rows.length > 0) await db.insert(workspaceFinds).values(rows);
+        await sweepRetention(db, quiet(), NOW);
+        const old = ageDays > UNSAVED_FIND_DAYS;
+        const left = await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, find.id));
+        const expected = rows.filter(row => row.savedAt !== null || !old).map(row => row.workspaceId);
+        expect(new Set(left.map(row => row.workspaceId))).toEqual(new Set(expected));
+        const stillStored = (await db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).length === 1;
+        expect(stillStored).toBe(!old || expected.length > 0);
+      }),
+      { numRuns: 30 }
+    );
+  });
+});
+
+describe('runRetention', () => {
+  it('sweeps on its own connection and closes it', async () => {
+    const logs = captureLogs('retention');
+    expect(await runRetention(inject('databaseUrl'), logs.logger, NOW)).toMatchObject({ sessions: expect.any(Number) as number });
+    // Postgres drops a closed connection's backend a moment after the client hangs up.
+    const open = async () => (await pool.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where application_name = 'clientsearch-retention'")).rows;
+    await expect.poll(open, { timeout: 2000 }).toEqual([{ count: 0 }]);
+    expect(logs.lines().filter(line => (line.level as number) >= 30).map(line => line.msg)).toEqual(['Retention sweep finished']);
+    expect(logs.lines().find(line => line.msg === 'Database connection opened')).toMatchObject({ applicationName: 'clientsearch-retention' });
+  });
+
+  it('fails loudly when the database cannot be reached, naming the step that failed', async () => {
+    const logs = captureLogs('retention');
+    await expect(runRetention(unreachableUrl(), logs.logger, NOW)).rejects.toMatchObject({ message: expect.stringMatching(/^Failed query: delete from "sessions"/) as string, cause: { code: 'ECONNREFUSED' } });
+    expect(logs.lines().filter(line => (line.level as number) >= 40)).toMatchObject([{ level: 50, msg: 'Retention sweep step failed', step: 'sessions' }]);
+  });
+});

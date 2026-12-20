@@ -22,6 +22,27 @@
       "when": 1797706757620,
       "tag": "0002_add_rate_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797721696927,
+      "tag": "0003_add_lgpd_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797724669392,
+      "tag": "0004_add_removal_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797726671620,
+      "tag": "0005_drop_removal_list",
+      "breakpoints": true
     }
   ]
 }
