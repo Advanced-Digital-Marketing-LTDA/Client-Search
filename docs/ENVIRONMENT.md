@@ -1,6 +1,6 @@
 # Environment variables
 
-Set these in Coolify for the app (and, once it exists, the worker). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every bad variable.
+Set these in Coolify for the app and the worker ([WORKER.md](WORKER.md)). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every bad variable.
 
 ## Core
 
@@ -18,9 +18,20 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 | Variable | Read by | What it does |
 | --- | --- | --- |
-| `DATABASE_URL` | Web server, `db:setup` | The app role: reads and writes rows, can't change the schema. The web server checks it answers at startup and on every `/healthz`. |
+| `DATABASE_URL` | Web server, worker, `db:setup`, `retention` | The app role: reads and writes rows, can't change the schema. The web server checks it answers at startup and on every `/healthz`. |
 | `MIGRATION_DATABASE_URL` | `db:migrate`, `db:setup` | The owner role that runs migrations. The web server never reads it. |
 | `DATABASE_SETUP_URL` | `db:setup` only | A superuser connection, used once to create both roles and the database. Remove it after setup. |
+
+## Worker
+
+The worker reads only these. It refuses to start, naming every bad variable, when one is invalid.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes | The same app-role URL as the web server's. |
+| `LOG_LEVEL` | No | As for the web server. Unset means `debug`. |
+| `HOST` | No | Where the worker answers its health check. The image sets `0.0.0.0`. |
+| `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
 
 ## Sign-in and email
 

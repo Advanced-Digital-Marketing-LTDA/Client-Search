@@ -103,6 +103,13 @@ const webSchema = coreSchema
   });
 const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
 const retentionSchema = z.object({ DATABASE_URL: databaseUrl });
+const workerSchema = z.object({
+  DATABASE_URL: databaseUrl,
+  LOG_LEVEL: coreSchema.shape.LOG_LEVEL,
+  // The worker answers its own health check here; the image sets both, as for the web server.
+  HOST: z.string().min(1, 'must name the address to listen on, such as 0.0.0.0').default('0.0.0.0'),
+  PORT: z.coerce.number().int().min(1).max(65_535).default(3000)
+});
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;
@@ -138,6 +145,11 @@ export function loadMigrationEnv(source: Record<string, string | undefined> = pr
 /** The retention sweep connects as the app role, which may delete rows but not change tables. */
 export function loadRetentionEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof retentionSchema> {
   return parseEnv(retentionSchema, source);
+}
+
+/** The worker connects as the app role, like the web server, and runs the background jobs. */
+export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof workerSchema> {
+  return parseEnv(workerSchema, source);
 }
 
 /** The one-time setup needs a superuser connection and the two role connections it creates. */

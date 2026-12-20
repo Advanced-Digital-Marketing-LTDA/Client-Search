@@ -1,6 +1,8 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { afterAll, describe, expect, inject, it } from 'vitest';
 import { connectWebDatabase, webDatabase } from '#lib/server/db/web.js';
+import { workerHeartbeats } from '#lib/server/db/schema.js';
+import { recordHeartbeat } from '#lib/server/jobs/heartbeat.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { localsFor, requestEvent } from '#lib/server/testing/request-event.js';
 import { GET } from './+server.js';
@@ -21,14 +23,28 @@ describe('GET /healthz', () => {
     await expect(get()).rejects.toThrow('The web database was used before the server connected it');
   });
 
-  it('answers ok as uncached plain text when the database answers', async () => {
+  it('answers ok as uncached plain text when the database and a worker answer', async () => {
     await connectWebDatabase(inject('databaseUrl'), captureLogs().logger);
+    await recordHeartbeat(webDatabase().db, captureLogs().logger, { workerId: `healthz-${crypto.randomUUID()}`, startedAt: new Date() }, new Date());
     const { response, lines } = await get();
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.text()).toBe('ok\n');
     expect(lines).toEqual([]);
+  });
+
+  it('answers 503 without caching and logs why when no worker has recorded a heartbeat lately', async () => {
+    const { db } = webDatabase();
+    await db.delete(workerHeartbeats);
+    const silent = captureLogs().logger;
+    await recordHeartbeat(db, silent, { workerId: `healthz-${crypto.randomUUID()}`, startedAt: new Date(0) }, new Date(Date.now() - 61_000));
+    const { response, lines } = await get();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe('worker unavailable\n');
+    expect(lines).toMatchObject([{ level: 50, msg: 'Health check failed: no worker is running', problem: expect.stringMatching(/^no worker heartbeat for 6\d seconds$/) }]);
   });
 
   it('answers 503 without caching and logs the failure when the database does not answer', async () => {

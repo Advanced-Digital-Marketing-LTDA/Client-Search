@@ -294,3 +294,60 @@ export const securityIncidents = pgTable(
     check('security_incidents_reasons_not_blank', sql`(${table.decisionReason} is null or ${table.decisionReason} ~ '\\S') and (${table.delayReason} is null or ${table.delayReason} ~ '\\S')`)
   ]
 );
+
+export const jobStatus = pgEnum('job_status', ['queued', 'running', 'done', 'failed']);
+
+/**
+ * A unit of background work for the worker. A job is claimed under a lease: a worker that stops without finishing it
+ * leaves the lease to run out, and the next worker takes the job again. The dedupe key, when set, makes enqueueing the
+ * same work twice a no-op.
+ */
+export const jobs = pgTable(
+  'jobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    kind: text('kind').notNull(),
+    payload: jsonb('payload').notNull(),
+    dedupeKey: text('dedupe_key').unique(),
+    status: jobStatus('status').notNull().default('queued'),
+    runAt: timestamp('run_at', { withTimezone: true }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull(),
+    lockedBy: text('locked_by'),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true })
+  },
+  table => [
+    index('jobs_due_idx').on(table.status, table.runAt),
+    index('jobs_finished_at_idx').on(table.finishedAt),
+    check('jobs_attempts_in_range', sql`${table.maxAttempts} >= 1 and ${table.attempts} >= 0 and ${table.attempts} <= ${table.maxAttempts}`),
+    check('jobs_running_has_lease', sql`(${table.status} = 'running') = (${table.lockedBy} is not null and ${table.lockedUntil} is not null)`),
+    check('jobs_finished_when_done', sql`(${table.status} in ('done', 'failed')) = (${table.finishedAt} is not null)`)
+  ]
+);
+
+/** Work that recurs: each time `next_run_at` comes, the worker enqueues one job for it and moves the time on. */
+export const jobSchedules = pgTable(
+  'job_schedules',
+  {
+    key: text('key').primaryKey(),
+    kind: text('kind').notNull(),
+    payload: jsonb('payload').notNull(),
+    everySeconds: integer('every_seconds').notNull(),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull()
+  },
+  table => [index('job_schedules_next_run_at_idx').on(table.nextRunAt), check('job_schedules_interval_positive', sql`${table.everySeconds} > 0`)]
+);
+
+/** The last time each worker process said it was alive; the health check fails when none has for too long. */
+export const workerHeartbeats = pgTable(
+  'worker_heartbeats',
+  {
+    workerId: text('worker_id').primaryKey(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    beatAt: timestamp('beat_at', { withTimezone: true }).notNull()
+  },
+  table => [index('worker_heartbeats_beat_at_idx').on(table.beatAt)]
+);

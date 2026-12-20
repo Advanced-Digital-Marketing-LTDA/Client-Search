@@ -1,7 +1,7 @@
-import { lt, sql } from 'drizzle-orm';
+import { and, inArray, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database } from './db/client.js';
-import { accessLogs, emailTokens, expiredFinds, finds, rateLimits, securityEvents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, jobs, rateLimits, securityEvents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
@@ -9,6 +9,10 @@ export const UNSAVED_FIND_DAYS = 90;
 export const RATE_LIMIT_DAYS = 1;
 /** How long the access and security logs are kept: the Marco Civil da Internet (art. 15) requires 6 months. */
 export const LOG_MONTHS = 6;
+/** How long a finished job stays in the queue table, to look into what ran and what failed. */
+export const FINISHED_JOB_DAYS = 30;
+/** How long the heartbeat of a worker that stopped beating is kept. */
+export const HEARTBEAT_DAYS = 1;
 
 const DAY_MS = 86_400_000;
 
@@ -30,12 +34,15 @@ export interface SweepCounts {
   accessLogs: number;
   unsavedFinds: number;
   finds: number;
+  finishedJobs: number;
+  workerHeartbeats: number;
 }
 
 /**
  * Deletes what has outlived its purpose: expired sessions, sign-in links and passkey challenges, rate-limit counters
  * over a day old, logs older than 6
- * months, and finds nobody saved 90 days after they were found. A saved find is never touched, and a deleted find's URL
+ * months, finds nobody saved 90 days after they were found, jobs that finished over 30 days ago and heartbeats of
+ * workers silent for a day. A saved find is never touched, and a deleted find's URL
  * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
 export async function sweepRetention(db: Database, logger: Logger, now: Date): Promise<SweepCounts> {
@@ -58,7 +65,15 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date): P
           .where(sql`${workspaceFinds.savedAt} is null and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${findCutoff})`)
           .returning({ findId: workspaceFinds.findId })
       ),
-    finds: () => expireFinds(db, findCutoff, now)
+    finds: () => expireFinds(db, findCutoff, now),
+    finishedJobs: () =>
+      rows(
+        db
+          .delete(jobs)
+          .where(and(inArray(jobs.status, ['done', 'failed']), lt(jobs.finishedAt, new Date(now.getTime() - FINISHED_JOB_DAYS * DAY_MS))))
+          .returning({ id: jobs.id })
+      ),
+    workerHeartbeats: () => rows(db.delete(workerHeartbeats).where(lt(workerHeartbeats.beatAt, new Date(now.getTime() - HEARTBEAT_DAYS * DAY_MS))).returning({ id: workerHeartbeats.workerId }))
   };
   // Each step commits on its own, so a failure names its step and leaves the earlier steps' deletions done.
   const counts: Partial<SweepCounts> = {};

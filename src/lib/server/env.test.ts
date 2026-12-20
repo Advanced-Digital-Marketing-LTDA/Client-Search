@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
@@ -195,6 +195,23 @@ describe('database URLs', () => {
     expect(() => loadMigrationEnv({ MIGRATION_DATABASE_URL: 'postgres://o:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: MIGRATION_DATABASE_URL: /);
     expect(loadSetupEnv({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB })).toEqual({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB });
     expect(() => loadSetupEnv({})).toThrow(/DATABASE_SETUP_URL.*MIGRATION_DATABASE_URL.*DATABASE_URL/);
+  });
+});
+
+describe('loadWorkerEnv', () => {
+  it('reads the database, log level and health check address, listening where the image says by default', () => {
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, SMTP_URL: db.SMTP_URL })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000 });
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: '4331' })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: 4331 });
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '65535' }).PORT).toBe(65_535);
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '1' }).PORT).toBe(1);
+  });
+
+  it('names every bad setting at once', () => {
+    expect(() => loadWorkerEnv({ DATABASE_URL: 'postgres://a:p@db/x?sslmode=require', LOG_LEVEL: 'loud', HOST: '', PORT: '65536' })).toThrow(
+      /^Invalid environment: DATABASE_URL: .*; LOG_LEVEL: .*; HOST: must name the address to listen on, such as 0\.0\.0\.0; PORT: /
+    );
+    for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port })).toThrow(/^Invalid environment: PORT: /);
+    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: /);
   });
 });
 
