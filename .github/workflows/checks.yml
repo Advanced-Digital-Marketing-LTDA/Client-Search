@@ -131,7 +131,6 @@ jobs:
         env:
           DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
-          # The worker comes first: the web server's /healthz answers ok only once a worker has recorded a heartbeat.
           docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e DATABASE_URL clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
           docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS clientsearch
@@ -174,19 +173,21 @@ jobs:
           cat retention.log
           [ "$status" -eq 0 ] || { echo "The sweep exited with status $status"; exit 1; }
           grep -q '"msg":"Retention sweep finished"' retention.log || { echo 'The sweep did not log its result'; exit 1; }
-      - name: Stop the worker cleanly, then fail the health check once its heartbeat is stale
+      - name: Stop the worker cleanly, then fail the worker health check once its heartbeat is stale, while the web server stays healthy
         run: |
           docker stop clientsearch-worker
           status=$(docker inspect --format '{{.State.ExitCode}}' clientsearch-worker)
           [ "$status" = 0 ] || { echo "The worker exited with status $status"; exit 1; }
           docker logs clientsearch-worker 2>&1 | grep -q '"msg":"Worker stopped"' || { echo 'The worker did not log a clean stop'; exit 1; }
           for attempt in $(seq 1 30); do
-            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 http://127.0.0.1:4330/healthz)
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 http://127.0.0.1:4330/healthz/worker)
             [ "$code" = 503 ] && break
             sleep 5
           done
           [ "$code" = 503 ] || { echo "Expected 503 once the heartbeat went stale, got $code"; exit 1; }
-          docker logs clientsearch 2>&1 | grep -q '"msg":"Health check failed: no worker is running"' || { echo 'The stale heartbeat was not logged'; exit 1; }
+          docker logs clientsearch 2>&1 | grep -q '"msg":"Worker health check failed: no worker is running"' || { echo 'The stale heartbeat was not logged'; exit 1; }
+          curl --fail --max-time 5 http://127.0.0.1:4330/healthz
+          [ "$(docker inspect --format '{{.State.Health.Status}}' clientsearch)" = healthy ] || { echo 'The web container went unhealthy without a worker'; exit 1; }
       - name: Upload E2E report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

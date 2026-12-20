@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { hostname } from 'node:os';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database } from '../db/client.js';
+import { HEALTH_HEADERS } from '../health.js';
 import { HEARTBEAT_STALE_MS } from './heartbeat.js';
 import type { Schedule } from './schedules.js';
 import { runWorker, type JobHandler } from './worker.js';
@@ -18,19 +19,18 @@ export function newWorkerId(): string {
  * heartbeat recently, and 503 once it has not. The image's health check calls the same path on the web server.
  */
 export function workerHealthServer(logger: Logger, lastHeartbeat: () => Date | undefined, clock: () => Date): Server {
-  const headers = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
   return createServer((request, response) => {
     if (request.method !== 'GET' || request.url !== '/healthz') {
-      response.writeHead(404, headers).end('not found\n');
+      response.writeHead(404, HEALTH_HEADERS).end('not found\n');
       return;
     }
     const last = lastHeartbeat();
     if (last && clock().getTime() - last.getTime() <= HEARTBEAT_STALE_MS) {
-      response.writeHead(200, headers).end('ok\n');
+      response.writeHead(200, HEALTH_HEADERS).end('ok\n');
       return;
     }
     logger.error({ lastHeartbeat: last }, 'Worker health check failed: no recent heartbeat');
-    response.writeHead(503, headers).end('heartbeat stale\n');
+    response.writeHead(503, HEALTH_HEADERS).end('heartbeat stale\n');
   });
 }
 
