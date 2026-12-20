@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
-import { createSession, readSession } from '#lib/server/auth/sessions.js';
+import { createSession, endAllSessions, readSession } from '#lib/server/auth/sessions.js';
 import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
 import { emailTokens, memberships, securityEvents, users, workspaces } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
@@ -28,6 +28,7 @@ const staleToken = async (user: User) => (await createSession(app.connection.db,
 const post = async (action: string, token: string | undefined, form: Record<string, string>) => webEvent(app.connection, `/settings/privacy?/${action}`, { method: 'POST', token, form });
 const workspaceIdOf = async (user: User) => (await app.connection.db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
 const WORKSPACE_NOT_FOUND = 'That workspace was not found.';
+const SIGNED_OUT_MEANWHILE = 'You were signed out, so your email was not changed. Sign in again to try again.';
 const workspaceNameOf = async (user: User) =>
   (await app.connection.db.select({ name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId)).where(eq(memberships.userId, user.id)))[0]?.name;
 
@@ -134,6 +135,14 @@ describe('changing the email', () => {
   it('answers the same for an address that already has an account, and makes no link', async () => {
     const [user, owner] = [await newUser(), await newUser()];
     expect(await run(actions.change_email as Run, await post('change_email', await tokenFor(app.connection, user), { email: owner.email }))).toEqual({ data: { emailSent: owner.email } });
+    expect(await app.connection.db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('sends no link when the session was signed out while the request was on its way', async () => {
+    const user = await newUser();
+    const event = await post('change_email', await tokenFor(app.connection, user), { email: uniqueEmail('late') });
+    await endAllSessions(app.connection.db, captureLogs().logger, user.id);
+    expect(await run(actions.change_email as Run, event)).toEqual({ failure: { status: 401, data: { errors: { form: SIGNED_OUT_MEANWHILE }, values: {} } } });
     expect(await app.connection.db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
   });
 

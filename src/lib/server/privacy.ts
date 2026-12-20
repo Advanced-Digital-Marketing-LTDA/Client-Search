@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
 import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import type { AuthDeps } from './auth/flows.js';
-import { endAllSessions } from './auth/sessions.js';
-import { findUserByEmail, type User } from './auth/users.js';
+import { endAllSessions, type Session } from './auth/sessions.js';
+import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
 import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
@@ -117,26 +117,37 @@ export async function renameWorkspace(deps: AuthDeps, user: User, workspaceId: s
   return true;
 }
 
+export type EmailChangeRequest = 'sent' | 'signed_out';
+
 /**
  * Emails a link to the new address that moves the account there once it is opened. When the address already has an
- * account, it gets a note instead, so the answer is the same either way and reveals nothing.
+ * account, it gets a note instead, so the answer is the same either way and reveals nothing. Sends nothing when the
+ * session asking was signed out in the meantime.
  */
-export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: string): Promise<void> {
-  const token = await deps.db.transaction(async tx => {
-    // Locks the user's row so overlapping requests run one after another and leave only the newest link working.
-    await tx.select().from(users).where(eq(users.id, user.id)).for('update');
+export async function requestEmailChange(deps: AuthDeps, current: { user: User; session: Pick<Session, 'id'> }, newEmail: string): Promise<EmailChangeRequest> {
+  const { user } = current;
+  const outcome = await deps.db.transaction(async tx => {
+    // Runs one after another with other requests and with signing out everywhere, so only the newest link can work.
+    await lockUser(tx, user.id);
+    if ((await tx.select().from(sessions).where(eq(sessions.id, current.session.id))).length === 0) return { kind: 'signed_out' as const };
     // Only the newest request counts, so asking for any other address cancels a link sent to one typed by mistake.
     await revokeEmailTokens(tx, deps.logger, user.id, 'change_email');
-    if (await findUserByEmail(tx, newEmail)) return null;
-    return issueEmailToken(tx, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
+    if (await findUserByEmail(tx, newEmail)) return { kind: 'in_use' as const };
+    return { kind: 'link' as const, token: await issueEmailToken(tx, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now) };
   });
-  if (token === null) {
+  if (outcome.kind === 'signed_out') {
+    deps.logger.warn({ userId: user.id }, 'Email change refused: the session asking for it was signed out');
+    await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'session signed out' }, at: deps.now });
+    return 'signed_out';
+  }
+  if (outcome.kind === 'in_use') {
     await deps.mailer.send(emailInUseMessage(newEmail), 'email_in_use');
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'new email already has an account' }, at: deps.now });
-    return;
+    return 'sent';
   }
-  await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, token)), 'change_email');
+  await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, outcome.token)), 'change_email');
   await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: true, userId: user.id, at: deps.now });
+  return 'sent';
 }
 
 export type EmailChange = 'changed' | 'invalid' | 'taken';

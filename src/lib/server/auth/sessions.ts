@@ -5,7 +5,7 @@ import { single } from '../db/rows.js';
 import { sessions, users } from '../db/schema.js';
 import { revokeEmailTokens } from './email-tokens.js';
 import { hashToken, newToken } from './tokens.js';
-import type { User } from './users.js';
+import { lockUser, type User } from './users.js';
 
 export const SESSION_COOKIE = 'session';
 
@@ -113,11 +113,15 @@ export async function endSession(db: Database, logger: Logger, session: Session)
  * user's pending email-change links, which go to an address of the requester's choosing and would outlive the sign-out.
  */
 export async function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
-  const ended = await db
-    .delete(sessions)
-    .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))
-    .returning({ id: sessions.id });
-  const revoked = await revokeEmailTokens(db, logger, userId, 'change_email');
-  logger.info({ userId, ended: ended.length, emailChangesCancelled: revoked }, 'Sessions ended');
-  return ended.length;
+  return db.transaction(async tx => {
+    // Waits for an email change being requested for the account, so its link is issued before this cancels it, or not at all.
+    await lockUser(tx, userId);
+    const ended = await tx
+      .delete(sessions)
+      .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))
+      .returning({ id: sessions.id });
+    const revoked = await revokeEmailTokens(tx, logger, userId, 'change_email');
+    logger.info({ userId, ended: ended.length, emailChangesCancelled: revoked }, 'Sessions ended');
+    return ended.length;
+  });
 }

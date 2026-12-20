@@ -27,6 +27,8 @@ afterAll(async () => {
 
 const deps = (logs = captureLogs(), now = new Date()) => authDeps(db, logs, catcher, now);
 const newUser = (email = uniqueEmail()) => createUser(db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+/** The user with a live signed-in session, as a request to change the email would carry. */
+const signedInAs = async (user: User) => ({ user, session: (await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date())).session });
 const workspaceOf = async (user: User) => (await db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
 const eventsOf = (userId: string, event: string) =>
   db
@@ -140,7 +142,7 @@ describe('accountExport', () => {
     await deleteAccount(deps(), leaver);
     const moved = new Date(before.getTime() + 1000);
     await db.insert(securityEvents).values({ event: 'email_changed', succeeded: false, userId: mover.id, details: { reason: 'an earlier failed try' }, createdAt: new Date(before.getTime() - 500) });
-    await requestEmailChange(deps(), mover, email);
+    await requestEmailChange(deps(), await signedInAs(mover), email);
     expect(await confirmEmailChange(deps(captureLogs(), moved), await changeLink(email))).toBe('changed');
     const after = new Date(moved.getTime() + 1000);
     await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused, this owner' }, createdAt: after });
@@ -205,7 +207,7 @@ describe('changing the email', () => {
     const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
     const next = uniqueEmail('moved');
     const requestLogs = captureLogs();
-    await requestEmailChange(deps(requestLogs), user, next);
+    expect(await requestEmailChange(deps(requestLogs), await signedInAs(user), next)).toBe('sent');
     expect(requestLogs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['change_email']);
     expect((await findUserByEmail(db, user.email))?.id).toBe(user.id);
     expect(await eventsOf(user.id, 'email_change_requested')).toMatchObject([{ succeeded: true }]);
@@ -232,7 +234,7 @@ describe('changing the email', () => {
     await issue('verify_email');
     const otherUser = await newUser();
     await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: otherUser.email, userId: otherUser.id }, new Date());
-    await requestEmailChange(deps(), user, next);
+    await requestEmailChange(deps(), await signedInAs(user), next);
     const logs = captureLogs();
     expect(await confirmEmailChange(deps(logs), await changeLink(next))).toBe('changed');
     expect(await db.select({ purpose: emailTokens.purpose, used: emailTokens.usedAt }).from(emailTokens).where(eq(emailTokens.userId, user.id))).toEqual([{ purpose: 'change_email', used: expect.any(Date) }]);
@@ -244,7 +246,7 @@ describe('changing the email', () => {
   it('emails a note instead of a link when the new address already has an account, and changes nothing', async () => {
     const [user, owner] = [await newUser(), await newUser()];
     const logs = captureLogs();
-    await requestEmailChange(deps(logs), user, owner.email);
+    expect(await requestEmailChange(deps(logs), await signedInAs(user), owner.email)).toBe('sent');
     expect(logs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['email_in_use']);
     const note = await catcher.waitFor(owner.email, 'This email already has a ClientSearch account');
     expect(note.text).not.toContain('http');
@@ -259,7 +261,7 @@ describe('changing the email', () => {
       const user = await newUser(old);
       const next = uniqueEmail('moved');
       const viaRefusing = authDeps(db, captureLogs(), refusing);
-      await requestEmailChange(viaRefusing, user, next);
+      await requestEmailChange(viaRefusing, await signedInAs(user), next);
       const token = String(linkIn(await refusing.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
       await expect(confirmEmailChange(viaRefusing, token)).rejects.toThrow('The email_changed email was not sent');
       expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(old);
@@ -273,7 +275,7 @@ describe('changing the email', () => {
   it('refuses a link whose address was taken after it was sent', async () => {
     const user = await newUser();
     const next = uniqueEmail('raced');
-    await requestEmailChange(deps(), user, next);
+    await requestEmailChange(deps(), await signedInAs(user), next);
     const token = await changeLink(next);
     await newUser(next);
     const logs = captureLogs();
@@ -289,7 +291,7 @@ describe('changing the email', () => {
 
   it('cancels a pending link when the account signs out everywhere, resets its password or asks for another address', async () => {
     const pending = async (user: User) => {
-      await requestEmailChange(deps(), user, uniqueEmail('pending'));
+      await requestEmailChange(deps(), await signedInAs(user), uniqueEmail('pending'));
       return (await db.select({ id: emailTokens.id }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).length;
     };
     const signedOut = await newUser();
@@ -300,7 +302,7 @@ describe('changing the email', () => {
 
     const reset = await newUser();
     const first = uniqueEmail('first');
-    await requestEmailChange(deps(), reset, first);
+    await requestEmailChange(deps(), await signedInAs(reset), first);
     const firstLink = await changeLink(first);
     const resetLink = await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: reset.email, userId: reset.id }, new Date());
     expect(await resetPassword(deps(), resetLink, 'a long enough new password')).toBe(true);
@@ -308,36 +310,70 @@ describe('changing the email', () => {
 
     const changed = await newUser();
     const [earlier, later] = [uniqueEmail('earlier'), uniqueEmail('later')];
-    await requestEmailChange(deps(), changed, earlier);
+    await requestEmailChange(deps(), await signedInAs(changed), earlier);
     const earlierLink = await changeLink(earlier);
-    await requestEmailChange(deps(), changed, later);
+    await requestEmailChange(deps(), await signedInAs(changed), later);
     expect(await confirmEmailChange(deps(), earlierLink)).toBe('invalid');
     expect(await confirmEmailChange(deps(), await changeLink(later))).toBe('changed');
 
     const replaced = await newUser();
     const [mistyped, owner] = [uniqueEmail('mistyped'), await newUser()];
-    await requestEmailChange(deps(), replaced, mistyped);
+    await requestEmailChange(deps(), await signedInAs(replaced), mistyped);
     const mistypedLink = await changeLink(mistyped);
-    await requestEmailChange(deps(), replaced, owner.email);
+    await requestEmailChange(deps(), await signedInAs(replaced), owner.email);
     expect(await confirmEmailChange(deps(), mistypedLink)).toBe('invalid');
   });
 
   it('leaves exactly one working link when the same account asks for two addresses at once', async () => {
     for (let round = 0; round < 10; round += 1) {
       const user = await newUser();
-      await Promise.all([requestEmailChange(deps(), user, uniqueEmail('overlap-a')), requestEmailChange(deps(), user, uniqueEmail('overlap-b'))]);
+      const [one, other] = [await signedInAs(user), await signedInAs(user)];
+      await Promise.all([requestEmailChange(deps(), one, uniqueEmail('overlap-a')), requestEmailChange(deps(), other, uniqueEmail('overlap-b'))]);
       const pending = await db.select({ id: emailTokens.id }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email'), isNull(emailTokens.usedAt)));
       expect(pending).toHaveLength(1);
     }
+  });
+
+  it('sends no link, and says so, when the session that asked was signed out before the request ran', async () => {
+    const current = await signedInAs(await newUser());
+    const next = uniqueEmail('after-sign-out');
+    await endAllSessions(db, captureLogs().logger, current.user.id);
+    const logs = captureLogs();
+    expect(await requestEmailChange(deps(logs), current, next)).toBe('signed_out');
+    expect(logs.lines().filter(line => line.msg === 'Email sent')).toEqual([]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, userId: current.user.id, msg: 'Email change refused: the session asking for it was signed out' }));
+    expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, current.user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+    expect(await eventsOf(current.user.id, 'email_change_requested')).toMatchObject([{ succeeded: false, details: { reason: 'session signed out' } }]);
+  });
+
+  it('cancels a link that was being issued while the account signed out everywhere', async () => {
+    const user = await newUser();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>(resolve => (locked = resolve));
+    const issuing = db.transaction(async tx => {
+      await tx.select().from(users).where(eq(users.id, user.id)).for('update');
+      await issueEmailToken(tx, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('in-flight'), userId: user.id }, new Date());
+      locked();
+      await held;
+    });
+    await isLocked;
+    const signingOut = endAllSessions(db, captureLogs().logger, user.id);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    release();
+    await issuing;
+    await signingOut;
+    expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
   });
 
   it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {
     for (let round = 0; round < 5; round += 1) {
       const next = uniqueEmail('contested');
       const [first, second] = [await newUser(), await newUser()];
-      await requestEmailChange(deps(), first, next);
+      await requestEmailChange(deps(), await signedInAs(first), next);
       const firstLink = await changeLink(next);
-      await requestEmailChange(deps(), second, next);
+      await requestEmailChange(deps(), await signedInAs(second), next);
       const links = () => catcher.messages().filter(mail => mail.to.includes(next) && mail.subject === 'Confirm your new email for ClientSearch');
       await expect.poll(() => links().length).toBe(2);
       const secondLink = String(linkIn(links()[1]!, '/confirm-email').searchParams.get('token'));

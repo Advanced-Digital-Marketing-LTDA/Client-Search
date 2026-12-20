@@ -48,9 +48,10 @@ export const actions: Actions = {
       'Email change not started: the email was not sent',
       { userId: user.id },
       formError(503, `We could not send the email to ${email}. Try again in a few minutes.`, { email }),
-      () => requestEmailChange(authDepsFor(event), user, email)
+      () => requestEmailChange(authDepsFor(event), signedIn(event), email)
     );
     if (isActionFailure(sent)) return sent;
+    if (sent === 'signed_out') return formError(401, 'You were signed out, so your email was not changed. Sign in again to try again.');
     return { emailSent: email };
   }),
   delete: needsRecentSignIn(async (event, user) => {
