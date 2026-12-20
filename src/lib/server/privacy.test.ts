@@ -51,14 +51,15 @@ describe('workspaceName', () => {
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
-    const now = new Date('2026-12-20T10:00:00Z');
+    // An hour after the account was made: email-only events count from the account's creation.
+    const now = new Date(user.createdAt.getTime() + 60 * 60 * 1000);
     await acceptTerms(db, captureLogs().logger, CONTEXT, user.id, now);
     const workspaceId = await workspaceOf(user);
     const find = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now });
     const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', now);
     await db.insert(totpCredentials).values({ userId: user.id, secret: Buffer.from('totp-secret-bytes'), confirmedAt: now, createdAt: now });
-    const used = new Date('2026-12-20T09:00:00Z');
+    const used = new Date(now.getTime() - 30 * 60 * 1000);
     await db.insert(passkeys).values({ id: `key-${user.id}`, userId: user.id, name: 'Laptop', publicKey: Buffer.from('public'), counter: 0, transports: ['internal'], createdAt: now, lastUsedAt: used });
     await db.insert(recoveryCodes).values([
       { userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') },
