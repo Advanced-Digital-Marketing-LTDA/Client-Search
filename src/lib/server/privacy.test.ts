@@ -119,6 +119,18 @@ describe('accountExport', () => {
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 1 });
   });
 
+  it('leaves out the events of an earlier, deleted account that had the same address', async () => {
+    const email = uniqueEmail('reused');
+    const earlier = await newUser(email);
+    const before = new Date(earlier.createdAt.getTime() + 1);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused' }, createdAt: before });
+    await deleteAccount(deps(captureLogs(), before), earlier);
+    const later = await newUser(email);
+    const after = new Date(later.createdAt.getTime() + 1);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused again' }, createdAt: after });
+    expect((await accountExport(deps(), later)).securityLog).toEqual([{ event: 'sign_in_password', succeeded: false, email, ip: null, userAgent: null, details: { reason: 'paused again' }, createdAt: after }]);
+  });
+
   it('lists each find only under the workspace that holds it', async () => {
     const [user, owner] = [await newUser(), await newUser()];
     const [own, shared] = [await workspaceOf(user), await workspaceOf(owner)];

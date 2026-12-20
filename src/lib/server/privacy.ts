@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
 import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
@@ -81,8 +81,9 @@ export async function accountExport(deps: AuthDeps, user: User) {
     securityLog: await db
       .select({ event: securityEvents.event, succeeded: securityEvents.succeeded, email: securityEvents.email, ip: securityEvents.ip, userAgent: securityEvents.userAgent, details: securityEvents.details, createdAt: securityEvents.createdAt })
       .from(securityEvents)
-      // Some events, such as a paused sign-in, name only the address; they are about this account too.
-      .where(or(eq(securityEvents.userId, user.id), and(isNull(securityEvents.userId), eq(securityEvents.email, user.email))))
+      // Some events, such as a paused sign-in, name only the address; those since the account was created are about it.
+      // Older ones may belong to a deleted account that had the same address, whose events lose their user id.
+      .where(or(eq(securityEvents.userId, user.id), and(isNull(securityEvents.userId), eq(securityEvents.email, user.email), gte(securityEvents.createdAt, user.createdAt))))
       .orderBy(asc(securityEvents.id)),
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };
