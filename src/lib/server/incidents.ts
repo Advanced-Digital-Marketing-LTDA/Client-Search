@@ -130,12 +130,15 @@ export async function updateIncident(db: Database, logger: Logger, id: string, v
   return incident;
 }
 
-export function listIncidents(db: Database): Promise<Incident[]> {
-  return db.select().from(securityIncidents).orderBy(desc(securityIncidents.discoveredAt), desc(securityIncidents.createdAt));
+export async function listIncidents(db: Database, logger: Logger): Promise<Incident[]> {
+  const incidents = await db.select().from(securityIncidents).orderBy(desc(securityIncidents.discoveredAt), desc(securityIncidents.createdAt));
+  logger.debug({ count: incidents.length }, 'Security incidents listed');
+  return incidents;
 }
 
-export async function findIncident(db: Database, id: string): Promise<Incident | undefined> {
+export async function findIncident(db: Database, logger: Logger, id: string): Promise<Incident | undefined> {
   const [incident] = await db.select().from(securityIncidents).where(eq(securityIncidents.id, id));
+  logger.debug({ incidentId: id, found: incident !== undefined }, 'Security incident looked up');
   return incident;
 }
 

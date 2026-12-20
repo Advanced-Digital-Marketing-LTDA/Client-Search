@@ -8,7 +8,7 @@ import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
   signedInAdmin(event, appServices().adminEmails);
-  const incidents = await listIncidents(webDatabase().db);
+  const incidents = await listIncidents(webDatabase().db, event.locals.log);
   return {
     incidents: incidents.map(incident => ({
       id: incident.id,

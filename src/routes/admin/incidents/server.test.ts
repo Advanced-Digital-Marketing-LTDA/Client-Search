@@ -163,4 +163,18 @@ describe('the incident register', () => {
     await outcomeOf(() => detail.default!(reported as never));
     expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Security incident updated', incidentId: id, reported: true });
   });
+
+  it('logs each read at debug level, with the count or whether it was found, and none of the contents', async () => {
+    const id = await record();
+    const logs = captureLogs();
+    const withLogs = async (built: ReturnType<typeof event>) => Object.assign(await built, { locals: { ...(await built).locals, log: logs.logger } });
+    const listed = (await outcomeOf(async () => listLoad((await withLogs(event('/admin/incidents', adminToken))) as never))) as { data: { incidents: unknown[] } };
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Security incidents listed', count: listed.data.incidents.length });
+    await outcomeOf(async () => detailLoad((await withLogs(event(`/admin/incidents/${id}`, adminToken, undefined, id))) as never));
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Security incident looked up', incidentId: id, found: true });
+    const missing = crypto.randomUUID();
+    await outcomeOf(async () => detailLoad((await withLogs(event(`/admin/incidents/${missing}`, adminToken, undefined, missing))) as never));
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Security incident looked up', incidentId: missing, found: false });
+    expect(logs.raw()).not.toContain(FORM.summary);
+  });
 });
