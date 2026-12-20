@@ -33,17 +33,8 @@ export function untilBlockedOrDone(observer: Database, done: () => boolean) {
     .toBe(true);
 }
 
-/**
- * How many sessions are waiting, directly or behind another waiter, for a lock that the session with backend `pid`
- * holds. `observer` must be a pool of its own.
- */
-export async function sessionsBlockedBy(observer: Database, pid: number): Promise<number> {
-  const blocked = await observer.execute<{ blocked: number }>(sql`
-    with recursive waiting(pid) as (
-      select pid from pg_stat_activity where ${pid} = any(pg_blocking_pids(pid))
-      union
-      select activity.pid from pg_stat_activity activity join waiting on waiting.pid = any(pg_blocking_pids(activity.pid))
-    )
-    select count(*)::int as blocked from waiting`);
-  return blocked.rows[0]!.blocked;
+/** How many sessions of the pool named `applicationName` are waiting for a lock. `observer` must be a pool of its own. */
+export async function sessionsWaitingForLock(observer: Database, applicationName: string): Promise<number> {
+  const waiting = await observer.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where application_name = ${applicationName} and wait_event_type = 'Lock'`);
+  return waiting.rows[0]!.waiting;
 }

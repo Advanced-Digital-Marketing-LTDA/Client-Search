@@ -95,6 +95,8 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
         const now = clock();
         await failAbandonedJobs(db, logger, now);
         await enqueueDueSchedules(db, logger, now);
+        // A stop that came while the queue was busy takes effect before any new job is taken.
+        if (idle.aborted) break;
         const job = await claimJob(db, logger, { workerId, kinds, now, leaseMs });
         if (job) {
           running = job;

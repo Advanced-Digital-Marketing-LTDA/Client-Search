@@ -4,7 +4,7 @@ import { jobs, jobSchedules, workerHeartbeats } from '../db/schema.js';
 import { appConnection } from '../testing/database.js';
 import { earlierEachTime, uniqueKind } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
-import { sessionsBlockedBy } from '../testing/locks.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { claimJob, enqueueJob } from './queue.js';
 import { runWorker, type JobContext, type JobHandler, type WorkerOptions } from './worker.js';
 
@@ -74,24 +74,26 @@ describe('runWorker', () => {
   it('waits for a heartbeat still being written before it says it stopped', async () => {
     const now = era();
     const beats: Date[] = [];
-    const worker = start({}, now, { heartbeatMs: 10, onHeartbeat: at => beats.push(at) });
+    const name = `worker-test-${crypto.randomUUID()}`;
+    const own = appConnection(name);
+    const worker = start({}, now, { db: own.db, heartbeatMs: 10, onHeartbeat: at => beats.push(at) });
     await expect.poll(() => beats.length).toBeGreaterThan(0);
     const holder = appConnection();
     const observer = appConnection();
     let commit!: () => void;
     const committing = new Promise<void>(resolve => (commit = resolve));
-    const held = signal<number>();
+    const held = signal();
     const committed = holder.db.transaction(async tx => {
       await tx.select().from(workerHeartbeats).where(eq(workerHeartbeats.workerId, worker.workerId)).for('update');
-      held.resolve((await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`)).rows[0]!.pid);
+      held.resolve();
       await committing;
     });
-    const holderPid = await held.promise;
+    await held.promise;
     try {
-      await expect.poll(() => sessionsBlockedBy(observer.db, holderPid)).toBe(1);
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name)).toBe(1);
       // Many beat intervals later, still only the one beat waits: the others were skipped, not queued.
       await new Promise(resolve => setTimeout(resolve, 60));
-      expect(await sessionsBlockedBy(observer.db, holderPid)).toBe(1);
+      expect(await sessionsWaitingForLock(observer.db, name)).toBe(1);
       let stopped = false;
       void worker.running.then(() => (stopped = true));
       worker.stop();
@@ -106,7 +108,7 @@ describe('runWorker', () => {
     } finally {
       commit();
       await committed;
-      await Promise.all([holder.pool.end(), observer.pool.end()]);
+      await Promise.all([holder.pool.end(), observer.pool.end(), own.pool.end()]);
     }
   });
 
@@ -358,5 +360,41 @@ describe('runWorker', () => {
     expect(await told.promise).toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
     await expect(running).rejects.toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
     expect(logs.lines().filter(line => line.msg === 'Heartbeat failed; stopping the worker')).toHaveLength(1);
+  });
+
+  it('takes no new job when told to stop while it was queuing scheduled work', async () => {
+    const kind = uniqueKind();
+    const now = era();
+    let ran = false;
+    const name = `worker-test-${crypto.randomUUID()}`;
+    const own = appConnection(name);
+    const worker = start({ [kind]: async () => void (ran = true) }, now, { db: own.db, idlePollMs: 200 });
+    await expect.poll(() => worker.logs.lines().some(line => line.msg === 'Worker started')).toBe(true);
+    const holder = appConnection();
+    const observer = appConnection();
+    let commit!: () => void;
+    const committing = new Promise<void>(resolve => (commit = resolve));
+    const held = signal();
+    // Holding the schedules table makes the worker's next look for due schedules wait, with the stop arriving meanwhile.
+    const committed = holder.db.transaction(async tx => {
+      await tx.execute(sql`lock table job_schedules in access exclusive mode`);
+      held.resolve();
+      await committing;
+    });
+    try {
+      await held.promise;
+      const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now }))!;
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name), { timeout: 2000 }).toBe(1);
+      worker.stop();
+      commit();
+      await committed;
+      await worker.running;
+      expect(ran).toBe(false);
+      expect((await rowOf(id)).status).toBe('queued');
+    } finally {
+      commit();
+      await committed;
+      await Promise.all([holder.pool.end(), observer.pool.end(), own.pool.end()]);
+    }
   });
 });
