@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
-import { consumeEmailToken, issueEmailToken } from './auth/email-tokens.js';
+import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import type { AuthDeps } from './auth/flows.js';
 import { endAllSessions } from './auth/sessions.js';
 import { findUserByEmail, type User } from './auth/users.js';
@@ -115,6 +115,8 @@ export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: s
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'new email already has an account' }, at: deps.now });
     return;
   }
+  // Only the newest link works, so an address typed by mistake can be replaced.
+  await revokeEmailTokens(deps.db, deps.logger, user.id, 'change_email');
   const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
   await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, token)), 'change_email');
   await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: true, userId: user.id, at: deps.now });
@@ -122,15 +124,31 @@ export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: s
 
 export type EmailChange = 'changed' | 'invalid' | 'taken';
 
+/**
+ * Sets the account's email, or returns false when another account has the address, including one that took it a moment
+ * ago, such as when two links to it are opened at once. A savepoint keeps the outer transaction usable, so the link is
+ * still spent.
+ */
+async function moveEmail(tx: Queryable, deps: AuthDeps, userId: string, email: string): Promise<boolean> {
+  try {
+    await tx.transaction(inner => inner.update(users).set({ email, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)));
+    return true;
+  } catch (err) {
+    // Stryker disable next-line OptionalChaining: drizzle wraps every failed query with the driver error as its cause, so an error without one is unreachable here.
+    if ((err as { cause?: { constraint?: unknown } }).cause?.constraint !== 'users_email_unique') throw err;
+    deps.logger.warn({ err, userId }, 'Email change refused: the new address already has an account');
+    return false;
+  }
+}
+
 /** Moves the account to the address the link was sent to, signs out every device, and tells the old address. */
 export async function confirmEmailChange(deps: AuthDeps, token: string): Promise<EmailChange> {
   const outcome = await deps.db.transaction(async tx => {
     const link = await consumeEmailToken(tx, deps.logger, token, 'change_email', deps.now);
     if (!link?.userId) return { kind: 'invalid' as const };
-    if (await findUserByEmail(tx, link.email)) return { kind: 'taken' as const, userId: link.userId };
     // The link's user exists: deleting a user deletes their links.
     const before = single(await tx.select({ email: users.email }).from(users).where(eq(users.id, link.userId)));
-    await tx.update(users).set({ email: link.email, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
+    if (!(await moveEmail(tx, deps, link.userId, link.email))) return { kind: 'taken' as const, userId: link.userId };
     await endAllSessions(tx, deps.logger, link.userId);
     await recordEvent(tx, deps.logger, deps.context, { event: 'email_changed', succeeded: true, userId: link.userId, email: link.email, at: deps.now });
     // Sent before the change commits: if the old address can't be told, nothing changes and the link still works.

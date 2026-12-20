@@ -2,7 +2,8 @@ import * as fc from 'fast-check';
 import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { issueEmailToken } from './auth/email-tokens.js';
-import { createSession, readSession } from './auth/sessions.js';
+import { resetPassword } from './auth/flows.js';
+import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms } from './legal.js';
@@ -190,10 +191,68 @@ describe('changing the email', () => {
     await requestEmailChange(deps(), user, next);
     const token = await changeLink(next);
     await newUser(next);
-    expect(await confirmEmailChange(deps(), token)).toBe('taken');
+    const logs = captureLogs();
+    expect(await confirmEmailChange(deps(logs), token)).toBe('taken');
+    expect(logs.lines().filter(line => (line.level as number) >= 40)).toMatchObject([
+      { level: 40, msg: 'Email change refused: the new address already has an account', userId: user.id, err: { cause: { code: '23505', constraint: 'users_email_unique' } } },
+      { level: 40, msg: 'Security event recorded', event: 'email_changed' }
+    ]);
     expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(user.email);
     expect(await eventsOf(user.id, 'email_changed')).toMatchObject([{ succeeded: false, details: { reason: 'new email already has an account' } }]);
     expect(await confirmEmailChange(deps(), token)).toBe('invalid');
+  });
+
+  it('cancels a pending link when the account signs out everywhere, resets its password or asks for another address', async () => {
+    const pending = async (user: User) => {
+      await requestEmailChange(deps(), user, uniqueEmail('pending'));
+      return (await db.select({ id: emailTokens.id }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).length;
+    };
+    const signedOut = await newUser();
+    expect(await pending(signedOut)).toBe(1);
+    const kept = await createSession(db, captureLogs().logger, signedOut.id, 'signed_in', new Date());
+    await endAllSessions(db, captureLogs().logger, signedOut.id, kept.session);
+    expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, signedOut.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+
+    const reset = await newUser();
+    const first = uniqueEmail('first');
+    await requestEmailChange(deps(), reset, first);
+    const firstLink = await changeLink(first);
+    const resetLink = await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: reset.email, userId: reset.id }, new Date());
+    expect(await resetPassword(deps(), resetLink, 'a long enough new password')).toBe(true);
+    expect(await confirmEmailChange(deps(), firstLink)).toBe('invalid');
+
+    const changed = await newUser();
+    const [earlier, later] = [uniqueEmail('earlier'), uniqueEmail('later')];
+    await requestEmailChange(deps(), changed, earlier);
+    const earlierLink = await changeLink(earlier);
+    await requestEmailChange(deps(), changed, later);
+    expect(await confirmEmailChange(deps(), earlierLink)).toBe('invalid');
+    expect(await confirmEmailChange(deps(), await changeLink(later))).toBe('changed');
+  });
+
+  it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const next = uniqueEmail('contested');
+      const [first, second] = [await newUser(), await newUser()];
+      await requestEmailChange(deps(), first, next);
+      const firstLink = await changeLink(next);
+      await requestEmailChange(deps(), second, next);
+      const links = () => catcher.messages().filter(mail => mail.to.includes(next) && mail.subject === 'Confirm your new email for ClientSearch');
+      await expect.poll(() => links().length).toBe(2);
+      const secondLink = String(linkIn(links()[1]!, '/confirm-email').searchParams.get('token'));
+      const outcomes = await Promise.all([confirmEmailChange(deps(), firstLink), confirmEmailChange(deps(), secondLink)]);
+      expect(outcomes.sort()).toEqual(['changed', 'taken']);
+      const owners = await db.select({ id: users.id }).from(users).where(eq(users.email, next));
+      expect(owners).toHaveLength(1);
+    }
+  });
+
+  it('fails loudly, and keeps the link, when the database refuses the new address for any other reason', async () => {
+    const user = await newUser();
+    // Stored addresses are lower case, so the database refuses this one with a check violation, not as taken.
+    const shouting = await issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('shout').toUpperCase(), userId: user.id }, new Date());
+    await expect(confirmEmailChange(deps(), shouting)).rejects.toMatchObject({ cause: { code: '23514', constraint: 'users_email_is_lower_case' } });
+    expect((await db.select({ usedAt: emailTokens.usedAt }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email'))))).toEqual([{ usedAt: null }]);
   });
 
   it('refuses an unknown, expired or other-purpose link', async () => {

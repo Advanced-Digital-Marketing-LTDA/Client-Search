@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { sessions, users } from '../db/schema.js';
+import { revokeEmailTokens } from './email-tokens.js';
 import { hashToken, newToken } from './tokens.js';
 import type { User } from './users.js';
 
@@ -107,12 +108,16 @@ export async function endSession(db: Database, logger: Logger, session: Session)
   logger.debug({ userId: session.userId }, 'Session ended');
 }
 
-/** Ends every session of a user, optionally keeping one, after a password reset or on request. */
+/**
+ * Ends every session of a user, optionally keeping one, after a password reset or on request. It also cancels the
+ * user's pending email-change links, which go to an address of the requester's choosing and would outlive the sign-out.
+ */
 export async function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
   const ended = await db
     .delete(sessions)
     .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))
     .returning({ id: sessions.id });
-  logger.info({ userId, ended: ended.length }, 'Sessions ended');
+  const revoked = await revokeEmailTokens(db, logger, userId, 'change_email');
+  logger.info({ userId, ended: ended.length, emailChangesCancelled: revoked }, 'Sessions ended');
   return ended.length;
 }
