@@ -157,11 +157,78 @@ describe('sweepRetention', () => {
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
       job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;
       expect(job).toMatchObject({ kind: 'retention', payload: {} });
+      expect((await tx.select({ dedupeKey: jobs.dedupeKey }).from(jobs).where(eq(jobs.id, job.id)))[0]!.dedupeKey).toBe(`schedule:retention:${NOW.toISOString()}`);
     });
     const logs = captureLogs();
     await jobHandlers(db)[job.kind]!(job.payload, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
     expect(await db.select().from(sessions).where(eq(sessions.id, expired.session.id))).toEqual([]);
     expect(logs.lines()[0]).toMatchObject({ msg: 'Retention sweep starting', now: NOW.toISOString() });
+  });
+
+  it('keeps a rate-limit counter for at least as long as the longest limit window', async () => {
+    const longest = Math.max(...Object.values(LIMITS).map(limit => limit.windowMs));
+    const key = `longest-${randomHash()}`;
+    await db.insert(rateLimits).values({ key, windowStartedAt: new Date(NOW.getTime() - longest), hits: 1 });
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(eq(rateLimits.key, key))).toEqual([{ key }]);
+    expect(RATE_LIMIT_DAYS * DAY).toBeGreaterThanOrEqual(longest);
+  });
+
+  it('keeps logs for exactly 6 calendar months and unsaved finds for exactly 90 days, on a fixed calendar', async () => {
+    const user = await seedUser();
+    const at = (iso: string) => new Date(iso);
+    const [logDue, logKept] = await db
+      .insert(securityEvents)
+      .values([at('1999-07-01T11:59:59.999Z'), at('1999-07-01T12:00:00.000Z')].map(createdAt => ({ event: 'sign_out', succeeded: true, userId: user.id, createdAt })))
+      .returning();
+    const findDue = await newFind(db, { firstSeenAt: at('1999-10-03T11:59:59.999Z') });
+    const findKept = await newFind(db, { firstSeenAt: at('1999-10-03T12:00:00.000Z') });
+    await sweepRetention(db, quiet(), NOW);
+    const events = await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [logDue!.id, logKept!.id]));
+    expect(events).toEqual([{ id: logKept!.id }]);
+    expect(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, [findDue.id, findKept.id]))).toEqual([{ id: findKept.id }]);
+  });
+
+  it('never deletes the incident register or the hashes of expired finds, however old', async () => {
+    const long = new Date('1990-01-01T00:00:00Z');
+    const hash = randomHash();
+    await db.insert(expiredFinds).values({ urlHash: hash, expiredAt: long });
+    const [incident] = await db.insert(securityIncidents).values({ summary: 'Old', discoveredAt: long, dataAffected: 'Emails', risks: 'Low', measures: 'Closed', createdAt: long, updatedAt: long }).returning();
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, hash))).toEqual([{ urlHash: hash }]);
+    expect(await db.select({ id: securityIncidents.id }).from(securityIncidents).where(eq(securityIncidents.id, incident!.id))).toEqual([{ id: incident!.id }]);
+  });
+
+  it('keeps the first expiry time when a link to the same post expires again', async () => {
+    const find = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    const firstExpiry = daysBefore(30);
+    await db.insert(expiredFinds).values({ urlHash: find.urlHash, expiredAt: firstExpiry });
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ finds: 1 });
+    expect(await db.select().from(expiredFinds).where(eq(expiredFinds.urlHash, find.urlHash))).toEqual([{ urlHash: find.urlHash, expiredAt: firstExpiry }]);
+  });
+
+  it('never deletes a saved find or its find, and deletes an unsaved one exactly when it is over 90 days old', async () => {
+    // Per workspace: no row for the find, an unsaved row, or a saved one.
+    const holding = fc.constantFrom('none', 'unsaved', 'saved');
+    await fc.assert(
+      fc.asyncProperty(fc.array(holding, { maxLength: 4 }), fc.integer({ min: 0, max: 200 }), async (layout, ageDays) => {
+        const find = await newFind(db, { firstSeenAt: daysBefore(ageDays) });
+        const rows = [];
+        for (const held of layout) {
+          const workspace = await newWorkspace(db);
+          if (held !== 'none') rows.push({ workspaceId: workspace.id, findId: find.id, savedAt: held === 'saved' ? daysBefore(ageDays) : null });
+        }
+        if (rows.length > 0) await db.insert(workspaceFinds).values(rows);
+        await sweepRetention(db, quiet(), NOW);
+        const old = ageDays > UNSAVED_FIND_DAYS;
+        const left = await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, find.id));
+        const expected = rows.filter(row => row.savedAt !== null || !old).map(row => row.workspaceId);
+        expect(new Set(left.map(row => row.workspaceId))).toEqual(new Set(expected));
+        const stillStored = (await db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).length === 1;
+        expect(stillStored).toBe(!old || expected.length > 0);
+      }),
+      { numRuns: 30 }
+    );
   });
 
   it("stops the worker's sweep when the job's lease runs out", async () => {
