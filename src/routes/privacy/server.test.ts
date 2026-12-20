@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(() => app.close());
 
 describe('the privacy and terms pages', () => {
-  it('name the controller, encarregado and processors set in the environment, with the version in force, in both languages', () => {
+  it('load the controller, encarregado and processors from the environment and the version in force for all four pages, logging each read', () => {
     const expected = {
       legal: {
         name: LEGAL_ENV.LEGAL_NAME,
