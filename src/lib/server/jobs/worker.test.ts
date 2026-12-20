@@ -90,10 +90,10 @@ describe('runWorker', () => {
     });
     await held.promise;
     try {
-      await expect.poll(() => sessionsWaitingForLock(observer.db, name)).toBe(1);
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name, workerHeartbeats)).toBe(1);
       // Many beat intervals later, still only the one beat waits: the others were skipped, not queued.
       await new Promise(resolve => setTimeout(resolve, 60));
-      expect(await sessionsWaitingForLock(observer.db, name)).toBe(1);
+      expect(await sessionsWaitingForLock(observer.db, name, workerHeartbeats)).toBe(1);
       let stopped = false;
       void worker.running.then(() => (stopped = true));
       worker.stop();
@@ -384,7 +384,7 @@ describe('runWorker', () => {
     try {
       await held.promise;
       const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now }))!;
-      await expect.poll(() => sessionsWaitingForLock(observer.db, name), { timeout: 2000 }).toBe(1);
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name, jobSchedules), { timeout: 2000 }).toBe(1);
       worker.stop();
       commit();
       await committed;

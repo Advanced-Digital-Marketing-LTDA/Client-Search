@@ -169,7 +169,7 @@ describe('isolated queue tests', () => {
       });
       await holding;
       const isolating = withOnlyOwnRows(isolated.db, [], async () => {});
-      await expect.poll(() => sessionsWaitingForLock(observer.db, name), { timeout: 5000 }).toBe(1);
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name, jobSchedules), { timeout: 5000 }).toBe(1);
       insert();
       await Promise.all([queuing, isolating]);
     } finally {
