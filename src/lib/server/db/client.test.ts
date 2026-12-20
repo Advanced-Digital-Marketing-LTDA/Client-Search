@@ -48,7 +48,9 @@ describe('connect', () => {
       // Postgres says why it closed the connection (57P01, terminated by an administrator), unless the socket dropped first.
       const failure = capture.lines().find(line => line.level === 50);
       expect(failure).toMatchObject({ applicationName: 'clientsearch-client-test' });
-      expect(failure?.err).toSatisfy((err: { code?: string; message?: string }) => err.code === '57P01' || /ECONNRESET/.test(err.message ?? ''));
+      const err = failure?.err as { type?: string };
+      if (err.type === 'DatabaseError') expect(err).toEqual({ type: 'DatabaseError', code: '57P01', severity: 'FATAL' });
+      else expect(err).toMatchObject({ message: expect.stringMatching(/ECONNRESET/) as string });
       expect((await pool.query('select 1 as n')).rows).toEqual([{ n: 1 }]);
     } finally {
       await pool.end();
