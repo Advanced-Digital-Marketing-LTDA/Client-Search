@@ -71,6 +71,13 @@
       "when": 1797780655297,
       "tag": "0009_add_job_queue",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797803861613,
+      "tag": "0010_keep_job_leases_whole",
+      "breakpoints": true
     }
   ]
 }

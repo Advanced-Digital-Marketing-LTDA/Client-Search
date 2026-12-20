@@ -323,7 +323,8 @@ export const jobs = pgTable(
     index('jobs_due_idx').on(table.status, table.runAt),
     index('jobs_finished_at_idx').on(table.finishedAt),
     check('jobs_attempts_in_range', sql`${table.maxAttempts} >= 1 and ${table.attempts} >= 0 and ${table.attempts} <= ${table.maxAttempts}`),
-    check('jobs_running_has_lease', sql`(${table.status} = 'running') = (${table.lockedBy} is not null and ${table.lockedUntil} is not null)`),
+    // A lease is whole or absent, and only a running job holds one.
+    check('jobs_lease_is_whole', sql`(${table.status} = 'running') = (${table.lockedBy} is not null) and (${table.lockedBy} is null) = (${table.lockedUntil} is null)`),
     check('jobs_finished_when_done', sql`(${table.status} in ('done', 'failed')) = (${table.finishedAt} is not null)`)
   ]
 );
