@@ -85,23 +85,6 @@ const adminEmails = z
 const addressHeader = z.string().regex(/^[A-Za-z0-9-]+$/, 'must be a header name such as X-Forwarded-For');
 const forwardedDepth = z.string().regex(/^[1-9]\d*$/, 'must be the number of proxies in front of the app, such as 1');
 
-/** One line of plain text for the legal pages, such as the company's name or address. */
-const legalLine = z
-  .string()
-  .trim()
-  .regex(/^[^\r\n<>]{1,200}$/, 'must be one line of plain text, up to 200 characters, without < or >');
-
-/** Who runs this copy of ClientSearch, as the privacy policy and terms name them (LGPD art. 9 and 41). */
-const legalSchema = {
-  LEGAL_NAME: legalLine,
-  LEGAL_ID: legalLine,
-  LEGAL_ADDRESS: legalLine,
-  LEGAL_PRIVACY_EMAIL: emailAddress,
-  LEGAL_DPO_NAME: legalLine,
-  LEGAL_HOSTING: legalLine,
-  LEGAL_EMAIL_PROVIDER: legalLine
-};
-
 const webSchema = coreSchema
   .extend({
     DATABASE_URL: databaseUrl,
@@ -110,8 +93,7 @@ const webSchema = coreSchema
     TOTP_ENCRYPTION_KEY: encryptionKey,
     ADMIN_EMAILS: adminEmails,
     ADDRESS_HEADER: addressHeader.optional(),
-    XFF_DEPTH: forwardedDepth.optional(),
-    ...legalSchema
+    XFF_DEPTH: forwardedDepth.optional()
   })
   .refine(value => !String(value.ORIGIN).startsWith('https:') || value.ADDRESS_HEADER !== undefined, {
     path: ['ADDRESS_HEADER'],

@@ -1,5 +1,6 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
+  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -36,5 +37,5 @@
   <p>When we change these terms, their version changes, and you see and accept the new version before you go on using ClientSearch. If you do not accept, you can delete your account.</p>
 
   <h2>8. Law</h2>
-  <p>These terms are governed by the laws of Brazil. Questions go to <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
+  <p>These terms are governed by the laws of Brazil. Questions go to <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
 </LegalPage>
