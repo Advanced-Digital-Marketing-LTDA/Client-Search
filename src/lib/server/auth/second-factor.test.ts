@@ -5,6 +5,7 @@ import { SoftwareAuthenticator } from '../testing/authenticator.js';
 import { authDeps, ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
+import { openAccountLock, untilBlockedOrDone } from '../testing/locks.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { secondFactorWithPasskey, secondFactorWithRecoveryCode, secondFactorWithTotp } from './flows.js';
 import { authenticationOptions, CHALLENGE_LIFETIME_MS, checked, finishAuthentication, finishRegistration, passkeysOf, registrationOptions, relyingPartyFor, removePasskey } from './passkeys.js';
@@ -15,6 +16,8 @@ import { hotp, totpStep } from './totp.js';
 import { createUser, hasSecondFactor, secondFactorsOf } from './users.js';
 
 const { db, pool } = appConnection();
+/** A pool of its own for watching lock waits, so it never queues behind the connections a test holds. */
+const observer = appConnection();
 let catcher: MailCatcher;
 beforeAll(async () => {
   catcher = await startMailCatcher();
@@ -22,6 +25,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await catcher.close();
   await pool.end();
+  await observer.pool.end();
 });
 
 const KEY = Buffer.alloc(32, 9);
@@ -206,6 +210,19 @@ describe('second-factor attempts', () => {
     const results = await Promise.all([secondFactorWithRecoveryCode(deps(), session, first), secondFactorWithRecoveryCode(deps(), session, second)]);
     expect(results.map(result => result.kind).sort()).toEqual(['restart', 'signed_in']);
     expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toHaveLength(1);
+  });
+
+  it('finishes the step without deadlocking when signing out everywhere ends its waiting session', async () => {
+    const user = await newUser();
+    const session = await waiting(user.id);
+    const signingOut = await openAccountLock(db, user.id);
+    let settled = false;
+    const completing = completeSecondFactor(db, quiet(), session, new Date()).finally(() => (settled = true));
+    await untilBlockedOrDone(observer.db, () => settled);
+    await signingOut.tx.delete(sessions).where(eq(sessions.userId, user.id));
+    await signingOut.commit();
+    expect(await completing).toBeUndefined();
+    expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
   });
 });
 

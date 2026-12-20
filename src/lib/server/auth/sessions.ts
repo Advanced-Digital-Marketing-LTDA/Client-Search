@@ -74,6 +74,8 @@ export async function readSession(db: Database, logger: Logger, token: string, n
  */
 export async function completeSecondFactor(db: Database, logger: Logger, waiting: Session, now: Date): Promise<IssuedSession | undefined> {
   return db.transaction(async tx => {
+    // Takes the account first, as signing out everywhere does, so the two never hold each other's rows.
+    await lockUser(tx, waiting.userId);
     const deleted = await tx.delete(sessions).where(and(eq(sessions.id, waiting.id), eq(sessions.stage, 'second_factor'))).returning({ id: sessions.id });
     if (deleted.length === 0) {
       logger.warn({ userId: waiting.userId }, 'Second factor accepted, but its waiting session was already finished or ended');
