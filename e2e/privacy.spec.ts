@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { email, signInByLink } from './accounts.js';
 import { expect, test } from './fixtures.js';
 import { linkPath, waitForMail } from './mail.js';
@@ -9,9 +8,13 @@ test('download my data, rename the workspace, move to a new email, then delete t
   await page.getByRole('link', { name: 'Privacy settings' }).click();
   await expect(page).toHaveURL(/\/settings\/privacy$/);
 
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Download my data' }).click()]);
-  expect(download.suggestedFilename()).toMatch(/^clientsearch-data-\d{4}-\d{2}-\d{2}\.json$/);
-  const exported = JSON.parse(await readFile(await download.path(), 'utf8'));
+  // A browser download skips the suite's X-Forwarded-For header, which the app requires behind its proxy, so the
+  // link's target is fetched with the page's own cookies instead.
+  const href = await page.getByRole('link', { name: 'Download my data' }).getAttribute('href');
+  const response = await page.request.get(href ?? 'missing href');
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-disposition']).toMatch(/^attachment; filename="clientsearch-data-\d{4}-\d{2}-\d{2}\.json"$/);
+  const exported = await response.json();
   expect(exported).toMatchObject({ account: { email: address }, workspaces: [{ name: 'My workspace', role: 'owner' }] });
 
   await page.getByLabel('Name', { exact: true }).fill('Pool Pros');
