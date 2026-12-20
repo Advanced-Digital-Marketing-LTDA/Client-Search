@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
+import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
@@ -479,6 +480,19 @@ describe('deleteAccount', () => {
     expect(await deleteAccount(deps(), owner)).toEqual({ workspaces: 1 });
     expect(await db.select({ id: workspaces.id }).from(workspaces).where(inArray(workspaces.id, [owned, joined]))).toEqual([{ id: joined }]);
     expect(await db.select({ userId: memberships.userId, role: memberships.role }).from(memberships).where(eq(memberships.workspaceId, joined))).toEqual([{ userId: member.id, role: 'owner' }]);
+  });
+
+  it('deletes the account without deadlocking against a link being opened for it', async () => {
+    const user = await newUser();
+    const link = await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: user.email, userId: user.id }, new Date());
+    const opening = await openAccountLock(user.id);
+    let settled = false;
+    const deleting = deleteAccount(deps(), user).finally(() => (settled = true));
+    await untilBlockedOrDone(() => settled);
+    await opening.tx.update(emailTokens).set({ usedAt: new Date() }).where(eq(emailTokens.id, hashToken(link)));
+    await opening.commit();
+    expect(await deleting).toEqual({ workspaces: 1 });
+    expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
   });
 
   it('fails loudly and deletes nothing for an account that is already gone', async () => {

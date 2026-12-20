@@ -203,6 +203,8 @@ export async function confirmEmailChange(deps: AuthDeps, token: string): Promise
  */
 export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ workspaces: number }> {
   const deleted = await deps.db.transaction(async tx => {
+    // Locks the account before its links, the order opening a link takes, so the two cannot deadlock.
+    await lockUser(tx, user.id);
     const ids = await ownedWorkspaces(tx, user.id);
     await tx.delete(workspaces).where(inArray(workspaces.id, ids));
     await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
