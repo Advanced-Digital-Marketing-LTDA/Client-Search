@@ -13,7 +13,11 @@ const PAGE = '/accept-terms';
 /** Where to go once the terms are accepted: a same-site path, and never this page, which would loop. */
 function nextAfterTerms(value: string | null): string {
   const next = safeNext(value);
-  return next.split(/[?#]/)[0]!.replace(/\/+$/, '') === PAGE ? '/app' : next;
+  const path = next.split(/[?#]/)[0]!;
+  // Walks back over trailing slashes by hand: a /+$ pattern takes quadratic time on a long run of slashes.
+  let end = path.length;
+  while (path[end - 1] === '/') end -= 1;
+  return path.slice(0, end) === PAGE ? '/app' : next;
 }
 
 export const load: PageServerLoad = event => {

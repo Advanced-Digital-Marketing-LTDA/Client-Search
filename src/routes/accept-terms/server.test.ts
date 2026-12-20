@@ -47,6 +47,14 @@ describe('the accept-terms page', () => {
     expect(await run(load as Run, await webEvent(app.connection, '/accept-terms?next=%2Faccept-terms-help', { token }))).toEqual({ redirect: { status: 303, location: '/accept-terms-help' } });
   });
 
+  it('reads a next path made of many slashes in linear time', async () => {
+    const token = await tokenFor(app.connection, await newUser());
+    const next = `/a${'/'.repeat(100_000)}b`;
+    const started = performance.now();
+    expect(await run(load as Run, await webEvent(app.connection, `/accept-terms?next=${encodeURIComponent(next)}`, { token }))).toMatchObject({ data: { next } });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('tells a user who accepted an older version that the terms changed', async () => {
     const user = await newUser();
     await app.connection.db.update(users).set({ legalVersion: '2000-01-01', legalAcceptedAt: new Date() }).where(eq(users.id, user.id));

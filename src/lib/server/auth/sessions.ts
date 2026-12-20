@@ -112,7 +112,7 @@ export async function endSession(db: Database, logger: Logger, session: Session)
  * Ends every session of a user, optionally keeping one, after a password reset or on request. It also cancels the
  * user's pending email-change links, which go to an address of the requester's choosing and would outlive the sign-out.
  */
-export async function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
+export function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
   return db.transaction(async tx => {
     // Waits for an email change being requested for the account, so its link is issued before this cancels it, or not at all.
     await lockUser(tx, userId);
