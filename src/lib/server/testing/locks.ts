@@ -14,7 +14,13 @@ export async function openAccountLock(db: Database, userId: string) {
     held(tx);
     await committing;
   });
-  return { tx: await isHeld, commit: () => (commit(), committed) };
+  return {
+    tx: await isHeld,
+    commit: () => {
+      commit();
+      return committed;
+    }
+  };
 }
 
 /**
