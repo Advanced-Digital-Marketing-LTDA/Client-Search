@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { issueEmailToken } from './auth/email-tokens.js';
 import { createSession, readSession } from './auth/sessions.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
-import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
@@ -55,7 +55,8 @@ describe('accountExport', () => {
     const workspaceId = await workspaceOf(user);
     const find = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, status: 'contacted', notes: 'Called them', savedAt: now });
-    await createSession(db, captureLogs().logger, user.id, 'signed_in', now);
+    const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', now);
+    await db.insert(totpCredentials).values({ userId: user.id, secret: Buffer.from('totp-secret-bytes'), confirmedAt: now, createdAt: now });
     await db.insert(passkeys).values({ id: `key-${user.id}`, userId: user.id, name: 'Laptop', publicKey: Buffer.from('public'), counter: 0, transports: ['internal'] });
     await db.insert(recoveryCodes).values([
       { userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') },
@@ -73,20 +74,38 @@ describe('accountExport', () => {
       account: { id: user.id, email: user.email, emailConfirmedAt: expect.any(Date), hasPassword: false, termsVersion: expect.any(String), termsAcceptedAt: now },
       workspaces: [{ id: workspaceId, name: 'My workspace', role: 'owner', finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, status: 'contacted', notes: 'Called them', savedAt: now }] }],
       sessions: [{ stage: 'signed_in', createdAt: now }],
-      twoFactor: { authenticatorApp: null, passkeys: [{ name: 'Laptop', transports: ['internal'] }], recoveryCodes: { unused: 1, used: 1 } },
+      twoFactor: { authenticatorApp: { confirmedAt: now, createdAt: now }, passkeys: [{ name: 'Laptop', transports: ['internal'] }], recoveryCodes: { unused: 1, used: 1 } },
       securityLog: [{ event: 'terms_accepted', succeeded: true, ip: CONTEXT.ip }],
       accessLog: [{ ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now }]
     });
+    expect(Object.keys(exported.twoFactor.authenticatorApp!).sort()).toEqual(['confirmedAt', 'createdAt']);
     const text = JSON.stringify(exported);
-    for (const secret of ['passwordHash', 'publicKey', 'codeHash', 'secret', '"id":"' + `key-${user.id}`, '203.0.113.10']) expect(text).not.toContain(secret);
+    const secrets = ['passwordHash', 'publicKey', 'codeHash', 'secret', '"id":"' + `key-${user.id}`, '203.0.113.10', session.token, session.session.id, Buffer.from('totp-secret-bytes').toString('base64'), 'totp-secret-bytes'];
+    for (const secret of secrets) expect(text).not.toContain(secret);
     expect(await eventsOf(user.id, 'data_exported')).toMatchObject([{ succeeded: true, createdAt: now }]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 1 });
   });
 
-  it('gives an account with no workspace an empty list', async () => {
-    const user = await newUser();
+  it('lists each find only under the workspace that holds it', async () => {
+    const [user, owner] = [await newUser(), await newUser()];
+    const [own, shared] = [await workspaceOf(user), await workspaceOf(owner)];
+    await db.insert(memberships).values({ workspaceId: shared, userId: user.id, role: 'member' });
+    const [mine, theirs] = [await newFind(db), await newFind(db)];
+    await db.insert(workspaceFinds).values([
+      { workspaceId: own, findId: mine.id },
+      { workspaceId: shared, findId: theirs.id }
+    ]);
+    const exported = await accountExport(deps(), user);
+    const urls = (id: string) => exported.workspaces.find(workspace => workspace.id === id)!.finds.map(find => find.url);
+    expect(exported.workspaces.map(workspace => [workspace.id, workspace.role]).sort()).toEqual([[own, 'owner'], [shared, 'member']].sort());
+    expect(urls(own)).toEqual([mine.url]);
+    expect(urls(shared)).toEqual([theirs.url]);
+  });
+
+  it('gives an account with no workspace an empty list, and says whether it has a password', async () => {
+    const user = await createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', verified: true }, new Date());
     await db.delete(workspaces).where(eq(workspaces.id, await workspaceOf(user)));
-    expect(await accountExport(deps(), user)).toMatchObject({ workspaces: [], sessions: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
+    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
   });
 });
 
@@ -117,7 +136,9 @@ describe('changing the email', () => {
     const user = await newUser();
     const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
     const next = uniqueEmail('moved');
-    await requestEmailChange(deps(), user, next);
+    const requestLogs = captureLogs();
+    await requestEmailChange(deps(requestLogs), user, next);
+    expect(requestLogs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['change_email']);
     expect((await findUserByEmail(db, user.email))?.id).toBe(user.id);
     expect(await eventsOf(user.id, 'email_change_requested')).toMatchObject([{ succeeded: true }]);
     const token = await changeLink(next);
@@ -130,16 +151,37 @@ describe('changing the email', () => {
     expect(notice.text).toContain(`changed to ${next}`);
     expect(await eventsOf(user.id, 'email_changed')).toMatchObject([{ succeeded: true, email: next }]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Account email changed', userId: user.id });
+    expect(logs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['email_changed']);
     expect(await confirmEmailChange(deps(), token)).toBe('invalid');
   });
 
   it('emails a note instead of a link when the new address already has an account, and changes nothing', async () => {
     const [user, owner] = [await newUser(), await newUser()];
-    await requestEmailChange(deps(), user, owner.email);
+    const logs = captureLogs();
+    await requestEmailChange(deps(logs), user, owner.email);
+    expect(logs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['email_in_use']);
     const note = await catcher.waitFor(owner.email, 'This email already has a ClientSearch account');
     expect(note.text).not.toContain('http');
     expect(await eventsOf(user.id, 'email_change_requested')).toMatchObject([{ succeeded: false, details: { reason: 'new email already has an account' } }]);
     expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('changes nothing and keeps the link usable when the notice to the old address cannot be sent', async () => {
+    const old = uniqueEmail('unreachable');
+    const refusing = await startMailCatcher({ refuse: [old] });
+    try {
+      const user = await newUser(old);
+      const next = uniqueEmail('moved');
+      const viaRefusing = authDeps(db, captureLogs(), refusing);
+      await requestEmailChange(viaRefusing, user, next);
+      const token = String(linkIn(await refusing.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+      await expect(confirmEmailChange(viaRefusing, token)).rejects.toThrow('The email_changed email was not sent');
+      expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(old);
+      expect(await eventsOf(user.id, 'email_changed')).toEqual([]);
+      expect(await confirmEmailChange(deps(), token)).toBe('changed');
+    } finally {
+      await refusing.close();
+    }
   });
 
   it('refuses a link whose address was taken after it was sent', async () => {
@@ -151,11 +193,14 @@ describe('changing the email', () => {
     expect(await confirmEmailChange(deps(), token)).toBe('taken');
     expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(user.email);
     expect(await eventsOf(user.id, 'email_changed')).toMatchObject([{ succeeded: false, details: { reason: 'new email already has an account' } }]);
+    expect(await confirmEmailChange(deps(), token)).toBe('invalid');
   });
 
   it('refuses an unknown, expired or other-purpose link', async () => {
     const user = await newUser();
-    expect(await confirmEmailChange(deps(), 'not-a-token')).toBe('invalid');
+    const at = new Date(Date.now() - Math.floor(Math.random() * 1e9));
+    expect(await confirmEmailChange(deps(captureLogs(), at), 'not-a-token')).toBe('invalid');
+    expect(await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_changed'), eq(securityEvents.createdAt, at)))).toMatchObject([{ succeeded: false, userId: null, details: { reason: 'link invalid, used or expired' } }]);
     const expired = await issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail(), userId: user.id }, new Date(Date.now() - 2 * 60 * 60 * 1000));
     expect(await confirmEmailChange(deps(), expired)).toBe('invalid');
     const signIn = await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: uniqueEmail(), userId: user.id }, new Date());

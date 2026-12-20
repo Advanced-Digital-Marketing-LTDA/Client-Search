@@ -6,6 +6,7 @@ import type { AuthDeps } from './auth/flows.js';
 import { endAllSessions } from './auth/sessions.js';
 import { findUserByEmail, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
+import { single } from './db/rows.js';
 import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
@@ -32,8 +33,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))
     .orderBy(asc(workspaces.createdAt));
-  const findRows = workspaceRows.length
-    ? await db
+  const findRows = await db
         .select({
           workspaceId: workspaceFinds.workspaceId,
           url: finds.url,
@@ -50,8 +50,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
         .from(workspaceFinds)
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
         .where(inArray(workspaceFinds.workspaceId, workspaceRows.map(row => row.id)))
-        .orderBy(asc(finds.firstSeenAt))
-    : [];
+        .orderBy(asc(finds.firstSeenAt));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   const [codes] = await db
     .select({ unused: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is null)::int`, used: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is not null)::int` })
@@ -126,11 +125,14 @@ export async function confirmEmailChange(deps: AuthDeps, token: string): Promise
     const link = await consumeEmailToken(tx, deps.logger, token, 'change_email', deps.now);
     if (!link?.userId) return { kind: 'invalid' as const };
     if (await findUserByEmail(tx, link.email)) return { kind: 'taken' as const, userId: link.userId };
-    const [before] = await tx.select({ email: users.email }).from(users).where(eq(users.id, link.userId));
-    if (!before) throw new Error(`An email change link names a user that does not exist: ${link.userId}`);
+    // The link's user exists: deleting a user deletes their links.
+    const before = single(await tx.select({ email: users.email }).from(users).where(eq(users.id, link.userId)));
     await tx.update(users).set({ email: link.email, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
     await endAllSessions(tx, deps.logger, link.userId);
-    return { kind: 'changed' as const, userId: link.userId, from: before.email, to: link.email };
+    await recordEvent(tx, deps.logger, deps.context, { event: 'email_changed', succeeded: true, userId: link.userId, email: link.email, at: deps.now });
+    // Sent before the change commits: if the old address can't be told, nothing changes and the link still works.
+    await deps.mailer.send(emailChangedMessage(before.email, link.email), 'email_changed');
+    return { kind: 'changed' as const, userId: link.userId };
   });
   if (outcome.kind === 'invalid') {
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: false, details: { reason: 'link invalid, used or expired' }, at: deps.now });
@@ -140,8 +142,6 @@ export async function confirmEmailChange(deps: AuthDeps, token: string): Promise
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: false, userId: outcome.userId, details: { reason: 'new email already has an account' }, at: deps.now });
     return 'taken';
   }
-  await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: true, userId: outcome.userId, email: outcome.to, at: deps.now });
-  await deps.mailer.send(emailChangedMessage(outcome.from, outcome.to), 'email_changed');
   deps.logger.info({ userId: outcome.userId }, 'Account email changed');
   return 'changed';
 }
@@ -157,7 +157,7 @@ export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ works
       where ${memberships.userId} = ${user.id}
         and not exists (select 1 from ${memberships} other where other.workspace_id = ${memberships.workspaceId} and other.user_id <> ${user.id})`);
     const ids = solo.rows.map(row => row.id);
-    if (ids.length > 0) await tx.delete(workspaces).where(inArray(workspaces.id, ids));
+    await tx.delete(workspaces).where(inArray(workspaces.id, ids));
     await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
     const gone = await tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });
     if (gone.length === 0) throw new Error(`Account deletion found no user ${user.id}`);

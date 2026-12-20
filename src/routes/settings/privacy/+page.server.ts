@@ -25,7 +25,7 @@ export const load: PageServerLoad = async event => {
 
 const renameForm = z.object({ name: workspaceName });
 const emailForm = z.object({ email: emailField });
-const deleteForm = z.object({ confirm: z.string().trim().toLowerCase() });
+const deleteForm = z.object({ confirm: z.string().trim().toLowerCase().min(1, 'Type your email to confirm.') });
 
 export const actions: Actions = {
   rename: async event => {

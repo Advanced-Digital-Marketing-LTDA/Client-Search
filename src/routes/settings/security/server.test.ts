@@ -218,7 +218,7 @@ describe('changes to two-factor sign-in need a recent sign-in', () => {
     const event = await post('totp_start', stale.token);
     event.locals.log = logs.logger;
     expect(await run(actions.totp_start!, event)).toEqual(refused);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Two-factor change refused: the sign-in is older than 15 minutes', userId: stale.user.id, signedInAt: signedInAt.toISOString() }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Change refused: the sign-in is older than 15 minutes', userId: stale.user.id, signedInAt: signedInAt.toISOString() }));
     expect((await page(stale.token)).pendingTotp).toBeNull();
   });
 

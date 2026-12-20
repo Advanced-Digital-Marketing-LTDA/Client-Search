@@ -55,9 +55,9 @@ export function waitingForSecondFactor(event: Pick<RequestEvent, 'locals'>) {
   return sessionAt(event, 'second_factor');
 }
 
-/** How long after signing in a session may change how the account signs in, so a stolen session cookie cannot swap the second factors. */
+/** How long after signing in a session may change how the account signs in, or the account itself, so a stolen session cookie cannot take it over. */
 export const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
-export const RECENT_SIGN_IN_MESSAGE = 'Changes to two-factor sign-in need a sign-in from the last 15 minutes. Sign out, sign in again, then make the change.';
+export const RECENT_SIGN_IN_MESSAGE = 'This needs a sign-in from the last 15 minutes. Sign out, sign in again, then try again.';
 
 /** Whether a session signed in recently enough to change how the account signs in. Signed-in sessions are made new at each full sign-in. */
 export function signedInRecently(session: { createdAt: Date }, now: Date): boolean {
@@ -68,7 +68,7 @@ export function signedInRecently(session: { createdAt: Date }, now: Date): boole
 export function recentlySignedIn(event: Pick<RequestEvent, 'locals'>, now: Date) {
   const current = signedIn(event);
   if (signedInRecently(current.session, now)) return current;
-  event.locals.log.warn({ userId: current.user.id, signedInAt: current.session.createdAt }, 'Two-factor change refused: the sign-in is older than 15 minutes');
+  event.locals.log.warn({ userId: current.user.id, signedInAt: current.session.createdAt }, 'Change refused: the sign-in is older than 15 minutes');
   return undefined;
 }
 

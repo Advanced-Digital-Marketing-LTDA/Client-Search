@@ -31,7 +31,11 @@ const workspaceNameOf = async (user: User) =>
 describe('the privacy settings page', () => {
   it('shows the email, the owned workspace and whether the sign-in is recent', async () => {
     const user = await newUser();
-    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, user) }))).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: true } });
+    const event = await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, user) });
+    const logs = captureLogs();
+    Object.assign(event.locals, { log: logs.logger });
+    expect(await run(load as Run, event)).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: true } });
+    expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Privacy settings shown', userId: user.id, workspaces: 1 }]);
     expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await staleToken(user) }))).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: false } });
   });
 
@@ -113,6 +117,30 @@ describe('changing the email', () => {
     expect(await app.connection.db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
   });
 
+  it('answers the same for an address that already has an account, and makes no link', async () => {
+    const [user, owner] = [await newUser(), await newUser()];
+    expect(await run(actions.change_email as Run, await post('change_email', await tokenFor(app.connection, user), { email: owner.email }))).toEqual({ data: { emailSent: owner.email } });
+    expect(await app.connection.db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('moves only the account the link was made for, whoever opens it', async () => {
+    const [owner, other] = [await newUser(), await newUser()];
+    const next = uniqueEmail('owner');
+    await run(actions.change_email as Run, await post('change_email', await tokenFor(app.connection, owner), { email: next }));
+    const linkTokenValue = String(linkIn(await app.catcher.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+    const otherToken = await tokenFor(app.connection, other);
+    await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', token: otherToken, form: { token: linkTokenValue } }));
+    expect((await findUserByEmail(app.connection.db, next))?.id).toBe(owner.id);
+    expect((await findUserByEmail(app.connection.db, other.email))?.id).toBe(other.id);
+    expect((await readSession(app.connection.db, captureLogs().logger, otherToken, new Date()))?.user.id).toBe(other.id);
+  });
+
+  it('stops confirming after 30 tries from one address', async () => {
+    const ip = '2001:db8::c0ff:ee';
+    for (let attempt = 0; attempt < 30; attempt += 1) expect(await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', ip, form: { token: `guess-${attempt}` } }))).toMatchObject({ failure: { status: 400 } });
+    expect(await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', ip, form: { token: 'one-more' } }))).toMatchObject({ failure: { status: 429 } });
+  });
+
   it('stops after 5 links to one address', async () => {
     const user = await newUser();
     const token = await tokenFor(app.connection, user);
@@ -154,6 +182,7 @@ describe('deleting the account', () => {
   it('refuses a wrong confirmation or a sign-in that is not recent, and deletes nothing', async () => {
     const user = await newUser();
     expect(await run(actions.delete as Run, await post('delete', await tokenFor(app.connection, user), { confirm: 'someone@else.example' }))).toEqual({ failure: { status: 400, data: { errors: { confirm: `Type ${user.email} to confirm.` }, values: {} } } });
+    expect(await run(actions.delete as Run, await post('delete', await tokenFor(app.connection, user), { confirm: ' ' }))).toEqual({ failure: { status: 400, data: { errors: { confirm: 'Type your email to confirm.' }, values: { confirm: ' ' } } } });
     expect(await run(actions.delete as Run, await post('delete', await staleToken(user), { confirm: user.email }))).toEqual({ failure: { status: 403, data: { errors: { form: RECENT_SIGN_IN_MESSAGE }, values: {} } } });
     expect(await app.connection.db.select({ id: users.id }).from(users).where(eq(users.id, user.id))).toEqual([{ id: user.id }]);
   });
