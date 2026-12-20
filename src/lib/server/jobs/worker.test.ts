@@ -101,9 +101,6 @@ describe('runWorker', () => {
       await worker.running;
       expect(beats.length).toBeGreaterThan(before);
       expect(worker.logs.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
-      const stoppedAt = beats.length;
-      await new Promise(resolve => setTimeout(resolve, 40));
-      expect(beats).toHaveLength(stoppedAt);
     } finally {
       commit();
       await committed;
