@@ -142,6 +142,24 @@ describe('claimJob', () => {
     expect(await failAbandonedJobs(db, quiet(), after)).toBe(0);
   });
 
+  it('says the job was marked failed, not that it may run again, when its last attempt finishes after the sweep', async () => {
+    const kind = uniqueKind();
+    const now = era();
+    await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 1 });
+    const job = (await claim(kind, now, 'worker-a', MINUTE))!;
+    const after = later(now, 2 * MINUTE);
+    expect(await failAbandonedJobs(db, quiet(), after)).toBe(1);
+    const done = captureLogs();
+    expect(await completeJob(db, done.logger, job, after)).toBe(false);
+    expect(done.lines()).toMatchObject([{ level: 40, msg: 'Job finished after its last attempt ran past its lease and was marked failed', jobId: job.id, kind }]);
+    const failed = captureLogs();
+    expect(await failJob(db, failed.logger, job, new Error('late'), after)).toBe('lost');
+    expect(failed.lines()).toMatchObject([{ level: 50, msg: 'Job attempt failed after its last attempt ran past its lease and was marked failed', jobId: job.id, err: { message: 'late' } }]);
+    expect(await rowOf(job.id)).toMatchObject({ status: 'failed', lastError: 'The worker running its last attempt stopped before finishing it' });
+    await db.delete(jobs).where(eq(jobs.id, job.id));
+    await expect(completeJob(db, quiet(), job, after)).rejects.toThrow(`Job ${job.id} no longer exists, so how its attempt ended cannot be recorded`);
+  });
+
   it('leaves a job with attempts left to be taken again rather than failing it', async () => {
     const kind = uniqueKind();
     const now = era();

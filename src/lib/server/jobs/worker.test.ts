@@ -4,7 +4,7 @@ import { jobs, jobSchedules, workerHeartbeats } from '../db/schema.js';
 import { appConnection } from '../testing/database.js';
 import { earlierEachTime, uniqueKind } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
-import { untilBlockedOnOrDone } from '../testing/locks.js';
+import { sessionsBlockedBy } from '../testing/locks.js';
 import { claimJob, enqueueJob } from './queue.js';
 import { runWorker, type JobContext, type JobHandler, type WorkerOptions } from './worker.js';
 
@@ -49,7 +49,7 @@ describe('runWorker', () => {
     expect(beats).toEqual([now]);
     expect(await db.select().from(workerHeartbeats).where(eq(workerHeartbeats.workerId, worker.workerId))).toEqual([{ workerId: worker.workerId, startedAt: now, beatAt: now }]);
     const lines = worker.logs.lines();
-    expect(lines[0]).toMatchObject({ level: 10, msg: 'Heartbeat recorded' });
+    expect(lines[0]).toMatchObject({ level: 20, msg: 'Heartbeat recorded' });
     expect(lines).toContainEqual(expect.objectContaining({ level: 30, msg: 'Worker started', workerId: worker.workerId, kinds: [kind], schedules: [] }));
     expect(lines).toContainEqual(expect.objectContaining({ level: 20, msg: 'Job started', jobId: id, kind, attempt: 1 }));
     expect(lines.at(-1)).toMatchObject({ level: 30, msg: 'Worker stopped', workerId: worker.workerId });
@@ -80,19 +80,18 @@ describe('runWorker', () => {
     const observer = appConnection();
     let commit!: () => void;
     const committing = new Promise<void>(resolve => (commit = resolve));
-    const held = signal();
+    const held = signal<number>();
     const committed = holder.db.transaction(async tx => {
       await tx.select().from(workerHeartbeats).where(eq(workerHeartbeats.workerId, worker.workerId)).for('update');
-      held.resolve();
+      held.resolve((await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`)).rows[0]!.pid);
       await committing;
     });
-    await held.promise;
+    const holderPid = await held.promise;
     try {
-      await untilBlockedOnOrDone(observer.db, 'worker_heartbeats', () => false);
+      await expect.poll(() => sessionsBlockedBy(observer.db, holderPid)).toBe(1);
       // Many beat intervals later, still only the one beat waits: the others were skipped, not queued.
       await new Promise(resolve => setTimeout(resolve, 60));
-      const waiting = await observer.db.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%"worker_heartbeats"%'`);
-      expect(waiting.rows[0]!.waiting).toBe(1);
+      expect(await sessionsBlockedBy(observer.db, holderPid)).toBe(1);
       let stopped = false;
       void worker.running.then(() => (stopped = true));
       worker.stop();
@@ -109,6 +108,18 @@ describe('runWorker', () => {
       await committed;
       await Promise.all([holder.pool.end(), observer.pool.end()]);
     }
+  });
+
+  it('waits its idle interval before it looks for work again', async () => {
+    const kind = uniqueKind();
+    const now = era();
+    const worker = start({ [kind]: async () => {} }, now, { idlePollMs: 60_000 });
+    await expect.poll(() => worker.logs.lines().some(line => line.msg === 'Worker started')).toBe(true);
+    const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now }))!;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect((await rowOf(id)).status).toBe('queued');
+    worker.stop();
+    await worker.running;
   });
 
   it('records a failing job for a retry and goes on to the next job', async () => {
@@ -314,5 +325,38 @@ describe('runWorker', () => {
     expect(lines).toContainEqual(expect.objectContaining({ level: 50, msg: 'Heartbeat failed; stopping the worker', workerId: 'failing-heartbeat' }));
     expect(lines.at(-1)).toMatchObject({ level: 50, msg: 'Worker stopped by a failure' });
     expect(beats.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('tells the running job to stop and beats no more once a heartbeat fails', async () => {
+    const own = appConnection();
+    const kind = uniqueKind();
+    const now = era();
+    await enqueueJob(own.db, quiet(), { kind, payload: {}, runAt: now });
+    const stop = new AbortController();
+    const logs = captureLogs('worker');
+    const told = signal<unknown>();
+    const running = runWorker({
+      db: own.db,
+      logger: logs.logger,
+      workerId: `failing-heartbeat-${kind}`,
+      handlers: {
+        [kind]: async (_payload, { signal: jobSignal }) => {
+          // Started, so the pool can go; then wait to be told to stop, taking a while to clean up as a real job would.
+          void own.pool.end();
+          await new Promise(resolve => jobSignal.addEventListener('abort', resolve, { once: true }));
+          told.resolve(jobSignal.reason);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          throw jobSignal.reason;
+        }
+      },
+      schedules: [],
+      stop: stop.signal,
+      clock: () => now,
+      idlePollMs: 5,
+      heartbeatMs: 10
+    });
+    expect(await told.promise).toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
+    await expect(running).rejects.toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
+    expect(logs.lines().filter(line => line.msg === 'Heartbeat failed; stopping the worker')).toHaveLength(1);
   });
 });

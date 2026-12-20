@@ -14,7 +14,7 @@ export async function recordHeartbeat(db: Queryable, logger: Logger, worker: { w
     .insert(workerHeartbeats)
     .values({ workerId: worker.workerId, startedAt: worker.startedAt, beatAt: now })
     .onConflictDoUpdate({ target: workerHeartbeats.workerId, set: { beatAt: now } });
-  logger.trace({ workerId: worker.workerId }, 'Heartbeat recorded');
+  logger.debug({ workerId: worker.workerId }, 'Heartbeat recorded');
 }
 
 /** Why the workers count as down at `now`, or undefined when one recorded a heartbeat recently enough. */

@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, inject, it } from 'vitest';
@@ -14,6 +15,7 @@ import { withOnlyOwnRows } from './testing/jobs.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
+import { createLogger } from './log.js';
 import { FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 const { db, pool } = appConnection();
@@ -144,6 +146,28 @@ describe('sweepRetention', () => {
     await expect(sweepRetention(db, logs.logger, NOW, AbortSignal.abort(new Error('lease ran out')))).rejects.toThrow('lease ran out');
     expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Retention sweep step failed', step: 'sessions', err: { message: 'lease ran out' } });
     expect(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expired.session.id))).toHaveLength(1);
+  });
+
+  it('stops at the next step when told to stop part way, keeping what the earlier steps deleted', async () => {
+    const user = await seedUser();
+    const expired = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
+    const link = { id: hashToken(newToken()), purpose: 'sign_in' as const, email: user.email, userId: user.id, expiresAt: daysBefore(0, 1) };
+    await db.insert(emailTokens).values(link);
+    // A real logger whose output tells the sweep's job to stop once the first step is done, as a lease running out would.
+    const lease = new AbortController();
+    const lines: Record<string, unknown>[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        const line = JSON.parse(String(chunk)) as Record<string, unknown>;
+        lines.push(line);
+        if (line.msg === 'Retention sweep step done' && line.step === 'sessions') lease.abort(new Error('lease ran out'));
+        done();
+      }
+    });
+    await expect(sweepRetention(db, createLogger('worker', destination, { LOG_LEVEL: 'debug' }), NOW, lease.signal)).rejects.toThrow('lease ran out');
+    expect(lines.at(-1)).toMatchObject({ level: 50, msg: 'Retention sweep step failed', step: 'emailTokens', err: { message: 'lease ran out' } });
+    expect(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expired.session.id))).toEqual([]);
+    expect(await db.select({ id: emailTokens.id }).from(emailTokens).where(eq(emailTokens.id, link.id))).toEqual([{ id: link.id }]);
   });
 
   it("runs once a day as the worker's own job, sweeping on the worker's clock", async () => {

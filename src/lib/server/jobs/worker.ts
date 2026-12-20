@@ -70,6 +70,8 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   const broken = new AbortController();
   let beatInFlight: Promise<void> | undefined;
   const beating = setInterval(() => {
+    // A worker whose heartbeat failed is stopping: a later beat would make it look alive.
+    if (broken.signal.aborted) return;
     const at = clock();
     if (running && at > running.lockedUntil) {
       if (reportedStuck !== running) logger.error({ workerId, jobId: running.id, kind: running.kind, lockedUntil: running.lockedUntil }, 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends');
@@ -96,7 +98,7 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
         const job = await claimJob(db, logger, { workerId, kinds, now, leaseMs });
         if (job) {
           running = job;
-          await runJob(db, logger, handlers[job.kind]!, job, clock);
+          await runJob(db, logger, handlers[job.kind]!, job, clock, broken.signal);
           running = undefined;
         } else await idleFor(idlePollMs, idle);
       }
@@ -112,23 +114,28 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   logger.info({ workerId }, 'Worker stopped');
 }
 
-// Stryker disable BlockStatement: the timer rejects only when the signal aborts, so an emptied catch block behaves the same.
 /** Waits before looking for work again, ending early, without an error, when the worker is told to stop. */
 async function idleFor(ms: number, signal: AbortSignal): Promise<void> {
-  try {
-    await sleep(ms, undefined, { signal });
-  } catch (err) {
-    // Stryker disable next-line ConditionalExpression: as above, a rethrow of any other error is unreachable.
-    if (!signal.aborted) throw err;
-  }
+  await sleep(ms, undefined, { signal }).catch(unlessAborted(signal));
 }
-// Stryker restore BlockStatement
 
-/** Runs one claimed job and records how it ended. A handler failure is recorded on the job, not thrown. */
-async function runJob(db: Database, logger: Logger, handler: JobHandler, job: ClaimedJob, clock: () => Date): Promise<void> {
+// Stryker disable BlockStatement,ConditionalExpression: the timer rejects only when the signal aborts, so swallowing every error behaves the same.
+/** Rethrows an error, unless it is only `signal` aborting. */
+const unlessAborted =
+  (signal: AbortSignal) =>
+  (err: unknown): void => {
+    if (!signal.aborted) throw err;
+  };
+// Stryker restore BlockStatement,ConditionalExpression
+
+/**
+ * Runs one claimed job and records how it ended. A handler failure is recorded on the job, not thrown. The handler is
+ * told to stop when its lease runs out or when the worker breaks.
+ */
+async function runJob(db: Database, logger: Logger, handler: JobHandler, job: ClaimedJob, clock: () => Date, broken: AbortSignal): Promise<void> {
   const jobLogger = logger.child({ jobId: job.id, kind: job.kind, attempt: job.attempt });
   const now = clock();
-  const signal = AbortSignal.timeout(Math.max(0, job.lockedUntil.getTime() - now.getTime()));
+  const signal = AbortSignal.any([broken, AbortSignal.timeout(Math.max(0, job.lockedUntil.getTime() - now.getTime()))]);
   jobLogger.debug('Job started');
   try {
     await handler(job.payload, { job, logger: jobLogger, now, signal });

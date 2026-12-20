@@ -102,11 +102,23 @@ export async function failAbandonedJobs(db: Queryable, logger: Logger, now: Date
 /** Where a job is still this worker's: running, and leased to it. */
 const heldBy = (job: ClaimedJob) => and(eq(jobs.id, job.id), eq(jobs.status, 'running'), eq(jobs.lockedBy, job.lockedBy));
 
-/** Marks a job done. Returns false, and logs it, when the job's lease was lost and another worker may run it again. */
+/**
+ * Whether a job that is no longer this worker's was marked failed when its last attempt ran past its lease, rather
+ * than taken by another worker. A job that no longer exists at all is an error.
+ */
+async function markedFailed(db: Queryable, job: ClaimedJob): Promise<boolean> {
+  const row = (await db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, job.id)))[0];
+  if (!row) throw new Error(`Job ${job.id} no longer exists, so how its attempt ended cannot be recorded`);
+  return row.status === 'failed';
+}
+
+/** Marks a job done. Returns false, and logs why, when the job is no longer this worker's. */
 export async function completeJob(db: Queryable, logger: Logger, job: ClaimedJob, now: Date): Promise<boolean> {
   const done = await db.update(jobs).set({ status: 'done', lockedBy: null, lockedUntil: null, finishedAt: now }).where(heldBy(job)).returning({ id: jobs.id });
   if (done.length === 0) {
-    logger.warn({ jobId: job.id, kind: job.kind, attempt: job.attempt }, 'Job finished after its lease was lost; another worker may run it again');
+    const fields = { jobId: job.id, kind: job.kind, attempt: job.attempt };
+    if (await markedFailed(db, job)) logger.warn(fields, 'Job finished after its last attempt ran past its lease and was marked failed');
+    else logger.warn(fields, 'Job finished after its lease was lost; another worker may run it again');
     return false;
   }
   logger.info({ jobId: job.id, kind: job.kind, attempt: job.attempt }, 'Job done');
@@ -115,7 +127,7 @@ export async function completeJob(db: Queryable, logger: Logger, job: ClaimedJob
 
 /**
  * Records a failed attempt: the job goes back in the queue after a growing wait, or is marked failed on its last
- * attempt. Returns what happened, or 'lost' when the lease was lost and the job is another worker's now.
+ * attempt. Returns what happened, or 'lost', logging why, when the job is no longer this worker's.
  */
 export async function failJob(db: Queryable, logger: Logger, job: ClaimedJob, err: unknown, now: Date): Promise<'retry' | 'failed' | 'lost'> {
   const lastError = (err instanceof Error ? err.message : inspect(err)).slice(0, ERROR_TEXT_LIMIT);
@@ -131,7 +143,8 @@ export async function failJob(db: Queryable, logger: Logger, job: ClaimedJob, er
     .returning({ id: jobs.id, runAt: jobs.runAt });
   const fields = { err, jobId: job.id, kind: job.kind, attempt: job.attempt, maxAttempts: job.maxAttempts };
   if (changed.length === 0) {
-    logger.error(fields, 'Job attempt failed after its lease was lost; another worker may run it again');
+    if (await markedFailed(db, job)) logger.error(fields, 'Job attempt failed after its last attempt ran past its lease and was marked failed');
+    else logger.error(fields, 'Job attempt failed after its lease was lost; another worker may run it again');
     return 'lost';
   }
   if (final) {

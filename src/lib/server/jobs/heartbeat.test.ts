@@ -19,8 +19,8 @@ describe('recordHeartbeat', () => {
     await recordHeartbeat(db, logs.logger, worker, new Date('2011-05-01T10:00:15.000Z'));
     expect(await db.select().from(workerHeartbeats).where(eq(workerHeartbeats.workerId, worker.workerId))).toEqual([{ ...worker, beatAt: new Date('2011-05-01T10:00:15.000Z') }]);
     expect(logs.lines()).toMatchObject([
-      { level: 10, msg: 'Heartbeat recorded', workerId: worker.workerId },
-      { level: 10, msg: 'Heartbeat recorded', workerId: worker.workerId }
+      { level: 20, msg: 'Heartbeat recorded', workerId: worker.workerId },
+      { level: 20, msg: 'Heartbeat recorded', workerId: worker.workerId }
     ]);
   });
 });
