@@ -313,6 +313,13 @@ describe('changing the email', () => {
     await requestEmailChange(deps(), changed, later);
     expect(await confirmEmailChange(deps(), earlierLink)).toBe('invalid');
     expect(await confirmEmailChange(deps(), await changeLink(later))).toBe('changed');
+
+    const replaced = await newUser();
+    const [mistyped, owner] = [uniqueEmail('mistyped'), await newUser()];
+    await requestEmailChange(deps(), replaced, mistyped);
+    const mistypedLink = await changeLink(mistyped);
+    await requestEmailChange(deps(), replaced, owner.email);
+    expect(await confirmEmailChange(deps(), mistypedLink)).toBe('invalid');
   });
 
   it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {

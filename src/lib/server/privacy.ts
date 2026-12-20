@@ -122,14 +122,14 @@ export async function renameWorkspace(deps: AuthDeps, user: User, workspaceId: s
  * account, it gets a note instead, so the answer is the same either way and reveals nothing.
  */
 export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: string): Promise<void> {
+  // Only the newest request counts, so asking for any other address cancels a link sent to one typed by mistake.
+  await revokeEmailTokens(deps.db, deps.logger, user.id, 'change_email');
   const existing = await findUserByEmail(deps.db, newEmail);
   if (existing) {
     await deps.mailer.send(emailInUseMessage(newEmail), 'email_in_use');
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'new email already has an account' }, at: deps.now });
     return;
   }
-  // Only the newest link works, so an address typed by mistake can be replaced.
-  await revokeEmailTokens(deps.db, deps.logger, user.id, 'change_email');
   const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
   await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, token)), 'change_email');
   await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: true, userId: user.id, at: deps.now });
