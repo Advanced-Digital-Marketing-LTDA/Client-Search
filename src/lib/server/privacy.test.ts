@@ -1,0 +1,392 @@
+import * as fc from 'fast-check';
+import { and, eq, inArray } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken } from './auth/email-tokens.js';
+import { resetPassword } from './auth/flows.js';
+import { createSession, endAllSessions, readSession } from './auth/sessions.js';
+import { createUser, findUserByEmail, type User } from './auth/users.js';
+import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
+import { acceptTerms, LEGAL_VERSION } from './legal.js';
+import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
+import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
+import { appConnection } from './testing/database.js';
+import { newFind, newWorkspace } from './testing/finds.js';
+import { captureLogs } from './testing/log-capture.js';
+import { linkIn, startMailCatcher, type MailCatcher } from './testing/mail-catcher.js';
+
+const connection = appConnection();
+const { db } = connection;
+let catcher: MailCatcher;
+beforeAll(async () => {
+  catcher = await startMailCatcher();
+});
+afterAll(async () => {
+  await catcher.close();
+  await connection.pool.end();
+});
+
+const deps = (logs = captureLogs(), now = new Date()) => authDeps(db, logs, catcher, now);
+const newUser = (email = uniqueEmail()) => createUser(db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+const workspaceOf = async (user: User) => (await db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
+const eventsOf = (userId: string, event: string) =>
+  db
+    .select()
+    .from(securityEvents)
+    .where(and(eq(securityEvents.userId, userId), eq(securityEvents.event, event)));
+const changeLink = async (email: string) => String(linkIn(await catcher.waitFor(email, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+
+describe('workspaceName', () => {
+  it('keeps a trimmed name of 1 to 80 characters and names the problem otherwise', async () => {
+    await fc.assert(
+      fc.property(fc.string({ minLength: 1, maxLength: 80 }).filter(value => value.trim() === value && value !== ''), name => {
+        expect(workspaceName.parse(` ${name} `)).toBe(name);
+      })
+    );
+    expect(workspaceName.safeParse('   ').error?.issues[0]?.message).toBe('Give the workspace a name.');
+    expect(workspaceName.safeParse('x'.repeat(81)).error?.issues[0]?.message).toBe('Keep the name to 80 characters or fewer.');
+    expect(workspaceName.parse('x'.repeat(80))).toBe('x'.repeat(80));
+  });
+});
+
+describe('accountExport', () => {
+  it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
+    const user = await newUser();
+    const now = new Date('2026-12-20T10:00:00Z');
+    await acceptTerms(db, captureLogs().logger, CONTEXT, user.id, now);
+    const workspaceId = await workspaceOf(user);
+    const find = await newFind(db);
+    await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now });
+    const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', now);
+    await db.insert(totpCredentials).values({ userId: user.id, secret: Buffer.from('totp-secret-bytes'), confirmedAt: now, createdAt: now });
+    const used = new Date('2026-12-20T09:00:00Z');
+    await db.insert(passkeys).values({ id: `key-${user.id}`, userId: user.id, name: 'Laptop', publicKey: Buffer.from('public'), counter: 0, transports: ['internal'], createdAt: now, lastUsedAt: used });
+    await db.insert(recoveryCodes).values([
+      { userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') },
+      { userId: user.id, codeHash: `${user.id}-b`.padEnd(64, '0'), usedAt: now }
+    ]);
+    await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
+    const other = await newUser();
+    await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });
+    // A paused sign-in is recorded by email alone; it is still about this account, unlike one for another address.
+    await db.insert(securityEvents).values([
+      { event: 'sign_in_password', succeeded: false, email: user.email, details: { reason: 'paused' }, createdAt: now },
+      { event: 'sign_in_password', succeeded: false, email: other.email, details: { reason: 'paused' }, createdAt: now }
+    ]);
+    const fresh = (await findUserByEmail(db, user.email))!;
+    const [workspace] = await db.select({ createdAt: workspaces.createdAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
+
+    const logs = captureLogs();
+    const exported = await accountExport(deps(logs, now), fresh);
+    expect(exported).toEqual({
+      exportedAt: now.toISOString(),
+      account: { id: user.id, email: user.email, emailConfirmedAt: fresh.emailVerifiedAt, hasPassword: false, termsVersion: LEGAL_VERSION, termsAcceptedAt: now, createdAt: fresh.createdAt, updatedAt: now },
+      workspaces: [
+        {
+          id: workspaceId,
+          name: 'My workspace',
+          role: 'owner',
+          createdAt: workspace!.createdAt,
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now }]
+        }
+      ],
+      sessions: [{ stage: 'signed_in', createdAt: now, expiresAt: session.session.expiresAt }],
+      twoFactor: { authenticatorApp: { confirmedAt: now, createdAt: now }, passkeys: [{ name: 'Laptop', transports: ['internal'], createdAt: now, lastUsedAt: used }], recoveryCodes: { unused: 1, used: 1 } },
+      securityLog: [
+        { event: 'terms_accepted', succeeded: true, email: null, ip: CONTEXT.ip, userAgent: CONTEXT.userAgent, details: { version: LEGAL_VERSION }, createdAt: now },
+        { event: 'sign_in_password', succeeded: false, email: user.email, ip: null, userAgent: null, details: { reason: 'paused' }, createdAt: now }
+      ],
+      accessLog: [{ ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now }]
+    });
+    const text = JSON.stringify(exported);
+    const secrets = [
+      'passwordHash',
+      'publicKey',
+      'codeHash',
+      'secret',
+      `key-${user.id}`,
+      `${user.id}-a`,
+      `${user.id}-b`,
+      Buffer.from('public').toString('base64'),
+      '203.0.113.10',
+      other.email,
+      session.token,
+      session.session.id,
+      Buffer.from('totp-secret-bytes').toString('base64'),
+      'totp-secret-bytes'
+    ];
+    for (const secret of secrets) expect(text).not.toContain(secret);
+    expect(await eventsOf(user.id, 'data_exported')).toMatchObject([{ succeeded: true, createdAt: now }]);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 1 });
+  });
+
+  it('leaves out the events of an earlier, deleted account that had the same address', async () => {
+    const email = uniqueEmail('reused');
+    const earlier = await newUser(email);
+    const before = new Date(earlier.createdAt.getTime() + 1);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused' }, createdAt: before });
+    await deleteAccount(deps(captureLogs(), before), earlier);
+    const later = await newUser(email);
+    const after = new Date(later.createdAt.getTime() + 1);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused again' }, createdAt: after });
+    expect((await accountExport(deps(), later)).securityLog).toEqual([{ event: 'sign_in_password', succeeded: false, email, ip: null, userAgent: null, details: { reason: 'paused again' }, createdAt: after }]);
+  });
+
+  it('lists each find only under the workspace that holds it', async () => {
+    const [user, owner] = [await newUser(), await newUser()];
+    const [own, shared] = [await workspaceOf(user), await workspaceOf(owner)];
+    await db.insert(memberships).values({ workspaceId: shared, userId: user.id, role: 'member' });
+    const [mine, theirs] = [await newFind(db), await newFind(db)];
+    await db.insert(workspaceFinds).values([
+      { workspaceId: own, findId: mine.id },
+      { workspaceId: shared, findId: theirs.id }
+    ]);
+    const exported = await accountExport(deps(), user);
+    const urls = (id: string) => exported.workspaces.find(workspace => workspace.id === id)!.finds.map(find => find.url);
+    expect(exported.workspaces.map(workspace => [workspace.id, workspace.role]).sort()).toEqual([[own, 'owner'], [shared, 'member']].sort());
+    expect(urls(own)).toEqual([mine.url]);
+    expect(urls(shared)).toEqual([theirs.url]);
+  });
+
+  it('gives an account with no workspace an empty list, and says whether it has a password', async () => {
+    const user = await createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', verified: true }, new Date());
+    await db.delete(workspaces).where(eq(workspaces.id, await workspaceOf(user)));
+    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
+  });
+});
+
+describe('renameWorkspace', () => {
+  it('renames only the workspace it is given, and only when the user owns it, and records it', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const [own, theirs] = [await workspaceOf(user), await workspaceOf(other)];
+    const second = await newWorkspace(db);
+    await db.insert(memberships).values({ workspaceId: second.id, userId: user.id, role: 'owner' });
+    const nameOf = async (id: string) => (await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, id)))[0]!.name;
+    expect(await renameWorkspace(deps(), user, own, 'Pool Pros')).toBe(true);
+    expect([await nameOf(own), await nameOf(second.id), await nameOf(theirs)]).toEqual(['Pool Pros', second.name, 'My workspace']);
+    expect(await eventsOf(user.id, 'workspace_renamed')).toMatchObject([{ succeeded: true, details: { workspaceId: own } }]);
+    const logs = captureLogs();
+    expect(await renameWorkspace(deps(logs), user, theirs, 'Taken over')).toBe(false);
+    expect(await nameOf(theirs)).toBe('My workspace');
+    expect(logs.lines()).toMatchObject([{ level: 40, msg: 'Workspace rename refused: the user does not own it', userId: user.id, workspaceId: theirs }]);
+    expect(await eventsOf(user.id, 'workspace_renamed')).toHaveLength(1);
+  });
+
+  it('refuses a member of the workspace who is not its owner', async () => {
+    const [owner, member] = [await newUser(), await newUser()];
+    const shared = await workspaceOf(owner);
+    await db.insert(memberships).values({ workspaceId: shared, userId: member.id, role: 'member' });
+    expect(await renameWorkspace(deps(), member, shared, 'Taken over')).toBe(false);
+    expect((await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, shared)))[0]!.name).toBe('My workspace');
+    expect(await eventsOf(member.id, 'workspace_renamed')).toEqual([]);
+  });
+});
+
+describe('changing the email', () => {
+  it('moves the account to the new address once its link is opened, signs out every device and tells the old address', async () => {
+    const user = await newUser();
+    const session = await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
+    const next = uniqueEmail('moved');
+    const requestLogs = captureLogs();
+    await requestEmailChange(deps(requestLogs), user, next);
+    expect(requestLogs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['change_email']);
+    expect((await findUserByEmail(db, user.email))?.id).toBe(user.id);
+    expect(await eventsOf(user.id, 'email_change_requested')).toMatchObject([{ succeeded: true }]);
+    const token = await changeLink(next);
+    const logs = captureLogs();
+    expect(await confirmEmailChange(deps(logs), token)).toBe('changed');
+    expect(await findUserByEmail(db, next)).toMatchObject({ id: user.id, emailVerifiedAt: expect.any(Date) });
+    expect(await findUserByEmail(db, user.email)).toBeUndefined();
+    expect(await readSession(db, captureLogs().logger, session.token, new Date())).toBeUndefined();
+    const notice = await catcher.waitFor(user.email, 'Your ClientSearch email was changed');
+    expect(notice.text).toContain(`changed to ${next}`);
+    expect(await eventsOf(user.id, 'email_changed')).toMatchObject([{ succeeded: true, email: next }]);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Account email changed', userId: user.id });
+    expect(logs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['email_changed']);
+    expect(await confirmEmailChange(deps(), token)).toBe('invalid');
+  });
+
+  it('voids every other link the account had once it moves, so a reset link sent to the old address stops working', async () => {
+    const user = await newUser();
+    const next = uniqueEmail('moved');
+    const issue = (purpose: 'sign_in' | 'reset_password' | 'verify_email') => issueEmailToken(db, captureLogs().logger, { purpose, email: user.email, userId: user.id }, new Date());
+    const reset = await issue('reset_password');
+    await issue('sign_in');
+    await issue('verify_email');
+    const otherUser = await newUser();
+    await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: otherUser.email, userId: otherUser.id }, new Date());
+    await requestEmailChange(deps(), user, next);
+    const logs = captureLogs();
+    expect(await confirmEmailChange(deps(logs), await changeLink(next))).toBe('changed');
+    expect(await db.select({ purpose: emailTokens.purpose, used: emailTokens.usedAt }).from(emailTokens).where(eq(emailTokens.userId, user.id))).toEqual([{ purpose: 'change_email', used: expect.any(Date) }]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Email links revoked', userId: user.id, purpose: 'all', revoked: 3 }));
+    expect(await resetPassword(deps(), reset, 'a long enough new password')).toBe(false);
+    expect(await db.select({ purpose: emailTokens.purpose }).from(emailTokens).where(eq(emailTokens.userId, otherUser.id))).toEqual([{ purpose: 'reset_password' }]);
+  });
+
+  it('emails a note instead of a link when the new address already has an account, and changes nothing', async () => {
+    const [user, owner] = [await newUser(), await newUser()];
+    const logs = captureLogs();
+    await requestEmailChange(deps(logs), user, owner.email);
+    expect(logs.lines().filter(line => line.msg === 'Email sent').map(line => line.purpose)).toEqual(['email_in_use']);
+    const note = await catcher.waitFor(owner.email, 'This email already has a ClientSearch account');
+    expect(note.text).not.toContain('http');
+    expect(await eventsOf(user.id, 'email_change_requested')).toMatchObject([{ succeeded: false, details: { reason: 'new email already has an account' } }]);
+    expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('changes nothing and keeps the link usable when the notice to the old address cannot be sent', async () => {
+    const old = uniqueEmail('unreachable');
+    const refusing = await startMailCatcher({ refuse: address => address === old });
+    try {
+      const user = await newUser(old);
+      const next = uniqueEmail('moved');
+      const viaRefusing = authDeps(db, captureLogs(), refusing);
+      await requestEmailChange(viaRefusing, user, next);
+      const token = String(linkIn(await refusing.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+      await expect(confirmEmailChange(viaRefusing, token)).rejects.toThrow('The email_changed email was not sent');
+      expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(old);
+      expect(await eventsOf(user.id, 'email_changed')).toEqual([]);
+      expect(await confirmEmailChange(deps(), token)).toBe('changed');
+    } finally {
+      await refusing.close();
+    }
+  });
+
+  it('refuses a link whose address was taken after it was sent', async () => {
+    const user = await newUser();
+    const next = uniqueEmail('raced');
+    await requestEmailChange(deps(), user, next);
+    const token = await changeLink(next);
+    await newUser(next);
+    const logs = captureLogs();
+    expect(await confirmEmailChange(deps(logs), token)).toBe('taken');
+    expect(logs.lines().filter(line => (line.level as number) >= 40)).toMatchObject([
+      { level: 40, msg: 'Email change refused: the new address already has an account', userId: user.id, err: { cause: { code: '23505', constraint: 'users_email_unique' } } },
+      { level: 40, msg: 'Security event recorded', event: 'email_changed' }
+    ]);
+    expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(user.email);
+    expect(await eventsOf(user.id, 'email_changed')).toMatchObject([{ succeeded: false, details: { reason: 'new email already has an account' } }]);
+    expect(await confirmEmailChange(deps(), token)).toBe('invalid');
+  });
+
+  it('cancels a pending link when the account signs out everywhere, resets its password or asks for another address', async () => {
+    const pending = async (user: User) => {
+      await requestEmailChange(deps(), user, uniqueEmail('pending'));
+      return (await db.select({ id: emailTokens.id }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).length;
+    };
+    const signedOut = await newUser();
+    expect(await pending(signedOut)).toBe(1);
+    const kept = await createSession(db, captureLogs().logger, signedOut.id, 'signed_in', new Date());
+    await endAllSessions(db, captureLogs().logger, signedOut.id, kept.session);
+    expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, signedOut.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+
+    const reset = await newUser();
+    const first = uniqueEmail('first');
+    await requestEmailChange(deps(), reset, first);
+    const firstLink = await changeLink(first);
+    const resetLink = await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: reset.email, userId: reset.id }, new Date());
+    expect(await resetPassword(deps(), resetLink, 'a long enough new password')).toBe(true);
+    expect(await confirmEmailChange(deps(), firstLink)).toBe('invalid');
+
+    const changed = await newUser();
+    const [earlier, later] = [uniqueEmail('earlier'), uniqueEmail('later')];
+    await requestEmailChange(deps(), changed, earlier);
+    const earlierLink = await changeLink(earlier);
+    await requestEmailChange(deps(), changed, later);
+    expect(await confirmEmailChange(deps(), earlierLink)).toBe('invalid');
+    expect(await confirmEmailChange(deps(), await changeLink(later))).toBe('changed');
+  });
+
+  it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const next = uniqueEmail('contested');
+      const [first, second] = [await newUser(), await newUser()];
+      await requestEmailChange(deps(), first, next);
+      const firstLink = await changeLink(next);
+      await requestEmailChange(deps(), second, next);
+      const links = () => catcher.messages().filter(mail => mail.to.includes(next) && mail.subject === 'Confirm your new email for ClientSearch');
+      await expect.poll(() => links().length).toBe(2);
+      const secondLink = String(linkIn(links()[1]!, '/confirm-email').searchParams.get('token'));
+      const outcomes = await Promise.all([confirmEmailChange(deps(), firstLink), confirmEmailChange(deps(), secondLink)]);
+      expect(outcomes.sort()).toEqual(['changed', 'taken']);
+      const owners = await db.select({ id: users.id }).from(users).where(eq(users.email, next));
+      expect(owners).toHaveLength(1);
+    }
+  });
+
+  it('fails loudly, and keeps the link, when the database refuses the new address for any other reason', async () => {
+    const user = await newUser();
+    // Stored addresses are lower case, so the database refuses this one with a check violation, not as taken.
+    const shouting = await issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('shout').toUpperCase(), userId: user.id }, new Date());
+    await expect(confirmEmailChange(deps(), shouting)).rejects.toMatchObject({ cause: { code: '23514', constraint: 'users_email_is_lower_case' } });
+    expect((await db.select({ usedAt: emailTokens.usedAt }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email'))))).toEqual([{ usedAt: null }]);
+  });
+
+  it('refuses an unknown, expired or other-purpose link', async () => {
+    const user = await newUser();
+    const at = new Date('2026-12-19T08:30:00Z');
+    expect(await confirmEmailChange(deps(captureLogs(), at), 'not-a-token')).toBe('invalid');
+    expect(await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_changed'), eq(securityEvents.createdAt, at)))).toMatchObject([{ succeeded: false, userId: null, details: { reason: 'link invalid, used or expired' } }]);
+    const signIn = await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: uniqueEmail(), userId: user.id }, new Date());
+    expect(await confirmEmailChange(deps(), signIn)).toBe('invalid');
+    const orphan = await issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail(), userId: null }, new Date());
+    expect(await confirmEmailChange(deps(), orphan)).toBe('invalid');
+    expect((await db.select({ email: users.email }).from(users).where(eq(users.id, user.id)))[0]!.email).toBe(user.email);
+  });
+});
+
+describe('how long a link to a new address works', () => {
+  it('works for one hour after it is sent, and not a moment longer', async () => {
+    expect(EMAIL_TOKEN_LIFETIME_MS.change_email).toBe(60 * 60 * 1000);
+    const sent = new Date('2026-12-20T10:00:00Z');
+    const linkAt = async (user: User) => issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('timed'), userId: user.id }, sent);
+    const openedAfter = (ms: number) => new Date(sent.getTime() + ms);
+    const [early, late, onTime, lastMoment] = [await newUser(), await newUser(), await newUser(), await newUser()];
+    expect(await confirmEmailChange(deps(captureLogs(), openedAfter(59 * 60 * 1000)), await linkAt(early))).toBe('changed');
+    expect(await confirmEmailChange(deps(captureLogs(), openedAfter(61 * 60 * 1000)), await linkAt(late))).toBe('invalid');
+    expect(await confirmEmailChange(deps(captureLogs(), openedAfter(60 * 60 * 1000 - 1)), await linkAt(lastMoment))).toBe('changed');
+    expect(await confirmEmailChange(deps(captureLogs(), openedAfter(60 * 60 * 1000)), await linkAt(onTime))).toBe('invalid');
+  });
+});
+
+describe('deleteAccount', () => {
+  it('deletes the account, its own workspace and finds, and its sign-in records, and keeps the logs', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceOf(user);
+    const find = await newFind(db);
+    await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, savedAt: new Date() });
+    await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
+    await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: user.email, userId: null }, new Date());
+    await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app' });
+    const logs = captureLogs();
+    expect(await deleteAccount(deps(logs), user)).toEqual({ workspaces: 1 });
+    expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
+    expect(await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))).toEqual([]);
+    expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([]);
+    expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
+    expect(await db.select().from(emailTokens).where(eq(emailTokens.email, user.email))).toEqual([]);
+    expect(await db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).toHaveLength(1);
+    expect(await db.select({ userId: accessLogs.userId }).from(accessLogs).where(eq(accessLogs.userId, user.id))).toEqual([{ userId: user.id }]);
+    expect(await db.select({ userId: securityEvents.userId, succeeded: securityEvents.succeeded, details: securityEvents.details }).from(securityEvents).where(and(eq(securityEvents.email, user.email), eq(securityEvents.event, 'account_deleted')))).toEqual([{ userId: null, succeeded: true, details: { userId: user.id, workspaces: 1 } }]);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Account deleted', userId: user.id, workspaces: 1 });
+  });
+
+  it('deletes the workspace the user owns even when others belong to it, and keeps the ones they only belong to', async () => {
+    const [owner, member] = [await newUser(), await newUser()];
+    const [owned, joined] = [await workspaceOf(owner), await workspaceOf(member)];
+    await db.insert(memberships).values([
+      { workspaceId: owned, userId: member.id, role: 'member' },
+      { workspaceId: joined, userId: owner.id, role: 'member' }
+    ]);
+    expect(await deleteAccount(deps(), owner)).toEqual({ workspaces: 1 });
+    expect(await db.select({ id: workspaces.id }).from(workspaces).where(inArray(workspaces.id, [owned, joined]))).toEqual([{ id: joined }]);
+    expect(await db.select({ userId: memberships.userId, role: memberships.role }).from(memberships).where(eq(memberships.workspaceId, joined))).toEqual([{ userId: member.id, role: 'owner' }]);
+  });
+
+  it('fails loudly and deletes nothing for an account that is already gone', async () => {
+    const user = await newUser();
+    await deleteAccount(deps(), user);
+    await expect(deleteAccount(deps(), user)).rejects.toThrow(`Account deletion found no user ${user.id}`);
+    expect(await db.select().from(securityEvents).where(and(eq(securityEvents.email, user.email), eq(securityEvents.event, 'account_deleted')))).toHaveLength(1);
+  });
+});

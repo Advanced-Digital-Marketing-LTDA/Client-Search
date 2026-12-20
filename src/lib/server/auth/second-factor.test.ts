@@ -404,10 +404,12 @@ describe('what the session steps log', () => {
       { level: 20, msg: 'Session renewed', userId: user.id, expiresAt: '2026-06-19T00:00:00.000Z' },
       { level: 20, msg: 'Session created', userId: user.id, stage: 'signed_in', expiresAt: '2026-05-31T00:00:00.000Z' },
       { level: 20, msg: 'Session ended', userId: user.id },
+      { level: 20, msg: 'Email links revoked', userId: user.id },
       { level: 30, msg: 'Sessions ended', userId: user.id, ended: 1 },
       { level: 20, msg: 'Session created', userId: user.id, stage: 'second_factor', expiresAt: '2026-05-01T00:10:00.000Z' },
       { level: 20, msg: 'Expired session deleted', userId: user.id, stage: 'second_factor' }
     ]);
+    expect(logs.lines().find(line => line.msg === 'Sessions ended')).toMatchObject({ emailChangesCancelled: 0 });
     expect(logs.raw()).not.toContain(issued.token);
   });
 

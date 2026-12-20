@@ -22,7 +22,12 @@ export type SecurityEventName =
   | 'sign_out'
   | 'sign_out_everywhere'
   | 'rate_limited'
-  | 'terms_accepted';
+  | 'terms_accepted'
+  | 'email_change_requested'
+  | 'email_changed'
+  | 'workspace_renamed'
+  | 'data_exported'
+  | 'account_deleted';
 
 /** Where a request came from, as the audit log records it. */
 export interface RequestContext {

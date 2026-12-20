@@ -54,7 +54,8 @@
     <li>stop processing based on legitimate interest, when you object to it;</li>
     <li>delete your account and the data in it.</li>
   </ul>
-  <p>Email <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> from the address on your account. We confirm we received your request and answer in full within 15 days (art. 19). When you delete your account, everything in it is deleted; the access and security logs stay until their 6 months end, because the law requires the access log and the security log protects other accounts.</p>
+  <p>In <a href="/settings/privacy">Privacy settings</a> you can download a copy of your data, correct your email and workspace name, and delete your account. For anything else, email <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> from the address on your account. We confirm we received your request and answer in full within 15 days (art. 19).</p>
+  <p>When you delete your account, the workspace you own, its finds and your sign-in records are deleted at once. The access and security logs keep their entries about you until they are 6 months old, because the law requires the access log and the security log protects other accounts.</p>
   <p>You can also complain to the ANPD.</p>
 
   <h2>Security</h2>

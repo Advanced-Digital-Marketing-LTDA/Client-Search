@@ -25,7 +25,7 @@
   <p>Podemos suspender uma conta que descumpra estas regras.</p>
 
   <h2>4. Seus dados</h2>
-  <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode pedir uma cópia ou excluir sua conta a qualquer momento escrevendo para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
+  <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode baixar uma cópia ou excluir sua conta a qualquer momento nas <a href="/settings/privacy">configurações de privacidade</a>.</p>
 
   <h2>5. Planos vitalícios</h2>
   <p>Um plano vitalício dá acesso ao ClientSearch hospedado enquanto {legal.name} o operar. Se {legal.name} encerrar suas atividades, os planos vitalícios deixam de ser honrados e, a partir de então, o ClientSearch é oferecido apenas como software que você hospeda por conta própria.</p>

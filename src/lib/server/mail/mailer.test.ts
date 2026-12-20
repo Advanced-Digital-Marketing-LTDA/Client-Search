@@ -6,7 +6,7 @@ import { createMailer, smtpOptions, withoutAddresses } from './mailer.js';
 
 let catcher: MailCatcher;
 beforeAll(async () => {
-  catcher = await startMailCatcher({ refuse: ['nobody@clientsearch.example'] });
+  catcher = await startMailCatcher({ refuse: address => address === 'nobody@clientsearch.example' });
 });
 afterAll(() => catcher.close());
 

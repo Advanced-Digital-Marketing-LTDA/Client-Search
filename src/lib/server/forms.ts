@@ -1,5 +1,7 @@
 import { fail, type ActionFailure } from '@sveltejs/kit';
+import type { Logger } from 'pino';
 import { z } from 'zod';
+import { MailNotSent } from './mail/mailer.js';
 
 export type FieldErrors = Record<string, string>;
 
@@ -33,4 +35,20 @@ export function fieldError(status: number, field: string, message: string, value
 /** A failure with one message for the whole form, keeping the non-secret values typed. */
 export function formError(status: number, message: string, values: Record<string, string> = {}) {
   return fieldError(status, 'form', message, values);
+}
+
+export type FormFailure = ReturnType<typeof formError>;
+
+/**
+ * Runs a step that sends an email. When the mail server refuses it, the refusal is logged at error with its context and
+ * the visitor gets `failure`, which says what did and did not happen; any other error is rethrown.
+ */
+export async function unlessMailFails<T>(log: Logger, logMessage: string, fields: Record<string, unknown>, failure: FormFailure, step: () => Promise<T>): Promise<T | FormFailure> {
+  try {
+    return await step();
+  } catch (err) {
+    if (!(err instanceof MailNotSent)) throw err;
+    log.error({ err, ...fields }, logMessage);
+    return failure;
+  }
 }
