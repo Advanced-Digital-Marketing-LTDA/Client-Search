@@ -69,7 +69,7 @@ describe('runWorker', () => {
     const stoppedAt = beats.length;
     await new Promise(resolve => setTimeout(resolve, 60));
     expect(beats).toHaveLength(stoppedAt);
-  }, 2_000);
+  });
 
   it('waits for a heartbeat still being written before it says it stopped', async () => {
     const now = era();

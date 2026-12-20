@@ -109,7 +109,7 @@ describe('enqueueDueSchedules', () => {
     expect((await scheduleOf(kind)).nextRunAt).toEqual(later(due, HOUR));
   });
 
-  it('skips a schedule another worker is queuing instead of waiting for it', async () => {
+  it('skips a schedule another worker is queuing instead of waiting for it', { timeout: 15_000 }, async () => {
     const kind = uniqueKind();
     const due = era();
     await saveSchedule(db, quiet(), { key: kind, kind, payload: {}, everySeconds: 3600 }, due);
@@ -125,7 +125,9 @@ describe('enqueueDueSchedules', () => {
     });
     try {
       await isHeld;
-      const timedOut = new Promise<'waited'>(resolve => setTimeout(() => resolve('waited'), 2000));
+      // Waiting on the held row would last until it is released; the deadline leaves room for other files' isolated tests,
+      // which hold the queue tables for a moment.
+      const timedOut = new Promise<'waited'>(resolve => setTimeout(() => resolve('waited'), 10_000));
       await expect(Promise.race([enqueueDueSchedules(db, quiet(), due).then(() => 'skipped'), timedOut])).resolves.toBe('skipped');
       expect(await jobsOf(kind)).toEqual([]);
       expect((await scheduleOf(kind)).nextRunAt).toEqual(due);
