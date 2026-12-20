@@ -16,7 +16,10 @@ const DAY_MS = 86_400_000;
  */
 export function earlierEachTime(start: Date): () => Date {
   let next = start.getTime();
-  return () => new Date((next -= DAY_MS));
+  return () => {
+    next -= DAY_MS;
+    return new Date(next);
+  };
 }
 
 /** A job kind no other test uses, so a test only ever claims its own jobs. */

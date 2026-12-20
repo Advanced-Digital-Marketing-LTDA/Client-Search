@@ -37,7 +37,7 @@ export async function saveSchedule(db: Queryable, logger: Logger, schedule: Sche
  * same time skip each other's schedules, and each run's job has a dedupe key, so a run is never queued twice. Returns
  * how many jobs were queued.
  */
-export async function enqueueDueSchedules(db: Queryable, logger: Logger, now: Date): Promise<number> {
+export function enqueueDueSchedules(db: Queryable, logger: Logger, now: Date): Promise<number> {
   return db.transaction(async tx => {
     const due = await tx.select().from(jobSchedules).where(lte(jobSchedules.nextRunAt, now)).for('update', { skipLocked: true });
     let queued = 0;
