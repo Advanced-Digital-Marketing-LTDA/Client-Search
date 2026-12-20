@@ -70,7 +70,12 @@ export function incidentForm(now: Date) {
       occurredAt: blankAsUndefined(brasiliaTime),
       discoveredAt: passed,
       dataAffected: text('the personal data affected'),
-      peopleAffected: blankAsUndefined(z.coerce.number<string>().int('Enter a whole number').min(0, 'Enter 0 or more').max(2_000_000_000, 'Enter a smaller number')),
+      peopleAffected: blankAsUndefined(
+        z
+          .string()
+          .regex(/^-?\d+$/, 'Enter a whole number')
+          .pipe(z.coerce.number<string>().min(0, 'Enter 0 or more').max(2_000_000_000, 'Enter a smaller number'))
+      ),
       risks: text('the risks to the people affected'),
       measures: text('the measures taken'),
       decision: z.enum(['undecided', 'report', 'no_report'], 'Choose whether to report it'),
