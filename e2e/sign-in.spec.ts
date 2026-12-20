@@ -221,7 +221,7 @@ async function recordAndUpdateIncident(page: Page) {
   await page.getByLabel('Measures taken to stop it and limit harm').fill('Access closed');
   await page.getByRole('button', { name: 'Record incident' }).click();
   await expect(page).toHaveURL(/\/admin\/incidents\/[0-9a-f-]{36}$/);
-  await expect(page.getByText('ANPD notice due by 2026-12-04; full report due by 2026-12-29')).toBeVisible();
+  await expect(page.getByText('ANPD notice due by 2026-12-04; full report due 20 business days after the notice is sent')).toBeVisible();
   await page.getByLabel('Report to the ANPD').selectOption('no_report');
   await page.getByLabel('Why it is or is not reported to the ANPD').fill('No data was readable');
   await page.getByRole('button', { name: 'Save incident' }).click();

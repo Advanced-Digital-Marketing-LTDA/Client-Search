@@ -34,7 +34,10 @@ describe('businessDaysAfter', () => {
 
   it('gives the notice and the full report their own deadlines', () => {
     expect([ANPD_NOTICE_BUSINESS_DAYS, FULL_REPORT_BUSINESS_DAYS]).toEqual([3, 20]);
-    expect(deadlinesFor(new Date('2026-12-14T13:00:00Z'))).toEqual({ anpdNoticeBy: '2026-12-17', fullReportBy: '2027-01-11' });
+    const discoveredAt = new Date('2026-12-14T13:00:00Z');
+    expect(deadlinesFor({ discoveredAt, reportedToAnpdAt: null })).toEqual({ anpdNoticeBy: '2026-12-17', fullReportBy: null });
+    // The full report is due 20 business days after the notice was sent, not after the discovery.
+    expect(deadlinesFor({ discoveredAt, reportedToAnpdAt: new Date('2026-12-16T13:00:00Z') })).toEqual({ anpdNoticeBy: '2026-12-17', fullReportBy: '2027-01-13' });
   });
 });
 

@@ -57,15 +57,17 @@ describe('the incident register', () => {
     const [row] = await app.connection.db.select().from(securityIncidents).where(eq(securityIncidents.id, id));
     expect(row).toMatchObject({ summary: FORM.summary, occurredAt: new Date('2026-12-01T11:00:00Z'), discoveredAt: new Date('2026-12-01T12:00:00Z'), peopleAffected: 40, decision: 'report', delayReason: null, reportedToAnpdAt: null, recordedBy: adminId });
     const listed = await run(listLoad as Run, event('/admin/incidents', adminToken));
-    expect(listed).toMatchObject({ data: { incidents: expect.arrayContaining([{ id, summary: FORM.summary, discoveredAt: '2026-12-01T09:00', decision: 'report', reported: false, anpdNoticeBy: '2026-12-04', fullReportBy: '2026-12-29' }]) as unknown } });
+    expect(listed).toMatchObject({ data: { incidents: expect.arrayContaining([{ id, summary: FORM.summary, discoveredAt: '2026-12-01T09:00', decision: 'report', reported: false, anpdNoticeBy: '2026-12-04', fullReportBy: null }]) as unknown } });
   });
 
   it('lists whether the notice was sent, and shows an undecided incident with blanks', async () => {
     const id = await record({ ...FORM, decision: 'undecided', decisionReason: '', reportedToAnpdAt: '' });
     const sent = await record({ ...FORM, reportedToAnpdAt: '2026-12-02T10:00' });
-    const outcome = (await run(listLoad as Run, event('/admin/incidents', adminToken))) as { data: { incidents: { id: string; reported: boolean }[] } };
+    const outcome = (await run(listLoad as Run, event('/admin/incidents', adminToken))) as { data: { incidents: { id: string; reported: boolean; fullReportBy: string | null }[] } };
     const reported = Object.fromEntries(outcome.data.incidents.map(incident => [incident.id, incident.reported]));
     expect([reported[id], reported[sent]]).toEqual([false, true]);
+    const due = Object.fromEntries(outcome.data.incidents.map(incident => [incident.id, incident.fullReportBy]));
+    expect([due[id], due[sent]]).toEqual([null, '2026-12-30']);
     expect(await run(detailLoad as Run, event(`/admin/incidents/${id}`, adminToken, undefined, id))).toMatchObject({ data: { values: { decision: 'undecided', decisionReason: '', reportedToAnpdAt: '' } } });
   });
 
@@ -85,7 +87,7 @@ describe('the incident register', () => {
   it('shows and updates one incident', async () => {
     const id = await record();
     expect(await run(detailLoad as Run, event(`/admin/incidents/${id}`, adminToken, undefined, id))).toEqual({
-      data: { id, values: { ...FORM }, recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/) as string, anpdNoticeBy: '2026-12-04', fullReportBy: '2026-12-29' }
+      data: { id, values: { ...FORM }, recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/) as string, anpdNoticeBy: '2026-12-04', fullReportBy: null }
     });
     const update = { ...FORM, peopleAffected: '', occurredAt: '', reportedToAnpdAt: '2026-12-02T10:00', usersNotifiedAt: '2026-12-02T11:00', delayReason: 'None' };
     expect(await run(detail.default as Run, event(`/admin/incidents/${id}`, adminToken, update, id))).toEqual({ data: { saved: true } });

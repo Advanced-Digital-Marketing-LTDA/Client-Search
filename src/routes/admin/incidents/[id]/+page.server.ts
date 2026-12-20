@@ -19,7 +19,7 @@ export const load: PageServerLoad = async event => {
   signedInAdmin(event, appServices().adminEmails);
   const incident = await findIncident(webDatabase().db, event.locals.log, incidentId(event));
   if (!incident) httpError(event.locals, 404, 'Not Found');
-  return { id: incident.id, values: formValues(incident), recordedAt: toBrasilia(incident.createdAt), ...deadlinesFor(incident.discoveredAt) };
+  return { id: incident.id, values: formValues(incident), recordedAt: toBrasilia(incident.createdAt), ...deadlinesFor(incident) };
 };
 
 export const actions: Actions = {
