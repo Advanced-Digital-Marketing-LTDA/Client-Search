@@ -43,6 +43,13 @@
       "when": 1797726671620,
       "tag": "0005_drop_removal_list",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797728486552,
+      "tag": "0006_add_legal_acceptance",
+      "breakpoints": true
     }
   ]
 }

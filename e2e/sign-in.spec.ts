@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { hotp, totpStep } from '../src/lib/server/auth/totp.js';
 import { expect, test } from './fixtures.js';
-import { email, signInByLink } from './accounts.js';
+import { acceptTerms, email, signInByLink } from './accounts.js';
 import { linkPath, waitForMail } from './mail.js';
 
 const PASSWORD = 'a long enough e2e password';
@@ -43,6 +43,8 @@ test('a protected page sends a signed-out visitor to sign in, then back to it', 
   await expect(page.getByRole('status')).toBeVisible();
   await page.goto(linkPath(await waitForMail(address, 'Your ClientSearch sign-in link'), '/signin/link'));
   await page.getByRole('button', { name: 'Sign in to ClientSearch' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await acceptTerms(page);
   await expect(page).toHaveURL(/\/app$/);
 });
 
@@ -57,6 +59,10 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await page.locator('form', { hasText: 'With your password' }).getByLabel('Email').fill(address);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in with password' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await page.getByRole('button', { name: 'Accept and continue' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await acceptTerms(page);
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'My workspace' })).toBeVisible();
   await expect(page.getByText('No finds yet.')).toBeVisible();

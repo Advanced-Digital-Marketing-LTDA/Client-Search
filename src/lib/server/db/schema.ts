@@ -58,7 +58,10 @@ export const workspaceFinds = pgTable(
   ]
 );
 
-/** A person who signs in. The email is stored lower-cased; the password hash is Argon2id and absent for link-only accounts. */
+/**
+ * A person who signs in. The email is stored lower-cased; the password hash is Argon2id and absent for link-only accounts.
+ * legal_version is the version of the terms and privacy policy the user last accepted, with the time they did.
+ */
 export const users = pgTable(
   'users',
   {
@@ -66,10 +69,16 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     passwordHash: text('password_hash'),
+    legalVersion: text('legal_version'),
+    legalAcceptedAt: timestamp('legal_accepted_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
-  table => [check('users_email_is_lower_case', sql`${table.email} = lower(${table.email})`), check('users_password_hash_is_argon2id', sql`${table.passwordHash} like '$argon2id$%'`)]
+  table => [
+    check('users_email_is_lower_case', sql`${table.email} = lower(${table.email})`),
+    check('users_password_hash_is_argon2id', sql`${table.passwordHash} like '$argon2id$%'`),
+    check('users_legal_acceptance_is_complete', sql`(${table.legalVersion} is null) = (${table.legalAcceptedAt} is null)`)
+  ]
 );
 
 export const membershipRole = pgEnum('membership_role', ['owner', 'member']);

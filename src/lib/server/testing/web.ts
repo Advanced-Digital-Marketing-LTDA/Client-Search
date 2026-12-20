@@ -4,6 +4,7 @@ import { inject } from 'vitest';
 import { configureApp } from '../app.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
+import { LEGAL_ENV } from './legal-env.js';
 import { loadWebEnv } from '../env.js';
 import { captureLogs, type CapturedLogs } from './log-capture.js';
 import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
@@ -33,7 +34,8 @@ export async function startWebApp(): Promise<WebApp> {
     EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
     ADMIN_EMAILS: ADMIN_EMAIL,
-    ADDRESS_HEADER: 'X-Forwarded-For'
+    ADDRESS_HEADER: 'X-Forwarded-For',
+    ...LEGAL_ENV
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
   configureApp(env, logs.logger);

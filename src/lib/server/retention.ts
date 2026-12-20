@@ -1,10 +1,12 @@
 import { lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database } from './db/client.js';
-import { accessLogs, emailTokens, expiredFinds, finds, securityEvents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, rateLimits, securityEvents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
+/** How long a rate-limit counter is kept after its window opened; the longest window is 15 minutes. */
+export const RATE_LIMIT_DAYS = 1;
 /** How long the access and security logs are kept: the Marco Civil da Internet (art. 15) requires 6 months. */
 export const LOG_MONTHS = 6;
 
@@ -23,6 +25,7 @@ export interface SweepCounts {
   sessions: number;
   emailTokens: number;
   webauthnChallenges: number;
+  rateLimits: number;
   securityEvents: number;
   accessLogs: number;
   unsavedFinds: number;
@@ -30,7 +33,8 @@ export interface SweepCounts {
 }
 
 /**
- * Deletes what has outlived its purpose: expired sessions, sign-in links and passkey challenges, logs older than 6
+ * Deletes what has outlived its purpose: expired sessions, sign-in links and passkey challenges, rate-limit counters
+ * over a day old, logs older than 6
  * months, and finds nobody saved 90 days after they were found. A saved find is never touched, and a deleted find's URL
  * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
@@ -43,6 +47,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date): P
     ['sessions', () => rows(db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id }))],
     ['emailTokens', () => rows(db.delete(emailTokens).where(lt(emailTokens.expiresAt, now)).returning({ id: emailTokens.id }))],
     ['webauthnChallenges', () => rows(db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, now)).returning({ id: webauthnChallenges.sessionId }))],
+    ['rateLimits', () => rows(db.delete(rateLimits).where(lt(rateLimits.windowStartedAt, new Date(now.getTime() - RATE_LIMIT_DAYS * DAY_MS))).returning({ key: rateLimits.key }))],
     ['securityEvents', () => rows(db.delete(securityEvents).where(lt(securityEvents.createdAt, logCutoff)).returning({ id: securityEvents.id }))],
     ['accessLogs', () => rows(db.delete(accessLogs).where(lt(accessLogs.createdAt, logCutoff)).returning({ id: accessLogs.id }))],
     [

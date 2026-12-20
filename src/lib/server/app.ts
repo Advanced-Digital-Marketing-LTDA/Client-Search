@@ -6,6 +6,7 @@ import { relyingPartyFor, type RelyingParty } from './auth/passkeys.js';
 import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import type { WebEnv } from './env.js';
+import { legalDetailsOf, type LegalDetails } from './legal.js';
 import { createMailer, type Mailer } from './mail/mailer.js';
 
 /** What request handlers need beyond the database: settings, the mailer and the passkey site. */
@@ -15,6 +16,7 @@ export interface AppServices {
   totpKey: Buffer;
   mailer: Mailer;
   rp: RelyingParty;
+  legal: LegalDetails;
 }
 
 let current: AppServices | undefined;
@@ -22,7 +24,7 @@ let current: AppServices | undefined;
 /** Builds the services from the validated environment, once, at startup. */
 export function configureApp(env: WebEnv, logger: Logger): AppServices {
   if (current) throw new Error('The app is already configured');
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN) };
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal: legalDetailsOf(env) };
   logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length }, 'App services configured');
   return current;
 }
