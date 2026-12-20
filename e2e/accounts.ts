@@ -8,8 +8,8 @@ export const email = (label: string) => `${label}-${randomUUID()}@e2e.clientsear
 
 /** Accepts the current terms on the page a user is sent to before using the app, and waits to leave it. */
 export async function acceptTerms(page: Page) {
-  await page.getByLabel('I am 18 or older.').check();
-  await page.getByLabel(/^I accept the Terms of Service and I have read the Privacy Policy/).check();
+  await page.getByRole('checkbox', { name: 'I am 18 or older.' }).check();
+  await page.getByRole('checkbox', { name: /^I accept the Terms of Service and I have read the Privacy Policy/ }).check();
   await page.getByRole('button', { name: 'Accept and continue' }).click();
   await page.waitForURL(url => url.pathname !== '/accept-terms');
 }
