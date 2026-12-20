@@ -39,7 +39,10 @@ export interface LegalDetails {
 /** Checks the company details, naming every bad one in one error, and lists those still not filled in. */
 export function legalDetailsOf(company: CompanyDetails): LegalDetails {
   const parsed = detailsSchema.safeParse(company);
-  if (!parsed.success) throw new Error(`Invalid company details in src/lib/server/company.ts: ${parsed.error.issues.map(issue => `${String(issue.path[0])}: ${issue.message}`).join('; ')}`);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map(issue => String(issue.path[0]) + ': ' + issue.message).join('; ');
+    throw new Error(`Invalid company details in src/lib/server/company.ts: ${problems}`);
+  }
   const details = parsed.data;
   return { details, missing: (Object.keys(details) as (keyof CompanyDetails)[]).filter(key => details[key] === null) };
 }
