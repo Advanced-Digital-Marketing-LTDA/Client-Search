@@ -282,6 +282,15 @@ export const securityIncidents = pgTable(
     index('security_incidents_discovered_at_idx').on(table.discoveredAt),
     check('security_incidents_people_affected_not_negative', sql`${table.peopleAffected} >= 0`),
     check('security_incidents_decision_has_reason', sql`${table.decision} = 'undecided' or ${table.decisionReason} is not null`),
-    check('security_incidents_report_needs_decision', sql`${table.reportedToAnpdAt} is null or ${table.decision} = 'report'`)
+    check('security_incidents_report_needs_decision', sql`${table.reportedToAnpdAt} is null or ${table.decision} = 'report'`),
+    check('security_incidents_occurred_by_discovery', sql`${table.occurredAt} is null or ${table.occurredAt} <= ${table.discoveredAt}`),
+    check('security_incidents_reported_after_discovery', sql`${table.reportedToAnpdAt} is null or ${table.reportedToAnpdAt} >= ${table.discoveredAt}`),
+    check('security_incidents_notified_after_discovery', sql`${table.usersNotifiedAt} is null or ${table.usersNotifiedAt} >= ${table.discoveredAt}`),
+    // Each text has a character that is not white space.
+    check(
+      'security_incidents_text_not_blank',
+      sql`${table.summary} ~ '\\S' and ${table.dataAffected} ~ '\\S' and ${table.risks} ~ '\\S' and ${table.measures} ~ '\\S'`
+    ),
+    check('security_incidents_reasons_not_blank', sql`(${table.decisionReason} is null or ${table.decisionReason} ~ '\\S') and (${table.delayReason} is null or ${table.delayReason} ~ '\\S')`)
   ]
 );
