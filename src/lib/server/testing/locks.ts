@@ -28,7 +28,13 @@ export async function openAccountLock(db: Database, userId: string) {
  * `observer` must be a pool of its own, so the check never queues behind the connections a test holds.
  */
 export function untilBlockedOrDone(observer: Database, done: () => boolean) {
+  return untilBlockedOnOrDone(observer, 'users', done);
+}
+
+/** As `untilBlockedOrDone`, for a query on any one table. */
+export function untilBlockedOnOrDone(observer: Database, table: string, done: () => boolean) {
+  const pattern = `%"${table}"%`;
   return expect
-    .poll(async () => done() || (await observer.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%"users"%'`)).rows[0]!.waiting > 0, { timeout: 5000 })
+    .poll(async () => done() || (await observer.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike ${pattern}`)).rows[0]!.waiting > 0, { timeout: 5000 })
     .toBe(true);
 }

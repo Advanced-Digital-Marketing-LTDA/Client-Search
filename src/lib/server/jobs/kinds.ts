@@ -8,8 +8,8 @@ const DAY_SECONDS = 86_400;
 /** The work the worker knows how to do, by job kind. */
 export function jobHandlers(db: Database): Record<string, JobHandler> {
   return {
-    retention: async (_payload, { logger, now }) => {
-      await sweepRetention(db, logger, now);
+    retention: async (_payload, { logger, now, signal }) => {
+      await sweepRetention(db, logger, now, signal);
     }
   };
 }

@@ -19,7 +19,7 @@ export interface Schedule {
 export function nextRunAfter(due: Date, everyMs: number, now: Date): Date {
   if (!Number.isInteger(everyMs) || everyMs <= 0) throw new Error(`A schedule interval must be a positive whole number of milliseconds, not ${everyMs}`);
   const late = now.getTime() - due.getTime();
-  const steps = late < 0 ? 1 : Math.floor(late / everyMs) + 1;
+  const steps = Math.max(1, Math.floor(late / everyMs) + 1);
   return new Date(due.getTime() + steps * everyMs);
 }
 

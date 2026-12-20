@@ -1,11 +1,12 @@
 import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
-import { jobs } from '../db/schema.js';
+import { jobs, jobSchedules } from '../db/schema.js';
 import { appConnection } from '../testing/database.js';
-import { earlierEachTime, uniqueKind } from '../testing/jobs.js';
+import { earlierEachTime, uniqueKind, withOnlyOwnRows } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
-import { claimJob, completeJob, DEFAULT_MAX_ATTEMPTS, enqueueJob, ERROR_TEXT_LIMIT, failAbandonedJobs, failJob, FIRST_RETRY_MS, LONGEST_RETRY_MS, retryDelayMs } from './queue.js';
+import { claimJob, completeJob, DEFAULT_MAX_ATTEMPTS, enqueueJob, ERROR_TEXT_LIMIT, failAbandonedJobs, failJob, FIRST_RETRY_MS, LONGEST_RETRY_MS, reportUnhandledWork, retryDelayMs } from './queue.js';
+import { saveSchedule } from './schedules.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -177,8 +178,8 @@ describe('failJob', () => {
     expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Job attempt failed; it will run again', jobId: first.id, attempt: 1, maxAttempts: 3, retryAt: later(now, 30_000).toISOString(), err: { message: 'provider answered 502' } }]);
     expect(await claim(kind, later(now, 29_999))).toBeUndefined();
     const second = (await claim(kind, later(now, 30_000)))!;
-    expect(await failJob(db, quiet(), second, 'timed out', later(now, 30_000))).toBe('retry');
-    expect(await rowOf(first.id)).toMatchObject({ runAt: later(now, 90_000), lastError: 'timed out' });
+    expect(await failJob(db, quiet(), second, { status: 502, body: 'bad gateway' }, later(now, 30_000))).toBe('retry');
+    expect(await rowOf(first.id)).toMatchObject({ runAt: later(now, 90_000), lastError: "{ status: 502, body: 'bad gateway' }" });
     const third = (await claim(kind, later(now, 90_000)))!;
     const final = captureLogs();
     expect(await failJob(db, final.logger, third, new Error('x'.repeat(ERROR_TEXT_LIMIT + 1)), later(now, 90_001))).toBe('failed');
@@ -196,5 +197,28 @@ describe('failJob', () => {
     expect(await failJob(db, logs.logger, first, new Error('late'), later(now, 2 * MINUTE))).toBe('lost');
     expect(await rowOf(first.id)).toMatchObject({ status: 'running', lockedBy: 'worker-b', lastError: null });
     expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Job attempt failed after its lease was lost; another worker may run it again' }]);
+  });
+});
+
+describe('reportUnhandledWork', () => {
+  it('logs queued jobs and schedules of kinds the worker cannot run, and stays quiet about the rest', async () => {
+    await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
+      const [handled, orphan, retired] = [uniqueKind(), uniqueKind(), uniqueKind()];
+      const now = era();
+      for (const kind of [handled, orphan, orphan]) await enqueueJob(tx, quiet(), { kind, payload: {}, runAt: now });
+      const finished = (await enqueueJob(tx, quiet(), { kind: retired, payload: {}, runAt: now }))!;
+      await tx.update(jobs).set({ status: 'done', finishedAt: now }).where(eq(jobs.id, finished));
+      await saveSchedule(tx, quiet(), { key: `old-${retired}`, kind: retired, payload: {}, everySeconds: 60 }, now);
+      await saveSchedule(tx, quiet(), { key: `new-${handled}`, kind: handled, payload: {}, everySeconds: 60 }, now);
+      const logs = captureLogs();
+      expect(await reportUnhandledWork(tx, logs.logger, [handled])).toEqual({ jobs: 2, schedules: 1 });
+      expect(logs.lines()).toMatchObject([
+        { level: 50, msg: 'Queued jobs of a kind no worker handles; they will not run', kind: orphan, waiting: 2 },
+        { level: 50, msg: 'A schedule runs a kind no worker handles; its jobs will not run', schedule: `old-${retired}`, kind: retired },
+        { level: 20, msg: 'Checked for work no worker handles', kinds: [handled], unhandledKinds: 1, unhandledSchedules: 1 }
+      ]);
+      expect(await reportUnhandledWork(tx, quiet(), [handled, orphan, retired])).toEqual({ jobs: 0, schedules: 0 });
+      expect(await reportUnhandledWork(tx, quiet(), [])).toEqual({ jobs: 3, schedules: 2 });
+    });
   });
 });

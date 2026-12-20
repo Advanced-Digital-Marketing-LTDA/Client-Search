@@ -17,7 +17,7 @@ export function newWorkerId(): string {
  * The worker's own health check, for the container's: GET /healthz answers ok while the worker has recorded a
  * heartbeat recently, and 503 once it has not. The image's health check calls the same path on the web server.
  */
-export function workerHealthServer(logger: Logger, lastHeartbeat: () => Date | undefined, clock: () => Date = () => new Date()): Server {
+export function workerHealthServer(logger: Logger, lastHeartbeat: () => Date | undefined, clock: () => Date): Server {
   const headers = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
   return createServer((request, response) => {
     if (request.method !== 'GET' || request.url !== '/healthz') {
@@ -47,9 +47,9 @@ export interface WorkerProcessEnv {
 }
 
 /** The worker command: answers its health check, runs jobs as the app role until `stop` aborts, then closes everything. */
-export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, stop: AbortSignal, work: WorkerWork): Promise<void> {
+export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, stop: AbortSignal, work: WorkerWork, clock: () => Date): Promise<void> {
   let lastHeartbeat: Date | undefined;
-  const health = workerHealthServer(logger, () => lastHeartbeat);
+  const health = workerHealthServer(logger, () => lastHeartbeat, clock);
   health.listen(env.PORT, env.HOST);
   await once(health, 'listening');
   logger.info({ address: health.address() }, 'Worker health check listening');
@@ -59,7 +59,7 @@ export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, st
     env.DATABASE_URL,
     logger,
     () =>
-      runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop, onHeartbeat: at => (lastHeartbeat = at) }),
+      runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop, clock, onHeartbeat: at => (lastHeartbeat = at) }),
     async () => {
       await closeHealth();
       await pool.end();

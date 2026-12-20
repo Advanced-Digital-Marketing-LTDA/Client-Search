@@ -80,7 +80,10 @@ describe('newWorkerId', () => {
 describe('runWorkerProcess', () => {
   it('answers its health check, runs jobs on its own connection, and closes both once stopped', async () => {
     const kind = uniqueKind();
-    await enqueueJob(observer.db, captureLogs().logger, { kind, payload: { n: 1 }, runAt: new Date(Date.now() - 1_000) });
+    const base = Date.parse('2024-06-01T00:00:00.000Z');
+    const started = Date.now();
+    const clock = () => new Date(base + (Date.now() - started));
+    await enqueueJob(observer.db, captureLogs().logger, { kind, payload: { n: 1 }, runAt: new Date(base - 1_000) });
     const logs = captureLogs('worker');
     const stop = new AbortController();
     let ran!: (payload: unknown) => void;
@@ -88,7 +91,7 @@ describe('runWorkerProcess', () => {
     const worker = runWorkerProcess({ DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 }, logs.logger, stop.signal, {
       handlers: () => ({ [kind]: async payload => ran(payload) }),
       schedules: []
-    });
+    }, clock);
     expect(await running).toEqual({ n: 1 });
     const listening = logs.lines().find(line => line.msg === 'Worker health check listening') as { level: number; address: AddressInfo };
     expect(listening).toMatchObject({ level: 30, address: { address: '127.0.0.1' } });

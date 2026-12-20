@@ -13,4 +13,4 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     stop.abort();
   });
 }
-await runCommand(logger, 'worker', () => runWorkerProcess(loadWorkerEnv(), logger, stop.signal, { handlers: jobHandlers, schedules: builtInSchedules }));
+await runCommand(logger, 'worker', () => runWorkerProcess(loadWorkerEnv(), logger, stop.signal, { handlers: jobHandlers, schedules: builtInSchedules }, () => new Date()));

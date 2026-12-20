@@ -1,7 +1,8 @@
-import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { inspect } from 'node:util';
+import { and, count, eq, inArray, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import type { Database, Queryable } from '../db/client.js';
-import { jobs } from '../db/schema.js';
+import type { Queryable } from '../db/client.js';
+import { jobs, jobSchedules } from '../db/schema.js';
 
 /** How many times a job runs before it is marked failed, unless its kind asks for another number. */
 export const DEFAULT_MAX_ATTEMPTS = 5;
@@ -53,7 +54,7 @@ export async function enqueueJob(db: Queryable, logger: Logger, job: NewJob): Pr
  * Takes the oldest due job of one of the given kinds under a lease until `now + leaseMs`, skipping jobs other workers
  * hold. A running job whose lease ran out is taken again, because the worker that held it stopped before finishing.
  */
-export async function claimJob(db: Database, logger: Logger, worker: { workerId: string; kinds: readonly string[]; now: Date; leaseMs: number }): Promise<ClaimedJob | undefined> {
+export async function claimJob(db: Queryable, logger: Logger, worker: { workerId: string; kinds: readonly string[]; now: Date; leaseMs: number }): Promise<ClaimedJob | undefined> {
   const { workerId, kinds, now } = worker;
   const due = db.$with('due').as(
     db
@@ -117,7 +118,7 @@ export async function completeJob(db: Queryable, logger: Logger, job: ClaimedJob
  * attempt. Returns what happened, or 'lost' when the lease was lost and the job is another worker's now.
  */
 export async function failJob(db: Queryable, logger: Logger, job: ClaimedJob, err: unknown, now: Date): Promise<'retry' | 'failed' | 'lost'> {
-  const lastError = (err instanceof Error ? err.message : String(err)).slice(0, ERROR_TEXT_LIMIT);
+  const lastError = (err instanceof Error ? err.message : inspect(err)).slice(0, ERROR_TEXT_LIMIT);
   const final = job.attempt >= job.maxAttempts;
   const changed = await db
     .update(jobs)
@@ -139,4 +140,21 @@ export async function failJob(db: Queryable, logger: Logger, job: ClaimedJob, er
   }
   logger.error({ ...fields, retryAt: changed[0]!.runAt }, 'Job attempt failed; it will run again');
   return 'retry';
+}
+
+/**
+ * Logs, as errors, queued jobs and schedules of kinds this worker has no handler for: no worker takes them, so they
+ * would otherwise wait unseen. Returns how many of each it found.
+ */
+export async function reportUnhandledWork(db: Queryable, logger: Logger, kinds: readonly string[]): Promise<{ jobs: number; schedules: number }> {
+  const queued = await db
+    .select({ kind: jobs.kind, count: count() })
+    .from(jobs)
+    .where(and(eq(jobs.status, 'queued'), notInArray(jobs.kind, [...kinds])))
+    .groupBy(jobs.kind);
+  const scheduled = await db.select({ key: jobSchedules.key, kind: jobSchedules.kind }).from(jobSchedules).where(notInArray(jobSchedules.kind, [...kinds]));
+  for (const { kind, count: waiting } of queued) logger.error({ kind, waiting }, 'Queued jobs of a kind no worker handles; they will not run');
+  for (const { key, kind } of scheduled) logger.error({ schedule: key, kind }, 'A schedule runs a kind no worker handles; its jobs will not run');
+  logger.debug({ kinds, unhandledKinds: queued.length, unhandledSchedules: scheduled.length }, 'Checked for work no worker handles');
+  return { jobs: queued.reduce((sum, row) => sum + row.count, 0), schedules: scheduled.length };
 }

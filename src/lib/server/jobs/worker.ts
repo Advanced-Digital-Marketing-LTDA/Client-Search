@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
 import { HEARTBEAT_MS, recordHeartbeat } from './heartbeat.js';
-import { claimJob, completeJob, failAbandonedJobs, failJob, type ClaimedJob } from './queue.js';
+import { claimJob, completeJob, failAbandonedJobs, failJob, reportUnhandledWork, type ClaimedJob } from './queue.js';
 import { enqueueDueSchedules, saveSchedule, type Schedule } from './schedules.js';
 
 /** How long a worker holds a job before another may take it; a handler is stopped when its job's lease runs out. */
@@ -30,7 +30,7 @@ export interface WorkerOptions {
   schedules: readonly Schedule[];
   /** Stops the worker once the job it is running, if any, is finished. */
   stop: AbortSignal;
-  clock?: () => Date;
+  clock: () => Date;
   idlePollMs?: number;
   heartbeatMs?: number;
   leaseMs?: number;
@@ -44,8 +44,7 @@ export interface WorkerOptions {
  * rejecting, so the process exits and is restarted.
  */
 export async function runWorker(options: WorkerOptions): Promise<void> {
-  const { db, logger, workerId, handlers, stop } = options;
-  const clock = options.clock ?? (() => new Date());
+  const { db, logger, workerId, handlers, stop, clock } = options;
   const leaseMs = options.leaseMs ?? LEASE_MS;
   const idlePollMs = options.idlePollMs ?? IDLE_POLL_MS;
   const kinds = Object.keys(handlers);
@@ -61,32 +60,50 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   };
   await beat(startedAt);
   for (const schedule of options.schedules) await saveSchedule(db, logger, schedule, startedAt);
+  await reportUnhandledWork(db, logger, kinds);
   logger.info({ workerId, kinds, schedules: options.schedules.map(schedule => schedule.key) }, 'Worker started');
 
+  // The job being run, so a handler that hangs past its lease stops the heartbeat and the health checks fail.
+  let running: ClaimedJob | undefined;
+  let reportedStuck: ClaimedJob | undefined;
   // A heartbeat that fails stops the worker, so its failure is never only a line in the logs.
   const broken = new AbortController();
+  let lastBeat = Promise.resolve();
   const beating = setInterval(() => {
-    beat(clock()).catch((err: unknown) => {
+    const at = clock();
+    if (running && at > running.lockedUntil) {
+      if (reportedStuck !== running) logger.error({ workerId, jobId: running.id, kind: running.kind, lockedUntil: running.lockedUntil }, 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends');
+      reportedStuck = running;
+      return;
+    }
+    // Beats run one after another, and the worker waits for the last one before it says it stopped.
+    lastBeat = lastBeat.then(() => beat(at)).catch((err: unknown) => {
       logger.error({ err, workerId }, 'Heartbeat failed; stopping the worker');
       broken.abort(err);
     });
   }, options.heartbeatMs ?? HEARTBEAT_MS);
   const idle = AbortSignal.any([stop, broken.signal]);
   try {
-    while (!idle.aborted) {
-      const now = clock();
-      await failAbandonedJobs(db, logger, now);
-      await enqueueDueSchedules(db, logger, now);
-      const job = await claimJob(db, logger, { workerId, kinds, now, leaseMs });
-      if (job) await runJob(db, logger, handlers[job.kind]!, job, clock);
-      else await idleFor(idlePollMs, idle);
+    try {
+      while (!idle.aborted) {
+        const now = clock();
+        await failAbandonedJobs(db, logger, now);
+        await enqueueDueSchedules(db, logger, now);
+        const job = await claimJob(db, logger, { workerId, kinds, now, leaseMs });
+        if (job) {
+          running = job;
+          await runJob(db, logger, handlers[job.kind]!, job, clock);
+          running = undefined;
+        } else await idleFor(idlePollMs, idle);
+      }
+    } finally {
+      clearInterval(beating);
+      await lastBeat;
     }
     if (broken.signal.aborted) throw broken.signal.reason;
   } catch (err) {
     logger.error({ err, workerId }, 'Worker stopped by a failure');
     throw err;
-  } finally {
-    clearInterval(beating);
   }
   logger.info({ workerId }, 'Worker stopped');
 }

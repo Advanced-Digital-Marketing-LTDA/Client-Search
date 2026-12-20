@@ -4,13 +4,14 @@ import { jobs, jobSchedules, workerHeartbeats } from '../db/schema.js';
 import { appConnection } from '../testing/database.js';
 import { earlierEachTime, uniqueKind } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
-import { enqueueJob } from './queue.js';
+import { untilBlockedOnOrDone } from '../testing/locks.js';
+import { claimJob, enqueueJob } from './queue.js';
 import { runWorker, type JobContext, type JobHandler, type WorkerOptions } from './worker.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
-const era = earlierEachTime(new Date('2399-01-01T00:00:00.000Z'));
+const era = earlierEachTime(new Date('2025-01-01T00:00:00.000Z'));
 const quiet = () => captureLogs().logger;
 const rowOf = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!;
 /** A promise with its resolve function, for a handler to say it has started or for a test to let it finish. */
@@ -69,6 +70,46 @@ describe('runWorker', () => {
     await new Promise(resolve => setTimeout(resolve, 60));
     expect(beats).toHaveLength(stoppedAt);
   }, 2_000);
+
+  it('waits for a heartbeat still being written before it says it stopped', async () => {
+    const now = era();
+    const beats: Date[] = [];
+    // Beats far enough apart that only one is waiting on the lock, leaving the worker a connection to stop on.
+    const worker = start({}, now, { heartbeatMs: 100, onHeartbeat: at => beats.push(at) });
+    await expect.poll(() => beats.length).toBeGreaterThan(0);
+    const holder = appConnection();
+    const observer = appConnection();
+    let commit!: () => void;
+    const committing = new Promise<void>(resolve => (commit = resolve));
+    const held = signal();
+    const committed = holder.db.transaction(async tx => {
+      await tx.select().from(workerHeartbeats).where(eq(workerHeartbeats.workerId, worker.workerId)).for('update');
+      held.resolve();
+      await committing;
+    });
+    await held.promise;
+    try {
+      await untilBlockedOnOrDone(observer.db, 'worker_heartbeats', () => false);
+      let stopped = false;
+      void worker.running.then(() => (stopped = true));
+      worker.stop();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(stopped).toBe(false);
+      const before = beats.length;
+      commit();
+      await committed;
+      await worker.running;
+      expect(beats.length).toBeGreaterThan(before);
+      expect(worker.logs.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
+      const stoppedAt = beats.length;
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(beats).toHaveLength(stoppedAt);
+    } finally {
+      commit();
+      await committed;
+      await Promise.all([holder.pool.end(), observer.pool.end()]);
+    }
+  });
 
   it('records a failing job for a retry and goes on to the next job', async () => {
     const kind = uniqueKind();
@@ -141,7 +182,7 @@ describe('runWorker', () => {
     await expect.poll(async () => (await rowOf(id)).status).toBe('queued');
     worker.stop();
     await worker.running;
-    expect((await rowOf(id)).lastError).toMatch(/timed? ?out/i);
+    expect((await rowOf(id)).lastError).toBe('The operation was aborted due to timeout');
   });
 
   it('saves its schedules and runs their work when due', async () => {
@@ -154,6 +195,77 @@ describe('runWorker', () => {
     await worker.running;
     expect((await db.select().from(jobSchedules).where(eq(jobSchedules.key, kind)))[0]).toMatchObject({ kind, payload: { sweep: true }, everySeconds: 600 });
     expect(worker.logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Worker started', schedules: [kind] }));
+  });
+
+  it('marks failed a job whose worker stopped during its last attempt', async () => {
+    const kind = uniqueKind();
+    const now = era();
+    const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: new Date(now.getTime() - 120_000), maxAttempts: 1 }))!;
+    await claimJob(db, quiet(), { workerId: 'stopped-worker', kinds: [kind], now: new Date(now.getTime() - 120_000), leaseMs: 60_000 });
+    const worker = start({ [kind]: async () => undefined }, now);
+    await expect.poll(async () => (await rowOf(id)).status).toBe('failed');
+    worker.stop();
+    await worker.running;
+  });
+
+  it('keeps beating while a job runs, and stops beating once a job hangs past its lease', async () => {
+    const kind = uniqueKind();
+    const base = era().getTime();
+    const started = Date.now();
+    const clock = () => new Date(base + (Date.now() - started));
+    const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: new Date(base) }))!;
+    const beats: Date[] = [];
+    const hanging = signal();
+    const release = signal();
+    const worker = start(
+      {
+        [kind]: async () => {
+          hanging.resolve();
+          await release.promise;
+        }
+      },
+      new Date(base),
+      { clock, heartbeatMs: 10, leaseMs: 150, onHeartbeat: at => beats.push(at) }
+    );
+    await hanging.promise;
+    const atStart = beats.length;
+    await expect.poll(() => beats.length).toBeGreaterThan(atStart + 2);
+    await expect.poll(() => worker.logs.lines().filter(line => line.msg === 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends')).toHaveLength(1);
+    const whenStuck = beats.length;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(beats).toHaveLength(whenStuck);
+    const { lockedUntil } = await rowOf(id);
+    expect(beats.at(-1)!.getTime()).toBeLessThanOrEqual(lockedUntil!.getTime());
+    expect(worker.logs.lines().filter(line => String(line.msg).startsWith('Worker stuck'))).toMatchObject([{ level: 50, workerId: worker.workerId, jobId: id, kind, lockedUntil: lockedUntil!.toISOString() }]);
+    release.resolve();
+    worker.stop();
+    await worker.running;
+  });
+
+  it('keeps beating at the very moment a lease ends, since it has not run out yet', async () => {
+    const kind = uniqueKind();
+    const now = era();
+    await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now });
+    const beats: Date[] = [];
+    const running = signal();
+    const release = signal();
+    const worker = start(
+      {
+        [kind]: async () => {
+          running.resolve();
+          await release.promise;
+        }
+      },
+      now,
+      { heartbeatMs: 10, leaseMs: 0, onHeartbeat: at => beats.push(at) }
+    );
+    await running.promise;
+    const atStart = beats.length;
+    await expect.poll(() => beats.length).toBeGreaterThan(atStart + 2);
+    expect(worker.logs.lines().filter(line => String(line.msg).startsWith('Worker stuck'))).toEqual([]);
+    release.resolve();
+    worker.stop();
+    await worker.running;
   });
 
   it('refuses to start with a schedule for work it has no handler for', async () => {
@@ -171,7 +283,7 @@ describe('runWorker', () => {
     const stop = new AbortController();
     const logs = captureLogs('worker');
     const running = runWorker({ db: own.db, logger: logs.logger, workerId: 'failing-queue', handlers: { [kind]: () => own.pool.end() }, schedules: [], stop: stop.signal, clock: () => now, idlePollMs: 5, heartbeatMs: 60_000 });
-    await expect(running).rejects.toThrow();
+    await expect(running).rejects.toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
     expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Worker stopped by a failure', workerId: 'failing-queue' });
   });
 
@@ -196,7 +308,7 @@ describe('runWorker', () => {
         if (beats.length === 2) void own.pool.end();
       }
     });
-    await expect(running).rejects.toThrow();
+    await expect(running).rejects.toMatchObject({ cause: { message: 'Cannot use a pool after calling end on the pool' } });
     const lines = logs.lines();
     expect(lines).toContainEqual(expect.objectContaining({ level: 50, msg: 'Heartbeat failed; stopping the worker', workerId: 'failing-heartbeat' }));
     expect(lines.at(-1)).toMatchObject({ level: 50, msg: 'Worker stopped by a failure' });

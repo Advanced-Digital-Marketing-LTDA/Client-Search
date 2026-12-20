@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { PgTable } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { expect } from 'vitest';
 import type { Database, Queryable } from '../db/client.js';
+import { jobs, jobSchedules, workerHeartbeats } from '../db/schema.js';
 
 const DAY_MS = 86_400_000;
 
@@ -9,7 +10,9 @@ const DAY_MS = 86_400_000;
  * A clock for tests of the queue: each call gives a moment one day before the one the previous call gave. Steps that
  * sweep the whole queue table, such as failing abandoned jobs or queueing due schedules, reach every row dated before
  * their own. So within a file a test only reaches rows of tests that already finished, and each file starts in its own
- * century, later than the files whose rows its sweeps may touch: queue 2700s, schedules 2500s, worker 2300s.
+ * century, later than the files whose rows its sweeps may touch: queue 2700s, schedules 2500s, worker 2020s. The
+ * worker's own heartbeats stay in the past, so the health check never takes them for a running worker, and after
+ * 2000, where the retention tests sweep.
  */
 export function earlierEachTime(start: Date): () => Date {
   let next = start.getTime();
@@ -21,13 +24,18 @@ export const uniqueKind = (): string => `test-${randomUUID()}`;
 
 class RolledBack extends Error {}
 
+/** Locked in this order by every isolated test, so two of them never wait on each other. */
+const QUEUE_TABLES = [jobs, jobSchedules, workerHeartbeats] as const;
+
 /**
- * Runs checks in a transaction that first empties the given tables, so steps that read the whole table see only the
- * test's own rows, then undoes everything. Other tests never see the transaction's rows.
+ * Runs checks in a transaction that locks the queue tables against writes from other tests, empties the given ones,
+ * runs the checks against only the test's own rows, then undoes everything. Other tests wait for it, and never see
+ * its rows.
  */
-export async function withOnlyOwnRows(db: Database, tables: readonly PgTable[], check: (tx: Queryable) => Promise<void>): Promise<void> {
+export async function withOnlyOwnRows(db: Database, tables: readonly (typeof QUEUE_TABLES)[number][], check: (tx: Queryable) => Promise<void>): Promise<void> {
   await expect(
     db.transaction(async tx => {
+      for (const table of QUEUE_TABLES) await tx.execute(sql`lock table ${table} in exclusive mode`);
       for (const table of tables) await tx.delete(table);
       await check(tx);
       throw new RolledBack();

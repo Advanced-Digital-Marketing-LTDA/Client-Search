@@ -45,7 +45,7 @@ export interface SweepCounts {
  * workers silent for a day. A saved find is never touched, and a deleted find's URL
  * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
-export async function sweepRetention(db: Database, logger: Logger, now: Date): Promise<SweepCounts> {
+export async function sweepRetention(db: Database, logger: Logger, now: Date, signal?: AbortSignal): Promise<SweepCounts> {
   const logCutoff = monthsBefore(now, LOG_MONTHS);
   const findCutoff = new Date(now.getTime() - UNSAVED_FIND_DAYS * DAY_MS);
   logger.debug({ now, logCutoff, findCutoff }, 'Retention sweep starting');
@@ -79,6 +79,8 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date): P
   const counts: Partial<SweepCounts> = {};
   for (const step of Object.keys(steps) as (keyof SweepCounts)[]) {
     try {
+      // Run as a job, the sweep stops between steps once its lease runs out; each step is bounded by the statement timeout.
+      signal?.throwIfAborted();
       counts[step] = await steps[step]();
     } catch (err) {
       logger.error({ err, step }, 'Retention sweep step failed');

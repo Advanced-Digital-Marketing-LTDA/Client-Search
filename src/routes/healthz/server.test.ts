@@ -1,4 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
+import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, inject, it } from 'vitest';
 import { connectWebDatabase, webDatabase } from '#lib/server/db/web.js';
 import { workerHeartbeats } from '#lib/server/db/schema.js';
@@ -14,6 +15,8 @@ async function get() {
   return { response, lines: capture.lines() };
 }
 
+const LIVE_WORKER = `healthz-${crypto.randomUUID()}`;
+
 afterAll(async () => {
   if (!webDatabase().pool.ended) await webDatabase().pool.end();
 });
@@ -25,7 +28,7 @@ describe('GET /healthz', () => {
 
   it('answers ok as uncached plain text when the database and a worker answer', async () => {
     await connectWebDatabase(inject('databaseUrl'), captureLogs().logger);
-    await recordHeartbeat(webDatabase().db, captureLogs().logger, { workerId: `healthz-${crypto.randomUUID()}`, startedAt: new Date() }, new Date());
+    await recordHeartbeat(webDatabase().db, captureLogs().logger, { workerId: LIVE_WORKER, startedAt: new Date() }, new Date());
     const { response, lines } = await get();
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
@@ -35,10 +38,10 @@ describe('GET /healthz', () => {
   });
 
   it('answers 503 without caching and logs why when no worker has recorded a heartbeat lately', async () => {
+    // Only this file records heartbeats near the present; the job tests date theirs in the past.
     const { db } = webDatabase();
-    await db.delete(workerHeartbeats);
-    const silent = captureLogs().logger;
-    await recordHeartbeat(db, silent, { workerId: `healthz-${crypto.randomUUID()}`, startedAt: new Date(0) }, new Date(Date.now() - 61_000));
+    await db.delete(workerHeartbeats).where(eq(workerHeartbeats.workerId, LIVE_WORKER));
+    await recordHeartbeat(db, captureLogs().logger, { workerId: `healthz-${crypto.randomUUID()}`, startedAt: new Date(0) }, new Date(Date.now() - 61_000));
     const { response, lines } = await get();
     expect(response.status).toBe(503);
     expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
@@ -53,6 +56,6 @@ describe('GET /healthz', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.text()).toBe('database unavailable\n');
-    expect(lines[0]).toMatchObject({ level: 50, msg: 'Health check failed: database did not answer', err: { message: expect.stringContaining('pool') } });
+    expect(lines[0]).toMatchObject({ level: 50, msg: 'Health check failed: database did not answer', err: { message: expect.stringContaining('worker_heartbeats'), cause: { message: 'Cannot use a pool after calling end on the pool' } } });
   });
 });
