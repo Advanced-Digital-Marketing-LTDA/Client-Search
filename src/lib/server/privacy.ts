@@ -52,10 +52,13 @@ export async function accountExport(deps: AuthDeps, user: User) {
         .where(inArray(workspaceFinds.workspaceId, workspaceRows.map(row => row.id)))
         .orderBy(asc(finds.firstSeenAt));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
-  const [codes] = await db
-    .select({ unused: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is null)::int`, used: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is not null)::int` })
-    .from(recoveryCodes)
-    .where(eq(recoveryCodes.userId, user.id));
+  // A count without grouping always returns one row.
+  const codes = single(
+    await db
+      .select({ unused: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is null)::int`, used: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is not null)::int` })
+      .from(recoveryCodes)
+      .where(eq(recoveryCodes.userId, user.id))
+  );
   const result = {
     exportedAt: deps.now.toISOString(),
     account: {
@@ -73,7 +76,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     twoFactor: {
       authenticatorApp: totp ?? null,
       passkeys: await db.select({ name: passkeys.name, transports: passkeys.transports, createdAt: passkeys.createdAt, lastUsedAt: passkeys.lastUsedAt }).from(passkeys).where(eq(passkeys.userId, user.id)).orderBy(asc(passkeys.createdAt)),
-      recoveryCodes: codes!
+      recoveryCodes: codes
     },
     securityLog: await db
       .select({ event: securityEvents.event, succeeded: securityEvents.succeeded, email: securityEvents.email, ip: securityEvents.ip, userAgent: securityEvents.userAgent, details: securityEvents.details, createdAt: securityEvents.createdAt })
