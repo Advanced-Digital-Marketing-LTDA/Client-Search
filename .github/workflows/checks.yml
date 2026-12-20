@@ -164,8 +164,10 @@ jobs:
         env:
           DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
-          docker run --rm --network host -e DATABASE_URL clientsearch npm run retention > retention.log 2>&1
+          status=0
+          docker run --rm --network host -e DATABASE_URL clientsearch npm run retention > retention.log 2>&1 || status=$?
           cat retention.log
+          [ "$status" -eq 0 ] || { echo "The sweep exited with status $status"; exit 1; }
           grep -q '"msg":"Retention sweep finished"' retention.log || { echo 'The sweep did not log its result'; exit 1; }
       - name: Upload E2E report
         if: failure()

@@ -1,7 +1,14 @@
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { createUser } from './auth/users.js';
 import { isSecretKey, REDACTED, scrub } from './redact.js';
+import { uniqueEmail } from './testing/auth.js';
+import { appConnection } from './testing/database.js';
+import { captureLogs } from './testing/log-capture.js';
+
+const { db, pool } = appConnection();
+afterAll(() => pool.end());
 
 const secretKeys = ['password', 'Password', 'apiKey', 'api_key', 'x-api-key', 'token', 'accessToken', 'authorization', 'Authorization', 'cookie', 'set-cookie', 'clientSecret', 'privateKey', 'credentials'];
 const safeKeys = ['inputTokens', 'outputTokens', 'tokenCount', 'url', 'status', 'message', 'query', 'maxTokens'];
@@ -55,6 +62,19 @@ describe('scrub', () => {
         expect(out.stack).toMatch(new RegExp(`^Error: Failed query: insert into "access_logs" \\("ip"\\) values \\(\\$1\\)\\n {4}at `));
       })
     );
+  });
+
+  it('keeps only the code, constraint, table and column of a database error, never the row values in its message or detail', async () => {
+    const email = uniqueEmail('redact');
+    const account = { email, passwordHash: null, verified: false };
+    await createUser(db, captureLogs().logger, account, new Date());
+    const failure = await createUser(db, captureLogs().logger, account, new Date()).then(
+      () => expect.unreachable('a second account for the same address was created'),
+      (error: unknown) => error
+    );
+    const out = scrub(failure) as Record<string, unknown>;
+    expect(JSON.stringify(out)).not.toContain(email);
+    expect(out.cause).toEqual({ type: 'DatabaseError', code: '23505', severity: 'ERROR', constraint: 'users_email_unique', table: 'users', column: undefined });
   });
 
   it('serialises a failed database call whose stack was dropped', () => {

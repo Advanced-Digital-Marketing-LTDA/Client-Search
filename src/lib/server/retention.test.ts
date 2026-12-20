@@ -116,6 +116,21 @@ describe('sweepRetention', () => {
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
   });
 
+  it('keeps logs for exactly 6 calendar months and unsaved finds for exactly 90 days, on a fixed calendar', async () => {
+    const user = await seedUser();
+    const at = (iso: string) => new Date(iso);
+    const [logDue, logKept] = await db
+      .insert(securityEvents)
+      .values([at('1999-07-01T11:59:59.999Z'), at('1999-07-01T12:00:00.000Z')].map(createdAt => ({ event: 'sign_out', succeeded: true, userId: user.id, createdAt })))
+      .returning();
+    const findDue = await newFind(db, { firstSeenAt: at('1999-10-03T11:59:59.999Z') });
+    const findKept = await newFind(db, { firstSeenAt: at('1999-10-03T12:00:00.000Z') });
+    await sweepRetention(db, quiet(), NOW);
+    const events = await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [logDue!.id, logKept!.id]));
+    expect(events).toEqual([{ id: logKept!.id }]);
+    expect(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, [findDue.id, findKept.id]))).toEqual([{ id: findKept.id }]);
+  });
+
   it('never deletes the incident register or the hashes of expired finds, however old', async () => {
     const long = new Date('1990-01-01T00:00:00Z');
     const hash = randomHash();
