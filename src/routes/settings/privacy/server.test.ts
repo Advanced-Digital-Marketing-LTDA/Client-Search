@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
 import { createSession, readSession } from '#lib/server/auth/sessions.js';
@@ -7,7 +8,7 @@ import { emailTokens, memberships, securityEvents, users, workspaces } from '#li
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { linkIn } from '#lib/server/testing/mail-catcher.js';
-import { outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
+import { outcomeOf, refusedEmail, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { actions as confirmActions, load as confirmLoad } from '../../confirm-email/+page.server.js';
 import { GET as exportData } from './export/+server.js';
 import { actions, load } from './+page.server.js';
@@ -25,6 +26,8 @@ const newUser = (email = uniqueEmail()) => createUser(app.connection.db, capture
 /** A session that signed in 20 minutes ago: signed in, but not recently enough for account changes. */
 const staleToken = async (user: User) => (await createSession(app.connection.db, captureLogs().logger, user.id, 'signed_in', new Date(Date.now() - 20 * 60 * 1000))).token;
 const post = async (action: string, token: string | undefined, form: Record<string, string>) => webEvent(app.connection, `/settings/privacy?/${action}`, { method: 'POST', token, form });
+const workspaceIdOf = async (user: User) => (await app.connection.db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
+const WORKSPACE_NOT_FOUND = 'That workspace was not found.';
 const workspaceNameOf = async (user: User) =>
   (await app.connection.db.select({ name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId)).where(eq(memberships.userId, user.id)))[0]?.name;
 
@@ -34,9 +37,10 @@ describe('the privacy settings page', () => {
     const event = await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, user) });
     const logs = captureLogs();
     Object.assign(event.locals, { log: logs.logger });
-    expect(await run(load as Run, event)).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: true } });
+    const workspace = { id: await workspaceIdOf(user), name: 'My workspace' };
+    expect(await run(load as Run, event)).toEqual({ data: { email: user.email, workspace, recentSignIn: true } });
     expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Privacy settings shown', userId: user.id, workspaces: 1 }]);
-    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await staleToken(user) }))).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: false } });
+    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await staleToken(user) }))).toEqual({ data: { email: user.email, workspace, recentSignIn: false } });
   });
 
   it('shows no workspace to rename for a member who owns none', async () => {
@@ -45,14 +49,14 @@ describe('the privacy settings page', () => {
     await app.connection.db.delete(memberships).where(eq(memberships.userId, member.id));
     await app.connection.db.insert(memberships).values({ workspaceId: shared, userId: member.id, role: 'member' });
     expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, member) }))).toMatchObject({ data: { workspace: null } });
-    expect(await run(actions.rename as Run, await post('rename', await tokenFor(app.connection, member), { name: 'Mine now' }))).toEqual({ failure: { status: 403, data: { errors: { form: 'Only the workspace owner can rename it.' }, values: {} } } });
+    expect(await run(actions.rename as Run, await post('rename', await tokenFor(app.connection, member), { workspace: shared, name: 'Mine now' }))).toEqual({ failure: { status: 404, data: { errors: { form: WORKSPACE_NOT_FOUND }, values: {} } } });
     expect(await workspaceNameOf(owner)).toBe('My workspace');
   });
 
   it('refuses every action for a signed-out visitor', async () => {
     await expect(run(load as Run, await webEvent(app.connection, '/settings/privacy'))).rejects.toThrow(SIGNED_OUT);
     for (const [action, form] of [
-      ['rename', { name: 'x' }],
+      ['rename', { workspace: randomUUID(), name: 'x' }],
       ['change_email', { email: uniqueEmail() }],
       ['delete', { confirm: 'x' }]
     ] as const) {
@@ -66,11 +70,21 @@ describe('renaming the workspace', () => {
   it('renames it, and refuses an empty or long name keeping what was typed', async () => {
     const user = await newUser();
     const token = await staleToken(user);
-    expect(await run(actions.rename as Run, await post('rename', token, { name: '  Pool Pros  ' }))).toEqual({ data: { renamed: 'Pool Pros' } });
+    const workspace = await workspaceIdOf(user);
+    expect(await run(actions.rename as Run, await post('rename', token, { workspace, name: '  Pool Pros  ' }))).toEqual({ data: { renamed: 'Pool Pros' } });
     expect(await workspaceNameOf(user)).toBe('Pool Pros');
-    expect(await run(actions.rename as Run, await post('rename', token, { name: ' ' }))).toEqual({ failure: { status: 400, data: { errors: { name: 'Give the workspace a name.' }, values: { name: ' ' } } } });
-    expect(await run(actions.rename as Run, await post('rename', token, { name: 'x'.repeat(81) }))).toMatchObject({ failure: { status: 400, data: { errors: { name: 'Keep the name to 80 characters or fewer.' } } } });
+    expect(await run(actions.rename as Run, await post('rename', token, { workspace, name: ' ' }))).toEqual({ failure: { status: 400, data: { errors: { name: 'Give the workspace a name.' }, values: { workspace, name: ' ' } } } });
+    expect(await run(actions.rename as Run, await post('rename', token, { workspace, name: 'x'.repeat(81) }))).toMatchObject({ failure: { status: 400, data: { errors: { name: 'Keep the name to 80 characters or fewer.' } } } });
+    expect(await run(actions.rename as Run, await post('rename', token, { workspace: 'not-an-id', name: 'Pool Pros' }))).toMatchObject({ failure: { status: 400, data: { errors: { workspace: expect.any(String) } } } });
     expect(await workspaceNameOf(user)).toBe('Pool Pros');
+  });
+
+  it('answers another user’s workspace as not found and leaves it alone', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    expect(await run(actions.rename as Run, await post('rename', await tokenFor(app.connection, user), { workspace: await workspaceIdOf(other), name: 'Mine now' }))).toEqual({
+      failure: { status: 404, data: { errors: { form: WORKSPACE_NOT_FOUND }, values: {} } }
+    });
+    expect(await workspaceNameOf(other)).toBe('My workspace');
   });
 });
 
@@ -133,6 +147,33 @@ describe('changing the email', () => {
     expect((await findUserByEmail(app.connection.db, next))?.id).toBe(owner.id);
     expect((await findUserByEmail(app.connection.db, other.email))?.id).toBe(other.id);
     expect((await readSession(app.connection.db, captureLogs().logger, otherToken, new Date()))?.user.id).toBe(other.id);
+  });
+
+  it('says the email was not sent, and changes nothing, when the mail server refuses the link', async () => {
+    const user = await newUser();
+    const next = refusedEmail('new');
+    const event = await post('change_email', await tokenFor(app.connection, user), { email: next });
+    const logs = captureLogs();
+    Object.assign(event.locals, { log: logs.logger });
+    expect(await run(actions.change_email as Run, event)).toEqual({ failure: { status: 503, data: { errors: { form: `We could not send the email to ${next}. Try again in a few minutes.` }, values: { email: next } } } });
+    expect(logs.lines().filter(line => (line.level as number) >= 50)).toMatchObject([{ level: 50, msg: 'Email change not started: the email was not sent', userId: user.id, err: { name: 'MailNotSent', purpose: 'change_email' } }]);
+    expect((await findUserByEmail(app.connection.db, user.email))?.id).toBe(user.id);
+  });
+
+  it('says the email was not changed and the link still works when the old address cannot be told', async () => {
+    const user = await newUser(refusedEmail('old'));
+    const next = uniqueEmail('new');
+    await run(actions.change_email as Run, await post('change_email', await tokenFor(app.connection, user), { email: next }));
+    const linkTokenValue = String(linkIn(await app.catcher.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+    const event = await webEvent(app.connection, '/confirm-email', { method: 'POST', form: { token: linkTokenValue } });
+    const logs = captureLogs();
+    Object.assign(event.locals, { log: logs.logger });
+    expect(await run(confirmActions.default as Run, event)).toEqual({
+      failure: { status: 503, data: { errors: { form: 'We could not email your current address about the change, so your email was not changed. The link still works: try it again in a few minutes.' }, values: {} } }
+    });
+    expect(logs.lines().filter(line => (line.level as number) >= 50)).toMatchObject([{ level: 50, msg: 'Email change not done: the email was not sent', err: { name: 'MailNotSent', purpose: 'email_changed' } }]);
+    expect((await findUserByEmail(app.connection.db, user.email))?.id).toBe(user.id);
+    expect(await app.connection.db.select({ usedAt: emailTokens.usedAt }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([{ usedAt: null }]);
   });
 
   it('stops confirming after 30 tries from one address', async () => {

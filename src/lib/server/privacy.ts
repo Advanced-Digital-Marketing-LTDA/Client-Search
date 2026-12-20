@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
 import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
@@ -81,7 +81,8 @@ export async function accountExport(deps: AuthDeps, user: User) {
     securityLog: await db
       .select({ event: securityEvents.event, succeeded: securityEvents.succeeded, email: securityEvents.email, ip: securityEvents.ip, userAgent: securityEvents.userAgent, details: securityEvents.details, createdAt: securityEvents.createdAt })
       .from(securityEvents)
-      .where(eq(securityEvents.userId, user.id))
+      // Some events, such as a paused sign-in, name only the address; they are about this account too.
+      .where(or(eq(securityEvents.userId, user.id), and(isNull(securityEvents.userId), eq(securityEvents.email, user.email))))
       .orderBy(asc(securityEvents.id)),
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };
@@ -92,16 +93,15 @@ export async function accountExport(deps: AuthDeps, user: User) {
 
 export type AccountExport = Awaited<ReturnType<typeof accountExport>>;
 
-/** Renames the workspaces the user owns; a member who owns none changes nothing. */
-export async function renameWorkspace(deps: AuthDeps, user: User, name: string): Promise<number> {
-  const owned = await ownedWorkspaces(deps.db, user.id);
-  if (owned.length === 0) {
-    deps.logger.warn({ userId: user.id }, 'Workspace rename refused: the user owns no workspace');
-    return 0;
+/** Renames one workspace, only when the user owns it; any other workspace reads as not found. */
+export async function renameWorkspace(deps: AuthDeps, user: User, workspaceId: string, name: string): Promise<boolean> {
+  if (!(await ownedWorkspaces(deps.db, user.id)).includes(workspaceId)) {
+    deps.logger.warn({ userId: user.id, workspaceId }, 'Workspace rename refused: the user does not own it');
+    return false;
   }
-  await deps.db.update(workspaces).set({ name }).where(inArray(workspaces.id, owned));
-  await recordEvent(deps.db, deps.logger, deps.context, { event: 'workspace_renamed', succeeded: true, userId: user.id, details: { workspaces: owned.length }, at: deps.now });
-  return owned.length;
+  await deps.db.update(workspaces).set({ name }).where(eq(workspaces.id, workspaceId));
+  await recordEvent(deps.db, deps.logger, deps.context, { event: 'workspace_renamed', succeeded: true, userId: user.id, details: { workspaceId }, at: deps.now });
+  return true;
 }
 
 /**
@@ -150,6 +150,8 @@ export async function confirmEmailChange(deps: AuthDeps, token: string): Promise
     const before = single(await tx.select({ email: users.email }).from(users).where(eq(users.id, link.userId)));
     if (!(await moveEmail(tx, deps, link.userId, link.email))) return { kind: 'taken' as const, userId: link.userId };
     await endAllSessions(tx, deps.logger, link.userId);
+    // Links sent to the old address, such as a password reset, would otherwise still reach the account.
+    await revokeEmailTokens(tx, deps.logger, link.userId);
     await recordEvent(tx, deps.logger, deps.context, { event: 'email_changed', succeeded: true, userId: link.userId, email: link.email, at: deps.now });
     // Sent before the change commits: if the old address can't be told, nothing changes and the link still works.
     await deps.mailer.send(emailChangedMessage(before.email, link.email), 'email_changed');
@@ -168,16 +170,12 @@ export async function confirmEmailChange(deps: AuthDeps, token: string): Promise
 }
 
 /**
- * Deletes the account and everything in it: the workspaces only this user belongs to, with their finds, and every
- * sign-in record. The access log and the security log keep their entries until the retention sweep removes them.
+ * Deletes the account and everything in it: the workspaces this user owns, with their finds, and every sign-in record.
+ * The access log and the security log keep their entries until the retention sweep removes them.
  */
 export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ workspaces: number }> {
   const deleted = await deps.db.transaction(async tx => {
-    const solo = await tx.execute<{ id: string }>(sql`
-      select ${memberships.workspaceId} as id from ${memberships}
-      where ${memberships.userId} = ${user.id}
-        and not exists (select 1 from ${memberships} other where other.workspace_id = ${memberships.workspaceId} and other.user_id <> ${user.id})`);
-    const ids = solo.rows.map(row => row.id);
+    const ids = await ownedWorkspaces(tx, user.id);
     await tx.delete(workspaces).where(inArray(workspaces.id, ids));
     await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
     const gone = await tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });

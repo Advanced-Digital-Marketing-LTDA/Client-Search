@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { accountExistsMessage, changeEmailMessage, emailChangedMessage, emailInUseMessage, escapeHtml, linkTo, resetPasswordMessage, signInLinkMessage, verifyEmailMessage } from './messages.js';
+import { accountExistsMessage, changeEmailMessage, emailChangedMessage, emailInUseMessage, escapeHtml, lifetimeText, linkTo, resetPasswordMessage, signInLinkMessage, verifyEmailMessage } from './messages.js';
 
 const unescape = (html: string) => html.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 
@@ -72,5 +72,28 @@ describe('link emails', () => {
       text: `${lead}\n\n${footer}\n`,
       html: `<p>${escapeHtml(lead)}</p><p>${escapeHtml(footer)}</p>`
     });
+  });
+});
+
+describe('lifetimeText', () => {
+  it('names a whole number of hours in hours and anything else in minutes', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 720 }), hours => {
+        expect(lifetimeText(hours * 60 * 60 * 1000)).toBe(hours === 1 ? '1 hour' : `${hours} hours`);
+      })
+    );
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 10_000 }).filter(minutes => minutes % 60 !== 0),
+        minutes => {
+          expect(lifetimeText(minutes * 60 * 1000)).toBe(minutes === 1 ? '1 minute' : `${minutes} minutes`);
+        }
+      )
+    );
+  });
+
+  it('refuses a lifetime that is not a whole number of minutes', () => {
+    expect(() => lifetimeText(90_500)).toThrow('A link lifetime must be a whole number of minutes, not 90500 ms');
+    expect(() => lifetimeText(0)).toThrow('A link lifetime must be a whole number of minutes, not 0 ms');
   });
 });

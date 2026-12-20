@@ -1,3 +1,4 @@
+import { EMAIL_TOKEN_LIFETIME_MS, type EmailTokenPurpose } from '../auth/email-tokens.js';
 import type { Mail } from './mailer.js';
 
 /** Escapes text for HTML element content and quoted attributes. */
@@ -12,7 +13,18 @@ export function linkTo(origin: string, path: string, token: string): string {
   return url.href;
 }
 
-function linkEmail(to: string, subject: string, lead: string, action: string, link: string, expiry: string, footer: string): Mail {
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+/** A link lifetime in words: whole hours in hours, anything else in minutes. */
+export function lifetimeText(ms: number): string {
+  if (!Number.isInteger(ms / MINUTE) || ms <= 0) throw new Error(`A link lifetime must be a whole number of minutes, not ${ms} ms`);
+  const [count, unit] = ms % HOUR === 0 ? [ms / HOUR, 'hour'] : [ms / MINUTE, 'minute'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+function linkEmail(to: string, subject: string, lead: string, action: string, link: string, purpose: EmailTokenPurpose, footer: string): Mail {
+  const expiry = lifetimeText(EMAIL_TOKEN_LIFETIME_MS[purpose]);
   return {
     to,
     subject,
@@ -24,15 +36,15 @@ function linkEmail(to: string, subject: string, lead: string, action: string, li
 const IGNORE = "If you didn't ask for this, you can ignore this email.";
 
 export function verifyEmailMessage(to: string, link: string): Mail {
-  return linkEmail(to, 'Confirm your email for ClientSearch', 'Confirm this email address to finish creating your ClientSearch account.', 'Confirm email', link, '24 hours', IGNORE);
+  return linkEmail(to, 'Confirm your email for ClientSearch', 'Confirm this email address to finish creating your ClientSearch account.', 'Confirm email', link, 'verify_email', IGNORE);
 }
 
 export function signInLinkMessage(to: string, link: string): Mail {
-  return linkEmail(to, 'Your ClientSearch sign-in link', 'Use this link to sign in to ClientSearch. If you have no account yet, it creates one.', 'Sign in', link, '15 minutes', IGNORE);
+  return linkEmail(to, 'Your ClientSearch sign-in link', 'Use this link to sign in to ClientSearch. If you have no account yet, it creates one.', 'Sign in', link, 'sign_in', IGNORE);
 }
 
 export function resetPasswordMessage(to: string, link: string): Mail {
-  return linkEmail(to, 'Reset your ClientSearch password', 'Use this link to choose a new ClientSearch password. Every device signed in to your account will be signed out.', 'Choose a new password', link, '30 minutes', IGNORE);
+  return linkEmail(to, 'Reset your ClientSearch password', 'Use this link to choose a new ClientSearch password. Every device signed in to your account will be signed out.', 'Choose a new password', link, 'reset_password', IGNORE);
 }
 
 /** Sent instead of a confirmation when someone signs up with an email that already has an account, so the form never reveals which emails do. */
@@ -46,7 +58,7 @@ export function accountExistsMessage(to: string, signInLink: string): Mail {
 }
 
 export function changeEmailMessage(to: string, link: string): Mail {
-  return linkEmail(to, 'Confirm your new email for ClientSearch', 'Confirm this address to make it the email of your ClientSearch account.', 'Confirm new email', link, '1 hour', IGNORE);
+  return linkEmail(to, 'Confirm your new email for ClientSearch', 'Confirm this address to make it the email of your ClientSearch account.', 'Confirm new email', link, 'change_email', IGNORE);
 }
 
 /** Sent instead of a change link when the new address already has an account, so the form never reveals which emails do. */

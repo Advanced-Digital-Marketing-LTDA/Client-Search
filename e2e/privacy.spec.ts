@@ -24,7 +24,7 @@ test('download my data, rename the workspace, move to a new email, then delete t
   const next = email('moved');
   await page.getByLabel('New email').fill(next);
   await page.getByRole('button', { name: 'Send link to new email' }).click();
-  await expect(page.getByRole('status')).toHaveText(`Check ${next} for a link. It works once and expires in 1 hour.`);
+  await expect(page.getByRole('status')).toHaveText(`We sent an email to ${next}. If the address is free to use, it holds a link that works once and expires in 1 hour.`);
   await page.goto(linkPath(await waitForMail(next, 'Confirm your new email for ClientSearch'), '/confirm-email'));
   await page.getByRole('button', { name: 'Use this email' }).click();
   await expect(page).toHaveURL(/\/signin\?notice=email_changed$/);

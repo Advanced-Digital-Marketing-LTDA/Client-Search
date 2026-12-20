@@ -22,8 +22,8 @@ export interface MailCatcherOptions {
   port?: number;
   /** The loopback address to listen on; 127.0.0.2 stands in for another machine, since the app only trusts 127.0.0.1. */
   host?: string;
-  /** Addresses the server refuses with a 550, to test how a refused recipient is handled. */
-  refuse?: readonly string[];
+  /** Which addresses the server refuses with a 550, to test how a refused recipient is handled. */
+  refuse?: (address: string) => boolean;
   onMessage?: (mail: CaughtMail) => void;
 }
 
@@ -31,13 +31,13 @@ export interface MailCatcherOptions {
  * A real SMTP server on this machine that keeps what it receives: the local stand-in for the mail provider in tests.
  * It accepts any login and offers no TLS, which the app allows only for a server on this machine.
  */
-export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = [], onMessage }: MailCatcherOptions = {}): Promise<MailCatcher> {
+export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = () => false, onMessage }: MailCatcherOptions = {}): Promise<MailCatcher> {
   const caught: CaughtMail[] = [];
   const server = new SMTPServer({
     authOptional: true,
     disabledCommands: ['STARTTLS'],
     onAuth: (_auth, _session, done) => done(null, { user: 'test' }),
-    onRcptTo: (address, _session, done) => (refuse.includes(address.address) ? done(Object.assign(new Error('Mailbox unavailable'), { responseCode: 550 })) : done()),
+    onRcptTo: (address, _session, done) => (refuse(address.address) ? done(Object.assign(new Error('Mailbox unavailable'), { responseCode: 550 })) : done()),
     onData: (stream, session, done) => {
       simpleParser(stream).then(
         parsed => {

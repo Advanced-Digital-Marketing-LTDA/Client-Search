@@ -53,12 +53,15 @@ export async function consumeEmailToken(db: Queryable, logger: Logger, token: st
   return row;
 }
 
-/** Deletes a user's unused links of one purpose, so a link sent before a sign-out everywhere or a newer request stops working. */
-export async function revokeEmailTokens(db: Queryable, logger: Logger, userId: string, purpose: EmailTokenPurpose): Promise<number> {
+/**
+ * Deletes a user's unused links, of one purpose or of every purpose, so a link sent before a sign-out everywhere, a newer
+ * request or a change of address stops working.
+ */
+export async function revokeEmailTokens(db: Queryable, logger: Logger, userId: string, purpose?: EmailTokenPurpose): Promise<number> {
   const revoked = await db
     .delete(emailTokens)
-    .where(and(eq(emailTokens.userId, userId), eq(emailTokens.purpose, purpose), isNull(emailTokens.usedAt)))
+    .where(and(eq(emailTokens.userId, userId), purpose === undefined ? undefined : eq(emailTokens.purpose, purpose), isNull(emailTokens.usedAt)))
     .returning({ id: emailTokens.id });
-  logger.debug({ userId, purpose, revoked: revoked.length }, 'Email links revoked');
+  logger.debug({ userId, purpose: purpose ?? 'all', revoked: revoked.length }, 'Email links revoked');
   return revoked.length;
 }
