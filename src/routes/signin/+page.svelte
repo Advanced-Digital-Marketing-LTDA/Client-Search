@@ -8,7 +8,9 @@
   const notices: Record<string, string> = {
     reset: 'Your password was changed and every device was signed out. Sign in with the new password.',
     restart: 'Too many wrong second-factor attempts. Sign in again.',
-    signed_out: 'You are signed out.'
+    signed_out: 'You are signed out.',
+    deleted: 'Your account and its data were deleted.',
+    email_changed: 'Your email was changed and every device was signed out. Sign in with the new email.'
   };
   const track = (which: 'password' | 'link') => submitting(on => (busy = on ? which : ''));
 </script>

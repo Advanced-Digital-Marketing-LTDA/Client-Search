@@ -5,11 +5,11 @@ import { base32 } from '#lib/server/auth/base32.js';
 import { passkeysOf, removePasskey } from '#lib/server/auth/passkeys.js';
 import { qrDataUrl } from '#lib/server/auth/qr.js';
 import { recoveryCodesLeft, removeRecoveryCodes, replaceRecoveryCodes } from '#lib/server/auth/recovery-codes.js';
-import { RECENT_SIGN_IN_MESSAGE, recentlySignedIn, signedIn, signedInRecently } from '#lib/server/auth/requests.js';
+import { needsRecentSignIn, signedIn, signedInRecently } from '#lib/server/auth/requests.js';
 import { endAllSessions } from '#lib/server/auth/sessions.js';
 import { checkTotp, pendingTotpKey, removeTotp, startTotpSetup } from '#lib/server/auth/totp-credentials.js';
 import { totpUri } from '#lib/server/auth/totp.js';
-import { hasSecondFactor, isAdmin, secondFactorsOf, type User } from '#lib/server/auth/users.js';
+import { hasSecondFactor, isAdmin, secondFactorsOf } from '#lib/server/auth/users.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -56,15 +56,6 @@ async function dropCodesWithoutFactor(event: Event, userId: string): Promise<voi
   if (await hasSecondFactor(db, userId)) return;
   const removed = await removeRecoveryCodes(db, event.locals.log, userId);
   if (removed > 0) await audit(event, { event: 'recovery_codes_removed', succeeded: true, userId, details: { removed } });
-}
-
-/** Wraps an action that changes the second factors or recovery codes so it runs only for a recent sign-in. */
-function needsRecentSignIn<T>(action: (event: Event, user: User) => Promise<T>) {
-  return async (event: Event) => {
-    const current = recentlySignedIn(event, new Date());
-    if (!current) return formError(403, RECENT_SIGN_IN_MESSAGE);
-    return action(event, current.user);
-  };
 }
 
 export const actions: Actions = {

@@ -2,7 +2,8 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { httpError } from '../http-error.js';
 import type { SessionStage } from './sessions.js';
-import { isAdmin } from './users.js';
+import { formError } from '../forms.js';
+import { isAdmin, type User } from './users.js';
 
 /** Reads a JSON body against a schema; malformed JSON or a body that doesn't fit is a 400 naming the problem. */
 export async function readJson<T extends z.ZodType>(event: Pick<RequestEvent, 'request' | 'locals'>, schema: T): Promise<z.infer<T>> {
@@ -69,6 +70,15 @@ export function recentlySignedIn(event: Pick<RequestEvent, 'locals'>, now: Date)
   if (signedInRecently(current.session, now)) return current;
   event.locals.log.warn({ userId: current.user.id, signedInAt: current.session.createdAt }, 'Two-factor change refused: the sign-in is older than 15 minutes');
   return undefined;
+}
+
+/** Wraps an action that changes how the account signs in, or the account itself, so it runs only for a recent sign-in. */
+export function needsRecentSignIn<E extends Pick<RequestEvent, 'locals'>, T>(action: (event: E, user: User) => Promise<T>) {
+  return async (event: E) => {
+    const current = recentlySignedIn(event, new Date());
+    if (!current) return formError(403, RECENT_SIGN_IN_MESSAGE);
+    return action(event, current.user);
+  };
 }
 
 const base64url = z.string().regex(/^[A-Za-z0-9_-]+$/);

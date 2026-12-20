@@ -1,0 +1,166 @@
+import { and, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
+import { createSession, readSession } from '#lib/server/auth/sessions.js';
+import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
+import { emailTokens, memberships, securityEvents, users, workspaces } from '#lib/server/db/schema.js';
+import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { linkIn } from '#lib/server/testing/mail-catcher.js';
+import { outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
+import { actions as confirmActions, load as confirmLoad } from '../../confirm-email/+page.server.js';
+import { GET as exportData } from './export/+server.js';
+import { actions, load } from './+page.server.js';
+
+let app: WebApp;
+beforeAll(async () => {
+  app = await startWebApp();
+});
+afterAll(() => app.close());
+
+type Run = (event: never) => unknown;
+const run = (action: Run, event: unknown) => outcomeOf(() => action(event as never));
+const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
+const newUser = (email = uniqueEmail()) => createUser(app.connection.db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+/** A session that signed in 20 minutes ago: signed in, but not recently enough for account changes. */
+const staleToken = async (user: User) => (await createSession(app.connection.db, captureLogs().logger, user.id, 'signed_in', new Date(Date.now() - 20 * 60 * 1000))).token;
+const post = async (action: string, token: string | undefined, form: Record<string, string>) => webEvent(app.connection, `/settings/privacy?/${action}`, { method: 'POST', token, form });
+const workspaceNameOf = async (user: User) =>
+  (await app.connection.db.select({ name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId)).where(eq(memberships.userId, user.id)))[0]?.name;
+
+describe('the privacy settings page', () => {
+  it('shows the email, the owned workspace and whether the sign-in is recent', async () => {
+    const user = await newUser();
+    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, user) }))).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: true } });
+    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await staleToken(user) }))).toEqual({ data: { email: user.email, workspace: 'My workspace', recentSignIn: false } });
+  });
+
+  it('shows no workspace to rename for a member who owns none', async () => {
+    const [owner, member] = [await newUser(), await newUser()];
+    const shared = (await app.connection.db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, owner.id)))[0]!.id;
+    await app.connection.db.delete(memberships).where(eq(memberships.userId, member.id));
+    await app.connection.db.insert(memberships).values({ workspaceId: shared, userId: member.id, role: 'member' });
+    expect(await run(load as Run, await webEvent(app.connection, '/settings/privacy', { token: await tokenFor(app.connection, member) }))).toMatchObject({ data: { workspace: null } });
+    expect(await run(actions.rename as Run, await post('rename', await tokenFor(app.connection, member), { name: 'Mine now' }))).toEqual({ failure: { status: 403, data: { errors: { form: 'Only the workspace owner can rename it.' }, values: {} } } });
+    expect(await workspaceNameOf(owner)).toBe('My workspace');
+  });
+
+  it('refuses every action for a signed-out visitor', async () => {
+    await expect(run(load as Run, await webEvent(app.connection, '/settings/privacy'))).rejects.toThrow(SIGNED_OUT);
+    for (const [action, form] of [
+      ['rename', { name: 'x' }],
+      ['change_email', { email: uniqueEmail() }],
+      ['delete', { confirm: 'x' }]
+    ] as const) {
+      await expect(run(actions[action] as Run, await post(action, undefined, form))).rejects.toThrow(SIGNED_OUT);
+    }
+    await expect(run(exportData as Run, await webEvent(app.connection, '/settings/privacy/export'))).rejects.toThrow(SIGNED_OUT);
+  });
+});
+
+describe('renaming the workspace', () => {
+  it('renames it, and refuses an empty or long name keeping what was typed', async () => {
+    const user = await newUser();
+    const token = await staleToken(user);
+    expect(await run(actions.rename as Run, await post('rename', token, { name: '  Pool Pros  ' }))).toEqual({ data: { renamed: 'Pool Pros' } });
+    expect(await workspaceNameOf(user)).toBe('Pool Pros');
+    expect(await run(actions.rename as Run, await post('rename', token, { name: ' ' }))).toEqual({ failure: { status: 400, data: { errors: { name: 'Give the workspace a name.' }, values: { name: ' ' } } } });
+    expect(await run(actions.rename as Run, await post('rename', token, { name: 'x'.repeat(81) }))).toMatchObject({ failure: { status: 400, data: { errors: { name: 'Keep the name to 80 characters or fewer.' } } } });
+    expect(await workspaceNameOf(user)).toBe('Pool Pros');
+  });
+});
+
+describe('changing the email', () => {
+  it('sends a link to the new address, which changes the email, signs out every device and clears the cookie', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    const next = uniqueEmail('new');
+    expect(await run(actions.change_email as Run, await post('change_email', token, { email: next.toUpperCase() }))).toEqual({ data: { emailSent: next } });
+    const link = linkIn(await app.catcher.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email');
+    const linkTokenValue = String(link.searchParams.get('token'));
+    expect(await run(confirmLoad as Run, await webEvent(app.connection, `${link.pathname}${link.search}`))).toEqual({ data: { token: linkTokenValue } });
+    const confirm = await webEvent(app.connection, '/confirm-email', { method: 'POST', token, form: { token: linkTokenValue } });
+    expect(await run(confirmActions.default as Run, confirm)).toEqual({ redirect: { status: 303, location: '/signin?notice=email_changed' } });
+    expect(confirm.cookies.deleted.has('session')).toBe(true);
+    expect((await findUserByEmail(app.connection.db, next))?.id).toBe(user.id);
+    expect(await readSession(app.connection.db, captureLogs().logger, token, new Date())).toBeUndefined();
+    expect(await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', form: { token: linkTokenValue } }))).toEqual({
+      failure: { status: 400, data: { errors: { form: 'This link was already used or has expired. Ask for a new one in your privacy settings.' }, values: {} } }
+    });
+  });
+
+  it('refuses a link whose address another account took first, and a form with no token', async () => {
+    const user = await newUser();
+    const next = uniqueEmail('taken');
+    await run(actions.change_email as Run, await post('change_email', await tokenFor(app.connection, user), { email: next }));
+    const linkTokenValue = String(linkIn(await app.catcher.waitFor(next, 'Confirm your new email for ClientSearch'), '/confirm-email').searchParams.get('token'));
+    await newUser(next);
+    expect(await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', form: { token: linkTokenValue } }))).toEqual({
+      failure: { status: 409, data: { errors: { form: 'That email now belongs to another account, so your email was not changed.' }, values: {} } }
+    });
+    expect(await run(confirmActions.default as Run, await webEvent(app.connection, '/confirm-email', { method: 'POST', form: {} }))).toEqual({
+      failure: { status: 400, data: { errors: { token: 'This link has no token. Ask for a new one in your privacy settings.' }, values: { token: '' } } }
+    });
+  });
+
+  it('refuses the same address, a bad address and a sign-in that is not recent, and sends nothing', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    expect(await run(actions.change_email as Run, await post('change_email', token, { email: user.email }))).toEqual({ failure: { status: 400, data: { errors: { email: 'That is already your email.' }, values: { email: user.email } } } });
+    expect(await run(actions.change_email as Run, await post('change_email', token, { email: 'not an email' }))).toMatchObject({ failure: { status: 400, data: { errors: { email: expect.any(String) } } } });
+    const next = uniqueEmail('late');
+    expect(await run(actions.change_email as Run, await post('change_email', await staleToken(user), { email: next }))).toEqual({ failure: { status: 403, data: { errors: { form: RECENT_SIGN_IN_MESSAGE }, values: {} } } });
+    expect(await app.connection.db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('stops after 5 links to one address', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    const next = uniqueEmail('flood');
+    for (let attempt = 0; attempt < 5; attempt += 1) expect(await run(actions.change_email as Run, await post('change_email', token, { email: next }))).toEqual({ data: { emailSent: next } });
+    expect(await run(actions.change_email as Run, await post('change_email', token, { email: next }))).toMatchObject({ failure: { status: 429, data: { values: { email: next } } } });
+  });
+});
+
+describe('downloading the data', () => {
+  it('downloads the signed-in user’s own data as a JSON file that is never cached', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const response = (await exportData((await webEvent(app.connection, '/settings/privacy/export', { token: await tokenFor(app.connection, user) })) as never)) as Response;
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment; filename="clientsearch-data-\d{4}-\d{2}-\d{2}\.json"$/);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = await response.json();
+    expect(body).toMatchObject({ account: { id: user.id, email: user.email }, workspaces: [{ name: 'My workspace', role: 'owner', finds: [] }] });
+    expect(JSON.stringify(body)).not.toContain(other.id);
+  });
+
+  it('needs a recent sign-in, and records nothing without one', async () => {
+    const user = await newUser();
+    await expect(exportData((await webEvent(app.connection, '/settings/privacy/export', { token: await staleToken(user) })) as never)).rejects.toMatchObject({ status: 403, body: { message: RECENT_SIGN_IN_MESSAGE } });
+    expect(await app.connection.db.select().from(securityEvents).where(and(eq(securityEvents.userId, user.id), eq(securityEvents.event, 'data_exported')))).toEqual([]);
+  });
+});
+
+describe('deleting the account', () => {
+  it('deletes the account once the email is typed, clears the cookie and says so on the sign-in page', async () => {
+    const user = await newUser();
+    const event = await post('delete', await tokenFor(app.connection, user), { confirm: ` ${user.email.toUpperCase()} ` });
+    expect(await run(actions.delete as Run, event)).toEqual({ redirect: { status: 303, location: '/signin?notice=deleted' } });
+    expect(event.cookies.deleted.has('session')).toBe(true);
+    expect(await app.connection.db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
+  });
+
+  it('refuses a wrong confirmation or a sign-in that is not recent, and deletes nothing', async () => {
+    const user = await newUser();
+    expect(await run(actions.delete as Run, await post('delete', await tokenFor(app.connection, user), { confirm: 'someone@else.example' }))).toEqual({ failure: { status: 400, data: { errors: { confirm: `Type ${user.email} to confirm.` }, values: {} } } });
+    expect(await run(actions.delete as Run, await post('delete', await staleToken(user), { confirm: user.email }))).toEqual({ failure: { status: 403, data: { errors: { form: RECENT_SIGN_IN_MESSAGE }, values: {} } } });
+    expect(await app.connection.db.select({ id: users.id }).from(users).where(eq(users.id, user.id))).toEqual([{ id: user.id }]);
+  });
+
+  it('deletes only the signed-in user, whatever the form says', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    expect(await run(actions.delete as Run, await post('delete', await tokenFor(app.connection, user), { confirm: other.email }))).toMatchObject({ failure: { status: 400 } });
+    expect(await app.connection.db.select({ id: users.id }).from(users).where(eq(users.id, other.id))).toEqual([{ id: other.id }]);
+  });
+});

@@ -24,7 +24,7 @@
   <p>We may suspend an account that breaks these rules.</p>
 
   <h2>4. Your data</h2>
-  <p>What you put into ClientSearch stays yours. We use it only to run the service for you, as the Privacy Policy describes. You can ask for a copy of it or delete your account at any time by writing to <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
+  <p>What you put into ClientSearch stays yours. We use it only to run the service for you, as the Privacy Policy describes. You can download a copy of it or delete your account at any time in <a href="/settings/privacy">Privacy settings</a>.</p>
 
   <h2>5. Lifetime plans</h2>
   <p>A lifetime plan gives you hosted ClientSearch for as long as {legal.name} operates it. If {legal.name} closes, lifetime plans are no longer honored, and from then on ClientSearch is offered only as software you host yourself.</p>
