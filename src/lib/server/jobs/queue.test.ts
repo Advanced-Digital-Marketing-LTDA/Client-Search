@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { jobs, jobSchedules } from '../db/schema.js';
+import type { Queryable } from '../db/client.js';
 import { appConnection } from '../testing/database.js';
 import { earlierEachTime, uniqueKind, withOnlyOwnRows } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -17,6 +18,8 @@ const MINUTE = 60_000;
 const later = (at: Date, ms: number) => new Date(at.getTime() + ms);
 const rowOf = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!;
 const claim = (kind: string, now: Date, workerId = 'worker-a', leaseMs = MINUTE, logger = quiet()) => claimJob(db, logger, { workerId, kinds: [kind], now, leaseMs });
+const claimIn = (tx: Queryable, kind: string, now: Date, workerId: string) => claimJob(tx, quiet(), { workerId, kinds: [kind], now, leaseMs: MINUTE });
+const rowIn = async (tx: Queryable, id: string) => (await tx.select().from(jobs).where(eq(jobs.id, id)))[0]!;
 
 describe('retryDelayMs', () => {
   it('waits 30 seconds after the first attempt and doubles each time up to an hour', () => {
@@ -127,46 +130,53 @@ describe('claimJob', () => {
     expect(await rowOf(first.id)).toMatchObject({ status: 'running', lockedBy: 'worker-b' });
   });
 
+  // Failing abandoned jobs reaches every file's rows, so these counts run with only this test's own jobs in view.
   it('does not take a job again after its last attempt; failing abandoned jobs marks it failed', async () => {
-    const kind = uniqueKind();
-    const now = era();
-    const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 1 }))!;
-    await claim(kind, now, 'worker-a', MINUTE);
-    const after = later(now, 2 * MINUTE);
-    expect(await claim(kind, after, 'worker-b')).toBeUndefined();
-    expect(await failAbandonedJobs(db, quiet(), later(now, MINUTE))).toBe(0);
-    const logs = captureLogs();
-    expect(await failAbandonedJobs(db, logs.logger, after)).toBe(1);
-    expect(await rowOf(id)).toMatchObject({ status: 'failed', lockedBy: null, lockedUntil: null, finishedAt: after, lastError: 'The worker running its last attempt stopped before finishing it' });
-    expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Job failed: the worker running its last attempt stopped', jobId: id, kind, attempts: 1 }]);
-    expect(await failAbandonedJobs(db, quiet(), after)).toBe(0);
+    await withOnlyOwnRows(db, [jobs], async tx => {
+      const kind = uniqueKind();
+      const now = era();
+      const id = (await enqueueJob(tx, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 1 }))!;
+      await claimIn(tx, kind, now, 'worker-a');
+      const after = later(now, 2 * MINUTE);
+      expect(await claimIn(tx, kind, after, 'worker-b')).toBeUndefined();
+      expect(await failAbandonedJobs(tx, quiet(), later(now, MINUTE))).toBe(0);
+      const logs = captureLogs();
+      expect(await failAbandonedJobs(tx, logs.logger, after)).toBe(1);
+      expect(await rowIn(tx, id)).toMatchObject({ status: 'failed', lockedBy: null, lockedUntil: null, finishedAt: after, lastError: 'The worker running its last attempt stopped before finishing it' });
+      expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Job failed: the worker running its last attempt stopped', jobId: id, kind, attempts: 1 }]);
+      expect(await failAbandonedJobs(tx, quiet(), after)).toBe(0);
+    });
   });
 
   it('says the job was marked failed, not that it may run again, when its last attempt finishes after the sweep', async () => {
-    const kind = uniqueKind();
-    const now = era();
-    await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 1 });
-    const job = (await claim(kind, now, 'worker-a', MINUTE))!;
-    const after = later(now, 2 * MINUTE);
-    expect(await failAbandonedJobs(db, quiet(), after)).toBe(1);
-    const done = captureLogs();
-    expect(await completeJob(db, done.logger, job, after)).toBe(false);
-    expect(done.lines()).toMatchObject([{ level: 40, msg: 'Job finished after its last attempt ran past its lease and was marked failed', jobId: job.id, kind }]);
-    const failed = captureLogs();
-    expect(await failJob(db, failed.logger, job, new Error('late'), after)).toBe('lost');
-    expect(failed.lines()).toMatchObject([{ level: 50, msg: 'Job attempt failed after its last attempt ran past its lease and was marked failed', jobId: job.id, err: { message: 'late' } }]);
-    expect(await rowOf(job.id)).toMatchObject({ status: 'failed', lastError: 'The worker running its last attempt stopped before finishing it' });
-    await db.delete(jobs).where(eq(jobs.id, job.id));
-    await expect(completeJob(db, quiet(), job, after)).rejects.toThrow(`Job ${job.id} no longer exists, so how its attempt ended cannot be recorded`);
+    await withOnlyOwnRows(db, [jobs], async tx => {
+      const kind = uniqueKind();
+      const now = era();
+      await enqueueJob(tx, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 1 });
+      const job = (await claimIn(tx, kind, now, 'worker-a'))!;
+      const after = later(now, 2 * MINUTE);
+      expect(await failAbandonedJobs(tx, quiet(), after)).toBe(1);
+      const done = captureLogs();
+      expect(await completeJob(tx, done.logger, job, after)).toBe(false);
+      expect(done.lines()).toMatchObject([{ level: 40, msg: 'Job finished after its last attempt ran past its lease and was marked failed', jobId: job.id, kind }]);
+      const failed = captureLogs();
+      expect(await failJob(tx, failed.logger, job, new Error('late'), after)).toBe('lost');
+      expect(failed.lines()).toMatchObject([{ level: 50, msg: 'Job attempt failed after its last attempt ran past its lease and was marked failed', jobId: job.id, err: { message: 'late' } }]);
+      expect(await rowIn(tx, job.id)).toMatchObject({ status: 'failed', lastError: 'The worker running its last attempt stopped before finishing it' });
+      await tx.delete(jobs).where(eq(jobs.id, job.id));
+      await expect(completeJob(tx, quiet(), job, after)).rejects.toThrow(`Job ${job.id} no longer exists, so how its attempt ended cannot be recorded`);
+    });
   });
 
   it('leaves a job with attempts left to be taken again rather than failing it', async () => {
-    const kind = uniqueKind();
-    const now = era();
-    const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 2 }))!;
-    await claim(kind, now, 'worker-a', MINUTE);
-    expect(await failAbandonedJobs(db, quiet(), later(now, 2 * MINUTE))).toBe(0);
-    expect(await rowOf(id)).toMatchObject({ status: 'running', attempts: 1 });
+    await withOnlyOwnRows(db, [jobs], async tx => {
+      const kind = uniqueKind();
+      const now = era();
+      const id = (await enqueueJob(tx, quiet(), { kind, payload: {}, runAt: now, maxAttempts: 2 }))!;
+      await claimIn(tx, kind, now, 'worker-a');
+      expect(await failAbandonedJobs(tx, quiet(), later(now, 2 * MINUTE))).toBe(0);
+      expect(await rowIn(tx, id)).toMatchObject({ status: 'running', attempts: 1 });
+    });
   });
 });
 
