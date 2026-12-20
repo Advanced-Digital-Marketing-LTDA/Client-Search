@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { jobs, jobSchedules, workerHeartbeats } from '../db/schema.js';
 import { appConnection } from '../testing/database.js';
@@ -74,8 +74,7 @@ describe('runWorker', () => {
   it('waits for a heartbeat still being written before it says it stopped', async () => {
     const now = era();
     const beats: Date[] = [];
-    // Beats far enough apart that only one is waiting on the lock, leaving the worker a connection to stop on.
-    const worker = start({}, now, { heartbeatMs: 100, onHeartbeat: at => beats.push(at) });
+    const worker = start({}, now, { heartbeatMs: 10, onHeartbeat: at => beats.push(at) });
     await expect.poll(() => beats.length).toBeGreaterThan(0);
     const holder = appConnection();
     const observer = appConnection();
@@ -90,6 +89,10 @@ describe('runWorker', () => {
     await held.promise;
     try {
       await untilBlockedOnOrDone(observer.db, 'worker_heartbeats', () => false);
+      // Many beat intervals later, still only the one beat waits: the others were skipped, not queued.
+      await new Promise(resolve => setTimeout(resolve, 60));
+      const waiting = await observer.db.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%"worker_heartbeats"%'`);
+      expect(waiting.rows[0]!.waiting).toBe(1);
       let stopped = false;
       void worker.running.then(() => (stopped = true));
       worker.stop();
@@ -222,15 +225,16 @@ describe('runWorker', () => {
         }
       },
       new Date(base),
-      { clock, heartbeatMs: 10, leaseMs: 150, onHeartbeat: at => beats.push(at) }
+      { clock, heartbeatMs: 10, leaseMs: 500, onHeartbeat: at => beats.push(at) }
     );
     await hanging.promise;
     const atStart = beats.length;
     await expect.poll(() => beats.length).toBeGreaterThan(atStart + 2);
     await expect.poll(() => worker.logs.lines().filter(line => line.msg === 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends')).toHaveLength(1);
+    // Only a beat already being written when the job ran out of lease may still land.
     const whenStuck = beats.length;
     await new Promise(resolve => setTimeout(resolve, 60));
-    expect(beats).toHaveLength(whenStuck);
+    expect(beats.length).toBeLessThanOrEqual(whenStuck + 1);
     const { lockedUntil } = await rowOf(id);
     expect(beats.at(-1)!.getTime()).toBeLessThanOrEqual(lockedUntil!.getTime());
     expect(worker.logs.lines().filter(line => String(line.msg).startsWith('Worker stuck'))).toMatchObject([{ level: 50, workerId: worker.workerId, jobId: id, kind, lockedUntil: lockedUntil!.toISOString() }]);

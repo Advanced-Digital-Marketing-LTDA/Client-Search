@@ -68,7 +68,7 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   let reportedStuck: ClaimedJob | undefined;
   // A heartbeat that fails stops the worker, so its failure is never only a line in the logs.
   const broken = new AbortController();
-  let lastBeat = Promise.resolve();
+  let beatInFlight: Promise<void> | undefined;
   const beating = setInterval(() => {
     const at = clock();
     if (running && at > running.lockedUntil) {
@@ -76,11 +76,15 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
       reportedStuck = running;
       return;
     }
-    // Beats run one after another, and the worker waits for the last one before it says it stopped.
-    lastBeat = lastBeat.then(() => beat(at)).catch((err: unknown) => {
-      logger.error({ err, workerId }, 'Heartbeat failed; stopping the worker');
-      broken.abort(err);
-    });
+    // One beat at a time: a slow database skips beats rather than queuing stale ones. The worker waits for the one
+    // still being written before it says it stopped.
+    if (beatInFlight) return;
+    beatInFlight = beat(at)
+      .catch((err: unknown) => {
+        logger.error({ err, workerId }, 'Heartbeat failed; stopping the worker');
+        broken.abort(err);
+      })
+      .finally(() => (beatInFlight = undefined));
   }, options.heartbeatMs ?? HEARTBEAT_MS);
   const idle = AbortSignal.any([stop, broken.signal]);
   try {
@@ -98,7 +102,7 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
       }
     } finally {
       clearInterval(beating);
-      await lastBeat;
+      await beatInFlight;
     }
     if (broken.signal.aborted) throw broken.signal.reason;
   } catch (err) {
