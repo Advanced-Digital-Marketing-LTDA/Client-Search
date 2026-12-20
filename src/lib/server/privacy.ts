@@ -24,6 +24,18 @@ async function ownedWorkspaces(db: Queryable, userId: string): Promise<string[]>
   return rows.map(row => row.id);
 }
 
+/** When the account got its current address: its last email change, or its creation if it never changed. */
+async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
+  // An aggregate without grouping always returns one row.
+  const { at } = single(
+    await db
+      .select({ at: sql<Date | null>`max(${securityEvents.createdAt})`.mapWith(securityEvents.createdAt) })
+      .from(securityEvents)
+      .where(and(eq(securityEvents.userId, user.id), eq(securityEvents.event, 'email_changed'), eq(securityEvents.succeeded, true)))
+  );
+  return at ?? user.createdAt;
+}
+
 /** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
 export async function accountExport(deps: AuthDeps, user: User) {
   const { db } = deps;
@@ -81,9 +93,9 @@ export async function accountExport(deps: AuthDeps, user: User) {
     securityLog: await db
       .select({ event: securityEvents.event, succeeded: securityEvents.succeeded, email: securityEvents.email, ip: securityEvents.ip, userAgent: securityEvents.userAgent, details: securityEvents.details, createdAt: securityEvents.createdAt })
       .from(securityEvents)
-      // Some events, such as a paused sign-in, name only the address; those since the account was created are about it.
+      // Some events, such as a paused sign-in, name only the address; those since the account got it are about it.
       // Older ones may belong to a deleted account that had the same address, whose events lose their user id.
-      .where(or(eq(securityEvents.userId, user.id), and(isNull(securityEvents.userId), eq(securityEvents.email, user.email), gte(securityEvents.createdAt, user.createdAt))))
+      .where(or(eq(securityEvents.userId, user.id), and(isNull(securityEvents.userId), eq(securityEvents.email, user.email), gte(securityEvents.createdAt, await addressHeldSince(db, user)))))
       .orderBy(asc(securityEvents.id)),
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };

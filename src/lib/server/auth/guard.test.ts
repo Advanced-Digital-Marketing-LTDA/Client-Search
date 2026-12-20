@@ -154,6 +154,16 @@ describe('the terms gate', () => {
     for (const path of ['/', '/privacy', '/terms', '/pt/privacidade', '/pt/termos', '/signin']) expect(await visit(path, token)).toMatchObject({ status: 200, resolved: true });
   });
 
+  it('lets a user who does not accept the terms still download their data or delete their account', async () => {
+    const token = await tokenFor(app.connection, await newcomer());
+    expect(await visit('/settings/privacy', token)).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/settings/privacy?/delete', token, 'POST')).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/settings/privacy/export', token)).toMatchObject({ status: 200, resolved: true });
+    for (const path of ['/settings/privacy/other', '/settings/privacyx', '/settings/privacy/export/more']) {
+      expect(await visit(path, token)).toMatchObject({ status: 303, location: `/accept-terms?${new URLSearchParams({ next: path })}`, resolved: false });
+    }
+  });
+
   it('answers a JSON endpoint with a JSON error', async () => {
     const token = await tokenFor(app.connection, await newcomer());
     expect(await visit('/api/passkeys/registration/options', token, 'POST')).toMatchObject({ status: 403, location: null, body: { message: 'Accept the current terms first.' }, resolved: false });

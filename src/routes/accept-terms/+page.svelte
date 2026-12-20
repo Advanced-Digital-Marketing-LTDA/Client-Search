@@ -26,6 +26,7 @@
     {#if form?.errors?.accept}<p class="error">{form.errors.accept}</p>{/if}
     <button class="primary" disabled={busy}>{busy ? 'Saving…' : 'Accept and continue'}</button>
   </form>
+  <p>If you don’t accept, you can still download your data or delete your account in <a href="/settings/privacy">Privacy settings</a>.</p>
   <form method="POST" action="/signout">
     <button>Sign out without accepting</button>
   </form>

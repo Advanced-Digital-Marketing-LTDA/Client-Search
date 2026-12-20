@@ -132,6 +132,23 @@ describe('accountExport', () => {
     expect((await accountExport(deps(), later)).securityLog).toEqual([{ event: 'sign_in_password', succeeded: false, email, ip: null, userAgent: null, details: { reason: 'paused again' }, createdAt: after }]);
   });
 
+  it('leaves out the email-only events from before the account moved to its address', async () => {
+    const email = uniqueEmail('freed');
+    const [mover, leaver] = [await newUser(), await newUser(email)];
+    const before = new Date(Date.now() + 1000);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused, earlier owner' }, createdAt: before });
+    await deleteAccount(deps(), leaver);
+    const moved = new Date(before.getTime() + 1000);
+    await db.insert(securityEvents).values({ event: 'email_changed', succeeded: false, userId: mover.id, details: { reason: 'an earlier failed try' }, createdAt: new Date(before.getTime() - 500) });
+    await requestEmailChange(deps(), mover, email);
+    expect(await confirmEmailChange(deps(captureLogs(), moved), await changeLink(email))).toBe('changed');
+    const after = new Date(moved.getTime() + 1000);
+    await db.insert(securityEvents).values({ event: 'sign_in_password', succeeded: false, email, details: { reason: 'paused, this owner' }, createdAt: after });
+    const fresh = (await findUserByEmail(db, email))!;
+    const log = (await accountExport(deps(), fresh)).securityLog;
+    expect(log.filter(entry => entry.event === 'sign_in_password').map(entry => entry.details)).toEqual([{ reason: 'paused, this owner' }]);
+  });
+
   it('lists each find only under the workspace that holds it', async () => {
     const [user, owner] = [await newUser(), await newUser()];
     const [own, shared] = [await workspaceOf(user), await workspaceOf(owner)];

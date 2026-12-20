@@ -13,6 +13,8 @@ const SECOND_FACTOR = [/^\/signin\/two-factor(?:\/|$)/, /^\/api\/passkeys\/authe
 /** The page where a user accepts the current terms; it is all a signed-in user who has not may reach, beyond the public pages. */
 const ACCEPT_TERMS = '/accept-terms';
 const ACCEPT_PATH = /^\/accept-terms$/;
+/** Where a user who has not accepted the current terms may still go: the terms page, and the privacy settings, so they can download their data or delete their account instead. */
+const TERMS_OPTIONAL = [ACCEPT_PATH, /^\/settings\/privacy(?:\/export)?$/];
 /** Where an admin without two-factor sign-in may still go: the page that sets it up, the passkey endpoints it calls, and the terms they accept first. */
 const SECURITY_SETTINGS = '/settings/security';
 const SETUP_PATHS = [/^\/settings\/security$/, /^\/api\/passkeys\/registration(?:\/options)?$/, ACCEPT_PATH];
@@ -104,7 +106,7 @@ export function createAuthHandle(database: () => Database, adminEmails: () => re
       // Stryker disable next-line LogicalOperator: the hook above sets session and user together, so && and || agree.
       if (!session || !user) return refuse(path, withNext('/signin', url), 401, SIGN_IN_AGAIN);
       if (session.stage === 'second_factor') return refuse(path, '/signin/two-factor', 403, 'Finish signing in first.');
-      if (!ACCEPT_PATH.test(path) && !hasAcceptedCurrentTerms(user)) {
+      if (!TERMS_OPTIONAL.some(pattern => pattern.test(path)) && !hasAcceptedCurrentTerms(user)) {
         locals.log.info({ userId: user.id, accepted: user.legalVersion }, 'User sent to accept the current terms');
         return refuse(path, withNext(ACCEPT_TERMS, url), 403, 'Accept the current terms first.');
       }
