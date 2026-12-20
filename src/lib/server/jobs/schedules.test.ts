@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { jobs, jobSchedules } from '../db/schema.js';
@@ -6,6 +7,8 @@ import type { Queryable } from '../db/client.js';
 import { appConnection } from '../testing/database.js';
 import { earlierEachTime, uniqueKind, withOnlyOwnRows } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
+import { enqueueJob } from './queue.js';
 import { enqueueDueSchedules, nextRunAfter, saveSchedule } from './schedules.js';
 
 const { db, pool } = appConnection();
@@ -144,5 +147,34 @@ describe('enqueueDueSchedules', () => {
       expect(await jobsIn(tx, kind)).toHaveLength(1);
       expect((await scheduleIn(tx, kind)).nextRunAt).toEqual(later(due, HOUR));
     });
+  });
+});
+
+describe('isolated queue tests', () => {
+  it('let a worker that holds its schedules finish queuing their jobs, instead of deadlocking with it', async () => {
+    const name = `clientsearch-test-${randomUUID()}`;
+    const isolated = appConnection(name);
+    const observer = appConnection();
+    try {
+      let insert!: () => void;
+      const inserting = new Promise<void>(resolve => (insert = resolve));
+      let held!: () => void;
+      const holding = new Promise<void>(resolve => (held = resolve));
+      // The same locks as queuing due schedules: the schedules it read first, then a new job.
+      const queuing = db.transaction(async tx => {
+        await tx.select().from(jobSchedules).where(sql`false`).for('update', { skipLocked: true });
+        held();
+        await inserting;
+        await enqueueJob(tx, quiet(), { kind: uniqueKind(), payload: {}, runAt: era() });
+      });
+      await holding;
+      const isolating = withOnlyOwnRows(isolated.db, [], async () => {});
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name), { timeout: 5000 }).toBe(1);
+      insert();
+      await Promise.all([queuing, isolating]);
+    } finally {
+      await isolated.pool.end();
+      await observer.pool.end();
+    }
   });
 });

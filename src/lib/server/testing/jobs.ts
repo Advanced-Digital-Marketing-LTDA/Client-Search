@@ -27,8 +27,11 @@ export const uniqueKind = (): string => `test-${randomUUID()}`;
 
 class RolledBack extends Error {}
 
-/** Locked in this order by every isolated test, so two of them never wait on each other. */
-const QUEUE_TABLES = [jobs, jobSchedules, workerHeartbeats] as const;
+/**
+ * Locked in this order by every isolated test, so two of them never wait on each other. Schedules come before jobs
+ * because queuing due schedules locks them in that order, so a worker doing that never deadlocks with an isolated test.
+ */
+const QUEUE_TABLES = [jobSchedules, jobs, workerHeartbeats] as const;
 
 /**
  * Runs checks in a transaction that locks the queue tables against writes from other tests, empties the given ones,
