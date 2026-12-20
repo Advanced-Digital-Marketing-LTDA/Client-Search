@@ -16,7 +16,7 @@ export const load: PageServerLoad = async event => {
       discoveredAt: toBrasilia(incident.discoveredAt),
       decision: incident.decision,
       reported: incident.reportedToAnpdAt !== null,
-      ...deadlinesFor(incident.discoveredAt)
+      ...deadlinesFor(incident)
     }))
   };
 };

@@ -8,7 +8,7 @@
 
 <main class="stack">
   <h1>Security incidents</h1>
-  <p>Record every incident that affects personal data, including the ones not reported. The ANPD notice is due within 3 business days of discovery and the full report within 20. The dates below skip weekends only, so check for holidays.</p>
+  <p>Record every incident that affects personal data, including the ones not reported. The ANPD notice is due within 3 business days of discovery, and the full report within 20 business days of the notice. The dates below skip weekends only, so check for holidays.</p>
   {#if data.incidents.length === 0}
     <p class="card" role="status">No incidents recorded.</p>
   {:else}
@@ -21,7 +21,7 @@
             <td><a href="/admin/incidents/{incident.id}">{incident.summary}</a></td>
             <td>{decisions[incident.decision]}{incident.reported ? ', notice sent' : ''}</td>
             <td>{incident.anpdNoticeBy}</td>
-            <td>{incident.fullReportBy}</td>
+            <td>{incident.fullReportBy ?? 'After the notice'}</td>
           </tr>
         {/each}
       </tbody>

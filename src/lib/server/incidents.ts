@@ -8,7 +8,10 @@ import { securityIncidents } from './db/schema.js';
 const BRASILIA_OFFSET_MS = -3 * 3_600_000;
 const DAY_MS = 86_400_000;
 
-/** Business days the ANPD gives, counted from the day the incident became known (Resolution CD/ANPD 15/2024, arts. 6 and 9). */
+/**
+ * Business days the ANPD gives (Resolution CD/ANPD 15/2024, arts. 6 and 9): the notice is counted from the day the
+ * incident became known, and the full report from the day the notice was sent.
+ */
 export const ANPD_NOTICE_BUSINESS_DAYS = 3;
 export const FULL_REPORT_BUSINESS_DAYS = 20;
 
@@ -94,9 +97,12 @@ export function incidentForm(now: Date) {
 export type IncidentValues = z.infer<ReturnType<typeof incidentForm>>;
 export type Incident = typeof securityIncidents.$inferSelect;
 
-/** The dates the ANPD notice and the full report are due, for an incident discovered at the given time. */
-export function deadlinesFor(discoveredAt: Date) {
-  return { anpdNoticeBy: businessDaysAfter(discoveredAt, ANPD_NOTICE_BUSINESS_DAYS), fullReportBy: businessDaysAfter(discoveredAt, FULL_REPORT_BUSINESS_DAYS) };
+/** The date the ANPD notice is due, and the date the full report is due once the notice was sent (null before then). */
+export function deadlinesFor({ discoveredAt, reportedToAnpdAt }: Pick<Incident, 'discoveredAt' | 'reportedToAnpdAt'>) {
+  return {
+    anpdNoticeBy: businessDaysAfter(discoveredAt, ANPD_NOTICE_BUSINESS_DAYS),
+    fullReportBy: reportedToAnpdAt === null ? null : businessDaysAfter(reportedToAnpdAt, FULL_REPORT_BUSINESS_DAYS)
+  };
 }
 
 /** The columns the form sets, with an absent optional field stored as null. */
