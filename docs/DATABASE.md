@@ -39,6 +39,6 @@ It connects with `DATABASE_URL` and is safe to run again at any time. In Coolify
 
 ## Removal list and incident register
 
-The public pages `/removal` (English) and `/pt/remocao` (Portuguese) let anyone, without an account, remove a post by its link or keep a handle's posts out. A link's find is deleted at once from every workspace, saved copies included, and only a SHA-256 hash of the link or handle is kept in `removals`.
+The public pages `/removal` (English) and `/pt/remocao` (Portuguese) let anyone, without an account, ask to remove a post by its link or keep a handle's posts out. The request waits in `removals` with what was typed, and the inbox hides the post from then on. An admin reviews it at `/admin/removals`. Confirming deletes the link's find from every workspace, saved copies included, and keeps only a SHA-256 hash of the link or handle. Rejecting takes the request off the list. Check the page regularly.
 
 Admins (`ADMIN_EMAILS`) record security incidents at `/admin/incidents`, with the facts an ANPD notice needs, the decision to report or not and its reason. The page shows when the notice (3 business days) and the full report (20 business days) are due; it skips weekends only, so check for holidays.

@@ -20,14 +20,14 @@ const submit = async (target: string, { actions = english as PageActions, ip = t
   outcomeOf(async () => actions.default!((await webEvent(app.connection, '/removal', { method: 'POST', form: { target }, ip })) as never));
 
 describe('the removal page', () => {
-  it('removes a link from every workspace, saved or not, without an account', async () => {
+  it('holds a link for review without an account, keeping its find, saved or not, until an admin decides', async () => {
     const normalized = `https://reddit.com/r/realestate/comments/${crypto.randomUUID()}`;
     const find = await newFind(app.connection.db, { urlHash: urlHash(normalized) });
     const workspace = await newWorkspace(app.connection.db);
     await app.connection.db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: find.id, savedAt: new Date() });
     expect(await submit(`${normalized.replace('https://', 'https://www.')}/?utm_source=share#top`)).toEqual({ data: { removed: { kind: 'url', alreadyListed: false } } });
-    expect(await app.connection.db.select().from(finds).where(eq(finds.id, find.id))).toEqual([]);
-    expect(await app.connection.db.select().from(workspaceFinds).where(eq(workspaceFinds.findId, find.id))).toEqual([]);
+    expect(await app.connection.db.select({ status: removals.status, target: removals.target }).from(removals).where(eq(removals.hash, find.urlHash))).toEqual([{ status: 'pending', target: normalized }]);
+    expect(await app.connection.db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).toEqual([{ id: find.id }]);
     expect(await submit(normalized)).toEqual({ data: { removed: { kind: 'url', alreadyListed: true } } });
   });
 

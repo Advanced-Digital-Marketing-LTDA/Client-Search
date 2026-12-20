@@ -98,6 +98,13 @@ describe('LGPD records', () => {
     expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url' }))).toBe('no error');
   });
 
+  it('keeps what a person typed only while the request waits for review', async () => {
+    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'pending' }))).toBe('23514');
+    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'confirmed', target: 'https://example.org/x' }))).toBe('23514');
+    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'pending', target: 'https://example.org/x' }))).toBe('no error');
+    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'confirmed' }))).toBe('no error');
+  });
+
   it('keeps an incident consistent: a reason for each decision, a notice only when reporting, no negative count', async () => {
     const incident = { summary: 'Leak', discoveredAt: new Date(), dataAffected: 'Emails', risks: 'Phishing', measures: 'Closed' };
     expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'no_report' }))).toBe('23514');

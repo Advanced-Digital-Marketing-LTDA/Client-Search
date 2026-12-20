@@ -29,6 +29,13 @@
       "when": 1797721696927,
       "tag": "0003_add_lgpd_records",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797724669392,
+      "tag": "0004_add_removal_review",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
 import { finds, removals, workspaceFinds } from '../db/schema.js';
@@ -25,26 +25,81 @@ export function removalHash(target: RemovalTarget): string {
 }
 
 export interface RemovalResult {
-  /** Whether the link or handle was already on the list. */
+  /** Whether the link or handle was already on the list, waiting for review or confirmed. */
   alreadyListed: boolean;
-  /** Stored finds deleted with it, saved ones included: the person's right to erasure comes before a user's save. */
-  findsDeleted: number;
 }
 
 /**
- * Puts a link or handle on the removal list and deletes the stored find for a link, from every workspace. Only the hash
- * is kept, and the log names neither. A handle's existing finds are matched when finds record their author.
+ * Puts a link or handle on the removal list to wait for an admin, with what the person typed so the admin can judge
+ * it. The find is not deleted yet, and the log names neither the target nor its hash.
  */
-export async function removeFromClientSearch(db: Database, logger: Logger, target: RemovalTarget): Promise<RemovalResult> {
-  const hash = removalHash(target);
+export async function requestRemoval(db: Database, logger: Logger, target: RemovalTarget): Promise<RemovalResult> {
+  const listed = await db
+    .insert(removals)
+    .values({ hash: removalHash(target), kind: target.kind, status: 'pending', target: target.normalized })
+    .onConflictDoNothing()
+    .returning({ hash: removals.hash });
+  const result = { alreadyListed: listed.length === 0 };
+  logger.info({ kind: target.kind, ...result }, 'Removal requested');
+  return result;
+}
+
+export interface PendingRemoval {
+  hash: string;
+  kind: RemovalTarget['kind'];
+  target: string;
+  requestedAt: Date;
+  /** How many workspaces saved the link's find, so the admin sees what confirming deletes. */
+  savedBy: number;
+}
+
+/** The requests waiting for an admin, oldest first. */
+export async function pendingRemovals(db: Database): Promise<PendingRemoval[]> {
+  const savedBy = sql<number>`(select count(*)::int from ${workspaceFinds} join ${finds} on ${finds.id} = ${workspaceFinds.findId} where ${finds.urlHash} = ${removals.hash} and ${workspaceFinds.savedAt} is not null and ${removals.kind} = 'url')`;
+  const rows = await db
+    .select({ hash: removals.hash, kind: removals.kind, target: removals.target, requestedAt: removals.createdAt, savedBy })
+    .from(removals)
+    .where(eq(removals.status, 'pending'))
+    .orderBy(asc(removals.createdAt), asc(removals.hash));
+  // The check constraint keeps a target on every pending row.
+  return rows.map(row => ({ ...row, target: row.target! }));
+}
+
+/**
+ * Confirms a request: keeps only its hash and deletes the link's find from every workspace, saved ones included,
+ * because the person's right to erasure comes before a user's save. A handle's finds are matched when finds record
+ * their author. Undefined when no request is waiting under that hash.
+ */
+export async function confirmRemoval(db: Database, logger: Logger, hash: string, adminId: string, now = new Date()) {
   const result = await db.transaction(async tx => {
-    const listed = await tx.insert(removals).values({ hash, kind: target.kind }).onConflictDoNothing().returning({ hash: removals.hash });
-    if (target.kind === 'handle') return { alreadyListed: listed.length === 0, findsDeleted: 0 };
+    const [decided] = await tx
+      .update(removals)
+      .set({ status: 'confirmed', target: null, decidedAt: now, decidedBy: adminId })
+      .where(and(eq(removals.hash, hash), eq(removals.status, 'pending')))
+      .returning({ kind: removals.kind });
+    if (!decided) return undefined;
+    if (decided.kind === 'handle') return { kind: decided.kind, findsDeleted: 0 };
     await tx.delete(workspaceFinds).where(inArray(workspaceFinds.findId, tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, hash))));
     const deleted = await tx.delete(finds).where(eq(finds.urlHash, hash)).returning({ id: finds.id });
-    return { alreadyListed: listed.length === 0, findsDeleted: deleted.length };
+    return { kind: decided.kind, findsDeleted: deleted.length };
   });
-  // A handle's hash can be reversed by trying public handles, so the log never names what was removed.
-  logger.info({ kind: target.kind, ...result }, 'Removal request applied');
+  if (!result) return notFound(logger, adminId);
+  logger.info({ ...result, decidedBy: adminId }, 'Removal confirmed');
   return result;
+}
+
+/** Rejects a request that waits for review: it leaves the list, so the post stays. Undefined when none waits under that hash. */
+export async function rejectRemoval(db: Database, logger: Logger, hash: string, adminId: string) {
+  const [rejected] = await db
+    .delete(removals)
+    .where(and(eq(removals.hash, hash), eq(removals.status, 'pending')))
+    .returning({ kind: removals.kind });
+  if (!rejected) return notFound(logger, adminId);
+  logger.info({ kind: rejected.kind, decidedBy: adminId }, 'Removal rejected');
+  return { kind: rejected.kind };
+}
+
+function notFound(logger: Logger, adminId: string): undefined {
+  logger.warn({ decidedBy: adminId }, 'Removal to decide not found');
+  return undefined;
 }

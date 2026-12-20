@@ -166,8 +166,9 @@ describe('runRetention', () => {
   it('sweeps on its own connection and closes it', async () => {
     const logs = captureLogs('retention');
     expect(await runRetention(inject('databaseUrl'), logs.logger, NOW)).toMatchObject({ sessions: expect.any(Number) as number });
-    const open = await pool.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where application_name = 'clientsearch-retention'");
-    expect(open.rows).toEqual([{ count: 0 }]);
+    // Postgres drops a closed connection's backend a moment after the client hangs up.
+    const open = async () => (await pool.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where application_name = 'clientsearch-retention'")).rows;
+    await expect.poll(open, { timeout: 2000 }).toEqual([{ count: 0 }]);
     expect(logs.lines().filter(line => (line.level as number) >= 30).map(line => line.msg)).toEqual(['Retention sweep finished']);
     expect(logs.lines().find(line => line.msg === 'Database connection opened')).toMatchObject({ applicationName: 'clientsearch-retention' });
   });

@@ -19,7 +19,7 @@
   <p>{text.howItWorks}</p>
   <p class="muted">{text.hashOnly}</p>
   {#if form?.removed}
-    <p class="card success" role="status">{form.removed.alreadyListed ? text.alreadyListed : form.removed.kind === 'url' ? text.urlRemoved : text.handleRemoved}</p>
+    <p class="card success" role="status">{form.removed.alreadyListed ? text.alreadyListed : form.removed.kind === 'url' ? text.urlRequested : text.handleRequested}</p>
   {:else}
     {#if form?.errors?.form}<p class="error" role="alert">{form.errors.form}</p>{/if}
     <form method="POST" class="card stack" {@attach submitting(on => (busy = on))}>
