@@ -26,7 +26,7 @@ const acceptances = (user: User) =>
     .where(and(eq(securityEvents.userId, user.id), eq(securityEvents.event, 'terms_accepted')));
 const post = async (user: User | undefined, form: Record<string, string>, path = '/accept-terms') =>
   webEvent(app.connection, path, { method: 'POST', form, token: user ? await tokenFor(app.connection, user) : undefined });
-const BOTH = { adult: 'on', accept: 'on' };
+const BOTH = { adult: 'on', accept: 'on', version: LEGAL_VERSION };
 
 describe('the accept-terms page', () => {
   it('shows the current version and where the user goes next, only to a same-site path', async () => {
@@ -63,10 +63,23 @@ describe('the accept-terms page', () => {
 
   it('refuses without both confirmations, saying which is missing, and records nothing', async () => {
     const user = await newUser();
-    expect(await run(accept, await post(user, { accept: 'on', next: '/app' }))).toEqual({ failure: { status: 400, data: { errors: { adult: 'Confirm that you are 18 or older.' }, values: { adult: '', accept: 'on', next: '/app' } } } });
-    expect(await run(accept, await post(user, { adult: 'on' }))).toEqual({ failure: { status: 400, data: { errors: { accept: 'Accept the terms and confirm you have read the privacy policy.' }, values: { adult: 'on', accept: '', next: '' } } } });
+    expect(await run(accept, await post(user, { accept: 'on', next: '/app' }))).toEqual({ failure: { status: 400, data: { errors: { adult: 'Confirm that you are 18 or older.' }, values: { adult: '', accept: 'on', next: '/app', version: '' } } } });
+    expect(await run(accept, await post(user, { adult: 'on' }))).toEqual({ failure: { status: 400, data: { errors: { accept: 'Accept the terms and confirm you have read the privacy policy.' }, values: { adult: 'on', accept: '', next: '', version: '' } } } });
     expect(await run(accept, await post(user, { adult: 'yes', accept: 'true' }))).toMatchObject({ failure: { status: 400, data: { errors: { adult: 'Confirm that you are 18 or older.', accept: 'Accept the terms and confirm you have read the privacy policy.' } } } });
     expect(await userRow(user)).toMatchObject({ legalVersion: null, legalAcceptedAt: null });
+    expect(await acceptances(user)).toEqual([]);
+  });
+
+  it('refuses a form for a version that is no longer current, and records nothing', async () => {
+    const user = await newUser();
+    const event = await post(user, { ...BOTH, version: '2000-01-01', next: '/app' });
+    const logs = captureLogs();
+    Object.assign(event.locals, { log: logs.logger });
+    expect(await run(accept, event)).toEqual({
+      failure: { status: 409, data: { errors: { form: `The terms changed to version ${LEGAL_VERSION} while this page was open. Read them again and accept the current version.` }, values: {} } }
+    });
+    expect(logs.lines()).toMatchObject([{ level: 40, msg: 'Terms acceptance refused: the form was for another version', userId: user.id, shown: '2000-01-01', current: LEGAL_VERSION }]);
+    expect(await run(accept, await post(user, { adult: 'on', accept: 'on', next: '/app' }))).toMatchObject({ failure: { status: 409 } });
     expect(await acceptances(user)).toEqual([]);
   });
 

@@ -18,6 +18,8 @@
   <p><a href="/terms" target="_blank" rel="noopener">Terms of Service</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> · <a href="/pt/termos" target="_blank" rel="noopener" lang="pt-BR">Termos de Uso</a> · <a href="/pt/privacidade" target="_blank" rel="noopener" lang="pt-BR">Política de Privacidade</a></p>
   <form method="POST" class="card stack" {@attach submitting(on => (busy = on))}>
     <input type="hidden" name="next" value={data.next} />
+    <input type="hidden" name="version" value={data.version} />
+    {#if form?.errors?.form}<p class="error" role="alert">{form.errors.form}</p>{/if}
     <label class="check"><input type="checkbox" name="adult" required checked={form?.values?.adult === 'on'} /> I am 18 or older.</label>
     {#if form?.errors?.adult}<p class="error">{form.errors.adult}</p>{/if}
     <label class="check"><input type="checkbox" name="accept" required checked={form?.values?.accept === 'on'} /> I accept the Terms of Service and I have read the Privacy Policy (version {data.version}).</label>
