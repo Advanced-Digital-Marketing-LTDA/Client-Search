@@ -39,8 +39,9 @@ export function untilBlockedOrDone(observer: Database, done: () => boolean) {
  * its own.
  */
 export async function sessionsWaitingForLock(observer: Database, applicationName: string, table: Table): Promise<number> {
+  const onTable = '%"' + getTableName(table) + '"%';
   const waiting = await observer.execute<{ waiting: number }>(
-    sql`select count(*)::int as waiting from pg_stat_activity where application_name = ${applicationName} and wait_event_type = 'Lock' and query like ${`%"${getTableName(table)}"%`}`
+    sql`select count(*)::int as waiting from pg_stat_activity where application_name = ${applicationName} and wait_event_type = 'Lock' and query like ${onTable}`
   );
   return waiting.rows[0]!.waiting;
 }
