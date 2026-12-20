@@ -120,7 +120,7 @@ export const sessions = pgTable(
   table => [index('sessions_user_id_idx').on(table.userId), index('sessions_expires_at_idx').on(table.expiresAt), check('sessions_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
 );
 
-export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password']);
+export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password', 'change_email']);
 
 /** A single-use link sent by email, keyed by the SHA-256 of its token. */
 export const emailTokens = pgTable(

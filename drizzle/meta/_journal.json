@@ -50,6 +50,13 @@
       "when": 1797728486552,
       "tag": "0006_add_legal_acceptance",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797729862329,
+      "tag": "0007_add_email_change_links",
+      "breakpoints": true
     }
   ]
 }

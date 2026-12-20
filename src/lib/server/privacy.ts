@@ -1,0 +1,170 @@
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { recordEvent } from './auth/audit.js';
+import { consumeEmailToken, issueEmailToken } from './auth/email-tokens.js';
+import type { AuthDeps } from './auth/flows.js';
+import { endAllSessions } from './auth/sessions.js';
+import { findUserByEmail, type User } from './auth/users.js';
+import type { Queryable } from './db/client.js';
+import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
+import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
+
+/** Where the link to confirm a new email address leads. */
+export const CONFIRM_EMAIL_PATH = '/confirm-email';
+
+export const workspaceName = z.string().trim().min(1, 'Give the workspace a name.').max(80, 'Keep the name to 80 characters or fewer.');
+
+/** Ids of the workspaces the user owns. */
+async function ownedWorkspaces(db: Queryable, userId: string): Promise<string[]> {
+  const rows = await db
+    .select({ id: memberships.workspaceId })
+    .from(memberships)
+    .where(and(eq(memberships.userId, userId), eq(memberships.role, 'owner')));
+  return rows.map(row => row.id);
+}
+
+/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
+export async function accountExport(deps: AuthDeps, user: User) {
+  const { db } = deps;
+  const workspaceRows = await db
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt })
+    .from(memberships)
+    .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
+    .where(eq(memberships.userId, user.id))
+    .orderBy(asc(workspaces.createdAt));
+  const findRows = workspaceRows.length
+    ? await db
+        .select({
+          workspaceId: workspaceFinds.workspaceId,
+          url: finds.url,
+          site: finds.site,
+          title: finds.title,
+          snippet: finds.snippet,
+          publishedAt: finds.publishedAt,
+          firstSeenAt: finds.firstSeenAt,
+          status: workspaceFinds.status,
+          notes: workspaceFinds.notes,
+          valueWonCents: workspaceFinds.valueWonCents,
+          savedAt: workspaceFinds.savedAt
+        })
+        .from(workspaceFinds)
+        .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+        .where(inArray(workspaceFinds.workspaceId, workspaceRows.map(row => row.id)))
+        .orderBy(asc(finds.firstSeenAt))
+    : [];
+  const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
+  const [codes] = await db
+    .select({ unused: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is null)::int`, used: sql<number>`count(*) filter (where ${recoveryCodes.usedAt} is not null)::int` })
+    .from(recoveryCodes)
+    .where(eq(recoveryCodes.userId, user.id));
+  const result = {
+    exportedAt: deps.now.toISOString(),
+    account: {
+      id: user.id,
+      email: user.email,
+      emailConfirmedAt: user.emailVerifiedAt,
+      hasPassword: user.passwordHash !== null,
+      termsVersion: user.legalVersion,
+      termsAcceptedAt: user.legalAcceptedAt,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt
+    },
+    workspaces: workspaceRows.map(workspace => ({ ...workspace, finds: findRows.filter(row => row.workspaceId === workspace.id).map(({ workspaceId: _workspace, ...find }) => find) })),
+    sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
+    twoFactor: {
+      authenticatorApp: totp ?? null,
+      passkeys: await db.select({ name: passkeys.name, transports: passkeys.transports, createdAt: passkeys.createdAt, lastUsedAt: passkeys.lastUsedAt }).from(passkeys).where(eq(passkeys.userId, user.id)).orderBy(asc(passkeys.createdAt)),
+      recoveryCodes: codes!
+    },
+    securityLog: await db
+      .select({ event: securityEvents.event, succeeded: securityEvents.succeeded, email: securityEvents.email, ip: securityEvents.ip, userAgent: securityEvents.userAgent, details: securityEvents.details, createdAt: securityEvents.createdAt })
+      .from(securityEvents)
+      .where(eq(securityEvents.userId, user.id))
+      .orderBy(asc(securityEvents.id)),
+    accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
+  };
+  await recordEvent(db, deps.logger, deps.context, { event: 'data_exported', succeeded: true, userId: user.id, at: deps.now });
+  deps.logger.debug({ userId: user.id, workspaces: result.workspaces.length, finds: findRows.length }, 'Account data exported');
+  return result;
+}
+
+export type AccountExport = Awaited<ReturnType<typeof accountExport>>;
+
+/** Renames the workspaces the user owns; a member who owns none changes nothing. */
+export async function renameWorkspace(deps: AuthDeps, user: User, name: string): Promise<number> {
+  const owned = await ownedWorkspaces(deps.db, user.id);
+  if (owned.length === 0) {
+    deps.logger.warn({ userId: user.id }, 'Workspace rename refused: the user owns no workspace');
+    return 0;
+  }
+  await deps.db.update(workspaces).set({ name }).where(inArray(workspaces.id, owned));
+  await recordEvent(deps.db, deps.logger, deps.context, { event: 'workspace_renamed', succeeded: true, userId: user.id, details: { workspaces: owned.length }, at: deps.now });
+  return owned.length;
+}
+
+/**
+ * Emails a link to the new address that moves the account there once it is opened. When the address already has an
+ * account, it gets a note instead, so the answer is the same either way and reveals nothing.
+ */
+export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: string): Promise<void> {
+  const existing = await findUserByEmail(deps.db, newEmail);
+  if (existing) {
+    await deps.mailer.send(emailInUseMessage(newEmail), 'email_in_use');
+    await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'new email already has an account' }, at: deps.now });
+    return;
+  }
+  const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
+  await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, token)), 'change_email');
+  await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: true, userId: user.id, at: deps.now });
+}
+
+export type EmailChange = 'changed' | 'invalid' | 'taken';
+
+/** Moves the account to the address the link was sent to, signs out every device, and tells the old address. */
+export async function confirmEmailChange(deps: AuthDeps, token: string): Promise<EmailChange> {
+  const outcome = await deps.db.transaction(async tx => {
+    const link = await consumeEmailToken(tx, deps.logger, token, 'change_email', deps.now);
+    if (!link?.userId) return { kind: 'invalid' as const };
+    if (await findUserByEmail(tx, link.email)) return { kind: 'taken' as const, userId: link.userId };
+    const [before] = await tx.select({ email: users.email }).from(users).where(eq(users.id, link.userId));
+    if (!before) throw new Error(`An email change link names a user that does not exist: ${link.userId}`);
+    await tx.update(users).set({ email: link.email, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, link.userId));
+    await endAllSessions(tx, deps.logger, link.userId);
+    return { kind: 'changed' as const, userId: link.userId, from: before.email, to: link.email };
+  });
+  if (outcome.kind === 'invalid') {
+    await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: false, details: { reason: 'link invalid, used or expired' }, at: deps.now });
+    return 'invalid';
+  }
+  if (outcome.kind === 'taken') {
+    await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: false, userId: outcome.userId, details: { reason: 'new email already has an account' }, at: deps.now });
+    return 'taken';
+  }
+  await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_changed', succeeded: true, userId: outcome.userId, email: outcome.to, at: deps.now });
+  await deps.mailer.send(emailChangedMessage(outcome.from, outcome.to), 'email_changed');
+  deps.logger.info({ userId: outcome.userId }, 'Account email changed');
+  return 'changed';
+}
+
+/**
+ * Deletes the account and everything in it: the workspaces only this user belongs to, with their finds, and every
+ * sign-in record. The access log and the security log keep their entries until the retention sweep removes them.
+ */
+export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ workspaces: number }> {
+  const deleted = await deps.db.transaction(async tx => {
+    const solo = await tx.execute<{ id: string }>(sql`
+      select ${memberships.workspaceId} as id from ${memberships}
+      where ${memberships.userId} = ${user.id}
+        and not exists (select 1 from ${memberships} other where other.workspace_id = ${memberships.workspaceId} and other.user_id <> ${user.id})`);
+    const ids = solo.rows.map(row => row.id);
+    if (ids.length > 0) await tx.delete(workspaces).where(inArray(workspaces.id, ids));
+    await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
+    const gone = await tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });
+    if (gone.length === 0) throw new Error(`Account deletion found no user ${user.id}`);
+    // The user row is gone, so the entry keeps the id in its details, to match the access log entries that remain.
+    await recordEvent(tx, deps.logger, deps.context, { event: 'account_deleted', succeeded: true, email: user.email, details: { userId: user.id, workspaces: ids.length }, at: deps.now });
+    return ids.length;
+  });
+  deps.logger.info({ userId: user.id, workspaces: deleted }, 'Account deleted');
+  return { workspaces: deleted };
+}

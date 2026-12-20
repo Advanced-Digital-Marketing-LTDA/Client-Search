@@ -9,11 +9,12 @@ export type EmailToken = typeof emailTokens.$inferSelect;
 
 const MINUTE = 60 * 1000;
 
-/** How long each kind of link works: a day to confirm an address, 15 minutes to sign in, 30 to reset a password. */
+/** How long each kind of link works: a day to confirm an address, 15 minutes to sign in, 30 to reset a password, an hour to confirm a new address. */
 export const EMAIL_TOKEN_LIFETIME_MS: Record<EmailTokenPurpose, number> = {
   verify_email: 24 * 60 * MINUTE,
   sign_in: 15 * MINUTE,
-  reset_password: 30 * MINUTE
+  reset_password: 30 * MINUTE,
+  change_email: 60 * MINUTE
 };
 
 export interface EmailTokenRequest {

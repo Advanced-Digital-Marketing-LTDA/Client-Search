@@ -44,3 +44,20 @@ export function accountExistsMessage(to: string, signInLink: string): Mail {
     html: `<p>Someone tried to create a ClientSearch account with this email, which already has one.</p><p><a href="${escapeHtml(signInLink)}">Sign in</a></p><p>If you forgot your password, use "Forgot your password?" on that page. ${escapeHtml(IGNORE)}</p>`
   };
 }
+
+export function changeEmailMessage(to: string, link: string): Mail {
+  return linkEmail(to, 'Confirm your new email for ClientSearch', 'Confirm this address to make it the email of your ClientSearch account.', 'Confirm new email', link, '1 hour', IGNORE);
+}
+
+/** Sent instead of a change link when the new address already has an account, so the form never reveals which emails do. */
+export function emailInUseMessage(to: string): Mail {
+  const lead = 'Someone asked to move a ClientSearch account to this email, which already has an account of its own, so nothing was changed.';
+  return { to, subject: 'This email already has a ClientSearch account', text: `${lead}\n\n${IGNORE}\n`, html: `<p>${escapeHtml(lead)}</p><p>${escapeHtml(IGNORE)}</p>` };
+}
+
+/** Tells the old address that the account moved, so a change its owner didn't make is noticed. */
+export function emailChangedMessage(to: string, newEmail: string): Mail {
+  const lead = `The email of your ClientSearch account was changed to ${newEmail}, and every device was signed out.`;
+  const footer = `If you didn't make this change, write to the privacy contact on the ClientSearch privacy page right away.`;
+  return { to, subject: 'Your ClientSearch email was changed', text: `${lead}\n\n${footer}\n`, html: `<p>${escapeHtml(lead)}</p><p>${escapeHtml(footer)}</p>` };
+}
