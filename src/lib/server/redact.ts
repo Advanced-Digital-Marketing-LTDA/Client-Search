@@ -1,4 +1,5 @@
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import pg from 'pg';
 
 /** Keys whose values are credentials or session secrets, matched case-insensitively at any depth. */
 const SECRET_KEY = /(password|passwd|secret|token|apikey|api_key|api-key|authorization|cookie|privatekey|private_key|credentials?)$/i;
@@ -35,6 +36,11 @@ export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new Wea
 }
 
 function errorFields(error: Error): Record<string, unknown> {
+  // A Postgres error repeats row values (addresses, emails, hashes) in its message, detail and stack; keep what names the rule.
+  if (error instanceof pg.DatabaseError) {
+    const { code, severity, constraint, table, column } = error;
+    return { type: error.constructor.name, code, severity, constraint, table, column };
+  }
   const fields: Record<string, unknown> = { type: error.constructor.name, message: error.message, stack: error.stack };
   for (const [key, inner] of Object.entries(error)) fields[key] = inner;
   // A failed query repeats its parameters (addresses, emails, hashes) in its message and stack; keep only the query.

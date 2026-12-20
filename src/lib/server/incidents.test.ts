@@ -104,7 +104,7 @@ describe('incidentForm', () => {
       decision: 'Choose whether to report it',
       peopleAffected: 'Enter 0 or more'
     });
-    expect(errors({ peopleAffected: '1.5' })).toEqual({ peopleAffected: 'Enter a whole number' });
+    for (const typed of ['1.5', '0x10', '1e3', '0b11', 'Infinity']) expect(errors({ peopleAffected: typed })).toEqual({ peopleAffected: 'Enter a whole number' });
     expect(errors({ peopleAffected: '2000000001' })).toEqual({ peopleAffected: 'Enter a smaller number' });
     expect(errors({ peopleAffected: '2000000000' })).toEqual({});
     expect(errors({ summary: 'x'.repeat(4001), decisionReason: 'x'.repeat(4001), delayReason: 'x'.repeat(4001) })).toEqual({ summary: 'Use at most 4,000 characters', decisionReason: 'Use at most 4,000 characters', delayReason: 'Use at most 4,000 characters' });
