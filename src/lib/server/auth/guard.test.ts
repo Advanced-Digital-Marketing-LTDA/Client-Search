@@ -165,7 +165,7 @@ describe('the access log', () => {
   it('logs a failed write with the user and route, without the address, and fails the request', async () => {
     const logs = captureLogs();
     const down = connect(unreachableUrl(), logs.logger, { applicationName: 'clientsearch-test', max: 1 });
-    const event = { request: new Request(new URL('/app', ORIGIN)), route: { id: '/app' }, locals: localsFor(logs.logger), getClientAddress: () => VISITOR_IP } as unknown as RequestEvent;
+    const event: Parameters<typeof recordAccess>[1] = { request: new Request(new URL('/app', ORIGIN)), route: { id: '/app' }, locals: localsFor(logs.logger), getClientAddress: () => VISITOR_IP };
     try {
       await expect(recordAccess(down.db, event, 'f0f0f0f0-0000-4000-8000-000000000001')).rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } });
     } finally {
