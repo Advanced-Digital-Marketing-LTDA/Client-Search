@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
-import { accessLogs, expiredFinds, finds, removals, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
+import { accessLogs, expiredFinds, finds, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -90,19 +90,9 @@ describe('workspace finds', () => {
 });
 
 describe('LGPD records', () => {
-  it('refuses a removal or expired-find hash that is not a lower-case SHA-256 hex digest', async () => {
-    for (const bad of ['abc', hash().toUpperCase(), `${hash()}0`]) {
-      expect(await pgCode(db.insert(removals).values({ hash: bad, kind: 'url' }))).toBe('23514');
-      expect(await pgCode(db.insert(expiredFinds).values({ urlHash: bad, expiredAt: new Date() }))).toBe('23514');
-    }
-    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url' }))).toBe('no error');
-  });
-
-  it('keeps what a person typed only while the request waits for review', async () => {
-    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'pending' }))).toBe('23514');
-    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'confirmed', target: 'https://example.org/x' }))).toBe('23514');
-    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'pending', target: 'https://example.org/x' }))).toBe('no error');
-    expect(await pgCode(db.insert(removals).values({ hash: hash(), kind: 'url', status: 'confirmed' }))).toBe('no error');
+  it('refuses an expired-find hash that is not a lower-case SHA-256 hex digest', async () => {
+    for (const bad of ['abc', hash().toUpperCase(), `${hash()}0`]) expect(await pgCode(db.insert(expiredFinds).values({ urlHash: bad, expiredAt: new Date() }))).toBe('23514');
+    expect(await pgCode(db.insert(expiredFinds).values({ urlHash: hash(), expiredAt: new Date() }))).toBe('no error');
   });
 
   it('keeps an incident consistent: a reason for each decision, a notice only when reporting, no negative count', async () => {

@@ -243,32 +243,6 @@ export const expiredFinds = pgTable(
   table => [check('expired_finds_url_hash_is_sha256', sql`${table.urlHash} ~ '^[0-9a-f]{64}$'`)]
 );
 
-export const removalKind = pgEnum('removal_kind', ['url', 'handle']);
-
-export const removalStatus = pgEnum('removal_status', ['pending', 'confirmed']);
-
-/**
- * The public removal list: SHA-256 hashes of the URLs and handles that people asked to keep out of ClientSearch. A
- * request waits for an admin with what the person typed; once confirmed, only the hash is kept.
- */
-export const removals = pgTable(
-  'removals',
-  {
-    hash: text('hash').primaryKey(),
-    kind: removalKind('kind').notNull(),
-    createdAt: createdAt(),
-    status: removalStatus('status'),
-    target: text('target'),
-    decidedAt: timestamp('decided_at', { withTimezone: true }),
-    decidedBy: uuid('decided_by').references(() => users.id, { onDelete: 'set null' })
-  },
-  table => [
-    check('removals_hash_is_sha256', sql`${table.hash} ~ '^[0-9a-f]{64}$'`),
-    check('removals_target_only_while_pending', sql`(${table.status} = 'pending') = (${table.target} is not null)`),
-    index('removals_status_created_at_idx').on(table.status, table.createdAt)
-  ]
-);
-
 export const incidentDecision = pgEnum('incident_decision', ['undecided', 'report', 'no_report']);
 
 /**

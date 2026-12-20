@@ -47,7 +47,7 @@ describe('the auth hook', () => {
   });
 
   it('lets anyone reach public pages, and leaves look-alike paths public', async () => {
-    for (const path of ['/', '/signin', '/signup', '/application', '/settingsx', '/administrator', '/removal', '/pt/remocao', '/healthz']) expect(await visit(path)).toMatchObject({ status: 200, resolved: true });
+    for (const path of ['/', '/signin', '/signup', '/application', '/settingsx', '/administrator', '/healthz']) expect(await visit(path)).toMatchObject({ status: 200, resolved: true });
   });
 
   it('reads a live session into locals and lets the user through', async () => {

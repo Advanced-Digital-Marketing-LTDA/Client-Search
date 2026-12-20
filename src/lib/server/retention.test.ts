@@ -4,11 +4,10 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, finds, removals, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
-import { sha256Hex } from './hash.js';
+import { accessLogs, emailTokens, expiredFinds, finds, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
 import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
-import { newFind, newWorkspace } from './testing/finds.js';
+import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LOG_MONTHS, monthsBefore, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
@@ -117,14 +116,12 @@ describe('sweepRetention', () => {
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
   });
 
-  it('never deletes the removal list, the incident register or the hashes of expired finds, however old', async () => {
+  it('never deletes the incident register or the hashes of expired finds, however old', async () => {
     const long = new Date('1990-01-01T00:00:00Z');
-    const hash = sha256Hex(`kept-${crypto.randomUUID()}`);
-    await db.insert(removals).values({ hash, kind: 'handle', createdAt: long });
+    const hash = randomHash();
     await db.insert(expiredFinds).values({ urlHash: hash, expiredAt: long });
     const [incident] = await db.insert(securityIncidents).values({ summary: 'Old', discoveredAt: long, dataAffected: 'Emails', risks: 'Low', measures: 'Closed', createdAt: long, updatedAt: long }).returning();
     await sweepRetention(db, quiet(), NOW);
-    expect(await db.select({ hash: removals.hash }).from(removals).where(eq(removals.hash, hash))).toEqual([{ hash }]);
     expect(await db.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, hash))).toEqual([{ urlHash: hash }]);
     expect(await db.select({ id: securityIncidents.id }).from(securityIncidents).where(eq(securityIncidents.id, incident!.id))).toEqual([{ id: incident!.id }]);
   });
