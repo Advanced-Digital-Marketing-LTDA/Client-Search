@@ -83,6 +83,13 @@ describe('acceptTerms', () => {
     expect(await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'terms_accepted'), eq(securityEvents.userId, missing)))).toEqual([]);
   });
 
+  it('saves nothing on the user when the audit entry cannot be written', async () => {
+    const user = await newUser();
+    // Postgres refuses a NUL character in text, so the audit insert fails after the user row was updated.
+    await expect(acceptTerms(db, captureLogs().logger, { ip: '203.0.113.7\u0000', userAgent: null }, user.id, new Date())).rejects.toThrow();
+    expect((await db.select().from(users).where(eq(users.id, user.id)))[0]).toMatchObject({ legalVersion: null, legalAcceptedAt: null });
+  });
+
   it('is refused by the database when the version or the time is missing', async () => {
     const user = await newUser();
     await expect(db.update(users).set({ legalVersion: LEGAL_VERSION }).where(eq(users.id, user.id))).rejects.toMatchObject({ cause: { constraint: 'users_legal_acceptance_is_complete' } });

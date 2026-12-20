@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appServices } from '#lib/server/app.js';
 import { LEGAL_VERSION } from '#lib/server/legal.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { LEGAL_ENV } from '#lib/server/testing/legal-env.js';
 import { startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { load as privacy } from './+page.server.js';
@@ -28,7 +29,11 @@ describe('the privacy and terms pages', () => {
       },
       version: LEGAL_VERSION
     };
-    for (const load of [privacy, terms, privacidade, termos]) expect(load({} as never)).toEqual(expected);
+    for (const load of [privacy, terms, privacidade, termos]) {
+      const logs = captureLogs();
+      expect(load({ locals: { log: logs.logger } } as never)).toEqual(expected);
+      expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Legal page served', version: LEGAL_VERSION }]);
+    }
     expect(appServices().legal).toEqual(expected.legal);
   });
 });

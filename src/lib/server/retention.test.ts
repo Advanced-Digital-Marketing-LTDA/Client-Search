@@ -9,6 +9,7 @@ import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
+import { LIMITS } from './limits.js';
 import { LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 const { db, pool } = appConnection();
@@ -117,6 +118,15 @@ describe('sweepRetention', () => {
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+  });
+
+  it('keeps a rate-limit counter for at least as long as the longest limit window', async () => {
+    const longest = Math.max(...Object.values(LIMITS).map(limit => limit.windowMs));
+    const key = `longest-${randomHash()}`;
+    await db.insert(rateLimits).values({ key, windowStartedAt: new Date(NOW.getTime() - longest), hits: 1 });
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(eq(rateLimits.key, key))).toEqual([{ key }]);
+    expect(RATE_LIMIT_DAYS * DAY).toBeGreaterThanOrEqual(longest);
   });
 
   it('never deletes the incident register or the hashes of expired finds, however old', async () => {

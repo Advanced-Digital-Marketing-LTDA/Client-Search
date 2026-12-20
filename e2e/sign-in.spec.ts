@@ -135,10 +135,19 @@ test.describe('rate limits', () => {
   }
 });
 
-test('sign in by email link creates the account', async ({ page }) => {
-  await signInByLink(page, email('link'));
+test('sign in by email link creates the account, and the next sign-in does not ask for the terms again', async ({ page }) => {
+  const address = email('link');
+  await signInByLink(page, address);
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'My workspace' })).toBeVisible();
+  await signOut(page);
+  const visited: string[] = [];
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) visited.push(new URL(frame.url()).pathname);
+  });
+  await signInByLink(page, address);
+  await expect(page).toHaveURL(/\/app$/);
+  expect(visited).not.toContain('/accept-terms');
 });
 
 test('reset a forgotten password and sign in with the new one', async ({ page }) => {

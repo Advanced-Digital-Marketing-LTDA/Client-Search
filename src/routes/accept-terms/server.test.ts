@@ -45,7 +45,11 @@ describe('the accept-terms page', () => {
   it('sends a user who already accepted the current version straight on', async () => {
     const user = await newUser();
     expect(await run(accept, await post(user, BOTH))).toMatchObject({ redirect: { location: '/app' } });
-    expect(await run(load as Run, await webEvent(app.connection, '/accept-terms?next=%2Fsettings%2Fsecurity', { token: await tokenFor(app.connection, user) }))).toEqual({ redirect: { status: 303, location: '/settings/security' } });
+    const event = await webEvent(app.connection, '/accept-terms?next=%2Fsettings%2Fsecurity', { token: await tokenFor(app.connection, user) });
+    const logs = captureLogs();
+    Object.assign(event.locals, { log: logs.logger });
+    expect(await run(load as Run, event)).toEqual({ redirect: { status: 303, location: '/settings/security' } });
+    expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Terms already accepted; sent on', userId: user.id }]);
   });
 
   it('records the acceptance and sends the user where they were going', async () => {
