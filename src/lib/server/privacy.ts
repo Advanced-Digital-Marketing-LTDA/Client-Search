@@ -122,15 +122,19 @@ export async function renameWorkspace(deps: AuthDeps, user: User, workspaceId: s
  * account, it gets a note instead, so the answer is the same either way and reveals nothing.
  */
 export async function requestEmailChange(deps: AuthDeps, user: User, newEmail: string): Promise<void> {
-  // Only the newest request counts, so asking for any other address cancels a link sent to one typed by mistake.
-  await revokeEmailTokens(deps.db, deps.logger, user.id, 'change_email');
-  const existing = await findUserByEmail(deps.db, newEmail);
-  if (existing) {
+  const token = await deps.db.transaction(async tx => {
+    // Locks the user's row so overlapping requests run one after another and leave only the newest link working.
+    await tx.select().from(users).where(eq(users.id, user.id)).for('update');
+    // Only the newest request counts, so asking for any other address cancels a link sent to one typed by mistake.
+    await revokeEmailTokens(tx, deps.logger, user.id, 'change_email');
+    if (await findUserByEmail(tx, newEmail)) return null;
+    return issueEmailToken(tx, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
+  });
+  if (token === null) {
     await deps.mailer.send(emailInUseMessage(newEmail), 'email_in_use');
     await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: false, userId: user.id, details: { reason: 'new email already has an account' }, at: deps.now });
     return;
   }
-  const token = await issueEmailToken(deps.db, deps.logger, { purpose: 'change_email', email: newEmail, userId: user.id }, deps.now);
   await deps.mailer.send(changeEmailMessage(newEmail, linkTo(deps.origin, CONFIRM_EMAIL_PATH, token)), 'change_email');
   await recordEvent(deps.db, deps.logger, deps.context, { event: 'email_change_requested', succeeded: true, userId: user.id, at: deps.now });
 }

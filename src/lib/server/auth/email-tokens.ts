@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import type { Database, Queryable } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { emailTokens } from '../db/schema.js';
 import { hashToken, newToken } from './tokens.js';
 
@@ -24,7 +24,7 @@ export interface EmailTokenRequest {
 }
 
 /** Stores a new single-use link token and returns it for the email; only its hash is stored. */
-export async function issueEmailToken(db: Database, logger: Logger, request: EmailTokenRequest, now: Date): Promise<string> {
+export async function issueEmailToken(db: Queryable, logger: Logger, request: EmailTokenRequest, now: Date): Promise<string> {
   const token = newToken();
   await db.insert(emailTokens).values({ ...request, id: hashToken(token), expiresAt: new Date(now.getTime() + EMAIL_TOKEN_LIFETIME_MS[request.purpose]) });
   logger.debug({ purpose: request.purpose, userId: request.userId }, 'Email link issued');

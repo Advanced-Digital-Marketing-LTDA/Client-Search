@@ -1,5 +1,5 @@
 import * as fc from 'fast-check';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken } from './auth/email-tokens.js';
 import { resetPassword } from './auth/flows.js';
@@ -320,6 +320,15 @@ describe('changing the email', () => {
     const mistypedLink = await changeLink(mistyped);
     await requestEmailChange(deps(), replaced, owner.email);
     expect(await confirmEmailChange(deps(), mistypedLink)).toBe('invalid');
+  });
+
+  it('leaves exactly one working link when the same account asks for two addresses at once', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const user = await newUser();
+      await Promise.all([requestEmailChange(deps(), user, uniqueEmail('overlap-a')), requestEmailChange(deps(), user, uniqueEmail('overlap-b'))]);
+      const pending = await db.select({ id: emailTokens.id }).from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email'), isNull(emailTokens.usedAt)));
+      expect(pending).toHaveLength(1);
+    }
   });
 
   it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {
