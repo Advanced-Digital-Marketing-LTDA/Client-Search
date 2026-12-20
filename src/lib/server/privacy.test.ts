@@ -1,10 +1,11 @@
 import * as fc from 'fast-check';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken } from './auth/email-tokens.js';
+import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
-import { createUser, findUserByEmail, type User } from './auth/users.js';
+import { createUser, findUserByEmail, lockUser, type User } from './auth/users.js';
+import type { Queryable } from './db/client.js';
 import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
@@ -16,6 +17,8 @@ import { linkIn, startMailCatcher, type MailCatcher } from './testing/mail-catch
 
 const connection = appConnection();
 const { db } = connection;
+/** A pool of its own for watching lock waits, so it never queues behind the connections a test holds. */
+const observer = appConnection();
 let catcher: MailCatcher;
 beforeAll(async () => {
   catcher = await startMailCatcher();
@@ -23,12 +26,31 @@ beforeAll(async () => {
 afterAll(async () => {
   await catcher.close();
   await connection.pool.end();
+  await observer.pool.end();
 });
 
 const deps = (logs = captureLogs(), now = new Date()) => authDeps(db, logs, catcher, now);
 const newUser = (email = uniqueEmail()) => createUser(db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
 /** The user with a live signed-in session, as a request to change the email would carry. */
 const signedInAs = async (user: User) => ({ user, session: (await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date())).session });
+/** Opens a transaction that holds the account's lock, for another operation to run against, until `commit` is called. */
+const openAccountLock = async (userId: string) => {
+  let commit!: () => void;
+  const committing = new Promise<void>(resolve => (commit = resolve));
+  let held!: (tx: Queryable) => void;
+  const isHeld = new Promise<Queryable>(resolve => (held = resolve));
+  const committed = db.transaction(async tx => {
+    await lockUser(tx, userId);
+    held(tx);
+    await committing;
+  });
+  return { tx: await isHeld, commit: () => (commit(), committed) };
+};
+/** Waits until a query on the users table is waiting for a lock, or until `done` says the operation already finished. */
+const untilBlockedOrDone = (done: () => boolean) =>
+  expect
+    .poll(async () => done() || (await observer.db.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%"users"%'`)).rows[0]!.waiting > 0, { timeout: 5000 })
+    .toBe(true);
 const workspaceOf = async (user: User) => (await db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
 const eventsOf = (userId: string, event: string) =>
   db
@@ -348,23 +370,29 @@ describe('changing the email', () => {
 
   it('cancels a link that was being issued while the account signed out everywhere', async () => {
     const user = await newUser();
-    let release!: () => void;
-    const held = new Promise<void>(resolve => (release = resolve));
-    let locked!: () => void;
-    const isLocked = new Promise<void>(resolve => (locked = resolve));
-    const issuing = db.transaction(async tx => {
-      await tx.select().from(users).where(eq(users.id, user.id)).for('update');
-      await issueEmailToken(tx, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('in-flight'), userId: user.id }, new Date());
-      locked();
-      await held;
-    });
-    await isLocked;
-    const signingOut = endAllSessions(db, captureLogs().logger, user.id);
-    await new Promise(resolve => setTimeout(resolve, 200));
-    release();
-    await issuing;
+    const issuing = await openAccountLock(user.id);
+    await issueEmailToken(issuing.tx, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail('in-flight'), userId: user.id }, new Date());
+    let signedOut = false;
+    const signingOut = endAllSessions(db, captureLogs().logger, user.id).finally(() => (signedOut = true));
+    await untilBlockedOrDone(() => signedOut);
+    await issuing.commit();
     await signingOut;
     expect(await db.select().from(emailTokens).where(and(eq(emailTokens.userId, user.id), eq(emailTokens.purpose, 'change_email')))).toEqual([]);
+  });
+
+  it('refuses a link revoked by a request that held the account while it was opened, without deadlocking', async () => {
+    const current = await signedInAs(await newUser());
+    const next = uniqueEmail('crossing');
+    await requestEmailChange(deps(), current, next);
+    const link = await changeLink(next);
+    const replacing = await openAccountLock(current.user.id);
+    let settled = false;
+    const confirming = confirmEmailChange(deps(), link).finally(() => (settled = true));
+    await untilBlockedOrDone(() => settled);
+    await revokeEmailTokens(replacing.tx, captureLogs().logger, current.user.id, 'change_email');
+    await replacing.commit();
+    expect(await confirming).toBe('invalid');
+    expect((await findUserByEmail(db, current.user.email))?.id).toBe(current.user.id);
   });
 
   it('moves one account and answers taken for the other when two links for the same address are opened at once', async () => {

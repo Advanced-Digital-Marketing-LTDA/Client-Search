@@ -373,9 +373,12 @@ describe('the audit trail', () => {
       { msg: 'Email link issued', purpose: 'verify_email', userId: user.id },
       { msg: 'Email link looked up', purpose: 'verify_email', found: false },
       { msg: 'Email link looked up', purpose: 'verify_email', found: true },
+      { msg: 'Email link looked up', purpose: 'verify_email', found: true },
       { msg: 'Email link checked', purpose: 'verify_email', accepted: true },
       { msg: 'Email link issued', purpose: 'reset_password', userId: user.id },
+      { msg: 'Email link looked up', purpose: 'reset_password', found: false },
       { msg: 'Email link checked', purpose: 'reset_password', accepted: false },
+      { msg: 'Email link looked up', purpose: 'reset_password', found: true },
       { msg: 'Email link checked', purpose: 'reset_password', accepted: true }
     ]);
   });

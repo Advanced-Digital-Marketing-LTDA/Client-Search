@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
 import { emailTokens } from '../db/schema.js';
 import { hashToken, newToken } from './tokens.js';
+import { lockUser } from './users.js';
 
 export type EmailTokenPurpose = (typeof emailTokens.$inferSelect)['purpose'];
 export type EmailToken = typeof emailTokens.$inferSelect;
@@ -44,10 +45,14 @@ export async function findEmailToken(db: Queryable, logger: Logger, token: strin
 }
 
 /**
- * Uses a link token once. Returns its row if it was unused, unexpired and for this purpose; marking it used and checking
- * that happen in one statement, so two clicks can't both succeed.
+ * Uses a link token once, inside the caller's transaction. Returns its row if it was unused, unexpired and for this
+ * purpose; marking it used and checking that happen in one statement, so two clicks can't both succeed. A link for an
+ * account locks that account first, the order every change to an account's links takes, so they cannot deadlock; a link
+ * revoked while the lock was awaited is refused.
  */
 export async function consumeEmailToken(db: Queryable, logger: Logger, token: string, purpose: EmailTokenPurpose, now: Date): Promise<EmailToken | undefined> {
+  const found = await findEmailToken(db, logger, token, purpose, now);
+  if (found?.userId) await lockUser(db, found.userId);
   const [row] = await db.update(emailTokens).set({ usedAt: now }).where(usable(token, purpose, now)).returning();
   logger.debug({ purpose, accepted: row !== undefined }, 'Email link checked');
   return row;
