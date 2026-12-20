@@ -104,13 +104,6 @@ jobs:
       # As behind Coolify's proxy: the E2E suite gives each test its own X-Forwarded-For address.
       ADDRESS_HEADER: X-Forwarded-For
       XFF_DEPTH: '1'
-      LEGAL_NAME: Example Servicos Digitais LTDA
-      LEGAL_ID: CNPJ 00.000.000/0001-91
-      LEGAL_ADDRESS: Rua Exemplo, 100, Sao Paulo - SP, 01000-000, Brazil
-      LEGAL_PRIVACY_EMAIL: privacy@e2e.clientsearch.example
-      LEGAL_DPO_NAME: Ana Exemplo
-      LEGAL_HOSTING: Example Hosting GmbH, Germany
-      LEGAL_EMAIL_PROVIDER: Example Mail Inc., United States
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -138,7 +131,7 @@ jobs:
         env:
           DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
-          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e LEGAL_NAME -e LEGAL_ID -e LEGAL_ADDRESS -e LEGAL_PRIVACY_EMAIL -e LEGAL_DPO_NAME -e LEGAL_HOSTING -e LEGAL_EMAIL_PROVIDER clientsearch
+          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
       - name: Log a refused cross-site form post
         run: |
@@ -151,7 +144,7 @@ jobs:
           set +e
           # Port 1 refuses every connection, so the role and the random password are never checked.
           password=$(openssl rand -hex 16)
-          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e LEGAL_NAME -e LEGAL_ID -e LEGAL_ADDRESS -e LEGAL_PRIVACY_EMAIL -e LEGAL_DPO_NAME -e LEGAL_HOSTING -e LEGAL_EMAIL_PROVIDER -e "DATABASE_URL=postgres://clientsearch_app:${password}@127.0.0.1:1/clientsearch?sslmode=disable" clientsearch > startup.log 2>&1
+          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e "DATABASE_URL=postgres://clientsearch_app:${password}@127.0.0.1:1/clientsearch?sslmode=disable" clientsearch > startup.log 2>&1
           status=$?
           cat startup.log
           if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then echo "The server did not exit with an error (status $status)"; exit 1; fi

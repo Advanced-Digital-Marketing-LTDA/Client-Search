@@ -35,22 +35,6 @@ The web server reads these. Sign-in links, email confirmations and password rese
 
 Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
 
-## Legal pages
-
-The web server reads these and shows them on the privacy policy and terms (`/privacy`, `/terms`, `/pt/privacidade`, `/pt/termos`). The LGPD requires the policy to name the controller, the encarregado and their contact (arts. 9 and 41). Each is one line of plain text, up to 200 characters, without `<` or `>`. Whoever runs a copy of ClientSearch sets their own details; for the hosted app that is Advanced Digital Marketing LTDA.
-
-| Variable | Required | What it does |
-| --- | --- | --- |
-| `LEGAL_NAME` | Yes | The company's legal name, such as `Advanced Digital Marketing LTDA`. |
-| `LEGAL_ID` | Yes | Its registration, such as `CNPJ 12.345.678/0001-90`. |
-| `LEGAL_ADDRESS` | Yes | Its postal address on one line. |
-| `LEGAL_PRIVACY_EMAIL` | Yes | Where users send privacy requests and reach the encarregado, such as `privacy@example.com`. Someone must answer within 15 days. |
-| `LEGAL_DPO_NAME` | Yes | The encarregado (data protection officer): a person's name, or a company's name when it is an outside firm. |
-| `LEGAL_HOSTING` | Yes | The hosting provider and the country the server is in, such as `Contabo GmbH, Germany`. |
-| `LEGAL_EMAIL_PROVIDER` | Yes | The SMTP provider in `SMTP_URL` and its country, such as `Example Mail Inc., United States`. |
-
-The privacy policy says that transfers to a country the ANPD has not recognized as adequate run under the ANPD standard contractual clauses. Have those clauses in the contract with each such provider before going live. A change to either page's text needs a new `LEGAL_VERSION` in `src/lib/server/legal.ts`, which makes every user accept again.
-
 ## Behind Coolify's proxy
 
 Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one. The app refuses to start with an `https` `ORIGIN` and no `ADDRESS_HEADER`.

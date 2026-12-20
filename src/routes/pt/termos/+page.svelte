@@ -1,5 +1,6 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
+  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -24,7 +25,7 @@
   <p>Podemos suspender uma conta que descumpra estas regras.</p>
 
   <h2>4. Seus dados</h2>
-  <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode pedir uma cópia ou excluir sua conta a qualquer momento escrevendo para <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
+  <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode pedir uma cópia ou excluir sua conta a qualquer momento escrevendo para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
 
   <h2>5. Planos vitalícios</h2>
   <p>Um plano vitalício dá acesso ao ClientSearch hospedado enquanto {legal.name} o operar. Se {legal.name} encerrar suas atividades, os planos vitalícios deixam de ser honrados e, a partir de então, o ClientSearch é oferecido apenas como software que você hospeda por conta própria.</p>
@@ -36,5 +37,5 @@
   <p>Quando mudamos estes termos, a versão muda, e você vê e aceita a nova versão antes de continuar usando o ClientSearch. Se não aceitar, você pode excluir sua conta.</p>
 
   <h2>8. Lei aplicável</h2>
-  <p>Estes termos seguem as leis do Brasil. Dúvidas podem ser enviadas para <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
+  <p>Estes termos seguem as leis do Brasil. Dúvidas podem ser enviadas para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
 </LegalPage>

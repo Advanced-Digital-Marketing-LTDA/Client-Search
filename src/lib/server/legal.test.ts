@@ -3,11 +3,10 @@ import { and, eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createUser } from './auth/users.js';
 import { securityEvents, users } from './db/schema.js';
-import { loadWebEnv } from './env.js';
 import { acceptTerms, hasAcceptedCurrentTerms, LEGAL_VERSION, legalDetailsOf } from './legal.js';
 import { CONTEXT, uniqueEmail } from './testing/auth.js';
 import { appConnection } from './testing/database.js';
-import { LEGAL_ENV } from './testing/legal-env.js';
+import { CHECKED_TEST_COMPANY, TEST_COMPANY } from './testing/company.js';
 import { captureLogs } from './testing/log-capture.js';
 
 const connection = appConnection();
@@ -17,17 +16,37 @@ const { db } = connection;
 const newUser = () => createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
 
 describe('legalDetailsOf', () => {
-  it('names the controller, the encarregado and the processors from the environment', () => {
-    const env = loadWebEnv({ ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', DATABASE_URL: 'postgres://a:b@127.0.0.1:5432/c?sslmode=disable', SMTP_URL: 'smtp://127.0.0.1:2525', EMAIL_FROM: 'a@b.example', TOTP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'), ADMIN_EMAILS: 'a@b.example', ...LEGAL_ENV, LEGAL_NAME: ' Other LTDA ' });
-    expect(legalDetailsOf(env)).toEqual({
-      name: 'Other LTDA',
-      id: LEGAL_ENV.LEGAL_ID,
-      address: LEGAL_ENV.LEGAL_ADDRESS,
-      privacyEmail: 'privacy@clientsearch.example',
-      dpoName: LEGAL_ENV.LEGAL_DPO_NAME,
-      hosting: LEGAL_ENV.LEGAL_HOSTING,
-      emailProvider: LEGAL_ENV.LEGAL_EMAIL_PROVIDER
-    });
+  const LINES = ['name', 'id', 'address', 'dpoName', 'hosting', 'emailProvider'] as const;
+  const refused = (field: string, message: string) => new RegExp(`^Invalid company details in src/lib/server/company\\.ts: ${field}: ${message}`);
+
+  it('keeps each detail trimmed, the privacy email lower-cased, and nothing missing once all are filled in', () => {
+    expect(legalDetailsOf(TEST_COMPANY)).toEqual({ details: CHECKED_TEST_COMPANY, missing: [] });
+  });
+
+  it('lists every detail still not filled in, in the order the file gives them', () => {
+    const empty = { name: null, id: null, address: null, privacyEmail: null, dpoName: null, hosting: null, emailProvider: null };
+    expect(legalDetailsOf(empty)).toEqual({ details: empty, missing: ['name', 'id', 'address', 'privacyEmail', 'dpoName', 'hosting', 'emailProvider'] });
+    expect(legalDetailsOf({ ...TEST_COMPANY, address: null })).toMatchObject({ missing: ['address'] });
+  });
+
+  it('accepts any one line of plain text up to 200 characters, trimmed', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...LINES), fc.string({ minLength: 1, maxLength: 200 }).filter(value => value.trim() !== '' && !/[\r\n<>]/.test(value)), (field, value) => {
+        expect(legalDetailsOf({ ...TEST_COMPANY, [field]: ` ${value} ` }).details[field]).toBe(value.trim());
+      })
+    );
+  });
+
+  it('refuses a detail that is blank, more than one line, longer than 200 characters or holds markup, naming it', () => {
+    for (const field of LINES) {
+      for (const value of ['', '   ', 'A\nB', 'A\rB', '<b>A</b>', 'x'.repeat(201)]) expect(() => legalDetailsOf({ ...TEST_COMPANY, [field]: value })).toThrow(refused(field, 'must be one line of plain text, up to 200 characters, without < or >'));
+      expect(legalDetailsOf({ ...TEST_COMPANY, [field]: 'x'.repeat(200) }).details[field]).toBe('x'.repeat(200));
+    }
+  });
+
+  it('refuses a privacy email that is not an address, and names every bad detail in one error', () => {
+    for (const value of ['', 'nope', 'a@b', 'Name <a@b.example>']) expect(() => legalDetailsOf({ ...TEST_COMPANY, privacyEmail: value })).toThrow(refused('privacyEmail', 'must be an email address'));
+    expect(() => legalDetailsOf({ ...TEST_COMPANY, name: '', privacyEmail: 'nope' })).toThrow(/: name: .+; privacyEmail: must be an email address$/);
   });
 });
 

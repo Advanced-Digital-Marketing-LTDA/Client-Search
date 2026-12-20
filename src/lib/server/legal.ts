@@ -1,10 +1,11 @@
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
+import { z } from 'zod';
 import { recordEvent, type RequestContext } from './auth/audit.js';
 import type { User } from './auth/users.js';
 import type { Database } from './db/client.js';
+import type { CompanyDetails } from './company.js';
 import { users } from './db/schema.js';
-import type { WebEnv } from './env.js';
 
 /**
  * The date the current terms and privacy policy took effect. Change it with any material change to either page, in
@@ -12,27 +13,35 @@ import type { WebEnv } from './env.js';
  */
 export const LEGAL_VERSION = '2026-12-20';
 
+/** One line of plain text, such as the company's name or address. */
+const line = z
+  .string()
+  .trim()
+  .regex(/^[^\r\n<>]{1,200}$/, 'must be one line of plain text, up to 200 characters, without < or >')
+  .nullable();
+const detailsSchema = z.object({
+  name: line,
+  id: line,
+  address: line,
+  privacyEmail: z.email('must be an email address').transform(value => value.toLowerCase()).nullable(),
+  dpoName: line,
+  hosting: line,
+  emailProvider: line
+});
+
 /** Who runs this copy of ClientSearch and who processes data for them, as the legal pages name them. */
 export interface LegalDetails {
-  name: string;
-  id: string;
-  address: string;
-  privacyEmail: string;
-  dpoName: string;
-  hosting: string;
-  emailProvider: string;
+  details: CompanyDetails;
+  /** The details still not filled in. */
+  missing: (keyof CompanyDetails)[];
 }
 
-export function legalDetailsOf(env: WebEnv): LegalDetails {
-  return {
-    name: env.LEGAL_NAME,
-    id: env.LEGAL_ID,
-    address: env.LEGAL_ADDRESS,
-    privacyEmail: env.LEGAL_PRIVACY_EMAIL,
-    dpoName: env.LEGAL_DPO_NAME,
-    hosting: env.LEGAL_HOSTING,
-    emailProvider: env.LEGAL_EMAIL_PROVIDER
-  };
+/** Checks the company details, naming every bad one in one error, and lists those still not filled in. */
+export function legalDetailsOf(company: CompanyDetails): LegalDetails {
+  const parsed = detailsSchema.safeParse(company);
+  if (!parsed.success) throw new Error(`Invalid company details in src/lib/server/company.ts: ${parsed.error.issues.map(issue => `${String(issue.path[0])}: ${issue.message}`).join('; ')}`);
+  const details = parsed.data;
+  return { details, missing: (Object.keys(details) as (keyof CompanyDetails)[]).filter(key => details[key] === null) };
 }
 
 export function hasAcceptedCurrentTerms(user: Pick<User, 'legalVersion'>): boolean {

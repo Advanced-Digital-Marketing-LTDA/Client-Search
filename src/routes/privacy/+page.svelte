@@ -1,5 +1,6 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
+  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -9,7 +10,7 @@
 
   <h2>Who is responsible</h2>
   <p>{legal.name} ({legal.id}), {legal.address}, runs ClientSearch and is the controller of your personal data.</p>
-  <p>Our data protection officer (encarregado) is {legal.dpoName}. Write to <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a> about anything in this policy.</p>
+  <p>Our data protection officer (encarregado) is {legal.dpoName}. Write to <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> about anything in this policy.</p>
 
   <h2>What we process, why and for how long</h2>
   <div class="table">
@@ -53,7 +54,7 @@
     <li>stop processing based on legitimate interest, when you object to it;</li>
     <li>delete your account and the data in it.</li>
   </ul>
-  <p>Email <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a> from the address on your account. We confirm we received your request and answer in full within 15 days (art. 19). When you delete your account, everything in it is deleted; the access and security logs stay until their 6 months end, because the law requires the access log and the security log protects other accounts.</p>
+  <p>Email <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> from the address on your account. We confirm we received your request and answer in full within 15 days (art. 19). When you delete your account, everything in it is deleted; the access and security logs stay until their 6 months end, because the law requires the access log and the security log protects other accounts.</p>
   <p>You can also complain to the ANPD.</p>
 
   <h2>Security</h2>

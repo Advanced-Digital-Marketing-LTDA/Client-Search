@@ -1,13 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { LEGAL_ENV } from './testing/legal-env.js';
 import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
-const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example', ADDRESS_HEADER: 'X-Forwarded-For', ...LEGAL_ENV };
-const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'], ADDRESS_HEADER: 'X-Forwarded-For', ...LEGAL_ENV, LEGAL_PRIVACY_EMAIL: 'privacy@clientsearch.example' };
+const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example', ADDRESS_HEADER: 'X-Forwarded-For' };
+const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'], ADDRESS_HEADER: 'X-Forwarded-For' };
 
 describe('loadWebEnv', () => {
   it('reads a complete environment', () => {
@@ -247,32 +246,6 @@ describe('mail and sign-in settings', () => {
     expect(web({ ADMIN_EMAILS: '' })).toThrow(/^Invalid environment: ADMIN_EMAILS\.0: /);
     expect(web({ ADMIN_EMAILS: 'a@x.example,nope' })).toThrow(/^Invalid environment: ADMIN_EMAILS\.1: /);
     expect(web({ ADMIN_EMAILS: undefined })).toThrow(/^Invalid environment: ADMIN_EMAILS: /);
-  });
-});
-
-describe('legal details', () => {
-  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: 'local', ...overrides });
-  const lines = ['LEGAL_NAME', 'LEGAL_ID', 'LEGAL_ADDRESS', 'LEGAL_DPO_NAME', 'LEGAL_HOSTING', 'LEGAL_EMAIL_PROVIDER'] as const;
-
-  it('requires every detail the privacy policy names', () => {
-    for (const name of [...lines, 'LEGAL_PRIVACY_EMAIL']) expect(web({ [name]: undefined })).toThrow(new RegExp(`^Invalid environment: ${name}: `));
-  });
-
-  it('keeps each detail as one trimmed line of plain text', async () => {
-    await fc.assert(
-      fc.property(fc.constantFrom(...lines), fc.string({ minLength: 1, maxLength: 200 }).filter(value => value.trim() !== '' && !/[\r\n<>]/.test(value)), (name, value) => {
-        expect(web({ [name]: ` ${value} ` })()[name]).toBe(value.trim());
-      })
-    );
-    for (const name of lines) {
-      for (const value of ['', '   ', 'A\nB', 'A\rB', '<b>A</b>', 'x'.repeat(201)]) expect(web({ [name]: value })).toThrow(new RegExp(`^Invalid environment: ${name}: must be one line of plain text, up to 200 characters`));
-      expect(web({ [name]: 'x'.repeat(200) })()[name]).toBe('x'.repeat(200));
-    }
-  });
-
-  it('reads the privacy email lower-cased and refuses anything that is not an address', () => {
-    expect(web({ LEGAL_PRIVACY_EMAIL: 'DPO@Example.com' })().LEGAL_PRIVACY_EMAIL).toBe('dpo@example.com');
-    for (const value of ['', 'nope', 'a@b', 'Name <a@b.example>']) expect(web({ LEGAL_PRIVACY_EMAIL: value })).toThrow(/^Invalid environment: LEGAL_PRIVACY_EMAIL: /);
   });
 });
 
