@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fc from 'fast-check';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -423,9 +424,10 @@ describe('changing the email', () => {
 
   it('refuses an unknown, expired or other-purpose link', async () => {
     const user = await newUser();
-    const at = new Date('2026-12-19T08:30:00Z');
-    expect(await confirmEmailChange(deps(captureLogs(), at), 'not-a-token')).toBe('invalid');
-    expect(await db.select().from(securityEvents).where(and(eq(securityEvents.event, 'email_changed'), eq(securityEvents.createdAt, at)))).toMatchObject([{ succeeded: false, userId: null, details: { reason: 'link invalid, used or expired' } }]);
+    // A browser name of its own finds this run's entry alone, however often the suite has run against the database.
+    const context = { ...CONTEXT, userAgent: `invalid-link-${randomUUID()}` };
+    expect(await confirmEmailChange({ ...deps(), context }, 'not-a-token')).toBe('invalid');
+    expect(await db.select().from(securityEvents).where(eq(securityEvents.userAgent, context.userAgent))).toMatchObject([{ event: 'email_changed', succeeded: false, userId: null, details: { reason: 'link invalid, used or expired' } }]);
     const signIn = await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: uniqueEmail(), userId: user.id }, new Date());
     expect(await confirmEmailChange(deps(), signIn)).toBe('invalid');
     const orphan = await issueEmailToken(db, captureLogs().logger, { purpose: 'change_email', email: uniqueEmail(), userId: null }, new Date());
