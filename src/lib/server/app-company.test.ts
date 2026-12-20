@@ -5,7 +5,7 @@ import { TEST_COMPANY } from './testing/company.js';
 import { captureLogs } from './testing/log-capture.js';
 
 // Its own file, since the app is configured once per process.
-it('logs no missing company details once all are filled in', () => {
+it('logs no missing company details once all are filled in, as in the test company fixture', () => {
   const env = loadWebEnv({
     ORIGIN: 'http://localhost:3000',
     SOURCE_COMMIT: 'local',

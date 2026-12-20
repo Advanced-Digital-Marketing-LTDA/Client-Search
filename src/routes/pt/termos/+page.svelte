@@ -6,7 +6,7 @@
 </script>
 
 <LegalPage title="Termos de Uso" lang="pt-BR" version={data.version} versionLabel="Versão" other={{ href: '/terms', label: 'In English', lang: 'en' }}>
-  <p>Estes termos são um acordo entre você e {legal.name} ({legal.id}), {legal.address}, que opera o ClientSearch. Você os aceita ao começar a usar sua conta. A <a href="/pt/privacidade">Política de Privacidade</a> explica como tratamos seus dados.</p>
+  <p>Estes termos são um acordo entre você e {legal.name} ({legal.id}), {legal.address}, que opera o ClientSearch. Você os aceita na página exibida antes do primeiro uso da sua conta, e o app fica fechado para você até aceitar. A <a href="/pt/privacidade">Política de Privacidade</a> explica como tratamos seus dados.</p>
 
   <h2>1. Quem pode usar o ClientSearch</h2>
   <p>Você precisa ter 18 anos ou mais e usar o ClientSearch no seu negócio ou trabalho. Você guarda seus dados de acesso só para si e responde pelo que acontece na sua conta.</p>

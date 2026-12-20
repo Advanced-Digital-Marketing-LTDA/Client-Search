@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createUser } from './auth/users.js';
+import { COMPANY } from './company.js';
 import { securityEvents, users } from './db/schema.js';
 import { acceptTerms, hasAcceptedCurrentTerms, LEGAL_VERSION, legalDetailsOf } from './legal.js';
 import { CONTEXT, uniqueEmail } from './testing/auth.js';
@@ -42,6 +43,21 @@ describe('legalDetailsOf', () => {
       for (const value of ['', '   ', 'A\nB', 'A\rB', '<b>A</b>', 'x'.repeat(201)]) expect(() => legalDetailsOf({ ...TEST_COMPANY, [field]: value })).toThrow(refused(field, 'must be one line of plain text, up to 200 characters, without < or >'));
       expect(legalDetailsOf({ ...TEST_COMPANY, [field]: 'x'.repeat(200) }).details[field]).toBe('x'.repeat(200));
     }
+  });
+
+  it('counts the 200-character limit in characters, not in UTF-16 code units', async () => {
+    const emoji = '\u{1F3CA}';
+    expect(legalDetailsOf({ ...TEST_COMPANY, name: emoji.repeat(200) }).details.name).toBe(emoji.repeat(200));
+    expect(() => legalDetailsOf({ ...TEST_COMPANY, name: emoji.repeat(201) })).toThrow(refused('name', 'must be one line of plain text, up to 200 characters, without < or >'));
+    await fc.assert(
+      fc.property(fc.string({ unit: 'binary', minLength: 1, maxLength: 200 }).filter(value => value.trim() !== '' && !/[\r\n<>]/.test(value)), value => {
+        expect(legalDetailsOf({ ...TEST_COMPANY, name: value }).details.name).toBe(value.trim());
+      })
+    );
+  });
+
+  it('accepts the company details file as it is in the repo', () => {
+    expect(() => legalDetailsOf(COMPANY)).not.toThrow();
   });
 
   it('refuses a privacy email that is not an address, and names every bad detail in one error', () => {
@@ -105,7 +121,7 @@ describe('acceptTerms', () => {
   it('saves nothing on the user when the audit entry cannot be written', async () => {
     const user = await newUser();
     // Postgres refuses a NUL character in text, so the audit insert fails after the user row was updated.
-    await expect(acceptTerms(db, captureLogs().logger, { ip: '203.0.113.7\u0000', userAgent: null }, user.id, new Date())).rejects.toThrow();
+    await expect(acceptTerms(db, captureLogs().logger, { ip: '203.0.113.7\u0000', userAgent: null }, user.id, new Date())).rejects.toMatchObject({ query: expect.stringMatching(/^insert into "security_events"/), cause: { code: '22021' } });
     expect((await db.select().from(users).where(eq(users.id, user.id)))[0]).toMatchObject({ legalVersion: null, legalAcceptedAt: null });
   });
 

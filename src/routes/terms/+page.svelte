@@ -6,7 +6,7 @@
 </script>
 
 <LegalPage title="Terms of Service" lang="en" version={data.version} versionLabel="Version" other={{ href: '/pt/termos', label: 'Em português', lang: 'pt-BR' }}>
-  <p>These terms are an agreement between you and {legal.name} ({legal.id}), {legal.address}, which runs ClientSearch. You accept them when you start using your account. The <a href="/privacy">Privacy Policy</a> explains how we handle your data.</p>
+  <p>These terms are an agreement between you and {legal.name} ({legal.id}), {legal.address}, which runs ClientSearch. You accept them on the page shown before you first use your account, and the app stays closed to you until you do. The <a href="/privacy">Privacy Policy</a> explains how we handle your data.</p>
 
   <h2>1. Who can use ClientSearch</h2>
   <p>You must be 18 or older and use ClientSearch for your business or work. You keep your sign-in details to yourself and are responsible for what happens under your account.</p>

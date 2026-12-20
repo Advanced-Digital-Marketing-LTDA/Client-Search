@@ -9,7 +9,8 @@ import { users } from './db/schema.js';
 
 /**
  * The date the current terms and privacy policy took effect. Change it with any material change to either page, in
- * every language: every user then accepts again before going on.
+ * every language: every user then accepts again before going on. A second change on the same day adds a suffix, such
+ * as 2026-12-20.2, since only a new value asks users again.
  */
 export const LEGAL_VERSION = '2026-12-20';
 
@@ -17,7 +18,7 @@ export const LEGAL_VERSION = '2026-12-20';
 const line = z
   .string()
   .trim()
-  .regex(/^[^\r\n<>]{1,200}$/, 'must be one line of plain text, up to 200 characters, without < or >')
+  .regex(/^[^\r\n<>]{1,200}$/u, 'must be one line of plain text, up to 200 characters, without < or >')
   .nullable();
 const detailsSchema = z.object({
   name: line,

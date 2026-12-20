@@ -36,6 +36,17 @@ describe('the accept-terms page', () => {
     expect(await run(load as Run, await webEvent(app.connection, '/accept-terms?next=%2F%2Fevil.example', { token }))).toEqual({ data: { version: LEGAL_VERSION, next: '/app', accepted: null } });
   });
 
+  it('never sends the user back to this page after it, so it can’t loop', async () => {
+    const user = await newUser();
+    const token = await tokenFor(app.connection, user);
+    for (const next of ['/accept-terms', '/accept-terms?next=%2Fapp', '/accept-terms/', '/accept-terms//#top']) {
+      expect(await run(load as Run, await webEvent(app.connection, `/accept-terms?next=${encodeURIComponent(next)}`, { token }))).toMatchObject({ data: { next: '/app' } });
+    }
+    expect(await run(accept, await post(user, { ...BOTH, next: '/accept-terms?next=%2Fapp' }))).toEqual({ redirect: { status: 303, location: '/app' } });
+    expect(await run(load as Run, await webEvent(app.connection, '/accept-terms?next=%2Faccept-terms', { token }))).toEqual({ redirect: { status: 303, location: '/app' } });
+    expect(await run(load as Run, await webEvent(app.connection, '/accept-terms?next=%2Faccept-terms-help', { token }))).toEqual({ redirect: { status: 303, location: '/accept-terms-help' } });
+  });
+
   it('tells a user who accepted an older version that the terms changed', async () => {
     const user = await newUser();
     await app.connection.db.update(users).set({ legalVersion: '2000-01-01', legalAcceptedAt: new Date() }).where(eq(users.id, user.id));

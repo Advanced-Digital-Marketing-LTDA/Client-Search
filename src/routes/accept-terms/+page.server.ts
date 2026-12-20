@@ -8,9 +8,17 @@ import { formError, readForm } from '#lib/server/forms.js';
 import { acceptTerms, hasAcceptedCurrentTerms, LEGAL_VERSION } from '#lib/server/legal.js';
 import type { Actions, PageServerLoad } from './$types';
 
+const PAGE = '/accept-terms';
+
+/** Where to go once the terms are accepted: a same-site path, and never this page, which would loop. */
+function nextAfterTerms(value: string | null): string {
+  const next = safeNext(value);
+  return next.split(/[?#]/)[0]!.replace(/\/+$/, '') === PAGE ? '/app' : next;
+}
+
 export const load: PageServerLoad = event => {
   const { user } = signedIn(event);
-  const next = safeNext(event.url.searchParams.get('next'));
+  const next = nextAfterTerms(event.url.searchParams.get('next'));
   if (hasAcceptedCurrentTerms(user)) {
     event.locals.log.debug({ userId: user.id }, 'Terms already accepted; sent on');
     redirect(303, next);
@@ -38,6 +46,6 @@ export const actions: Actions = {
       return formError(409, `The terms changed to version ${LEGAL_VERSION} while this page was open. Read them again and accept the current version.`);
     }
     await acceptTerms(webDatabase().db, event.locals.log, requestContext(event), user.id, new Date());
-    redirect(303, safeNext(form.data.next));
+    redirect(303, nextAfterTerms(form.data.next));
   }
 };

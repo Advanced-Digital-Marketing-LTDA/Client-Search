@@ -4,7 +4,7 @@ import { linkPath, waitForMail } from './mail.js';
 
 test('download my data, rename the workspace, move to a new email, then delete the account', async ({ page }) => {
   const address = email('privacy');
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'new account');
   await page.getByRole('link', { name: 'Privacy settings' }).click();
   await expect(page).toHaveURL(/\/settings\/privacy$/);
 
@@ -30,7 +30,7 @@ test('download my data, rename the workspace, move to a new email, then delete t
   await expect(page).toHaveURL(/\/signin\?notice=email_changed$/);
   await waitForMail(address, 'Your ClientSearch email was changed');
 
-  await signInByLink(page, next);
+  await signInByLink(page, next, 'returning');
   await expect(page.getByRole('heading', { name: 'Pool Pros' })).toBeVisible();
   await page.goto('/settings/privacy');
   await page.getByLabel(`Type ${next} to confirm`).fill(next);
