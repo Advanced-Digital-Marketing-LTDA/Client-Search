@@ -4,12 +4,13 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, finds, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, rateLimits, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
 import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
-import { LOG_MONTHS, monthsBefore, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
+import { LIMITS } from './limits.js';
+import { LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -64,6 +65,8 @@ describe('sweepRetention', () => {
       { sessionId: challenge.session.id, purpose: 'register', challenge: 'old', expiresAt: daysBefore(0, 1) },
       { sessionId: liveSession.session.id, purpose: 'register', challenge: 'live', expiresAt: daysBefore(-1) }
     ]);
+    const limit = (key: string, windowStartedAt: Date) => ({ key: `${key}-${user.id}`, windowStartedAt, hits: 3 });
+    await db.insert(rateLimits).values([limit('stale', daysBefore(RATE_LIMIT_DAYS, 1)), limit('current', daysBefore(RATE_LIMIT_DAYS))]);
     const logCutoff = monthsBefore(NOW, LOG_MONTHS);
     const event = (createdAt: Date) => ({ event: 'sign_out', succeeded: true, userId: user.id, createdAt });
     const [oldEvent, cutoffEvent] = await db.insert(securityEvents).values([event(new Date(logCutoff.getTime() - 1)), event(logCutoff)]).returning();
@@ -86,7 +89,7 @@ describe('sweepRetention', () => {
     ]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
@@ -94,6 +97,7 @@ describe('sweepRetention', () => {
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expiredSession.session.id)))).toEqual([]);
     expect(ids(await db.select({ id: emailTokens.id }).from(emailTokens).where(inArray(emailTokens.id, [expiredLink.id, liveLink.id])))).toEqual([liveLink.id]);
     expect(await db.select({ challenge: webauthnChallenges.challenge }).from(webauthnChallenges).where(inArray(webauthnChallenges.sessionId, [challenge.session.id, liveSession.session.id]))).toEqual([{ challenge: 'live' }]);
+    expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(inArray(rateLimits.key, [`stale-${user.id}`, `current-${user.id}`]))).toEqual([{ key: `current-${user.id}` }]);
     expect(ids(await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [oldEvent!.id, cutoffEvent!.id])))).toEqual([cutoffEvent!.id]);
     expect(ids(await db.select({ id: accessLogs.id }).from(accessLogs).where(inArray(accessLogs.id, [oldAccess!.id, cutoffAccess!.id])))).toEqual([cutoffAccess!.id]);
 
@@ -113,7 +117,16 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+  });
+
+  it('keeps a rate-limit counter for at least as long as the longest limit window', async () => {
+    const longest = Math.max(...Object.values(LIMITS).map(limit => limit.windowMs));
+    const key = `longest-${randomHash()}`;
+    await db.insert(rateLimits).values({ key, windowStartedAt: new Date(NOW.getTime() - longest), hits: 1 });
+    await sweepRetention(db, quiet(), NOW);
+    expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(eq(rateLimits.key, key))).toEqual([{ key }]);
+    expect(RATE_LIMIT_DAYS * DAY).toBeGreaterThanOrEqual(longest);
   });
 
   it('keeps logs for exactly 6 calendar months and unsaved finds for exactly 90 days, on a fixed calendar', async () => {

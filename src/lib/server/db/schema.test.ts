@@ -103,6 +103,23 @@ describe('LGPD records', () => {
     expect(await pgCode(db.insert(securityIncidents).values({ ...incident, decision: 'report', decisionReason: 'Emails at risk', reportedToAnpdAt: new Date(), peopleAffected: 0 }))).toBe('no error');
   });
 
+  it('refuses an incident whose times are out of order or whose text is blank', async () => {
+    const discoveredAt = new Date('2026-12-10T12:00:00Z');
+    const [before, after] = [new Date(discoveredAt.getTime() - 1), new Date(discoveredAt.getTime() + 1)];
+    const incident = { summary: 'Leak', discoveredAt, dataAffected: 'Emails', risks: 'Phishing', measures: 'Closed' };
+    const reported = { decision: 'report' as const, decisionReason: 'Emails at risk' };
+    const refused = [
+      { occurredAt: after },
+      { ...reported, reportedToAnpdAt: before },
+      { usersNotifiedAt: before },
+      ...['summary', 'dataAffected', 'risks', 'measures', 'delayReason'].map(field => ({ [field]: ' \t\n' })),
+      { decision: 'no_report' as const, decisionReason: '  ' }
+    ];
+    for (const bad of refused) expect(await pgCode(db.insert(securityIncidents).values({ ...incident, ...bad })), JSON.stringify(bad)).toBe('23514');
+    const onTheEdges = { ...incident, ...reported, occurredAt: discoveredAt, reportedToAnpdAt: discoveredAt, usersNotifiedAt: discoveredAt, delayReason: 'Found on a weekend' };
+    expect(await pgCode(db.insert(securityIncidents).values(onTheEdges))).toBe('no error');
+  });
+
   it('keeps the access log of an account after the account is deleted, for its legal hold', async () => {
     const [user] = await db.insert(users).values({ email: `gone-${randomUUID()}@clientsearch.example` }).returning();
     await db.insert(accessLogs).values({ userId: user!.id, ip: '203.0.113.9', method: 'GET', route: '/app' });

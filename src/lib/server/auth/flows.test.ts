@@ -312,6 +312,18 @@ describe('password reset', () => {
     expect(await resetPassword(deps(new Date(now.getTime() + 30 * 60 * 1000 - 1)), String(early), 'a brand new long password')).toBe(true);
   });
 
+  it('refuses a link sent to an address the account no longer has, such as one issued while the address was changing', async () => {
+    const user = await confirmedUser();
+    const token = await issueEmailToken(db, captureLogs().logger, { purpose: 'reset_password', email: user.email, userId: user.id }, new Date());
+    const moved = uniqueEmail('moved');
+    await db.update(users).set({ email: moved }).where(eq(users.id, user.id));
+    const logs = captureLogs();
+    expect(await resetPassword(authDeps(db, logs, catcher, new Date()), token, 'a brand new long password')).toBe(false);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, userId: user.id, msg: 'Password reset refused: the link was sent to an address the account no longer has' }));
+    expect((await db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, user.id)))[0]?.passwordHash).toBe(user.passwordHash);
+    expect((await signInWithPassword(deps(), moved, PASSWORD)).kind).toBe('signed_in');
+  });
+
   it('sends nothing for an email without an account, and logs the request', async () => {
     const email = uniqueEmail('nobody');
     await requestPasswordReset(deps(), email);
@@ -373,9 +385,12 @@ describe('the audit trail', () => {
       { msg: 'Email link issued', purpose: 'verify_email', userId: user.id },
       { msg: 'Email link looked up', purpose: 'verify_email', found: false },
       { msg: 'Email link looked up', purpose: 'verify_email', found: true },
+      { msg: 'Email link looked up', purpose: 'verify_email', found: true },
       { msg: 'Email link checked', purpose: 'verify_email', accepted: true },
       { msg: 'Email link issued', purpose: 'reset_password', userId: user.id },
+      { msg: 'Email link looked up', purpose: 'reset_password', found: false },
       { msg: 'Email link checked', purpose: 'reset_password', accepted: false },
+      { msg: 'Email link looked up', purpose: 'reset_password', found: true },
       { msg: 'Email link checked', purpose: 'reset_password', accepted: true }
     ]);
   });

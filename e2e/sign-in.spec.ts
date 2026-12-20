@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { hotp, totpStep } from '../src/lib/server/auth/totp.js';
 import { expect, test } from './fixtures.js';
-import { email, signInByLink } from './accounts.js';
+import { acceptTerms, email, signInByLink } from './accounts.js';
 import { linkPath, waitForMail } from './mail.js';
 
 const PASSWORD = 'a long enough e2e password';
@@ -43,6 +43,8 @@ test('a protected page sends a signed-out visitor to sign in, then back to it', 
   await expect(page.getByRole('status')).toBeVisible();
   await page.goto(linkPath(await waitForMail(address, 'Your ClientSearch sign-in link'), '/signin/link'));
   await page.getByRole('button', { name: 'Sign in to ClientSearch' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await acceptTerms(page);
   await expect(page).toHaveURL(/\/app$/);
 });
 
@@ -57,6 +59,10 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await page.locator('form', { hasText: 'With your password' }).getByLabel('Email').fill(address);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in with password' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await page.getByRole('button', { name: 'Accept and continue' }).click();
+  await expect(page).toHaveURL(/\/accept-terms\?next=%2Fapp$/);
+  await acceptTerms(page);
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'My workspace' })).toBeVisible();
   await expect(page.getByText('No finds yet.')).toBeVisible();
@@ -129,15 +135,25 @@ test.describe('rate limits', () => {
   }
 });
 
-test('sign in by email link creates the account', async ({ page }) => {
-  await signInByLink(page, email('link'));
+test('sign in by email link creates the account, and the next sign-in does not ask for the terms again', async ({ page }) => {
+  const address = email('link');
+  await signInByLink(page, address, 'new account');
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'My workspace' })).toBeVisible();
+  await signOut(page);
+  const visited: string[] = [];
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) visited.push(new URL(frame.url()).pathname);
+  });
+  await signInByLink(page, address, 'returning');
+  await expect(page).toHaveURL(/\/app$/);
+  expect(visited).toContain('/app');
+  expect(visited).not.toContain('/accept-terms');
 });
 
 test('reset a forgotten password and sign in with the new one', async ({ page }) => {
   const address = email('reset');
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'new account');
   await signOut(page);
   await page.getByRole('link', { name: 'Forgot your password?' }).click();
   await expect(page).toHaveURL(/\/reset-password$/);
@@ -156,7 +172,7 @@ test('reset a forgotten password and sign in with the new one', async ({ page })
 
 test('turn on an authenticator app, then sign in with a code and with a recovery code', async ({ page }) => {
   const address = email('totp');
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'new account');
   await page.goto('/settings/security');
   await page.getByRole('button', { name: 'Set up authenticator app' }).click();
   await expect(page.getByRole('img', { name: 'QR code for your authenticator app' })).toBeVisible();
@@ -168,14 +184,14 @@ test('turn on an authenticator app, then sign in with a code and with a recovery
   expect(codes).toHaveLength(10);
 
   await signOut(page);
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'returning');
   await expect(page).toHaveURL(/\/signin\/two-factor\?next=%2Fapp$/);
   await page.getByLabel('6-digit code').fill(hotp(key, totpStep(new Date())));
   await page.getByRole('button', { name: 'Confirm code' }).click();
   await expect(page).toHaveURL(/\/app$/);
 
   await signOut(page);
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'returning');
   await page.getByText('Use a recovery code').click();
   await page.getByLabel('Recovery code').fill(codes[0] ?? '');
   await page.getByRole('button', { name: 'Use recovery code' }).click();
@@ -196,7 +212,7 @@ async function addVirtualPasskey(page: Page) {
 test('add a passkey, then sign in with it as the second factor', async ({ page }) => {
   await addVirtualPasskey(page);
   const address = email('passkey');
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'new account');
   await page.goto('/settings/security');
   await page.getByLabel('Name for the new passkey').fill('Test laptop');
   await page.getByRole('button', { name: 'Add a passkey' }).click();
@@ -204,7 +220,7 @@ test('add a passkey, then sign in with it as the second factor', async ({ page }
   await expect(page.getByRole('list', { name: 'Recovery codes' }).locator('code')).toHaveCount(10);
 
   await signOut(page);
-  await signInByLink(page, address);
+  await signInByLink(page, address, 'returning');
   await expect(page).toHaveURL(/\/signin\/two-factor/);
   await page.getByRole('button', { name: 'Use my passkey' }).click();
   await expect(page).toHaveURL(/\/app$/);
@@ -236,7 +252,7 @@ test('an admin must add a second factor, can add a passkey as the first, and the
   const admin = process.env.E2E_ADMIN_EMAIL;
   if (!admin) throw new Error('Set E2E_ADMIN_EMAIL to an address in the app’s ADMIN_EMAILS');
   await addVirtualPasskey(page);
-  await signInByLink(page, admin);
+  await signInByLink(page, admin, 'if asked');
   await expect(page).toHaveURL(/\/settings\/security\?required=1$/);
   await expect(page.getByRole('alert')).toHaveText('Admins must use two-factor sign-in. Add an authenticator app or a passkey to continue.');
   await page.getByLabel('Name for the new passkey').fill('Admin key');

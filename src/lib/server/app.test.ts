@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { appServices, configureApp } from './app.js';
 import { loadWebEnv } from './env.js';
+import { TEST_COMPANY, CHECKED_TEST_COMPANY } from './testing/company.js';
 import { captureLogs } from './testing/log-capture.js';
 
 describe('app services', () => {
@@ -17,10 +18,13 @@ describe('app services', () => {
       ADDRESS_HEADER: 'X-Forwarded-For'
     });
     const logs = captureLogs();
-    const services = configureApp(env, logs.logger);
-    expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], totpKey: Buffer.alloc(32, 7), rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' } });
+    const services = configureApp(env, logs.logger, { ...TEST_COMPANY, dpoName: null, hosting: null });
+    expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], totpKey: Buffer.alloc(32, 7), rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' }, legal: { details: { ...CHECKED_TEST_COMPANY, dpoName: null, hosting: null }, missing: ['dpoName', 'hosting'] } });
     expect(appServices()).toBe(services);
-    expect(logs.lines()).toMatchObject([{ level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2 }]);
+    expect(logs.lines()).toMatchObject([
+      { level: 50, msg: 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts', missing: ['dpoName', 'hosting'] },
+      { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2 }
+    ]);
     expect(() => configureApp(env, logs.logger)).toThrow('The app is already configured');
   });
 });

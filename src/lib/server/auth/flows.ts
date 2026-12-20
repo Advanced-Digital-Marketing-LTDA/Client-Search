@@ -1,5 +1,5 @@
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
@@ -183,7 +183,12 @@ export async function resetPassword(deps: AuthDeps, token: string, password: str
     const link = await consumeEmailToken(tx, deps.logger, token, 'reset_password', deps.now);
     if (!link?.userId) return undefined;
     const userId = link.userId;
-    single(await tx.update(users).set({ passwordHash, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(eq(users.id, userId)).returning({ id: users.id }));
+    // A link sent to an address the account no longer has is void, including one issued while the address was changing.
+    const updated = await tx.update(users).set({ passwordHash, emailVerifiedAt: deps.now, updatedAt: deps.now }).where(and(eq(users.id, userId), eq(users.email, link.email))).returning({ id: users.id });
+    if (updated.length === 0) {
+      deps.logger.warn({ userId }, 'Password reset refused: the link was sent to an address the account no longer has');
+      return undefined;
+    }
     return { userId, email: link.email, ended: await endAllSessions(tx, deps.logger, userId) };
   });
   if (!reset) {

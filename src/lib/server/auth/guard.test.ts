@@ -4,9 +4,10 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordAccess } from '../access-log.js';
 import { connect } from '../db/client.js';
-import { accessLogs } from '../db/schema.js';
+import { accessLogs, users } from '../db/schema.js';
+import { acceptTerms, LEGAL_VERSION } from '../legal.js';
 import { unreachableUrl } from '../testing/database.js';
-import { ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
+import { CONTEXT, ORIGIN, startTotp, uniqueEmail } from '../testing/auth.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { ADMIN_EMAIL, CookieJar, startWebApp, tokenFor, type WebApp } from '../testing/web.js';
 import { localsFor } from '../testing/request-event.js';
@@ -14,7 +15,7 @@ import { clearSessionCookie, createAuthHandle, routedPath, safeNext, setSessionC
 import { createSession } from './sessions.js';
 import { checkTotp } from './totp-credentials.js';
 import { hotp, totpStep } from './totp.js';
-import { createUser, findUserByEmail } from './users.js';
+import { createUser, findUserByEmail, type User } from './users.js';
 
 let app: WebApp;
 beforeAll(async () => {
@@ -22,26 +23,33 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const handle = () => createAuthHandle(() => app.connection.db, () => [ADMIN_EMAIL]);
+const handle = (admins: readonly string[]) => createAuthHandle(() => app.connection.db, () => admins);
 
 const VISITOR_IP = '2001:db8::77';
 
-async function visit(path: string, token?: string, method = 'GET', routeId: string | null = null) {
+async function visit(path: string, token?: string, method = 'GET', routeId: string | null = null, admins: readonly string[] = [ADMIN_EMAIL]) {
   const cookies = new CookieJar();
   if (token !== undefined) cookies.values.set('session', token);
   const logs = captureLogs();
   const event = { url: new URL(path, ORIGIN), request: new Request(new URL(path, ORIGIN), { method }), cookies, locals: localsFor(logs.logger), route: { id: routeId }, getClientAddress: () => VISITOR_IP } as unknown as RequestEvent;
   let resolved = false;
-  const response = await handle()({ event, resolve: async () => ((resolved = true), new Response('page')) });
+  const response = await handle(admins)({ event, resolve: async () => ((resolved = true), new Response('page')) });
   const body = response.headers.get('content-type')?.startsWith('application/json') ? await response.json() : undefined;
   return { status: response.status, location: response.headers.get('location'), body, resolved, cookies, locals: event.locals, logs };
 }
 
-const newUser = (email = uniqueEmail()) => createUser(app.connection.db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+/** A user who has not yet accepted the terms. */
+const newcomer = (email = uniqueEmail()) => createUser(app.connection.db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+const accepted = async (user: User) => {
+  await acceptTerms(app.connection.db, captureLogs().logger, CONTEXT, user.id, new Date());
+  return { ...user, legalVersion: LEGAL_VERSION };
+};
+/** A user who has accepted the current terms. */
+const newUser = async (email = uniqueEmail()) => accepted(await newcomer(email));
 
 describe('the auth hook', () => {
   it('sends a signed-out visitor of each protected page to sign in, keeping the path and query', async () => {
-    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/admin', '/admin/incidents/1']) {
+    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/admin', '/admin/incidents/1', '/accept-terms']) {
       expect(await visit(path, undefined, 'POST')).toMatchObject({ status: 303, location: `/signin?${new URLSearchParams({ next: path })}`, resolved: false });
     }
   });
@@ -115,7 +123,7 @@ describe('the auth hook', () => {
   });
 
   it('sends an admin without two-factor sign-in to set it up, and lets them in once they have it', async () => {
-    const admin = (await findUserByEmail(app.connection.db, ADMIN_EMAIL)) ?? (await newUser(ADMIN_EMAIL));
+    const admin = await accepted((await findUserByEmail(app.connection.db, ADMIN_EMAIL)) ?? (await newcomer(ADMIN_EMAIL)));
     const token = await tokenFor(app.connection, admin);
     const sent = await visit('/app', token);
     expect(sent).toMatchObject({ status: 303, location: '/settings/security?required=1' });
@@ -128,6 +136,62 @@ describe('the auth hook', () => {
     const key = await startTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id);
     await checkTotp(app.connection.db, captureLogs().logger, Buffer.alloc(32, 5), admin.id, hotp(key, totpStep(new Date())), new Date(), false);
     expect(await visit('/app', token)).toMatchObject({ status: 200, resolved: true });
+  });
+});
+
+describe('the terms gate', () => {
+  it('sends a signed-in user who has not accepted the current terms to accept them, keeping where they were going', async () => {
+    const user = await newcomer();
+    const token = await tokenFor(app.connection, user);
+    for (const path of ['/app', '/app/finds?page=2', '/settings/security', '/settings/%73ecurity', '/admin/incidents']) {
+      expect(await visit(path, token)).toMatchObject({ status: 303, location: `/accept-terms?${new URLSearchParams({ next: path })}`, resolved: false });
+    }
+    const sent = await visit('/app', token);
+    expect(sent.logs.lines()).toMatchObject([{ msg: 'Access recorded' }, { level: 30, msg: 'User sent to accept the current terms', userId: user.id, accepted: null }]);
+    expect(await visit('/accept-terms', token)).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/accept-terms?next=%2Fapp', token, 'POST')).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/accept-terms/other', token)).toMatchObject({ status: 303, location: '/accept-terms?next=%2Faccept-terms%2Fother' });
+    for (const path of ['/', '/privacy', '/terms', '/pt/privacidade', '/pt/termos', '/signin']) expect(await visit(path, token)).toMatchObject({ status: 200, resolved: true });
+  });
+
+  it('lets a user who does not accept the terms still download their data or delete their account', async () => {
+    const token = await tokenFor(app.connection, await newcomer());
+    expect(await visit('/settings/privacy', token)).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/settings/privacy?/delete', token, 'POST')).toMatchObject({ status: 200, resolved: true });
+    expect(await visit('/settings/privacy/export', token)).toMatchObject({ status: 200, resolved: true });
+    for (const path of ['/settings/privacy/other', '/settings/privacyx', '/settings/privacy/export/more']) {
+      expect(await visit(path, token)).toMatchObject({ status: 303, location: `/accept-terms?${new URLSearchParams({ next: path })}`, resolved: false });
+    }
+  });
+
+  it('answers a JSON endpoint with a JSON error', async () => {
+    const token = await tokenFor(app.connection, await newcomer());
+    expect(await visit('/api/passkeys/registration/options', token, 'POST')).toMatchObject({ status: 403, location: null, body: { message: 'Accept the current terms first.' }, resolved: false });
+  });
+
+  it('asks again once the terms change', async () => {
+    const user = await newcomer();
+    await app.connection.db.update(users).set({ legalVersion: '2000-01-01', legalAcceptedAt: new Date() }).where(eq(users.id, user.id));
+    const sent = await visit('/app', await tokenFor(app.connection, user));
+    expect(sent).toMatchObject({ status: 303, location: '/accept-terms?next=%2Fapp' });
+    expect(sent.logs.lines()).toMatchObject([{ msg: 'Access recorded' }, { msg: 'User sent to accept the current terms', accepted: '2000-01-01' }]);
+  });
+
+  it('keeps a session waiting for its second factor on that step', async () => {
+    const waiting = await tokenFor(app.connection, await newcomer(), 'second_factor');
+    expect(await visit('/accept-terms', waiting)).toMatchObject({ status: 303, location: '/signin/two-factor' });
+  });
+
+  it('asks an admin to accept the terms before setting up two-factor sign-in, without a loop between the two', async () => {
+    const email = uniqueEmail('admin');
+    const admin = await newcomer(email);
+    const token = await tokenFor(app.connection, admin);
+    expect(await visit('/app', token, 'GET', null, [email])).toMatchObject({ status: 303, location: '/accept-terms?next=%2Fapp' });
+    expect(await visit('/settings/security', token, 'GET', null, [email])).toMatchObject({ status: 303, location: '/accept-terms?next=%2Fsettings%2Fsecurity' });
+    expect(await visit('/accept-terms', token, 'GET', null, [email])).toMatchObject({ status: 200, resolved: true });
+    await accepted(admin);
+    expect(await visit('/app', token, 'GET', null, [email])).toMatchObject({ status: 303, location: '/settings/security?required=1' });
+    expect(await visit('/settings/security', token, 'GET', null, [email])).toMatchObject({ status: 200, resolved: true });
   });
 });
 

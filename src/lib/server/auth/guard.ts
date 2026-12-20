@@ -2,16 +2,22 @@ import type { Cookies } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { recordAccess } from '../access-log.js';
 import type { Database } from '../db/client.js';
+import { hasAcceptedCurrentTerms } from '../legal.js';
 import { readSession, SESSION_COOKIE, type IssuedSession } from './sessions.js';
 import { hasSecondFactor, isAdmin } from './users.js';
 
 /** Pages and endpoints that need a signed-in user. */
-const SIGNED_IN = [/^\/app(?:\/|$)/, /^\/settings(?:\/|$)/, /^\/admin(?:\/|$)/, /^\/api\/passkeys\/registration(?:\/|$)/];
+const SIGNED_IN = [/^\/app(?:\/|$)/, /^\/settings(?:\/|$)/, /^\/admin(?:\/|$)/, /^\/accept-terms(?:\/|$)/, /^\/api\/passkeys\/registration(?:\/|$)/];
 /** Pages and endpoints for a session that has passed the first factor and waits for the second. */
 const SECOND_FACTOR = [/^\/signin\/two-factor(?:\/|$)/, /^\/api\/passkeys\/authentication(?:\/|$)/];
-/** Where an admin without two-factor sign-in may still go: the page that sets it up and the passkey endpoints it calls. */
+/** The page where a user accepts the current terms; it is all a signed-in user who has not may reach, beyond the public pages. */
+const ACCEPT_TERMS = '/accept-terms';
+const ACCEPT_PATH = /^\/accept-terms$/;
+/** Where a user who has not accepted the current terms may still go: the terms page, and the privacy settings, so they can download their data or delete their account instead. */
+const TERMS_OPTIONAL = [ACCEPT_PATH, /^\/settings\/privacy(?:\/export)?$/];
+/** Where an admin without two-factor sign-in may still go: the page that sets it up, the passkey endpoints it calls, and the terms they accept first. */
 const SECURITY_SETTINGS = '/settings/security';
-const SETUP_PATHS = [/^\/settings\/security$/, /^\/api\/passkeys\/registration(?:\/options)?$/];
+const SETUP_PATHS = [/^\/settings\/security$/, /^\/api\/passkeys\/registration(?:\/options)?$/, ACCEPT_PATH];
 /** Endpoints called with fetch, which answer with JSON errors instead of redirects. */
 const JSON_API = /^\/api\//;
 /** Any origin works here: safeNext only checks that a value stays on it. */
@@ -66,14 +72,16 @@ export function routedPath(pathname: string): string | undefined {
 }
 // Stryker restore BlockStatement
 
-function signInPath(url: URL): string {
+/** A page to send the visitor to that returns them to where they were going. */
+function withNext(page: string, url: URL): string {
   const params = new URLSearchParams({ next: url.pathname + url.search });
-  return `/signin?${params}`;
+  return `${page}?${params}`;
 }
 
 /**
  * Reads the session cookie into locals, records the access for the access log, and guards the protected pages: signed-out visitors go to sign-in, a session
- * waiting for its second factor goes to that step, and an admin without two-factor sign-in goes to set it up.
+ * waiting for its second factor goes to that step, a user who has not accepted the current terms goes to accept them, and an admin without two-factor
+ * sign-in goes to set it up.
  */
 export function createAuthHandle(database: () => Database, adminEmails: () => readonly string[]): Handle {
   return async ({ event, resolve }) => {
@@ -96,8 +104,12 @@ export function createAuthHandle(database: () => Database, adminEmails: () => re
     const { session, user } = locals;
     if (SIGNED_IN.some(pattern => pattern.test(path))) {
       // Stryker disable next-line LogicalOperator: the hook above sets session and user together, so && and || agree.
-      if (!session || !user) return refuse(path, signInPath(url), 401, SIGN_IN_AGAIN);
+      if (!session || !user) return refuse(path, withNext('/signin', url), 401, SIGN_IN_AGAIN);
       if (session.stage === 'second_factor') return refuse(path, '/signin/two-factor', 403, 'Finish signing in first.');
+      if (!TERMS_OPTIONAL.some(pattern => pattern.test(path)) && !hasAcceptedCurrentTerms(user)) {
+        locals.log.info({ userId: user.id, accepted: user.legalVersion }, 'User sent to accept the current terms');
+        return refuse(path, withNext(ACCEPT_TERMS, url), 403, 'Accept the current terms first.');
+      }
       if (!SETUP_PATHS.some(pattern => pattern.test(path)) && isAdmin(user.email, adminEmails()) && !(await hasSecondFactor(database(), user.id))) {
         locals.log.info({ userId: user.id }, 'Admin sent to set up two-factor sign-in');
         return refuse(path, `${SECURITY_SETTINGS}?required=1`, 403, 'Turn on two-factor sign-in first.');

@@ -32,6 +32,7 @@ Backups, encryption of backups and the restore drill are covered in the deploy g
 `npm run retention` deletes what has outlived its purpose and logs how many rows it removed:
 
 - sessions, sign-in links and passkey challenges once they expire;
+- rate-limit counters a day after their window opened;
 - the access log and the security log once they are 6 months old, as the Marco Civil da Internet (art. 15) requires;
 - each workspace's unsaved copy of a find 90 days after the find was first found, and the find itself once no workspace holds it. A saved find is never deleted by the sweep. A deleted find's URL hash goes to `expired_finds`, so the same post is never found again.
 

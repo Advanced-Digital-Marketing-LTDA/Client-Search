@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
 import { configureApp } from '../app.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
+import { TEST_COMPANY } from './company.js';
 import { loadWebEnv } from '../env.js';
 import { captureLogs, type CapturedLogs } from './log-capture.js';
 import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
@@ -22,9 +23,16 @@ export interface WebApp {
 }
 
 /** Connects the web database and configures the app services exactly as server init does, with mail going to a local catcher. */
+const REFUSED_DOMAIN = 'refused.clientsearch.example';
+
+/** A unique address the web app's mail server refuses, to test what a visitor sees when an email can't be sent. */
+export function refusedEmail(label: string): string {
+  return `${label}-${randomUUID()}@${REFUSED_DOMAIN}`;
+}
+
 export async function startWebApp(): Promise<WebApp> {
   const logs = captureLogs();
-  const catcher = await startMailCatcher();
+  const catcher = await startMailCatcher({ refuse: address => address.endsWith(`@${REFUSED_DOMAIN}`) });
   const env = loadWebEnv({
     ORIGIN,
     SOURCE_COMMIT: 'local',
@@ -36,7 +44,7 @@ export async function startWebApp(): Promise<WebApp> {
     ADDRESS_HEADER: 'X-Forwarded-For'
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger);
+  configureApp(env, logs.logger, TEST_COMPANY);
   return {
     connection,
     catcher,

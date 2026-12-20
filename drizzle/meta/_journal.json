@@ -43,6 +43,27 @@
       "when": 1797726671620,
       "tag": "0005_drop_removal_list",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797728486552,
+      "tag": "0006_add_legal_acceptance",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797729862329,
+      "tag": "0007_add_email_change_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797731984588,
+      "tag": "0008_add_incident_consistency_checks",
+      "breakpoints": true
     }
   ]
 }

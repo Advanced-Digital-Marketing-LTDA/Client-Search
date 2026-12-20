@@ -52,6 +52,9 @@ main.narrow { max-width: 32rem; }
 .stack { display: grid; gap: .85rem; }
 .stack > h2 { margin: 0; }
 .bar { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; }
-.bar nav { display: flex; gap: 1rem; align-items: center; }
+.bar nav { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 section.card, form.card { margin-bottom: 1rem; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.site-footer { max-width: 64rem; margin: 0 auto; padding: 0 1.25rem 2rem; font-size: .9rem; }
+.site-footer nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+button.danger { border-color: var(--danger); color: var(--danger); overflow-wrap: anywhere; }

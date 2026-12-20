@@ -1,0 +1,41 @@
+<script lang="ts">
+  import LegalPage from '#lib/components/LegalPage.svelte';
+  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
+  let { data } = $props();
+  const legal = $derived(data.legal);
+</script>
+
+<LegalPage title="Terms of Service" lang="en" version={data.version} versionLabel="Version" other={{ href: '/pt/termos', label: 'Em português', lang: 'pt-BR' }}>
+  <p>These terms are an agreement between you and {legal.name} ({legal.id}), {legal.address}, which runs ClientSearch. You accept them on the page shown before you first use your account, and the app stays closed to you until you do. The <a href="/privacy">Privacy Policy</a> explains how we handle your data.</p>
+
+  <h2>1. Who can use ClientSearch</h2>
+  <p>You must be 18 or older and use ClientSearch for your business or work. You keep your sign-in details to yourself and are responsible for what happens under your account.</p>
+
+  <h2>2. What ClientSearch does</h2>
+  <p>ClientSearch asks search services for public posts, jobs and gigs where someone wants to hire, and shows you each one with a link. It never visits, logs in to or posts on the sites it reports on. You open the link and reply from your own account on that site.</p>
+  <p>Finds come from what the search services return. We do not check what the linked pages say, and a find is not a promise of work.</p>
+
+  <h2>3. How you may use it</h2>
+  <ul>
+    <li>Follow the rules of each site where you reply.</li>
+    <li>Do not send spam, harass anyone you find, or contact a person who has asked you not to.</li>
+    <li>Do not try to break into ClientSearch, overload it, or get around its limits.</li>
+    <li>Do not resell or share access to your account.</li>
+  </ul>
+  <p>We may suspend an account that breaks these rules.</p>
+
+  <h2>4. Your data</h2>
+  <p>What you put into ClientSearch stays yours. We use it only to run the service for you, as the Privacy Policy describes. You can download a copy of it or delete your account at any time in <a href="/settings/privacy">Privacy settings</a>.</p>
+
+  <h2>5. Lifetime plans</h2>
+  <p>A lifetime plan gives you hosted ClientSearch for as long as {legal.name} operates it. If {legal.name} closes, lifetime plans are no longer honored, and from then on ClientSearch is offered only as software you host yourself.</p>
+
+  <h2>6. Self-hosting</h2>
+  <p>The ClientSearch source code is available under the PolyForm Shield License 1.0.0. When you run your own copy, you are its operator and the controller of the data in it, and these terms do not cover it.</p>
+
+  <h2>7. Changes</h2>
+  <p>When we change these terms, their version changes, and you see and accept the new version before you go on using ClientSearch. If you do not accept, you can delete your account.</p>
+
+  <h2>8. Law</h2>
+  <p>These terms are governed by the laws of Brazil. Questions go to <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
+</LegalPage>

@@ -1,0 +1,69 @@
+<script lang="ts">
+  import LegalPage from '#lib/components/LegalPage.svelte';
+  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
+  let { data } = $props();
+  const legal = $derived(data.legal);
+</script>
+
+<LegalPage title="Privacy Policy" lang="en" version={data.version} versionLabel="Version" other={{ href: '/pt/privacidade', label: 'Em português', lang: 'pt-BR' }}>
+  <p>This policy explains what personal data ClientSearch processes, why, for how long, and how you use your rights under Brazil’s General Data Protection Law (LGPD, Law 13.709/2018).</p>
+
+  <h2>Who is responsible</h2>
+  <p>{legal.name} ({legal.id}), {legal.address}, runs ClientSearch and is the controller of your personal data.</p>
+  <p>Our data protection officer (encarregado) is {legal.dpoName}. Write to <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> about anything in this policy.</p>
+
+  <h2>What we process, why and for how long</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">Data</th><th scope="col">Why</th><th scope="col">Legal basis</th><th scope="col">Kept</th></tr></thead>
+      <tbody>
+        <tr><td>Your email address, a hash of your password (Argon2id; we never store the password itself), whether you confirmed your email, and which version of these terms you accepted and when</td><td>To give you an account and sign you in</td><td>Performance of a contract (art. 7, V)</td><td>Until you delete your account</td></tr>
+        <tr><td>Two-factor sign-in: your authenticator-app secret (encrypted), your passkeys’ public keys and the names you give them, and hashes of your recovery codes</td><td>To protect your account</td><td>Performance of a contract (art. 7, V)</td><td>Until you remove them or delete your account</td></tr>
+        <tr><td>Sessions: a record of each device you are signed in on</td><td>To keep you signed in</td><td>Performance of a contract (art. 7, V)</td><td>Until you sign out or the session expires, at most 30 days after your last visit</td></tr>
+        <tr><td>Sign-in, email confirmation and password reset links: your email address and a hash of the link</td><td>To send you the link you asked for</td><td>Performance of a contract (art. 7, V)</td><td>Until the link expires, after 15 minutes to 24 hours</td></tr>
+        <tr><td>Access log: your account, your IP address, the page you opened and the time, for each request while you are signed in</td><td>The Marco Civil da Internet (Law 12.965/2014, art. 15) requires it</td><td>Legal obligation (art. 7, II)</td><td>6 months. The log is confidential and released only by court order.</td></tr>
+        <tr><td>Security log: sign-ins, failed sign-ins and changes to how you sign in, with your email address, IP address, browser and the time</td><td>To detect and investigate attacks on accounts</td><td>Legitimate interest in keeping accounts secure (art. 7, IX)</td><td>6 months</td></tr>
+        <tr><td>Rate-limit counters: a one-way hash of your IP address or email address, with a count of recent requests</td><td>To slow down password guessing and email abuse</td><td>Legitimate interest in keeping accounts secure (art. 7, IX)</td><td>1 day</td></tr>
+        <tr><td>Server logs: each request’s page, result and timing, your account’s id on some entries, and the details of any error</td><td>To find and fix errors and attacks</td><td>Legitimate interest in running a working service (art. 7, IX)</td><td>Until the server’s log rotation removes them</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>We delete data once its purpose is met, as the LGPD requires (arts. 15 and 16). A daily job deletes expired sessions and links, rate-limit counters, and log entries older than 6 months.</p>
+
+  <h2>Who processes data for us</h2>
+  <ul>
+    <li>{legal.hosting}: hosts the app and its database.</li>
+    <li>{legal.emailProvider}: delivers the emails we send you.</li>
+  </ul>
+  <p>We do not sell your data or share it for advertising. We disclose it to authorities only when the law or a court order requires it.</p>
+
+  <h2>Data sent abroad</h2>
+  <p>When a provider above is outside Brazil, your data goes to that country. A transfer to a country the ANPD (Brazil’s data protection authority) has not recognized as adequate is made under the ANPD’s standard contractual clauses. Ask us for a copy and we send it within 15 days.</p>
+
+  <h2>Cookies</h2>
+  <p>ClientSearch sets one cookie, named <code>session</code>, when you sign in. It keeps you signed in, cannot be read by scripts on the page, and expires at most 30 days after your last visit. There are no analytics, advertising or tracking cookies. ClientSearch does not record which outside links you open.</p>
+
+  <h2>Your rights</h2>
+  <p>Under the LGPD (art. 18) you can ask us to:</p>
+  <ul>
+    <li>confirm whether we process your data, and give you a copy of it;</li>
+    <li>correct data that is incomplete, wrong or out of date;</li>
+    <li>anonymize, block or delete data that is unnecessary or processed against the law;</li>
+    <li>send your data to you or to another provider in a common format;</li>
+    <li>tell you who we share it with;</li>
+    <li>stop processing based on legitimate interest, when you object to it;</li>
+    <li>delete your account and the data in it.</li>
+  </ul>
+  <p>In <a href="/settings/privacy">Privacy settings</a> you can download a copy of your data, correct your email and workspace name, and delete your account. For anything else, email <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> from the address on your account. We confirm we received your request and answer in full within 15 days (art. 19).</p>
+  <p>When you delete your account, the workspace you own, its finds and your sign-in records are deleted at once. The access and security logs keep their entries about you until they are 6 months old, because the law requires the access log and the security log protects other accounts.</p>
+  <p>You can also complain to the ANPD.</p>
+
+  <h2>Security</h2>
+  <p>Passwords are hashed with Argon2id, authenticator secrets are encrypted, and every connection uses HTTPS. You can turn on two-factor sign-in with an authenticator app, a passkey or both; administrators must. If a security incident may cause you significant harm, we notify the ANPD within 3 business days of learning of it and tell you without undue delay.</p>
+
+  <h2>Age</h2>
+  <p>ClientSearch is for people 18 or older, using it for their business or work.</p>
+
+  <h2>Changes</h2>
+  <p>When we change this policy, its version changes, and you see and accept the new version before you go on using ClientSearch.</p>
+</LegalPage>

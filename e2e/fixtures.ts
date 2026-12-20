@@ -25,9 +25,10 @@ export const test = base.extend<Options & { browserProblems: string[] }>({
         problems.push(`console error: ${message.text()} at ${message.location().url}`);
       });
       page.on('requestfailed', request => {
-        // The browser fetches the icon on its own and drops that fetch when the test moves to the next page; a missing
-        // icon still fails through the response check below and the site icon test.
-        if (new URL(request.url()).pathname === '/favicon.svg' && request.failure()?.errorText === 'net::ERR_ABORTED') return;
+        // The browser drops a GET it started on its own, such as the icon or a page preloaded when the pointer rests on a
+        // link, once the test moves to the next page. That is the browser giving up, not the app failing; a page or icon
+        // that is missing or broken still fails through the response check below.
+        if (request.method() === 'GET' && request.failure()?.errorText === 'net::ERR_ABORTED') return;
         problems.push(`request failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
       });
       page.on('response', response => {

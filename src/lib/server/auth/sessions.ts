@@ -3,8 +3,9 @@ import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { sessions, users } from '../db/schema.js';
+import { revokeEmailTokens } from './email-tokens.js';
 import { hashToken, newToken } from './tokens.js';
-import type { User } from './users.js';
+import { lockUser, type User } from './users.js';
 
 export const SESSION_COOKIE = 'session';
 
@@ -73,6 +74,8 @@ export async function readSession(db: Database, logger: Logger, token: string, n
  */
 export async function completeSecondFactor(db: Database, logger: Logger, waiting: Session, now: Date): Promise<IssuedSession | undefined> {
   return db.transaction(async tx => {
+    // Takes the account first, as signing out everywhere does, so the two never hold each other's rows.
+    await lockUser(tx, waiting.userId);
     const deleted = await tx.delete(sessions).where(and(eq(sessions.id, waiting.id), eq(sessions.stage, 'second_factor'))).returning({ id: sessions.id });
     if (deleted.length === 0) {
       logger.warn({ userId: waiting.userId }, 'Second factor accepted, but its waiting session was already finished or ended');
@@ -107,12 +110,20 @@ export async function endSession(db: Database, logger: Logger, session: Session)
   logger.debug({ userId: session.userId }, 'Session ended');
 }
 
-/** Ends every session of a user, optionally keeping one, after a password reset or on request. */
-export async function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
-  const ended = await db
-    .delete(sessions)
-    .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))
-    .returning({ id: sessions.id });
-  logger.info({ userId, ended: ended.length }, 'Sessions ended');
-  return ended.length;
+/**
+ * Ends every session of a user, optionally keeping one, after a password reset or on request. It also cancels the
+ * user's pending email-change links, which go to an address of the requester's choosing and would outlive the sign-out.
+ */
+export function endAllSessions(db: Queryable, logger: Logger, userId: string, keep?: Session): Promise<number> {
+  return db.transaction(async tx => {
+    // Waits for an email change being requested for the account, so its link is issued before this cancels it, or not at all.
+    await lockUser(tx, userId);
+    const ended = await tx
+      .delete(sessions)
+      .where(keep ? and(eq(sessions.userId, userId), ne(sessions.id, keep.id)) : eq(sessions.userId, userId))
+      .returning({ id: sessions.id });
+    const revoked = await revokeEmailTokens(tx, logger, userId, 'change_email');
+    logger.info({ userId, ended: ended.length, emailChangesCancelled: revoked }, 'Sessions ended');
+    return ended.length;
+  });
 }

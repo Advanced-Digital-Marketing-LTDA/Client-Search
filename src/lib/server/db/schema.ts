@@ -58,7 +58,10 @@ export const workspaceFinds = pgTable(
   ]
 );
 
-/** A person who signs in. The email is stored lower-cased; the password hash is Argon2id and absent for link-only accounts. */
+/**
+ * A person who signs in. The email is stored lower-cased; the password hash is Argon2id and absent for link-only accounts.
+ * legal_version is the version of the terms and privacy policy the user last accepted, with the time they did.
+ */
 export const users = pgTable(
   'users',
   {
@@ -66,10 +69,16 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     passwordHash: text('password_hash'),
+    legalVersion: text('legal_version'),
+    legalAcceptedAt: timestamp('legal_accepted_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
-  table => [check('users_email_is_lower_case', sql`${table.email} = lower(${table.email})`), check('users_password_hash_is_argon2id', sql`${table.passwordHash} like '$argon2id$%'`)]
+  table => [
+    check('users_email_is_lower_case', sql`${table.email} = lower(${table.email})`),
+    check('users_password_hash_is_argon2id', sql`${table.passwordHash} like '$argon2id$%'`),
+    check('users_legal_acceptance_is_complete', sql`(${table.legalVersion} is null) = (${table.legalAcceptedAt} is null)`)
+  ]
 );
 
 export const membershipRole = pgEnum('membership_role', ['owner', 'member']);
@@ -111,7 +120,7 @@ export const sessions = pgTable(
   table => [index('sessions_user_id_idx').on(table.userId), index('sessions_expires_at_idx').on(table.expiresAt), check('sessions_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
 );
 
-export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password']);
+export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password', 'change_email']);
 
 /** A single-use link sent by email, keyed by the SHA-256 of its token. */
 export const emailTokens = pgTable(
@@ -273,6 +282,15 @@ export const securityIncidents = pgTable(
     index('security_incidents_discovered_at_idx').on(table.discoveredAt),
     check('security_incidents_people_affected_not_negative', sql`${table.peopleAffected} >= 0`),
     check('security_incidents_decision_has_reason', sql`${table.decision} = 'undecided' or ${table.decisionReason} is not null`),
-    check('security_incidents_report_needs_decision', sql`${table.reportedToAnpdAt} is null or ${table.decision} = 'report'`)
+    check('security_incidents_report_needs_decision', sql`${table.reportedToAnpdAt} is null or ${table.decision} = 'report'`),
+    check('security_incidents_occurred_by_discovery', sql`${table.occurredAt} is null or ${table.occurredAt} <= ${table.discoveredAt}`),
+    check('security_incidents_reported_after_discovery', sql`${table.reportedToAnpdAt} is null or ${table.reportedToAnpdAt} >= ${table.discoveredAt}`),
+    check('security_incidents_notified_after_discovery', sql`${table.usersNotifiedAt} is null or ${table.usersNotifiedAt} >= ${table.discoveredAt}`),
+    // Each text has a character that is not white space.
+    check(
+      'security_incidents_text_not_blank',
+      sql`${table.summary} ~ '\\S' and ${table.dataAffected} ~ '\\S' and ${table.risks} ~ '\\S' and ${table.measures} ~ '\\S'`
+    ),
+    check('security_incidents_reasons_not_blank', sql`(${table.decisionReason} is null or ${table.decisionReason} ~ '\\S') and (${table.delayReason} is null or ${table.delayReason} ~ '\\S')`)
   ]
 );

@@ -1,5 +1,5 @@
 import type { Logger } from 'pino';
-import type { Database } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { securityEvents } from '../db/schema.js';
 
 export type SecurityEventName =
@@ -21,7 +21,13 @@ export type SecurityEventName =
   | 'recovery_codes_removed'
   | 'sign_out'
   | 'sign_out_everywhere'
-  | 'rate_limited';
+  | 'rate_limited'
+  | 'terms_accepted'
+  | 'email_change_requested'
+  | 'email_changed'
+  | 'workspace_renamed'
+  | 'data_exported'
+  | 'account_deleted';
 
 /** Where a request came from, as the audit log records it. */
 export interface RequestContext {
@@ -40,7 +46,7 @@ export interface SecurityEvent {
 }
 
 /** Writes one entry to the security audit log. A failed write fails the request, so no sign-in goes unrecorded. */
-export async function recordEvent(db: Database, logger: Logger, context: RequestContext, entry: SecurityEvent): Promise<void> {
+export async function recordEvent(db: Queryable, logger: Logger, context: RequestContext, entry: SecurityEvent): Promise<void> {
   const { at, ...fields } = entry;
   await db.insert(securityEvents).values({ ...fields, createdAt: at, ip: context.ip, userAgent: context.userAgent });
   logger[entry.succeeded ? 'debug' : 'warn']({ event: entry.event, succeeded: entry.succeeded, userId: entry.userId, details: entry.details }, 'Security event recorded');

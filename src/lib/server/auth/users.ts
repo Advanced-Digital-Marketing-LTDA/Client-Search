@@ -52,3 +52,8 @@ export async function hasSecondFactor(db: Queryable, userId: string): Promise<bo
 export function isAdmin(email: string, adminEmails: readonly string[]): boolean {
   return adminEmails.includes(email);
 }
+
+/** Locks the user's row until the surrounding transaction ends, so account changes that must not interleave run one after another. */
+export async function lockUser(tx: Queryable, userId: string): Promise<void> {
+  await tx.select().from(users).where(eq(users.id, userId)).for('update');
+}

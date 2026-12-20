@@ -86,3 +86,19 @@ test('the site icon loads', async ({ page }) => {
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toContain('image/svg+xml');
 });
+
+test('the footer leads to the privacy policy and terms, and each page links to its other language', async ({ page }) => {
+  await page.goto('/');
+  for (const [footer, path, other, otherPath] of [
+    ['Privacy', '/privacy', 'Em português', '/pt/privacidade'],
+    ['Terms', '/terms', 'Em português', '/pt/termos'],
+    ['Privacidade', '/pt/privacidade', 'In English', '/privacy'],
+    ['Termos', '/pt/termos', 'In English', '/terms']
+  ] as const) {
+    await page.getByRole('navigation', { name: 'Legal' }).getByRole('link', { name: footer, exact: true }).click();
+    await expect(page).toHaveURL(path);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.getByRole('link', { name: other }).click();
+    await expect(page).toHaveURL(otherPath);
+  }
+});
