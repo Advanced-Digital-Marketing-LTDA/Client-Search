@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { credentialValue, DEPLOYMENT_MODES, PROVIDER_IDS, PROVIDERS, type ProviderId } from './providers/registry.js';
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const;
 
@@ -85,6 +86,25 @@ const adminEmails = z
 const addressHeader = z.string().regex(/^[A-Za-z0-9-]+$/, 'must be a header name such as X-Forwarded-For');
 const forwardedDepth = z.string().regex(/^[1-9]\d*$/, 'must be the number of proxies in front of the app, such as 1');
 
+/** The hosted service's own key for each provider field; a self-hosted server saves its keys in settings instead. */
+const appKeyFields = Object.fromEntries(PROVIDER_IDS.flatMap(id => PROVIDERS[id].fields.map(field => [field.env, credentialValue.optional()]))) as Record<AppKeyVariable, z.ZodOptional<typeof credentialValue>>;
+
+// Stryker disable next-line StringLiteral: zod reports an issue the same whatever its code; this is the code its types allow.
+const CUSTOM = 'custom' as const;
+
+/** Every app key is either set with the other value its provider needs (each needs one or two), on the hosted service only, or not at all. */
+function checkAppKeys(value: Record<string, unknown>, context: z.RefinementCtx): void {
+  for (const id of PROVIDER_IDS) {
+    const names = PROVIDERS[id].fields.map(field => field.env);
+    const set = names.filter(name => value[name] !== undefined);
+    if (value.DEPLOYMENT_MODE === 'self-hosted') {
+      for (const name of set) context.addIssue({ code: CUSTOM, path: [name], message: 'is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys' });
+    } else if (set.length > 0) {
+      for (const name of names.filter(name => !set.includes(name))) context.addIssue({ code: CUSTOM, path: [name], message: `must be set with ${set[0]}, or both left unset` });
+    }
+  }
+}
+
 const webSchema = coreSchema
   .extend({
     DATABASE_URL: databaseUrl,
@@ -93,7 +113,19 @@ const webSchema = coreSchema
     TOTP_ENCRYPTION_KEY: encryptionKey,
     ADMIN_EMAILS: adminEmails,
     ADDRESS_HEADER: addressHeader.optional(),
-    XFF_DEPTH: forwardedDepth.optional()
+    XFF_DEPTH: forwardedDepth.optional(),
+    DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
+    PROVIDER_KEY_ENCRYPTION_KEY: encryptionKey,
+    ...appKeyFields
+  })
+  // Checked even when other settings are bad, so one error still names every bad variable.
+  .superRefine(checkAppKeys, { when: () => true })
+  // Runs even when either key failed its own check, so it compares them only when both are keys.
+  .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {
+    path: ['PROVIDER_KEY_ENCRYPTION_KEY'],
+    message: 'must differ from TOTP_ENCRYPTION_KEY; make one with: openssl rand -base64 32',
+    // Checked even when other settings are bad, so one error still names every bad variable.
+    when: () => true
   })
   .refine(value => !String(value.ORIGIN).startsWith('https:') || value.ADDRESS_HEADER !== undefined, {
     path: ['ADDRESS_HEADER'],
@@ -113,6 +145,8 @@ const workerSchema = z.object({
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;
+/** The environment variables that hold the hosted service's own provider keys. */
+type AppKeyVariable = (typeof PROVIDERS)[ProviderId]['fields'][number]['env'];
 export type LogLevel = (typeof logLevels)[number];
 
 export class ConfigError extends Error {

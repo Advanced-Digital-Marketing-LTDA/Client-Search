@@ -224,8 +224,9 @@ describe('runWorker', () => {
   it('keeps beating while a job runs, and stops beating once a job hangs past its lease', async () => {
     const kind = uniqueKind();
     const base = era().getTime();
-    const started = Date.now();
-    const clock = () => new Date(base + (Date.now() - started));
+    // The test moves the worker's clock itself, so the lease runs out when the test says and not with the runner's speed.
+    let elapsed = 0;
+    const clock = () => new Date(base + elapsed);
     const id = (await enqueueJob(db, quiet(), { kind, payload: {}, runAt: new Date(base) }))!;
     const beats: Date[] = [];
     const hanging = signal();
@@ -243,6 +244,8 @@ describe('runWorker', () => {
     await hanging.promise;
     const atStart = beats.length;
     await expect.poll(() => beats.length).toBeGreaterThan(atStart + 2);
+    expect(worker.logs.lines().filter(line => String(line.msg).startsWith('Worker stuck'))).toEqual([]);
+    elapsed = 501;
     await expect.poll(() => worker.logs.lines().filter(line => line.msg === 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends')).toHaveLength(1);
     // Only a beat already being written when the job ran out of lease may still land.
     const whenStuck = beats.length;

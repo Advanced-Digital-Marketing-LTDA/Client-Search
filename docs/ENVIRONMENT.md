@@ -46,6 +46,39 @@ The web server reads these. Sign-in links, email confirmations and password rese
 
 Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
 
+## Deployment mode and provider keys
+
+The web server reads these. `DEPLOYMENT_MODE` decides whose keys each search and AI call uses:
+
+- `hosted`: the ClientSearch service. Workspaces on a hosted plan use the app's own keys below and pay in credits. Lifetime workspaces use the keys they save under Settings, Provider keys, except for Telegram alerts, which stay on the app's bot.
+- `self-hosted`: a server someone runs for themselves. Every workspace uses the keys it saves under Settings, Provider keys, Telegram included, and the app keys below are refused.
+
+A source turns on once the key it needs is there, and stays off without one.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `DEPLOYMENT_MODE` | Yes | `hosted` or `self-hosted`, as above. |
+| `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | 32 random bytes in base64 that encrypt the provider keys workspaces save. Make one with `openssl rand -base64 32`; it must differ from `TOTP_ENCRYPTION_KEY`. Changing it makes every saved key unreadable, and each search that needs one then fails with an error naming this variable, so keep it with the database backups. |
+
+The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is optional; leave out a provider to keep its source off. At startup the server logs a warning naming every provider left out. Paste each value as the provider's dashboard shows it, with no spaces.
+
+| Variable | Provider | What it turns on |
+| --- | --- | --- |
+| `PERPLEXITY_API_KEY` | Perplexity | Main search runner, past-hour finds |
+| `XAI_API_KEY` | xAI | X search |
+| `BRIGHT_DATA_API_KEY` and `BRIGHT_DATA_ZONE` | Bright Data | Google results, past hour. Set both: the API key and the name of the SERP API zone. |
+| `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` | DataForSEO | Google results at volume. Set both: the API login and API password from the dashboard. |
+| `GEMINI_API_KEY` | Gemini | Broad finds from Google's index |
+| `PARALLEL_API_KEY` | Parallel | Broad AI search |
+| `YOU_API_KEY` | You.com | Extra index |
+| `BRAVE_API_KEY` | Brave | Second index |
+| `TAVILY_API_KEY` | Tavily | Second index |
+| `EXA_API_KEY` | Exa | Industry forums by path |
+| `ANTHROPIC_API_KEY` | Anthropic | Scoring and reply ideas |
+| `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts |
+
+A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.
+
 ## Behind Coolify's proxy
 
 Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one. The app refuses to start with an `https` `ORIGIN` and no `ADDRESS_HEADER`.

@@ -5,8 +5,26 @@ import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebE
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
-const db = { DATABASE_URL: LOCAL_DB, SMTP_URL: 'smtps://mailer:pass@smtp.example:465', EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>', TOTP_ENCRYPTION_KEY: KEY.toString('base64'), ADMIN_EMAILS: 'Owner@ClientSearch.example', ADDRESS_HEADER: 'X-Forwarded-For' };
-const parsedRest = { SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM, TOTP_ENCRYPTION_KEY: KEY, ADMIN_EMAILS: ['owner@clientsearch.example'], ADDRESS_HEADER: 'X-Forwarded-For' };
+const PROVIDER_KEY = Buffer.alloc(32, 8);
+const db = {
+  DATABASE_URL: LOCAL_DB,
+  SMTP_URL: 'smtps://mailer:pass@smtp.example:465',
+  EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
+  TOTP_ENCRYPTION_KEY: KEY.toString('base64'),
+  ADMIN_EMAILS: 'Owner@ClientSearch.example',
+  ADDRESS_HEADER: 'X-Forwarded-For',
+  DEPLOYMENT_MODE: 'hosted',
+  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY.toString('base64')
+};
+const parsedRest = {
+  SMTP_URL: db.SMTP_URL,
+  EMAIL_FROM: db.EMAIL_FROM,
+  TOTP_ENCRYPTION_KEY: KEY,
+  ADMIN_EMAILS: ['owner@clientsearch.example'],
+  ADDRESS_HEADER: 'X-Forwarded-For',
+  DEPLOYMENT_MODE: 'hosted',
+  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY
+};
 
 describe('loadWebEnv', () => {
   it('reads a complete environment', () => {
@@ -94,6 +112,51 @@ describe('loadWebEnv', () => {
       fc.property(fc.string({ unit: fc.constantFrom(...'0123456789abcdef'), minLength: 1, maxLength: 39 }), short => {
         expect(() => loadWebEnv({ ...db, ORIGIN: 'https://a.example', SOURCE_COMMIT: short })).toThrow(ConfigError);
       })
+    );
+  });
+});
+
+describe('deployment mode and provider keys', () => {
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
+
+  it('needs to know whether it is the hosted service or a self-hosted server', () => {
+    expect(web({ DEPLOYMENT_MODE: 'self-hosted' })().DEPLOYMENT_MODE).toBe('self-hosted');
+    for (const value of [undefined, '', 'Hosted', 'selfhosted', 'lifetime']) expect(web({ DEPLOYMENT_MODE: value })).toThrow('Invalid environment: DEPLOYMENT_MODE: must be hosted or self-hosted');
+  });
+
+  it('needs its own key for provider keys, apart from the authenticator one', () => {
+    for (const value of ['short', Buffer.alloc(31, 1).toString('base64')]) expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: value })).toThrow('Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: must be 32 random bytes in base64; make one with: openssl rand -base64 32');
+    expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: undefined })).toThrow(/^Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: /);
+    expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY })).toThrow('Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: must differ from TOTP_ENCRYPTION_KEY; make one with: openssl rand -base64 32');
+    // Named alongside other bad settings, so one error still lists every bad variable.
+    expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, DEPLOYMENT_MODE: 'x', LOG_LEVEL: 'loud' })).toThrow(/PROVIDER_KEY_ENCRYPTION_KEY: must differ from TOTP_ENCRYPTION_KEY/);
+  });
+
+  it('reads the app’s own provider keys on the hosted service', () => {
+    const env = web({ PERPLEXITY_API_KEY: 'pplx-app', BRIGHT_DATA_API_KEY: 'bd-key', BRIGHT_DATA_ZONE: 'serp_api1', TELEGRAM_BOT_TOKEN: '123:abc' })();
+    expect(env).toMatchObject({ PERPLEXITY_API_KEY: 'pplx-app', BRIGHT_DATA_API_KEY: 'bd-key', BRIGHT_DATA_ZONE: 'serp_api1', TELEGRAM_BOT_TOKEN: '123:abc' });
+    expect(env).not.toHaveProperty('XAI_API_KEY');
+  });
+
+  it('refuses app keys on a self-hosted server, naming each one', () => {
+    expect(web({ DEPLOYMENT_MODE: 'self-hosted', PERPLEXITY_API_KEY: 'pplx-app', TELEGRAM_BOT_TOKEN: '123:abc' })).toThrow(
+      'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys; TELEGRAM_BOT_TOKEN: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
+    );
+  });
+
+  it('refuses half of a key that takes two values', () => {
+    expect(web({ BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow('Invalid environment: BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY, or both left unset');
+    expect(web({ DATAFORSEO_PASSWORD: 'secret' })).toThrow('Invalid environment: DATAFORSEO_LOGIN: must be set with DATAFORSEO_PASSWORD, or both left unset');
+    expect(web({ LOG_LEVEL: 'loud', DATAFORSEO_PASSWORD: 'secret' })).toThrow(/LOG_LEVEL: .*DATAFORSEO_LOGIN: must be set with DATAFORSEO_PASSWORD/);
+  });
+
+  it('refuses a key with spaces in it', () => {
+    expect(web({ XAI_API_KEY: 'xai key' })).toThrow('Invalid environment: XAI_API_KEY: must be the value from the provider’s dashboard, with no spaces');
+  });
+
+  it('checks the app keys even when other settings are bad, so one error names every bad variable', () => {
+    expect(web({ DEPLOYMENT_MODE: 'self-hosted', LOG_LEVEL: 'loud', EXA_API_KEY: 'exa-app', DATAFORSEO_LOGIN: 'me@example.com' })).toThrow(
+      /LOG_LEVEL: .*DATAFORSEO_LOGIN: is read only on the hosted service.*EXA_API_KEY: is read only on the hosted service/
     );
   });
 });

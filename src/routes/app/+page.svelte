@@ -10,6 +10,7 @@
     <nav aria-label="Account">
       <a href="/settings/security">Security settings</a>
       <a href="/settings/privacy">Privacy settings</a>
+      <a href="/settings/keys">Provider keys</a>
       <form method="POST" action="/signout"><button>Sign out of {data.email}</button></form>
     </nav>
   </header>

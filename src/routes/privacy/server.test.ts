@@ -25,7 +25,8 @@ describe('the privacy and terms pages', () => {
       expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Legal page served', version: LEGAL_VERSION, language, missing: [] }]);
     }
     expect(appServices().legal).toEqual({ details: CHECKED_TEST_COMPANY, missing: [] });
-    expect(app.logs.lines().filter(line => (line.level as number) >= 40)).toEqual([]);
+    // Startup's only warning is about the providers the test app has no key for, never the company details.
+    expect(app.logs.lines().filter(line => (line.level as number) >= 40).map(line => line.msg)).toEqual(['Hosted providers with no app key stay off for every workspace not on the lifetime plan']);
   });
 
   it('shows a detail not filled in yet as a note in the page language, and the others as they are', () => {
