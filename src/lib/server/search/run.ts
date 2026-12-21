@@ -53,7 +53,7 @@ export interface SearchOutcome {
   finds: Find[];
   /** Calls sent to the provider, which credits are charged by. */
   calls: number;
-  /** X posts xAI read, which it bills by. */
+  /** X posts xAI read to answer; zero for the other providers. */
   postsFetched: number;
 }
 
@@ -135,7 +135,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
   const finds = new Map<string, Find>();
   const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
   let postsFetched = 0;
-  /** Calls begun, each of which may have reached the provider and been billed. */
+  /** Calls begun, each of which may have reached the provider. */
   let callsStarted = 0;
   for (const call of calls) {
     let answer;
@@ -156,6 +156,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
     }
   }
   if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');
-  logger.debug({ workspaceId, provider, source: key.source, window, calls: calls.length, finds: finds.size, postsFetched, ...dropped }, 'Search finished');
+  const undated = [...finds.values()].filter(find => find.published === null).length;
+  logger.debug({ workspaceId, provider, source: key.source, window, calls: calls.length, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
   return { finds: [...finds.values()], calls: calls.length, postsFetched };
 }

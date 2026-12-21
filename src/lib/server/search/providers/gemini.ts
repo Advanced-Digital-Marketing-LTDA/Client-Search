@@ -7,7 +7,10 @@ const support = z.object({ segment: z.object({ text: z.string() }), groundingChu
 const candidate = z.object({ finishReason: z.string(), groundingMetadata: z.object({ groundingChunks: z.array(z.unknown()).optional(), groundingSupports: z.array(z.unknown()).optional() }).optional() });
 const response = z.object({ candidates: z.tuple([candidate], candidate) });
 
-/** Gemini has no site or date filter of its own, so both go in the request in words, and the results are checked against them. */
+/**
+ * Gemini has no site or date filter of its own, so both go in the request in words. Its results carry no date, so only
+ * the site is checked afterwards; the date rests on the request alone, and the runner logs how many finds are undated.
+ */
 export function promptOf(call: ProviderCall): string {
   if (call.window.kind !== 'range') throw new Error('Gemini takes only a date range');
   const { first, last } = dayBounds(call.window);

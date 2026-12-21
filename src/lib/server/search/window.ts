@@ -16,6 +16,17 @@ export interface WindowSupport {
   range: 'exact' | 'day' | 'after' | null;
 }
 
+/** Recency named day, week, month and year, as Tavily and You.com take it, a month read as its shortest, or a range of days. */
+export const NAMED_WINDOW: WindowSupport = {
+  recency: [
+    { value: 'day', ms: DAY_MS },
+    { value: 'week', ms: 7 * DAY_MS },
+    { value: 'month', ms: 28 * DAY_MS },
+    { value: 'year', ms: 365 * DAY_MS }
+  ],
+  range: 'day'
+};
+
 /** The time a search covers: from `since` up to `until`, or up to now when `until` is null. */
 export interface Span {
   since: Date;

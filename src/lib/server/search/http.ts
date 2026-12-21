@@ -15,8 +15,8 @@ const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal
 /**
  * Sends one request to a provider and returns its JSON body. A redirect is not followed, so the key in the request's
  * headers never goes to another host. Throws, after logging, on a network failure, a status that is not OK, a body
- * that stops arriving or one that is not JSON. The body is logged, and the error names only the status, so a
- * provider's own words never reach a page.
+ * that stops arriving or one that is not JSON. The status is checked first, and a refusal's body is read only for the
+ * log, so the error names only the status and a provider's own words never reach a page.
  */
 export async function callProvider(logger: Logger, request: ProviderRequest, options: CallOptions): Promise<unknown> {
   const { name } = options;
@@ -29,16 +29,21 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     logger.warn({ provider: name, endpoint, err }, 'Search call failed');
     throw new Error(`${name} could not be reached`, { cause: err });
   }
+  if (!response.ok) {
+    const refused = { provider: name, endpoint, status: response.status, location: response.headers.get('location') };
+    try {
+      logger.warn({ ...refused, body: await response.text() }, 'Search call refused');
+    } catch (err) {
+      logger.warn({ ...refused, body: null, err }, 'Search call refused');
+    }
+    throw new Error(`${name} answered ${response.status}`);
+  }
   let text: string;
   try {
     text = await response.text();
   } catch (err) {
     logger.warn({ provider: name, endpoint, status: response.status, err }, 'Search answer could not be read');
     throw new Error(`${name}’s answer could not be read`, { cause: err });
-  }
-  if (!response.ok) {
-    logger.warn({ provider: name, endpoint, status: response.status, location: response.headers.get('location'), body: text }, 'Search call refused');
-    throw new Error(`${name} answered ${response.status}`);
   }
   try {
     const body: unknown = JSON.parse(text);

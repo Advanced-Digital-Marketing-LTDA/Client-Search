@@ -68,6 +68,13 @@ describe('callProvider and redirects', () => {
     await expect(callProvider(logs.logger, request('/stalled'), options(never(), 100))).rejects.toMatchObject({ message: 'Tavily’s answer could not be read', cause: expect.anything() });
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search answer could not be read', provider: 'Tavily', status: 200 });
   });
+
+  it('fails with the status when a refusal’s body stops arriving, and logs that it could not be read', async () => {
+    standIn.answer('/stalled-refusal', { status: 432, body: { detail: 'Plan limit reached' }, stallBody: true });
+    const logs = captureLogs();
+    await expect(callProvider(logs.logger, request('/stalled-refusal'), options(never(), 100))).rejects.toThrow(/^Tavily answered 432$/);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search call refused', provider: 'Tavily', status: 432, body: null, err: { message: expect.any(String) } });
+  });
 });
 
 describe('resolveRedirect', () => {

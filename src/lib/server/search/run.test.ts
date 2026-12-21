@@ -162,10 +162,14 @@ describe('searchProvider', () => {
       const logs = captureLogs();
       await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'perplexity', query(overrides)), `Perplexity search for workspace ${workspaceId} refused: ${reason}`, reason);
     }
-    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
-    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ since: ago(HOUR_MS), until: now }));
-    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
-    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ since: now }));
+    const result = { title: 'Need a pool builder', url: 'https://www.reddit.com/r/pools/comments/n/', snippet: 'Need a pool builder', date: null };
+    for (const span of [{ since: ago(HOUR_MS), until: now }, { since: now }]) {
+      standIn.answer(pathOf('perplexity'), { body: { results: [result] } });
+      const before = standIn.received().length;
+      const outcome = await searchProvider(contextOf(), workspaceId, 'perplexity', query(span));
+      expect(standIn.received()).toHaveLength(before + 1);
+      expect(outcome).toEqual({ calls: 1, postsFetched: 0, finds: [{ url: result.url, title: result.title, snippet: result.snippet, published: null, site: 'reddit' }] });
+    }
   });
 
   it('adds up the X posts xAI read', async () => {
@@ -178,8 +182,10 @@ describe('searchProvider', () => {
         usage: { server_side_tool_usage_details: { x_search_calls: 1, x_posts_fetched: 9 } }
       }
     });
-    const outcome = await searchProvider(contextOf(), workspaceId, 'xai', query({ sites: ['x'], exclusions: ['agency'], since: new Date('2025-01-01T00:00:00Z') }));
+    const logs = captureLogs();
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x'], exclusions: ['agency'], since: new Date('2025-01-01T00:00:00Z') }));
     expect(outcome).toMatchObject({ calls: 1, postsFetched: 9, finds: [{ url: 'https://x.com/i/status/2002000000000000000', site: 'x', snippet: 'Wants a pool builder' }] });
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', undated: 0 });
   });
 
   it('reads each Gemini link through Google’s redirect', async () => {
@@ -188,8 +194,18 @@ describe('searchProvider', () => {
     standIn.answer(pathOf('gemini'), {
       body: { candidates: [{ finishReason: 'STOP', groundingMetadata: { groundingChunks: [{ web: { uri: `${standIn.origin}/grounding-api-redirect/a`, title: 'reddit.com' } }], groundingSupports: [] } }] }
     });
-    const outcome = await searchProvider(contextOf(), workspaceId, 'gemini', query({ since: ago(2 * DAY_MS) }));
+    const logs = captureLogs();
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'gemini', query({ since: ago(2 * DAY_MS) }));
     expect(outcome.finds).toEqual([{ url: 'https://www.reddit.com/r/pools/comments/z/', title: null, snippet: '', published: null, site: 'reddit' }]);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', finds: 1, undated: 1 });
+  });
+
+  it('logs a provider’s own words about a failed answer, and keeps them out of the error', async () => {
+    const workspaceId = await withKey('dataforseo', { login: randomUUID(), password: randomUUID() });
+    standIn.answer(pathOf('dataforseo'), { body: { status_code: 40100, status_message: 'You are not authorized.', tasks: [] } });
+    const logs = captureLogs();
+    await expect(searchProvider(contextOf(logs), workspaceId, 'dataforseo', query({ sites: ['reddit'] }))).rejects.toThrow(/^DataForSEO answered 40100$/);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', err: { message: 'DataForSEO answered 40100', detail: 'You are not authorized.' } });
   });
 
   const refusedWith = async (logs: ReturnType<typeof captureLogs>, run: Promise<unknown>, message: RegExp | string, reason?: string) => {
@@ -217,6 +233,7 @@ describe('searchProvider', () => {
       [{ text: '  ' }, 'text'],
       [{ text: 'a'.repeat(501) }, 'text'],
       [{ exclusions: [''] }, 'exclusions'],
+      [{ exclusions: ['   '] }, 'exclusions'],
       [{ exclusions: ['a'.repeat(101)] }, 'exclusions'],
       [{ exclusions: Array.from({ length: 21 }, (_, n) => `w${n}`) }, 'exclusions'],
       [{ sites: [] }, 'sites'],
@@ -234,10 +251,14 @@ describe('searchProvider', () => {
 
   it('keeps a valid query’s phrases trimmed and takes the most it allows', async () => {
     const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
-    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
+    standIn.answer(pathOf('perplexity'), { body: { results: [{ title: 'Pool builder FOR HIRE', url: 'https://www.reddit.com/r/pools/comments/h/', snippet: 'Booking spring builds', date: null }] } });
     const before = standIn.received().length;
-    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ text: `  ${'a'.repeat(500)} `, exclusions: Array.from({ length: 20 }, () => 'b'.repeat(100)), since: ago(2 * HOUR_MS), until: ago(HOUR_MS) }));
+    const logs = captureLogs();
+    const exclusions = [' for hire ', ...Array.from({ length: 19 }, () => 'b'.repeat(100))];
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'perplexity', query({ text: `  ${'a'.repeat(500)} `, exclusions, since: ago(2 * HOUR_MS), until: ago(HOUR_MS) }));
     expect(JSON.parse(requestsTo('perplexity', before)[0]!.body)).toMatchObject({ query: 'a'.repeat(500) });
+    expect(outcome.finds).toEqual([]);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', leftOut: 1 });
   });
 
   it('refuses, logged and with no call, a span no filter of the provider covers', async () => {

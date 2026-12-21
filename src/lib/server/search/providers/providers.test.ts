@@ -325,10 +325,10 @@ describe('DataForSEO', () => {
   });
 
   it('fails on a status other than Ok, for the call or its task, and on an answer with no task', async () => {
-    await expect(dataforseo.parse({ ...answer([]), status_code: 40100, status_message: 'You are not authorized.' }, noRedirects)).rejects.toThrow('DataForSEO answered 40100: You are not authorized.');
-    await expect(dataforseo.parse({ status_code: 40200, status_message: 'Payment Required.', tasks: null }, noRedirects)).rejects.toThrow('DataForSEO answered 40200: Payment Required.');
-    await expect(dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40501, status_message: 'Invalid Field.', result: null }] }, noRedirects)).rejects.toThrow("DataForSEO's task answered 40501: Invalid Field.");
-    await expect(dataforseo.parse(answer([], { status_code: 40501, status_message: 'Invalid Field.' }), noRedirects)).rejects.toThrow("DataForSEO's task answered 40501: Invalid Field.");
+    await expect(dataforseo.parse({ ...answer([]), status_code: 40100, status_message: 'You are not authorized.' }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40100', detail: 'You are not authorized.' });
+    await expect(dataforseo.parse({ status_code: 40200, status_message: 'Payment Required.', tasks: null }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40200', detail: 'Payment Required.' });
+    await expect(dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40501, status_message: 'Invalid Field.', result: null }] }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
+    await expect(dataforseo.parse(answer([], { status_code: 40501, status_message: 'Invalid Field.' }), noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
     await expect(dataforseo.parse({ ...answer([]), tasks: [] }, noRedirects)).rejects.toThrow('DataForSEO answered with no task');
     await expect(dataforseo.parse({ status_code: 20000 }, noRedirects)).rejects.toThrow(/^DataForSEO answered with a body that does not fit/);
     await expect(dataforseo.parse({ status_code: 20000, status_message: 'Ok.', tasks: 'none' }, noRedirects)).rejects.toThrow(/^DataForSEO answered with a body that does not fit/);
@@ -421,8 +421,8 @@ describe('xAI', () => {
     });
     await expect(xai.parse({ ...answer([]), output: [{ type: 'message', content: [{ type: 'output_text', annotations: [] }] }] }, noRedirects)).rejects.toThrow(/^xAI answered with a body that does not fit/);
     await expect(xai.parse({ output: [] }, noRedirects)).rejects.toThrow(/^xAI answered with a body that does not fit/);
-    await expect(xai.parse({ ...answer([]), status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, noRedirects)).rejects.toThrow('xAI answered with status incomplete: {"reason":"max_output_tokens"}');
-    await expect(xai.parse({ ...answer([]), status: 'failed', error: { code: 'server_error', message: 'boom' } }, noRedirects)).rejects.toThrow('xAI answered with status failed: {"code":"server_error","message":"boom"}');
+    await expect(xai.parse({ ...answer([]), status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, noRedirects)).rejects.toMatchObject({ message: 'xAI answered with status incomplete', detail: { reason: 'max_output_tokens' } });
+    await expect(xai.parse({ ...answer([]), status: 'failed', error: { code: 'server_error', message: 'boom' } }, noRedirects)).rejects.toMatchObject({ message: 'xAI answered with status failed', detail: { code: 'server_error', message: 'boom' } });
     await expect(xai.parse({ ...answer([]), output: [{ type: 'message', content: 'text' }] }, noRedirects)).rejects.toThrow(/^xAI answered with a body that does not fit/);
   });
 });

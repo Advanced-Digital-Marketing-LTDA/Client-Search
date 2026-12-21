@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { credential, envelope, postJson, quotedList, type SearchAdapter } from '../adapter.js';
+import { credential, envelope, postJson, ProviderRefusal, quotedList, type SearchAdapter } from '../adapter.js';
 import { isoDay, nextDay } from '../window.js';
 
 /** X post ids carry the time they were posted: milliseconds since X's epoch, above the id's low 22 bits. */
@@ -53,7 +53,7 @@ export const xai: SearchAdapter = {
   },
   async parse(body) {
     const answer = envelope('xAI', body, response);
-    if (answer.status !== 'completed') throw new Error(`xAI answered with status ${answer.status}: ${JSON.stringify(answer.error ?? answer.incomplete_details ?? null)}`);
+    if (answer.status !== 'completed') throw new ProviderRefusal(`xAI answered with status ${answer.status}`, answer.error ?? answer.incomplete_details ?? null);
     const messages = envelope('xAI', answer.output.filter(item => item.type === 'message'), z.array(message));
     const texts = envelope(
       'xAI',

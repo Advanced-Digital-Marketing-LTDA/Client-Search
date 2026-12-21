@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { credential, domainsOf, envelope, parseItems, postJson, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
-import { DAY_MS, dayBounds, isoDay, type Window } from '../window.js';
+import { dayBounds, isoDay, NAMED_WINDOW, type Window } from '../window.js';
 
 function timeFilter(window: Window): Record<string, string> {
   if (window.kind === 'recency') return { time_range: window.value };
@@ -16,15 +16,7 @@ export const tavily: SearchAdapter = {
   sitesPerCall: 300,
   paths: false,
   sites: null,
-  window: {
-    recency: [
-      { value: 'day', ms: DAY_MS },
-      { value: 'week', ms: 7 * DAY_MS },
-      { value: 'month', ms: 28 * DAY_MS },
-      { value: 'year', ms: 365 * DAY_MS }
-    ],
-    range: 'day'
-  },
+  window: NAMED_WINDOW,
   request(call, credentials, endpoints) {
     const domains = domainsOf(call);
     return postJson(endpoints.tavily, { authorization: `Bearer ${credential(credentials, 'apiKey')}` }, {

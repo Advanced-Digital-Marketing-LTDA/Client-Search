@@ -1,11 +1,10 @@
 import { z } from 'zod';
-import type { Credentials, ProviderId } from '../providers/registry.js';
+import type { Credentials } from '../providers/registry.js';
 import type { SiteFilter, SiteId } from './sites.js';
 import type { Published, Window, WindowSupport } from './window.js';
 
 /** The providers that run searches; the others are for scoring and alerts. */
-export const SEARCH_PROVIDER_IDS = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly ProviderId[];
-export type SearchProviderId = (typeof SEARCH_PROVIDER_IDS)[number];
+export type SearchProviderId = 'perplexity' | 'xai' | 'brightdata' | 'dataforseo' | 'gemini' | 'parallel' | 'youcom' | 'brave' | 'tavily' | 'exa';
 
 /** Where each provider is called. Production uses SEARCH_ENDPOINTS; tests point these at local stand-ins. */
 export interface SearchEndpoints {
@@ -64,7 +63,7 @@ export interface Parsed {
   results: Found[];
   /** Items that did not fit the documented shape and were left out. */
   skipped: number;
-  /** X posts the provider read to answer, which xAI bills by; zero elsewhere. */
+  /** X posts the provider read to answer; zero elsewhere. */
   postsFetched: number;
 }
 
@@ -135,6 +134,16 @@ export function parseItems<T>(items: readonly unknown[], schema: z.ZodType<T>): 
 }
 
 /** A body's envelope, or an error naming what does not fit. */
+/** An answer in which the provider says it failed: the message names only the status, and the provider's own words stay in `detail`, which only the logs carry. */
+export class ProviderRefusal extends Error {
+  constructor(
+    message: string,
+    readonly detail: unknown
+  ) {
+    super(message);
+  }
+}
+
 export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`${name} answered with a body that does not fit its documented shape: ${z.prettifyError(parsed.error)}`, { cause: parsed.error });

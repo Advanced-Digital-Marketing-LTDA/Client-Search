@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { credential, envelope, operatorQuery, parseItems, postJson, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
+import { credential, envelope, operatorQuery, parseItems, postJson, ProviderRefusal, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
 import { GOOGLE_WINDOW, tbsOf } from './google.js';
 
 const OK = 20000;
@@ -29,11 +29,11 @@ export const dataforseo: SearchAdapter = {
   async parse(body) {
     // The status comes first: an answer that is not OK may carry no tasks at all.
     const call = envelope('DataForSEO', body, answered);
-    if (call.status_code !== OK) throw new Error(`DataForSEO answered ${call.status_code}: ${call.status_message}`);
+    if (call.status_code !== OK) throw new ProviderRefusal(`DataForSEO answered ${call.status_code}`, call.status_message);
     const [first] = envelope('DataForSEO', body, response).tasks;
     if (first === undefined) throw new Error('DataForSEO answered with no task');
     const state = envelope('DataForSEO', first, answered);
-    if (state.status_code !== OK) throw new Error(`DataForSEO's task answered ${state.status_code}: ${state.status_message}`);
+    if (state.status_code !== OK) throw new ProviderRefusal(`DataForSEO’s task answered ${state.status_code}`, state.status_message);
     // Other result types (ads, maps, related searches) are not posts, so only organic items count; a malformed one is skipped.
     const all = envelope('DataForSEO', first, task).result.flatMap(result => result.items ?? []);
     const { items: typed, skipped: untyped } = parseItems(all, item);

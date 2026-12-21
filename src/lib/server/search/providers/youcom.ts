@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { credential, domainsOf, envelope, parseItems, postJson, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
-import { DAY_MS } from '../window.js';
+import { NAMED_WINDOW } from '../window.js';
 import { freshness } from './brave.js';
 
 const item = z.object({ url: webUrl, title: z.string(), description: z.string(), page_age: publishedField });
@@ -11,15 +11,7 @@ export const youcom: SearchAdapter = {
   sitesPerCall: 500,
   paths: false,
   sites: null,
-  window: {
-    recency: [
-      { value: 'day', ms: DAY_MS },
-      { value: 'week', ms: 7 * DAY_MS },
-      { value: 'month', ms: 28 * DAY_MS },
-      { value: 'year', ms: 365 * DAY_MS }
-    ],
-    range: 'day'
-  },
+  window: NAMED_WINDOW,
   request(call, credentials, endpoints) {
     const domains = domainsOf(call);
     return postJson(endpoints.youcom, { 'x-api-key': credential(credentials, 'apiKey') }, {
