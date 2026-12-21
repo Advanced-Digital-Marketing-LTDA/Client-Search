@@ -16,21 +16,26 @@ import { tavily } from './providers/tavily.js';
 import { xai } from './providers/xai.js';
 import { youcom } from './providers/youcom.js';
 import { SITE_IDS, SITES, siteOf, type SiteFilter, type SiteId } from './sites.js';
-import { chooseWindow, inSpan, type Window } from './window.js';
+import { chooseWindow, inSpan, spanRefusal, type Window } from './window.js';
 
 export const ADAPTERS: Record<SearchProviderId, SearchAdapter> = { perplexity, xai, brightdata, dataforseo, gemini, parallel, youcom, brave, tavily, exa };
 
-/** What one provider search looks for: buyer phrases, phrases to leave out, the sites to search and the span of time. */
-export const searchQuery = z
-  .object({
-    text: z.string().trim().min(1).max(500),
-    exclusions: z.array(z.string().trim().min(1).max(100)).max(20),
-    sites: z.array(z.enum(SITE_IDS as [SiteId, ...SiteId[]])).min(1),
-    since: z.date(),
-    until: z.date().nullable()
-  })
-  .refine(query => new Set(query.sites).size === query.sites.length, { message: 'names a site twice', path: ['sites'] })
-  .refine(query => query.until === null || query.since < query.until, { message: 'must end after it starts', path: ['until'] });
+/** What every search looks for, whatever runs it: buyer phrases, phrases to leave out and the span of time. */
+export const queryFields = {
+  text: z.string().trim().min(1).max(500),
+  exclusions: z.array(z.string().trim().min(1).max(100)).max(20),
+  since: z.date(),
+  until: z.date().nullable()
+};
+
+/** Adds the rule every span keeps: one with an end ends after it starts. */
+export const endingAfterStart = <S extends z.ZodType<{ since: Date; until: Date | null }>>(schema: S) =>
+  schema.refine(query => query.until === null || query.since < query.until, { message: 'must end after it starts', path: ['until'] });
+
+/** What one provider search looks for: the shared fields and the sites to search. */
+export const searchQuery = endingAfterStart(
+  z.object({ ...queryFields, sites: z.array(z.enum(SITE_IDS as [SiteId, ...SiteId[]])).min(1) }).refine(query => new Set(query.sites).size === query.sites.length, { message: 'names a site twice', path: ['sites'] })
+);
 export type SearchQuery = z.input<typeof searchQuery>;
 
 export interface SearchContext {
@@ -78,15 +83,16 @@ export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof se
   return groups.map(group => ({ text: query.text, exclusions: query.exclusions, filters: group, window }));
 }
 
-const mentions = (found: Found, phrases: readonly string[]) =>
+/** Whether the result's title or snippet holds any of the phrases, in any case. */
+export const mentions = (found: Pick<Found, 'title' | 'snippet'>, phrases: readonly string[]) =>
   phrases.some(phrase => [found.title, found.snippet].some(text => text?.toLowerCase().includes(phrase.toLowerCase())));
 
 type ValidQuery = z.output<typeof searchQuery>;
 
 /** Why the provider cannot run this query, or null when it can. */
 function refusalOf(adapter: SearchAdapter, query: ValidQuery, now: Date): string | null {
-  if (query.since > now) return 'it starts after now';
-  if ((query.until ?? now) > now) return 'it ends after now';
+  const span = spanRefusal(query, now);
+  if (span !== null) return span;
   const only = adapter.sites;
   const unsearched = only === null ? [] : query.sites.filter(site => !only.includes(site));
   return unsearched.length > 0 ? `it does not search ${unsearched.map(site => SITES[site].name).join(', ')}` : null;

@@ -82,6 +82,13 @@ export interface Published {
   precision: 'day' | 'time';
 }
 
+/** Why a span cannot be searched yet, or null when it can: no search reads what has not been posted. */
+export function spanRefusal({ since, until }: { since: Date; until: Date | null }, now: Date): string | null {
+  if (since > now) return 'it starts after now';
+  if ((until ?? now) > now) return 'it ends after now';
+  return null;
+}
+
 /** Whether a result falls between `since` and `until`. A result with no date is kept, since only the provider's filter can place it. */
 export function inSpan(published: Published | null, { since, until }: { since: Date; until: Date }): boolean {
   if (published === null) return true;

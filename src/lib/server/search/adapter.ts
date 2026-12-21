@@ -133,7 +133,6 @@ export function parseItems<T>(items: readonly unknown[], schema: z.ZodType<T>): 
   return { items: fit, skipped: items.length - fit.length };
 }
 
-/** A body's envelope, or an error naming what does not fit. */
 /** An answer in which the provider says it failed: the message names only the status, and the provider's own words stay in `detail`, which only the logs carry. */
 export class ProviderRefusal extends Error {
   constructor(
@@ -144,6 +143,7 @@ export class ProviderRefusal extends Error {
   }
 }
 
+/** A body's envelope, or an error naming what does not fit. */
 export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`${name} answered with a body that does not fit its documented shape: ${z.prettifyError(parsed.error)}`, { cause: parsed.error });
