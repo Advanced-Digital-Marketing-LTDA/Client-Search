@@ -1,0 +1,2 @@
+ALTER TABLE "jobs" DROP CONSTRAINT "jobs_running_has_lease";--> statement-breakpoint
+ALTER TABLE "jobs" ADD CONSTRAINT "jobs_lease_is_whole" CHECK (("jobs"."status" = 'running') = ("jobs"."locked_by" is not null) and ("jobs"."locked_by" is null) = ("jobs"."locked_until" is null));

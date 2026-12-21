@@ -2,10 +2,13 @@ import { inject } from 'vitest';
 import { connect, type Connection } from '../db/client.js';
 import { captureLogs } from './log-capture.js';
 
-/** A pool on this run's test database as the app role, the same role the web server uses. */
-export function appConnection(): Connection & { logs: ReturnType<typeof captureLogs> } {
+/**
+ * A pool on this run's test database as the app role, the same role the web server uses. A test that watches its own
+ * sessions in pg_stat_activity gives it an application name no other pool uses.
+ */
+export function appConnection(applicationName = 'clientsearch-test'): Connection & { logs: ReturnType<typeof captureLogs> } {
   const logs = captureLogs();
-  return { ...connect(inject('databaseUrl'), logs.logger, { applicationName: 'clientsearch-test', max: 2 }), logs };
+  return { ...connect(inject('databaseUrl'), logs.logger, { applicationName, max: 2 }), logs };
 }
 
 /** A pool on the same database as the owner role, which runs migrations. */

@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
-import { accessLogs, expiredFinds, finds, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
+import { uniqueKind } from '../testing/jobs.js';
+import { accessLogs, expiredFinds, finds, jobs, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -125,5 +126,27 @@ describe('LGPD records', () => {
     await db.insert(accessLogs).values({ userId: user!.id, ip: '203.0.113.9', method: 'GET', route: '/app' });
     await db.delete(users).where(eq(users.id, user!.id));
     expect(await db.select({ ip: accessLogs.ip }).from(accessLogs).where(eq(accessLogs.userId, user!.id))).toEqual([{ ip: '203.0.113.9' }]);
+  });
+});
+
+describe('job queue', () => {
+  it('keeps a lease whole: a running job holds both its worker and its end, and no other job holds either', async () => {
+    const later = new Date('2999-01-01T00:00:00.000Z');
+    const job = () => ({ kind: uniqueKind(), payload: {}, runAt: new Date(), maxAttempts: 5 });
+    const finished = { finishedAt: new Date() };
+    const refused = [
+      { status: 'running' as const },
+      { status: 'running' as const, lockedBy: 'w' },
+      { status: 'running' as const, lockedUntil: later },
+      { status: 'queued' as const, lockedBy: 'w' },
+      { status: 'queued' as const, lockedUntil: later },
+      { status: 'queued' as const, lockedBy: 'w', lockedUntil: later },
+      { status: 'done' as const, ...finished, lockedBy: 'w' },
+      { status: 'failed' as const, ...finished, lockedUntil: later }
+    ];
+    for (const bad of refused) expect(await pgCode(db.insert(jobs).values({ ...job(), ...bad })), JSON.stringify(bad)).toBe('23514');
+    for (const good of [{ status: 'running' as const, lockedBy: 'w', lockedUntil: later }, { status: 'queued' as const }, { status: 'done' as const, ...finished }]) {
+      expect(await pgCode(db.insert(jobs).values({ ...job(), ...good })), JSON.stringify(good)).toBe('no error');
+    }
   });
 });

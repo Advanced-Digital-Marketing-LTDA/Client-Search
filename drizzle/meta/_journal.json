@@ -64,6 +64,20 @@
       "when": 1797731984588,
       "tag": "0008_add_incident_consistency_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797780655297,
+      "tag": "0009_add_job_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797803861613,
+      "tag": "0010_keep_job_leases_whole",
+      "breakpoints": true
     }
   ]
 }

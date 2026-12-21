@@ -37,7 +37,7 @@ docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
 docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... -e SMTP_URL=... -e EMAIL_FROM=... -e TOTP_ENCRYPTION_KEY=... -e ADMIN_EMAILS=... clientsearch
 ```
 
-Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); the database setup, the daily retention sweep (`npm run retention`) and the incident register are in [docs/DATABASE.md](docs/DATABASE.md).
+Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); the database setup, the daily retention sweep and the incident register are in [docs/DATABASE.md](docs/DATABASE.md); the worker and its job queue are in [docs/WORKER.md](docs/WORKER.md).
 
 ## Logs
 

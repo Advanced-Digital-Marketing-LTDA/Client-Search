@@ -1,16 +1,22 @@
+import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, finds, rateLimits, securityEvents, securityIncidents, sessions, webauthnChallenges, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, jobs, jobSchedules, rateLimits, securityEvents, securityIncidents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
+import { claimJob, type ClaimedJob } from './jobs/queue.js';
+import { enqueueDueSchedules, saveSchedule } from './jobs/schedules.js';
 import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
+import { withOnlyOwnRows } from './testing/jobs.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
-import { LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
+import { createLogger } from './log.js';
+import { FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -88,8 +94,17 @@ describe('sweepRetention', () => {
       { workspaceId: first.id, findId: recent.id }
     ]);
 
+    const kind = `retention-test-${user.id}`;
+    const job = (status: 'queued' | 'done' | 'failed', finishedAt: Date | null) => ({ kind, payload: {}, status, runAt: daysBefore(FINISHED_JOB_DAYS + 40), maxAttempts: 1, finishedAt });
+    const [oldDone, oldFailed, cutoffDone, neverFinished] = await db
+      .insert(jobs)
+      .values([job('done', daysBefore(FINISHED_JOB_DAYS, 1)), job('failed', daysBefore(FINISHED_JOB_DAYS + 5)), job('done', daysBefore(FINISHED_JOB_DAYS)), job('queued', null)])
+      .returning();
+    const beat = (workerId: string, beatAt: Date) => ({ workerId: `${workerId}-${user.id}`, startedAt: daysBefore(400), beatAt });
+    await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
+
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
@@ -100,6 +115,10 @@ describe('sweepRetention', () => {
     expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(inArray(rateLimits.key, [`stale-${user.id}`, `current-${user.id}`]))).toEqual([{ key: `current-${user.id}` }]);
     expect(ids(await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [oldEvent!.id, cutoffEvent!.id])))).toEqual([cutoffEvent!.id]);
     expect(ids(await db.select({ id: accessLogs.id }).from(accessLogs).where(inArray(accessLogs.id, [oldAccess!.id, cutoffAccess!.id])))).toEqual([cutoffAccess!.id]);
+
+    expect(new Set(ids(await db.select({ id: jobs.id }).from(jobs).where(eq(jobs.kind, kind))))).toEqual(new Set([cutoffDone!.id, neverFinished!.id]));
+    expect(ids(await db.select({ id: jobs.id }).from(jobs).where(inArray(jobs.id, [oldDone!.id, oldFailed!.id])))).toEqual([]);
+    expect(await db.select({ workerId: workerHeartbeats.workerId }).from(workerHeartbeats).where(inArray(workerHeartbeats.workerId, [`silent-${user.id}`, `recent-${user.id}`]))).toEqual([{ workerId: `recent-${user.id}` }]);
 
     const held = await db.select({ workspaceId: workspaceFinds.workspaceId, findId: workspaceFinds.findId }).from(workspaceFinds).where(inArray(workspaceFinds.workspaceId, [first.id, second.id]));
     expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${recent.id}`]));
@@ -117,7 +136,57 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, finishedJobs: 0, workerHeartbeats: 0 });
+  });
+
+  it('stops between steps once the job running it is told to stop', async () => {
+    const user = await seedUser();
+    const expired = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
+    const logs = captureLogs();
+    await expect(sweepRetention(db, logs.logger, NOW, AbortSignal.abort(new Error('lease ran out')))).rejects.toThrow('lease ran out');
+    expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Retention sweep step failed', step: 'sessions', err: { message: 'lease ran out' } });
+    expect(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expired.session.id))).toHaveLength(1);
+  });
+
+  it('stops at the next step when told to stop part way, keeping what the earlier steps deleted', async () => {
+    const user = await seedUser();
+    const expired = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
+    const link = { id: hashToken(newToken()), purpose: 'sign_in' as const, email: user.email, userId: user.id, expiresAt: daysBefore(0, 1) };
+    await db.insert(emailTokens).values(link);
+    // A real logger whose output tells the sweep's job to stop once the first step is done, as a lease running out would.
+    const lease = new AbortController();
+    const lines: Record<string, unknown>[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        const line = JSON.parse(String(chunk)) as Record<string, unknown>;
+        lines.push(line);
+        if (line.msg === 'Retention sweep step done' && line.step === 'sessions') lease.abort(new Error('lease ran out'));
+        done();
+      }
+    });
+    await expect(sweepRetention(db, createLogger('worker', destination, { LOG_LEVEL: 'debug' }), NOW, lease.signal)).rejects.toThrow('lease ran out');
+    expect(lines.at(-1)).toMatchObject({ level: 50, msg: 'Retention sweep step failed', step: 'emailTokens', err: { message: 'lease ran out' } });
+    expect(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expired.session.id))).toEqual([]);
+    expect(await db.select({ id: emailTokens.id }).from(emailTokens).where(eq(emailTokens.id, link.id))).toEqual([{ id: link.id }]);
+  });
+
+  it("runs once a day as the worker's own job, sweeping on the worker's clock", async () => {
+    const user = await seedUser();
+    const expired = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
+    let job!: ClaimedJob;
+    // The schedule is checked on its own, then the sweep runs outside that transaction, which holds the queue tables.
+    await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
+      for (const schedule of builtInSchedules) await saveSchedule(tx, quiet(), schedule, NOW);
+      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(1);
+      expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
+      job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;
+      expect(job).toMatchObject({ kind: 'retention', payload: {} });
+      expect((await tx.select({ dedupeKey: jobs.dedupeKey }).from(jobs).where(eq(jobs.id, job.id)))[0]!.dedupeKey).toBe(`schedule:retention:${NOW.toISOString()}`);
+    });
+    const logs = captureLogs();
+    await jobHandlers(db)[job.kind]!(job.payload, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
+    expect(await db.select().from(sessions).where(eq(sessions.id, expired.session.id))).toEqual([]);
+    expect(logs.lines()[0]).toMatchObject({ msg: 'Retention sweep starting', now: NOW.toISOString() });
   });
 
   it('keeps a rate-limit counter for at least as long as the longest limit window', async () => {
@@ -184,6 +253,12 @@ describe('sweepRetention', () => {
       }),
       { numRuns: 30 }
     );
+  });
+
+  it("stops the worker's sweep when the job's lease runs out", async () => {
+    const logs = captureLogs();
+    const job = { id: 'lease-test', kind: 'retention', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'retention-test', lockedUntil: NOW };
+    await expect(jobHandlers(db).retention!({}, { job, logger: logs.logger, now: NOW, signal: AbortSignal.abort(new Error('lease ran out')) })).rejects.toThrow('lease ran out');
   });
 });
 

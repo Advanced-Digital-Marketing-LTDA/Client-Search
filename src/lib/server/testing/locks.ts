@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { getTableName, sql, type Table } from 'drizzle-orm';
 import { expect } from 'vitest';
 import { lockUser } from '../auth/users.js';
 import type { Database, Queryable } from '../db/client.js';
@@ -31,4 +31,17 @@ export function untilBlockedOrDone(observer: Database, done: () => boolean) {
   return expect
     .poll(async () => done() || (await observer.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%"users"%'`)).rows[0]!.waiting > 0, { timeout: 5000 })
     .toBe(true);
+}
+
+/**
+ * How many sessions of the pool named `applicationName` are waiting for a lock in a query on `table`. Counting only
+ * that table keeps out the same pool's waits behind other tests' locks on other tables. `observer` must be a pool of
+ * its own.
+ */
+export async function sessionsWaitingForLock(observer: Database, applicationName: string, table: Table): Promise<number> {
+  const onTable = '%"' + getTableName(table) + '"%';
+  const waiting = await observer.execute<{ waiting: number }>(
+    sql`select count(*)::int as waiting from pg_stat_activity where application_name = ${applicationName} and wait_event_type = 'Lock' and query like ${onTable}`
+  );
+  return waiting.rows[0]!.waiting;
 }
