@@ -128,6 +128,8 @@ describe('deployment mode and provider keys', () => {
     for (const value of ['short', Buffer.alloc(31, 1).toString('base64')]) expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: value })).toThrow('Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: must be 32 random bytes in base64; make one with: openssl rand -base64 32');
     expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: undefined })).toThrow(/^Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: /);
     expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY })).toThrow('Invalid environment: PROVIDER_KEY_ENCRYPTION_KEY: must differ from TOTP_ENCRYPTION_KEY; make one with: openssl rand -base64 32');
+    // Named alongside other bad settings, so one error still lists every bad variable.
+    expect(web({ PROVIDER_KEY_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, DEPLOYMENT_MODE: 'x', LOG_LEVEL: 'loud' })).toThrow(/PROVIDER_KEY_ENCRYPTION_KEY: must differ from TOTP_ENCRYPTION_KEY/);
   });
 
   it('reads the app’s own provider keys on the hosted service', () => {

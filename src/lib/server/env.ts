@@ -123,7 +123,9 @@ const webSchema = coreSchema
   // Runs even when either key failed its own check, so it compares them only when both are keys.
   .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {
     path: ['PROVIDER_KEY_ENCRYPTION_KEY'],
-    message: 'must differ from TOTP_ENCRYPTION_KEY; make one with: openssl rand -base64 32'
+    message: 'must differ from TOTP_ENCRYPTION_KEY; make one with: openssl rand -base64 32',
+    // Checked even when other settings are bad, so one error still names every bad variable.
+    when: () => true
   })
   .refine(value => !String(value.ORIGIN).startsWith('https:') || value.ADDRESS_HEADER !== undefined, {
     path: ['ADDRESS_HEADER'],

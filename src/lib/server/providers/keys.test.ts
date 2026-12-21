@@ -180,7 +180,7 @@ describe('providerKeyStatus', () => {
 describe('providerKeyStatus with a key that will not open', () => {
   it('shows it off and unreadable, as the calls that need it would fail, and logs why', async () => {
     const workspaceId = await newWorkspace(at);
-    await saveProviderKey(db, quiet(), randomBytes(32), workspaceId, 'tavily', { apiKey: 'tvly-other-key' }, at);
+    await saveProviderKey(db, quiet(), randomBytes(32), workspaceId, 'tavily', valuesFor('tavily'), at);
     const sealed = seal(sealKey, Buffer.from('not-json'), Buffer.from(`provider-key:${workspaceId}:exa`));
     await db.insert(providerKeys).values({ workspaceId, provider: 'exa', sealed, savedAt: at });
     const logs = captureLogs();
@@ -193,7 +193,7 @@ describe('providerKeyStatus with a key that will not open', () => {
     ]);
     // On a hosted plan these keys are not used, so they are not opened.
     const hosted = await newWorkspace();
-    await saveProviderKey(db, quiet(), randomBytes(32), hosted, 'tavily', { apiKey: 'tvly-other-key' }, at);
+    await saveProviderKey(db, quiet(), randomBytes(32), hosted, 'tavily', valuesFor('tavily'), at);
     const hostedLogs = captureLogs();
     const onHosted = await providerKeyStatus(db, hostedLogs.logger, settings('hosted'), hosted);
     expect(onHosted.find(row => row.provider === 'tavily')).toEqual({ provider: 'tavily', source: 'app', on: false, savedAt: at, unreadable: false });
