@@ -25,6 +25,8 @@ export interface ProviderKeyStatus {
   on: boolean;
   /** When the workspace saved its own key, if it did. */
   savedAt: Date | null;
+  /** Whether the saved key this workspace would use no longer opens or fits its provider, so it must be saved again. */
+  unreadable: boolean;
 }
 
 /** Exactly the provider's fields, each a valid value. */
@@ -67,6 +69,19 @@ async function isLifetime(db: Queryable, logger: Logger, workspaceId: string): P
     throw new Error(`Workspace ${workspaceId} does not exist`);
   }
   return workspace.lifetimeAt !== null;
+}
+
+/**
+ * Whether a saved key no longer opens or fits its provider. The reason it does not is logged at error by `openSaved`, and
+ * the settings page shows the key as unreadable, so the owner sees it and saves it again.
+ */
+function isUnreadable(logger: Logger, sealKey: Buffer, workspaceId: string, provider: ProviderId, sealed: Buffer): boolean {
+  try {
+    openSaved(logger, sealKey, workspaceId, provider, sealed);
+  } catch {
+    return true;
+  }
+  return false;
 }
 
 /** Decrypts a saved key and checks it still fits its provider. */
@@ -114,11 +129,16 @@ export async function resolveProviderKey(db: Queryable, logger: Logger, settings
 /** Every provider, with whose key the workspace uses for it, whether that key is there, and when it saved its own. */
 export async function providerKeyStatus(db: Queryable, logger: Logger, settings: KeySettings, workspaceId: string): Promise<ProviderKeyStatus[]> {
   const lifetime = await isLifetime(db, logger, workspaceId);
-  const saved = new Map((await db.select({ provider: providerKeys.provider, savedAt: providerKeys.savedAt }).from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).map(row => [row.provider, row.savedAt]));
+  const saved = new Map(
+    (await db.select({ provider: providerKeys.provider, sealed: providerKeys.sealed, savedAt: providerKeys.savedAt }).from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).map(row => [row.provider, row])
+  );
   logger.debug({ workspaceId, saved: saved.size }, 'Provider key status read');
   return PROVIDER_IDS.map(provider => {
     const source = keySourceFor(settings.mode, lifetime, provider);
-    const savedAt = saved.get(provider) ?? null;
-    return { provider, source, on: source === 'app' ? settings.appKeys[provider] !== undefined : savedAt !== null, savedAt };
+    const row = saved.get(provider);
+    const savedAt = row?.savedAt ?? null;
+    if (source === 'app') return { provider, source, on: settings.appKeys[provider] !== undefined, savedAt, unreadable: false };
+    const unreadable = row !== undefined && isUnreadable(logger, settings.sealKey, workspaceId, provider, row.sealed);
+    return { provider, source, on: row !== undefined && !unreadable, savedAt, unreadable };
   });
 }

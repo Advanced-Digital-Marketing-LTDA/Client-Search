@@ -33,6 +33,7 @@ export const load: PageServerLoad = async event => {
       fields: PROVIDERS[row.provider].fields.map(field => ({ id: field.id, label: field.label })),
       source: row.source,
       on: row.on,
+      unreadable: row.unreadable,
       savedAt: row.savedAt?.toISOString() ?? null
     }))
   };
@@ -48,6 +49,12 @@ function credentialsForm(provider: ProviderId) {
 
 type Event = Parameters<Actions[string]>[0];
 
+/** Logs why a change was refused, with who asked and never a value typed, and returns the failure to show. */
+function refused<T>(event: Event, reason: string, context: Record<string, unknown>, failure: T): T {
+  event.locals.log.warn({ userId: signedIn(event).user.id, reason, ...context }, 'Provider key change refused');
+  return failure;
+}
+
 /**
  * The provider a form names and the workspace whose key it changes: always the user's own, never one the form names.
  * Refuses a member who owns no workspace.
@@ -55,11 +62,11 @@ type Event = Parameters<Actions[string]>[0];
 async function target(event: Event) {
   const { user } = signedIn(event);
   const chosen = await readForm(event.request.clone(), providerForm);
-  if (!chosen.ok) return chosen;
+  if (!chosen.ok) return { ok: false as const, failure: refused(event, 'no such provider', {}, chosen.failure) };
   const { provider } = chosen.data;
   const values = { provider };
   const workspace = await ownedWorkspaceOf(webDatabase().db, event.locals.log, user.id);
-  if (!workspace) return { ok: false as const, failure: formError(403, 'Only the workspace’s owner can change its provider keys.', values) };
+  if (!workspace) return { ok: false as const, failure: refused(event, 'not the owner of a workspace', { provider }, formError(403, 'Only the workspace’s owner can change its provider keys.', values)) };
   return { ok: true as const, provider, workspace, values };
 }
 
@@ -68,17 +75,19 @@ export const actions: Actions = {
     const chosen = await target(event);
     if (!chosen.ok) return chosen.failure;
     const { provider, workspace, values } = chosen;
-    if (keySourceFor(appServices().keys.mode, workspace.lifetime, provider) === 'app') return formError(409, `${PROVIDERS[provider].name} runs on ClientSearch’s own key on your plan, so there is no key to save.`, values);
+    const context = { workspaceId: workspace.id, provider };
+    if (keySourceFor(appServices().keys.mode, workspace.lifetime, provider) === 'app') return refused(event, 'the plan runs on the app’s key', context, formError(409, `${PROVIDERS[provider].name} runs on ClientSearch’s own key on your plan, so there is no key to save.`, values));
     const form = await readForm(event.request, credentialsForm(provider));
     // Every field is secret, so only the provider goes back.
-    if (!form.ok) return fail(400, { errors: form.failure.data.errors, values });
+    if (!form.ok) return refused(event, 'values do not fit the provider', { ...context, fields: Object.keys(form.failure.data.errors) }, fail(400, { errors: form.failure.data.errors, values }));
     await saveProviderKey(webDatabase().db, event.locals.log, appServices().keys.sealKey, workspace.id, provider, form.data, new Date());
     return { saved: provider };
   },
   remove: async event => {
     const chosen = await target(event);
     if (!chosen.ok) return chosen.failure;
-    if (!(await removeProviderKey(webDatabase().db, event.locals.log, chosen.workspace.id, chosen.provider))) return formError(404, `No ${PROVIDERS[chosen.provider].name} key is saved.`, chosen.values);
-    return { removed: chosen.provider };
+    const { provider, workspace, values } = chosen;
+    if (!(await removeProviderKey(webDatabase().db, event.locals.log, workspace.id, provider))) return refused(event, 'no key saved', { workspaceId: workspace.id, provider }, formError(404, `No ${PROVIDERS[provider].name} key is saved.`, values));
+    return { removed: provider };
   }
 };

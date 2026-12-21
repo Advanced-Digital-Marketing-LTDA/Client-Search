@@ -22,6 +22,11 @@ const sealedOf = async (workspaceId: string, provider: ProviderId) => (await db.
 /** Values for every field of a provider, each unique to this call. */
 const valuesFor = (provider: ProviderId) => Object.fromEntries(PROVIDERS[provider].fields.map(field => [field.id, `${field.id}-${randomUUID()}`]));
 const anyProvider = fc.constantFrom(...PROVIDER_IDS);
+/** Whose key each case uses, written out by hand rather than derived from the rule under test. */
+const EXPECTED_SOURCE = {
+  'self-hosted': { lifetime: { telegram: 'workspace', 'other provider': 'workspace' }, 'other plan': { telegram: 'workspace', 'other provider': 'workspace' } },
+  hosted: { lifetime: { telegram: 'app', 'other provider': 'workspace' }, 'other plan': { telegram: 'app', 'other provider': 'app' } }
+} as const;
 
 describe('saving and resolving a workspace’s key', () => {
   it('round-trips every provider’s values, stored only encrypted', async () => {
@@ -135,7 +140,7 @@ describe('resolveProviderKey', () => {
         else await removeProviderKey(db, quiet(), workspaceId, provider);
         const logs = captureLogs();
         const resolved = await resolveProviderKey(db, logs.logger, settings(mode, appHas ? { [provider]: app } : {}), workspaceId, provider);
-        const ownKey = mode === 'self-hosted' || (isLifetime && provider !== 'telegram');
+        const ownKey = EXPECTED_SOURCE[mode][isLifetime ? 'lifetime' : 'other plan'][provider === 'telegram' ? 'telegram' : 'other provider'] === 'workspace';
         const expected = ownKey ? (saved ? { source: 'workspace', credentials: own } : null) : appHas ? { source: 'app', credentials: app } : null;
         expect(resolved).toEqual(expected);
         expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Provider key resolved', workspaceId, provider, source: ownKey ? 'workspace' : 'app', found: expected !== null }]);
@@ -160,15 +165,39 @@ describe('providerKeyStatus', () => {
     const logs = captureLogs();
     const status = await providerKeyStatus(db, logs.logger, settings('hosted', { telegram: { botToken: '1:a' }, brave: { apiKey: 'app' } }), workspaceId);
     expect(status.map(row => row.provider)).toEqual(PROVIDER_IDS);
-    expect(status.find(row => row.provider === 'perplexity')).toEqual({ provider: 'perplexity', source: 'workspace', on: true, savedAt: at });
-    expect(status.find(row => row.provider === 'brave')).toEqual({ provider: 'brave', source: 'workspace', on: false, savedAt: null });
-    expect(status.find(row => row.provider === 'telegram')).toEqual({ provider: 'telegram', source: 'app', on: true, savedAt: null });
+    expect(status.find(row => row.provider === 'perplexity')).toEqual({ provider: 'perplexity', source: 'workspace', on: true, savedAt: at, unreadable: false });
+    expect(status.find(row => row.provider === 'brave')).toEqual({ provider: 'brave', source: 'workspace', on: false, savedAt: null, unreadable: false });
+    expect(status.find(row => row.provider === 'telegram')).toEqual({ provider: 'telegram', source: 'app', on: true, savedAt: null, unreadable: false });
     expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Provider key status read', workspaceId, saved: 1 }]);
     const hosted = await newWorkspace();
     await saveProviderKey(db, quiet(), sealKey, hosted, 'xai', valuesFor('xai'), at);
     const onHosted = await providerKeyStatus(db, quiet(), settings('hosted', { perplexity: { apiKey: 'app' } }), hosted);
     expect(onHosted.filter(row => row.on).map(row => row.provider)).toEqual(['perplexity']);
-    expect(onHosted.find(row => row.provider === 'xai')).toEqual({ provider: 'xai', source: 'app', on: false, savedAt: at });
+    expect(onHosted.find(row => row.provider === 'xai')).toEqual({ provider: 'xai', source: 'app', on: false, savedAt: at, unreadable: false });
+  });
+});
+
+describe('providerKeyStatus with a key that will not open', () => {
+  it('shows it off and unreadable, as the calls that need it would fail, and logs why', async () => {
+    const workspaceId = await newWorkspace(at);
+    await saveProviderKey(db, quiet(), randomBytes(32), workspaceId, 'tavily', { apiKey: 'tvly-other-key' }, at);
+    const sealed = seal(sealKey, Buffer.from('not-json'), Buffer.from(`provider-key:${workspaceId}:exa`));
+    await db.insert(providerKeys).values({ workspaceId, provider: 'exa', sealed, savedAt: at });
+    const logs = captureLogs();
+    const status = await providerKeyStatus(db, logs.logger, settings('self-hosted'), workspaceId);
+    expect(status.find(row => row.provider === 'tavily')).toEqual({ provider: 'tavily', source: 'workspace', on: false, savedAt: at, unreadable: true });
+    expect(status.find(row => row.provider === 'exa')).toEqual({ provider: 'exa', source: 'workspace', on: false, savedAt: at, unreadable: true });
+    expect(logs.lines().filter(line => line.level === 50).map(line => [line.msg, line.provider])).toEqual([
+      ['Provider key could not be decrypted', 'tavily'],
+      ['Provider key holds values that do not fit the provider', 'exa']
+    ]);
+    // On a hosted plan these keys are not used, so they are not opened.
+    const hosted = await newWorkspace();
+    await saveProviderKey(db, quiet(), randomBytes(32), hosted, 'tavily', { apiKey: 'tvly-other-key' }, at);
+    const hostedLogs = captureLogs();
+    const onHosted = await providerKeyStatus(db, hostedLogs.logger, settings('hosted'), hosted);
+    expect(onHosted.find(row => row.provider === 'tavily')).toEqual({ provider: 'tavily', source: 'app', on: false, savedAt: at, unreadable: false });
+    expect(hostedLogs.lines().filter(line => line.level === 50)).toEqual([]);
   });
 });
 

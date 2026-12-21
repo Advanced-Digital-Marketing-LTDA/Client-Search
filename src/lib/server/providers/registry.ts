@@ -24,8 +24,9 @@ export interface Provider {
   hostedAppOnly: boolean;
 }
 
-const apiKey = (env: string): ProviderField => ({ id: 'apiKey', label: 'API key', env });
-const search = (name: string, unlocks: string, fields: readonly ProviderField[]): Provider => ({ name, unlocks, fields, hostedAppOnly: false });
+// Generic over the names, so each env variable stays a literal type and a misspelled one does not compile.
+const apiKey = <const Env extends string>(env: Env) => ({ id: 'apiKey', label: 'API key', env }) as const satisfies ProviderField;
+const search = <const Fields extends readonly ProviderField[]>(name: string, unlocks: string, fields: Fields) => ({ name, unlocks, fields, hostedAppOnly: false }) satisfies Provider;
 
 /** Every service a key connects. A source turns on once its key is there. */
 export const PROVIDERS = {

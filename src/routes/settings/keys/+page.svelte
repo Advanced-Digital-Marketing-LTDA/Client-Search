@@ -6,6 +6,11 @@
   const savedOn = (iso: string) => new Date(iso).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
   const ownKeys = $derived(data.providers.filter(row => row.source === 'workspace'));
   const appKeys = $derived(data.providers.filter(row => row.source === 'app'));
+  const statusOf = (provider: { savedAt: string | null; unreadable: boolean }): string => {
+    if (provider.savedAt === null) return 'Off: no key saved.';
+    if (provider.unreadable) return `Off: the key saved ${savedOn(provider.savedAt)} can’t be read any more. Save it again.`;
+    return `On: key saved ${savedOn(provider.savedAt)}.`;
+  };
   /** A field's error, shown only on the provider whose form was sent. */
   const errorOf = (provider: string, field: string): string | undefined => (form?.values?.provider === provider ? form.errors?.[field] : undefined);
 </script>
@@ -40,7 +45,7 @@
       <section class="card stack" aria-labelledby="{provider.id}-heading">
         <h2 id="{provider.id}-heading">{provider.name}</h2>
         <p class="muted">{provider.unlocks}</p>
-        <p>{provider.savedAt === null ? 'Off: no key saved.' : `On: key saved ${savedOn(provider.savedAt)}.`}</p>
+        <p>{statusOf(provider)}</p>
         <form method="POST" action="?/save" class="stack" {@attach track(`save-${provider.id}`)}>
           <input type="hidden" name="provider" value={provider.id} />
           {#each provider.fields as field (field.id)}
