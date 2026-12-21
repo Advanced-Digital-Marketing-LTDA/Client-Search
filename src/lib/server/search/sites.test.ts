@@ -1,0 +1,66 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { onFilter, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
+
+const everySite = SITE_IDS.filter(id => id !== 'web');
+const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
+
+describe('siteOf', () => {
+  it('puts a link from each row of the scope’s sites table on that row', () => {
+    const links: [string, SiteId][] = [
+      ['https://www.reddit.com/r/smallbusiness/comments/abc/need_a_web_designer/', 'reddit'],
+      ['https://old.reddit.com/r/forhire/comments/def/', 'reddit'],
+      ['https://x.com/someone/status/1870000000000000000', 'x'],
+      ['https://www.upwork.com/freelance-jobs/apply/Shopify-Developer_~0123/', 'upwork'],
+      ['https://weworkremotely.com/remote-jobs/acme-designer', 'jobBoards'],
+      ['https://remoteok.com/remote-jobs/123', 'jobBoards'],
+      ['https://remotive.com/remote-jobs/design/456', 'jobBoards'],
+      ['https://www.freelancer.com/projects/website-design/789', 'jobBoards'],
+      ['https://www.peopleperhour.com/freelance-jobs/design/logo-123', 'jobBoards'],
+      ['https://www.quora.com/Where-can-I-hire-a-pool-builder', 'forums'],
+      ['https://www.indiehackers.com/post/looking-for-a-developer-abc', 'forums'],
+      ['https://www.facebook.com/groups/123456/posts/789/', 'facebookGroups'],
+      ['https://www.linkedin.com/posts/someone_hiring-activity-123', 'linkedin'],
+      ['https://www.linkedin.com/feed/update/urn:li:activity:123/', 'linkedin'],
+      ['https://www.threads.com/@someone/post/abc', 'threads'],
+      ['https://www.threads.net/@someone/post/abc', 'threads'],
+      ['https://example.com/blog/need-help', 'web']
+    ];
+    for (const [link, site] of links) expect([link, siteOf(new URL(link), SITE_IDS)]).toEqual([link, site]);
+  });
+
+  it('leaves out Facebook and LinkedIn pages that are not group posts or posts', () => {
+    expect(siteOf(new URL('https://www.facebook.com/somepage/posts/1'), ['facebookGroups'])).toBeNull();
+    expect(siteOf(new URL('https://www.linkedin.com/jobs/view/1'), ['linkedin'])).toBeNull();
+  });
+
+  it('gives the first picked site a link is on, the open web for any other link when it is picked, and null otherwise', () => {
+    const link = new URL('https://www.reddit.com/r/forhire/');
+    expect(siteOf(link, ['web', 'reddit'])).toBe('reddit');
+    expect(siteOf(link, ['x'])).toBeNull();
+    expect(siteOf(new URL('https://example.com/'), ['x', 'web'])).toBe('web');
+    expect(siteOf(new URL('https://example.com/'), ['x'])).toBeNull();
+  });
+});
+
+describe('onFilter', () => {
+  it('matches a filter’s domain and any subdomain of it, under its path', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...everySite.flatMap(id => SITES[id].filters)), fc.option(label, { nil: null }), label, (filter, sub, rest) => {
+        const host = sub === null ? filter.domain : `${sub}.${filter.domain}`;
+        expect(onFilter(new URL(`https://${host}${filter.path ?? '/'}${rest}`), filter)).toBe(true);
+      })
+    );
+  });
+
+  it('refuses a domain that only ends with the filter’s name, one that only starts with it, and a path outside the filter’s', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...everySite.flatMap(id => SITES[id].filters)), label, (filter, extra) => {
+        expect(onFilter(new URL(`https://${extra}${filter.domain}${filter.path ?? '/'}`), filter)).toBe(false);
+        expect(onFilter(new URL(`https://${filter.domain}.${extra}.example${filter.path ?? '/'}`), filter)).toBe(false);
+      })
+    );
+    expect(onFilter(new URL('https://facebook.com/marketplace/'), { domain: 'facebook.com', path: '/groups/' })).toBe(false);
+    expect(onFilter(new URL('https://facebook.com/x/groups/'), { domain: 'facebook.com', path: '/groups/' })).toBe(false);
+  });
+});
