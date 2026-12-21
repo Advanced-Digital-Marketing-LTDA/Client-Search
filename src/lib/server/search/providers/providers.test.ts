@@ -400,6 +400,17 @@ describe('xAI', () => {
     });
   });
 
+  it('reads citation positions as code points, as xAI documents them, so text with emoji before a citation is cut in the right place', async () => {
+    const said = '😀😀😀 Need a builder agency [[1]](https://x.com/i/status/2002000000000000000)';
+    const start = [...said].indexOf('[');
+    expect(start).toBeLessThan(said.indexOf('['));
+    const content = [{ type: 'output_text', text: said, annotations: [{ type: 'url_citation', url: `https://x.com/i/status/${id}`, start_index: start }] }];
+    expect(await xai.parse({ ...answer([]), output: [{ type: 'message', content }] }, noRedirects)).toMatchObject({ results: [{ snippet: '😀😀😀 Need a builder agency' }] });
+    const lines = `🏊 First line\n🏊🏊 Wants a pool [[1]](https://x.com/i/status/${id})`;
+    const later = [{ type: 'output_text', text: lines, annotations: [{ type: 'url_citation', url: `https://x.com/i/status/${id}`, start_index: [...lines].indexOf('[') }] }];
+    expect(await xai.parse({ ...answer([]), output: [{ type: 'message', content: later }] }, noRedirects)).toMatchObject({ results: [{ snippet: '🏊🏊 Wants a pool' }] });
+  });
+
   it('reads an answer with no message or no citations as no finds, and fails on one without its usage', async () => {
     expect(await xai.parse({ ...answer([]), output: [] }, noRedirects)).toEqual({ results: [], skipped: 0, postsFetched: 14 });
     expect(await xai.parse({ ...answer([]), output: [{ type: 'message', content: [{ type: 'output_text', text: 'Nothing found.' }] }] }, noRedirects)).toEqual({ results: [], skipped: 0, postsFetched: 14 });

@@ -24,9 +24,13 @@ const response = z.object({
   usage: z.object({ server_side_tool_usage_details: z.object({ x_posts_fetched: z.number().int().nonnegative() }) })
 });
 
-/** The line of the answer that a citation closes: what Grok says the post says. */
-function lineBefore(text: string, end: number): string {
-  return text.slice(text.lastIndexOf('\n', end) + 1, end).trim();
+/**
+ * The line of the answer that a citation closes: what Grok says the post says. xAI counts `start` in characters, as
+ * Python does, so it is counted in code points here rather than in JavaScript's UTF-16 units.
+ */
+function lineBefore(text: string, start: number): string {
+  const before = [...text].slice(0, start).join('');
+  return before.slice(before.lastIndexOf('\n') + 1).trim();
 }
 
 /** xAI X Search through Grok: X posts only, by whole UTC days. Each find is a post Grok cites, with the line it wrote about it. */
