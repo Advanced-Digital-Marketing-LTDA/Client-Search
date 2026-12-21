@@ -81,6 +81,26 @@ export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof se
 const mentions = (found: Found, phrases: readonly string[]) =>
   phrases.some(phrase => [found.title, found.snippet].some(text => text?.toLowerCase().includes(phrase.toLowerCase())));
 
+type ValidQuery = z.output<typeof searchQuery>;
+
+/** Why the provider cannot run this query, or null when it can. */
+function refusalOf(adapter: SearchAdapter, query: ValidQuery, now: Date): string | null {
+  if (query.since > now) return 'it starts after now';
+  if ((query.until ?? now) > now) return 'it ends after now';
+  const only = adapter.sites;
+  const unsearched = only === null ? [] : query.sites.filter(site => !only.includes(site));
+  return unsearched.length > 0 ? `it does not search ${unsearched.map(site => SITES[site].name).join(', ')}` : null;
+}
+
+/** The picked site a result is kept on, or why it is dropped. */
+function keptAs(found: Found, query: ValidQuery, now: Date, finds: ReadonlyMap<string, Find>): SiteId | { dropped: 'offSite' | 'outsideSpan' | 'leftOut' | 'repeated' } {
+  const site = siteOf(new URL(found.url), query.sites);
+  if (site === null) return { dropped: 'offSite' };
+  if (!inSpan(found.published, { since: query.since, until: query.until ?? now })) return { dropped: 'outsideSpan' };
+  if (mentions(found, query.exclusions)) return { dropped: 'leftOut' };
+  return finds.has(found.url) ? { dropped: 'repeated' } : site;
+}
+
 /**
  * Runs one search on one provider for a workspace, on the key its plan uses, and returns each find once. Throws, after
  * logging, when the query is invalid, the provider does not search a picked site, no key is there, no time filter
@@ -96,12 +116,9 @@ export async function searchProvider(context: SearchContext, workspaceId: string
   const parsed = searchQuery.safeParse(input);
   if (!parsed.success) return fail(z.prettifyError(parsed.error));
   const query = parsed.data;
-  if (query.since > context.now) fail('it starts after now');
-  if ((query.until ?? context.now) > context.now) fail('it ends after now');
   const adapter = ADAPTERS[provider];
-  const only = adapter.sites;
-  const unsearched = only === null ? [] : query.sites.filter(site => !only.includes(site));
-  if (unsearched.length > 0) fail(`it does not search ${unsearched.map(site => SITES[site].name).join(', ')}`);
+  const refused = refusalOf(adapter, query, context.now);
+  if (refused !== null) fail(refused);
   const key = await resolveProviderKey(context.db, logger, context.keys, workspaceId, provider);
   if (key === null) return fail('no key is there');
   const span = { since: query.since, until: query.until };
@@ -133,12 +150,9 @@ export async function searchProvider(context: SearchContext, workspaceId: string
     dropped.skipped += answer.skipped;
     postsFetched += answer.postsFetched;
     for (const found of answer.results) {
-      const site = siteOf(new URL(found.url), query.sites);
-      if (site === null) dropped.offSite += 1;
-      else if (!inSpan(found.published, { since: query.since, until: query.until ?? context.now })) dropped.outsideSpan += 1;
-      else if (mentions(found, query.exclusions)) dropped.leftOut += 1;
-      else if (finds.has(found.url)) dropped.repeated += 1;
-      else finds.set(found.url, { ...found, site });
+      const kept = keptAs(found, query, context.now, finds);
+      if (typeof kept === 'string') finds.set(found.url, { ...found, site: kept });
+      else dropped[kept.dropped] += 1;
     }
   }
   if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');

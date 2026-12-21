@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { credential, envelope, parseItems, postJson, webUrl, type ProviderCall, type SearchAdapter } from '../adapter.js';
+import { credential, envelope, parseItems, postJson, quotedList, siteOperator, webUrl, type ProviderCall, type SearchAdapter } from '../adapter.js';
 import { dayBounds, isoDay } from '../window.js';
 
 const chunk = z.object({ web: z.object({ uri: webUrl }) });
@@ -11,8 +11,8 @@ const response = z.object({ candidates: z.tuple([candidate], candidate) });
 export function promptOf(call: ProviderCall): string {
   if (call.window.kind !== 'range') throw new Error('Gemini takes only a date range');
   const { first, last } = dayBounds(call.window);
-  const sites = call.filters.length > 0 ? ` Only pages on ${call.filters.map(filter => `site:${filter.domain}${filter.path ?? ''}`).join(', ')}.` : '';
-  const leaveOut = call.exclusions.length > 0 ? ` Leave out pages that say ${call.exclusions.map(phrase => `"${phrase}"`).join(' or ')}.` : '';
+  const sites = call.filters.length > 0 ? ` Only pages on ${call.filters.map(filter => siteOperator(filter, true)).join(', ')}.` : '';
+  const leaveOut = call.exclusions.length > 0 ? ` Leave out pages that say ${quotedList(call.exclusions)}.` : '';
   return `Search Google for public posts where someone asks for or wants to hire: ${call.text}.${sites} Only posts published from ${isoDay(first)} to ${isoDay(last)}.${leaveOut} Name each post you find in one sentence.`;
 }
 

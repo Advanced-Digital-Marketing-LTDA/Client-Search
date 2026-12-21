@@ -149,7 +149,7 @@ describe('searchProvider', () => {
     const before = standIn.received().length;
     const logs = captureLogs();
     await expect(searchProvider({ ...contextOf(logs), signal: caller.signal }, workspaceId, 'tavily', query())).rejects.toThrow('Tavily could not be reached');
-    expect(standIn.received().length).toBe(before);
+    expect(standIn.received()).toHaveLength(before);
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', callsStarted: 1 });
   });
 
@@ -195,7 +195,7 @@ describe('searchProvider', () => {
   const refusedWith = async (logs: ReturnType<typeof captureLogs>, run: Promise<unknown>, message: RegExp | string, reason?: string) => {
     const before = standIn.received().length;
     await expect(run).rejects.toThrow(message);
-    expect(standIn.received().length).toBe(before);
+    expect(standIn.received()).toHaveLength(before);
     if (reason) expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search refused', reason });
   };
 
@@ -281,7 +281,7 @@ describe('planCalls', () => {
         const wanted = new Set(sites.flatMap(id => SITES[id].filters).map(filter => `${filter.domain}${paths && filter.path ? filter.path : ''}`));
         expect(asked.toSorted()).toEqual([...wanted].toSorted());
         for (const filters of calls) expect(filters.length).toBeLessThanOrEqual(sitesPerCall ?? Infinity);
-        expect(calls.filter(filters => filters.length === 0).length).toBe(sites.includes('web') ? 1 : 0);
+        expect(calls.filter(filters => filters.length === 0)).toHaveLength(sites.includes('web') ? 1 : 0);
       })
     );
   });

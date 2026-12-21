@@ -90,7 +90,7 @@ describe('resolveRedirect', () => {
     const logs = captureLogs();
     const before = standIn.received().length;
     expect(await resolveRedirect(logs.logger, 'https://example.com/page', standIn.origin, options(never()))).toBeNull();
-    expect(standIn.received().length).toBe(before);
+    expect(standIn.received()).toHaveLength(before);
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search result link is not on the provider’s redirect', origin: 'https://example.com' });
     const answers = [
       { status: 200, headers: { location: 'https://example.com/' } },

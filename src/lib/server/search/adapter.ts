@@ -104,10 +104,21 @@ export function credential(credentials: Credentials, field: string): string {
 
 /** A search-engine query with site: and minus operators, for the providers that read Google-style syntax. */
 export function operatorQuery(call: ProviderCall, withPaths: boolean): string {
-  const sites = call.filters.map(filter => `site:${filter.domain}${withPaths && filter.path ? filter.path : ''}`);
+  const sites = call.filters.map(filter => siteOperator(filter, withPaths));
   const scope = sites.length > 1 ? [`(${sites.join(' OR ')})`] : sites;
   const left = call.exclusions.map(phrase => `-"${phrase}"`);
   return [call.text, ...scope, ...left].join(' ');
+}
+
+/** A site: operator for a filter, with its path when the provider reads paths. */
+export function siteOperator(filter: SiteFilter, withPaths: boolean): string {
+  const path = withPaths && filter.path ? filter.path : '';
+  return `site:${filter.domain}${path}`;
+}
+
+/** Phrases in quotes, joined with "or", for a request written in words. */
+export function quotedList(phrases: readonly string[]): string {
+  return phrases.map(phrase => `"${phrase}"`).join(' or ');
 }
 
 /** The distinct domains of a call's filters, for providers whose filter takes domains only. */
@@ -131,7 +142,8 @@ export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): 
 }
 
 const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?) ?(?:Z|([+-])(0\d|1[0-4]):([0-5]\d))?$/;
+const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?) ?(.*)$/;
+const ZONE = /^(?:Z|([+-])(\d{2}):(\d{2}))?$/;
 const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const MINUTE_MS = 60_000;
 
@@ -143,11 +155,13 @@ export function publishedOf(text: string): Published | null {
   if (DAY_ONLY.test(text)) return onCalendar(Date.parse(`${text}T00:00:00Z`), text) ? { at: new Date(`${text}T00:00:00Z`), precision: 'day' } : null;
   const parts = DATE_TIME.exec(text);
   if (parts) {
-    const [, , clock, sign, hours, minutes] = parts;
+    // Every group of DATE_TIME takes part in a match, so each is a string.
+    const [, , clock, zone] = parts as unknown as [string, string, string, string];
     const day = text.slice(0, 10);
+    // Date.parse reads 24:00 as the next day's midnight, which then fails the calendar check.
     const utc = Date.parse(`${day}T${clock}Z`);
-    const offset = sign === undefined ? 0 : (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes)) * MINUTE_MS;
-    return onCalendar(utc, day) ? { at: new Date(utc - offset), precision: 'time' } : null;
+    const offset = offsetOf(zone);
+    return offset !== null && onCalendar(utc, day) ? { at: new Date(utc - offset), precision: 'time' } : null;
   }
   if (HTTP_DATE.test(text)) {
     const at = Date.parse(text);
@@ -155,6 +169,17 @@ export function publishedOf(text: string): Published | null {
     return !Number.isNaN(at) && new Date(at).toUTCString().slice(5, 16) === text.slice(5, 16) ? { at: new Date(at), precision: 'time' } : null;
   }
   return null;
+}
+
+/** A zone's offset from UTC in milliseconds: none and Z are UTC; ±HH:MM may reach 14 hours. Null when it is not a zone. */
+function offsetOf(zone: string): number | null {
+  const parts = ZONE.exec(zone);
+  if (!parts) return null;
+  const [, sign, hours, minutes] = parts;
+  if (sign === undefined) return 0;
+  const total = Number(hours) * 60 + Number(minutes);
+  if (Number(minutes) > 59 || total > 14 * 60) return null;
+  return (sign === '-' ? -total : total) * MINUTE_MS;
 }
 
 /** Whether a UTC time falls on the YYYY-MM-DD day it was read from, which Date.parse does not check: it reads 30 February as 2 March. */

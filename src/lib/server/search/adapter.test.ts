@@ -61,6 +61,7 @@ describe('publishedOf', () => {
     expect(publishedOf('2026-12-20')).toEqual({ at: new Date('2026-12-20T00:00:00Z'), precision: 'day' });
     expect(publishedOf('2024-02-29')).toEqual({ at: new Date('2024-02-29T00:00:00Z'), precision: 'day' });
     expect(publishedOf('2026-12-20T23:59:59+14:00')).toEqual({ at: new Date('2026-12-20T09:59:59Z'), precision: 'time' });
+    expect(publishedOf('2026-12-20T12:00:00-09:59')).toEqual({ at: new Date('2026-12-20T21:59:00Z'), precision: 'time' });
     expect(publishedOf('2026-12-20T14:03:22')).toEqual({ at: new Date('2026-12-20T14:03:22Z'), precision: 'time' });
     expect(publishedOf('2026-12-20T14:03:22.250Z')).toEqual({ at: new Date('2026-12-20T14:03:22.250Z'), precision: 'time' });
     expect(publishedOf('2026-12-20T14:03:22-03:00')).toEqual({ at: new Date('2026-12-20T17:03:22Z'), precision: 'time' });
@@ -70,7 +71,7 @@ describe('publishedOf', () => {
   });
 
   it('refuses anything else, and a day that does not exist', () => {
-    for (const text of ['', 'yesterday', '2 hours ago', '20/12/2026', '2026-12-20T14:03', 'x2026-12-20', '2026-12-20x', '2026-13-40', '2026-12-20T25:00:00Z', 'Sun, 20 Dec 2026 14:03:22 GMTx', 'xSun, 20 Dec 2026 14:03:22 GMT', 'Sun, 40 Foo 2026 14:03:22 GMT', '2026-02-30', '2025-02-29', '2026-04-31', '2026-02-30T10:00:00Z', '2026-12-20T14:03:22+99:99', '2026-12-20T14:03:22+24:00', '2026-12-20T14:03:22+05:60', '2026-12-20T24:00:00Z', '2026-12-20T23:60:00Z', 'Mon, 30 Feb 2026 14:03:22 GMT', 'Sun, 20 Dec 2026 14:03:22 GMT+0000'])
+    for (const text of ['', 'yesterday', '2 hours ago', '20/12/2026', '2026-12-20T14:03', 'x2026-12-20', '2026-12-20x', '2026-13-40', '2026-12-20T25:00:00Z', 'Sun, 20 Dec 2026 14:03:22 GMTx', 'xSun, 20 Dec 2026 14:03:22 GMT', 'Sun, 40 Foo 2026 14:03:22 GMT', '2026-02-30', '2025-02-29', '2026-04-31', '2026-02-30T10:00:00Z', '2026-12-20T14:03:22+99:99', '2026-12-20T14:03:22+24:00', '2026-12-20T14:03:22+05:60', '2026-12-20T14:03:22+14:01', '2026-12-20T14:03:22 +0300', '2026-12-20T14:03:22 X', '2026-12-20T24:00:00Z', '2026-12-20T23:60:00Z', 'Mon, 30 Feb 2026 14:03:22 GMT', 'Sun, 20 Dec 2026 14:03:22 GMT+0000'])
       expect([text, publishedOf(text)]).toEqual([text, null]);
   });
 

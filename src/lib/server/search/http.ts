@@ -9,7 +9,7 @@ export interface CallOptions {
 }
 
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;
-const REDIRECTS = [301, 302, 303, 307, 308];
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
 
 /**
@@ -78,7 +78,7 @@ export async function resolveRedirect(logger: Logger, link: string, origin: stri
   const location = response.headers.get('location');
   // A missing header reads as "null", which is not a link.
   const target = URL.parse(String(location));
-  if (!REDIRECTS.includes(response.status) || target === null || !['http:', 'https:'].includes(target.protocol)) {
+  if (!REDIRECTS.has(response.status) || target === null || !['http:', 'https:'].includes(target.protocol)) {
     logger.warn({ provider: name, status: response.status, location }, 'Search result redirect does not point to a web page');
     return null;
   }

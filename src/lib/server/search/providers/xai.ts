@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { credential, envelope, postJson, type SearchAdapter } from '../adapter.js';
+import { credential, envelope, postJson, quotedList, type SearchAdapter } from '../adapter.js';
 import { isoDay, nextDay } from '../window.js';
 
 /** X post ids carry the time they were posted: milliseconds since X's epoch, above the id's low 22 bits. */
 const X_EPOCH_MS = 1_288_834_974_657n;
-const POST = /^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/(\d{1,20})(?:[/?#]|$)/;
+const POST = /^https:\/\/(?:www\.)?(?:x|twitter)\.com\/\w+\/status\/(\d{1,20})(?:[/?#]|$)/;
 
 /** The post id in a link to an X post, or null when the link is not one. */
 export function postIdOf(url: string): string | null {
@@ -38,7 +38,7 @@ export const xai: SearchAdapter = {
   window: { recency: [], range: 'day' },
   request(call, credentials, endpoints) {
     if (call.window.kind !== 'range') throw new Error('xAI takes only a date range');
-    const leaveOut = call.exclusions.length > 0 ? ` Leave out posts that say ${call.exclusions.map(phrase => `"${phrase}"`).join(' or ')}.` : '';
+    const leaveOut = call.exclusions.length > 0 ? ` Leave out posts that say ${quotedList(call.exclusions)}.` : '';
     const prompt = `Find X posts where someone asks for or wants to hire: ${call.text}.${leaveOut} For each post, write one line saying what it asks for, then cite the post.`;
     return postJson(endpoints.xai, { authorization: `Bearer ${credential(credentials, 'apiKey')}` }, {
       model: 'grok-4.7',
