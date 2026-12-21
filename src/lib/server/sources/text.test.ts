@@ -51,6 +51,7 @@ describe('hasEveryWord', () => {
     expect(hasEveryWord('Builders of pools', 'pool builder')).toBe(false);
     expect(hasEveryWord('Diseño web para café', 'CAFÉ diseño')).toBe(true);
     expect(hasEveryWord('', 'pool')).toBe(false);
+    expect(hasEveryWord('Need a pool builder', '!!!')).toBe(false);
   });
 
   it('reads styled letters as plain ones, and ß as ss', () => {

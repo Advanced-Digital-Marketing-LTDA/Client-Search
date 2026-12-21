@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { envelope, parseItems, webUrl, type ProviderRequest } from '../search/adapter.js';
 import { callProvider } from '../search/http.js';
-import { checkedQuery, matchOf, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
+import { checkedQuery, logFinished, matchOf, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
 import { plainText } from './text.js';
 
 /** The hashtags read on each instance; one call takes up to 4. */
@@ -49,37 +49,49 @@ export async function searchMastodon(context: SourceContext, input: SourceQuery)
     logger.error({ source: 'mastodon' }, 'No Mastodon instance is set');
     throw new Error('No Mastodon instance is set');
   }
-  for (const origin of instances) {
-    let posts: Status[];
-    try {
-      posts = await readInstance(context, origin, query, counts);
-    } catch (err) {
-      // A search called off stops here, rather than read as every instance failing.
-      if (context.signal.aborted) throw err;
-      logger.warn({ source: 'mastodon', instance: origin, err }, 'Mastodon instance failed');
-      failures.push({ at: origin, error: new Error(`Mastodon instance ${origin} failed`, { cause: err }) });
-      continue;
-    }
+  const keep = (posts: readonly Status[]) => {
     for (const post of posts) {
       const text = textOf(post);
       const match = matchOf(text, query);
       if (match !== 'matched') counts[match] += 1;
       else if (!finds.has(post.uri)) finds.set(post.uri, { url: post.url, title: null, snippet: text, published: { at: post.created_at, precision: 'time' }, source: 'mastodon' });
     }
+  };
+  let failed = 0;
+  for (const origin of instances) {
+    let whole: boolean;
+    try {
+      whole = await readInstance(context, origin, query, counts, keep);
+    } catch (err) {
+      // A search called off stops here, rather than read as every instance failing.
+      if (context.signal.aborted) throw err;
+      logger.warn({ source: 'mastodon', instance: origin, err }, 'Mastodon instance failed');
+      failures.push({ at: origin, error: new Error(`Mastodon instance ${origin} failed`, { cause: err }) });
+      failed += 1;
+      continue;
+    }
+    if (!whole) failures.push({ at: origin, error: new Error(`Mastodon instance ${origin} has more posts in the span than ${MAX_PAGES} pages hold`) });
   }
-  if (failures.length === instances.length) {
+  if (failed === instances.length) {
     logger.error({ source: 'mastodon', instances: failures.map(failure => failure.at) }, 'Every Mastodon instance failed');
     throw new AggregateError(failures.map(failure => failure.error), 'Every Mastodon instance failed');
   }
-  if (counts.skipped > 0) logger.warn({ source: 'mastodon', skipped: counts.skipped }, 'Free source results left out');
-  logger.debug({ source: 'mastodon', finds: finds.size, failed: failures.length, ...counts }, 'Free source search finished');
+  logFinished(logger, 'mastodon', { finds: finds.size, failed, ...counts });
   return { finds: [...finds.values()], failures };
 }
 
-/** The instance's posts in the span, newest first, read page by page until one reaches back past its start. */
-async function readInstance(context: SourceContext, origin: string, query: ValidSourceQuery, counts: { read: number; skipped: number }): Promise<Status[]> {
+/**
+ * Hands on the instance's posts in the span, newest first, page by page until one reaches back past its start; so the
+ * pages read before a failure are kept. False when MAX_PAGES did not reach the start.
+ */
+async function readInstance(
+  context: SourceContext,
+  origin: string,
+  query: ValidSourceQuery,
+  counts: { read: number; skipped: number },
+  keep: (posts: readonly Status[]) => void
+): Promise<boolean> {
   const until = query.until ?? context.now;
-  const kept: Status[] = [];
   let maxId: string | null = null;
   for (let page = 1; ; page += 1) {
     const body = await callProvider(context.logger, requestOf(origin, maxId), { name: `Mastodon (${new URL(origin).host})`, signal: context.signal, timeoutMs: context.timeoutMs });
@@ -89,12 +101,12 @@ async function readInstance(context: SourceContext, origin: string, query: Valid
     counts.skipped += skipped;
     // With no post to read an id from, there is no next page to ask for.
     if (posts.length > 0 && items.length === 0) throw new Error(`Mastodon sent a page of ${posts.length} posts with none that could be read`);
-    kept.push(...items.filter(post => post.created_at >= query.since && post.created_at <= until));
+    keep(items.filter(post => post.created_at >= query.since && post.created_at <= until));
     const oldest = items.at(-1);
-    if (oldest === undefined || oldest.created_at < query.since) return kept;
+    if (oldest === undefined || oldest.created_at < query.since) return true;
     if (page === MAX_PAGES) {
       context.logger.warn({ source: 'mastodon', instance: origin, pages: page, oldest: oldest.created_at }, 'Free source results cut short');
-      return kept;
+      return false;
     }
     maxId = oldest.id;
   }

@@ -100,6 +100,7 @@ describe('searchMastodon', () => {
     const logs = captureLogs();
     const outcome = await searchMastodon(contextOf(logs, [first.origin]), query());
     expect(outcome.finds).toHaveLength(5);
+    expect(outcome.failures).toEqual([{ at: first.origin, error: new Error(`Mastodon instance ${first.origin} has more posts in the span than 5 pages hold`) }]);
     expect(first.received()).toHaveLength(before + 5);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Free source results cut short', source: 'mastodon', instance: first.origin, pages: 5 }));
     page(first, []);
@@ -116,6 +117,15 @@ describe('searchMastodon', () => {
     expect(outcome.failures).toHaveLength(1);
     expect(outcome.failures[0]).toMatchObject({ at: first.origin, error: { message: `Mastodon instance ${first.origin} failed`, cause: { message: `Mastodon (${new URL(first.origin).host}) answered 422` } } });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Mastodon instance failed', source: 'mastodon', instance: first.origin }));
+  });
+
+  it('keeps the posts an instance sent before a later page failed', async () => {
+    page(first, [status('80', ago(HOUR_MS), 'need a pool builder')]);
+    first.answer(PATH, { status: 503, body: 'busy' });
+    page(second, []);
+    const outcome = await searchMastodon(contextOf(), query());
+    expect(outcome.finds.map(find => find.url)).toEqual(['https://origin.test/@a/80']);
+    expect(outcome.failures).toMatchObject([{ at: first.origin, error: { message: `Mastodon instance ${first.origin} failed` } }]);
   });
 
   it('fails, logged, when every instance fails', async () => {

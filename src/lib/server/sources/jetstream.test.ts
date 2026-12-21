@@ -138,11 +138,11 @@ describe('listenToJetstream', () => {
     await listening.done;
   });
 
-  it('waits longer each time a connection brings nothing readable, and starts over once one does', async () => {
-    for (let n = 0; n < 2; n += 1) standIn.refuseNext(503);
+  it('waits longer each time a connection brings nothing readable, up to its longest wait, and starts over once one does', async () => {
+    for (let n = 0; n < 4; n += 1) standIn.refuseNext(503);
     const listening = listen();
     const connection = await standIn.connection();
-    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20]);
+    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20, 40, 40]);
     expect(logged(listening.logs, 'Bluesky stream closed')[0]).toMatchObject({ code: 1006, reason: '' });
     connection.send('not json');
     await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky event left out')).toHaveLength(1));
@@ -157,7 +157,7 @@ describe('listenToJetstream', () => {
     await new Promise(resolve => setTimeout(resolve, 20));
     third.close(1001);
     await standIn.connection();
-    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20, 40, 10, 10]);
+    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20, 40, 40, 40, 10, 10]);
     listening.stop.abort();
     await listening.done;
   });

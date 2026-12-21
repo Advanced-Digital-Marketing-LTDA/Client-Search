@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { envelope, parseItems, type ProviderRequest } from '../search/adapter.js';
 import { callProvider } from '../search/http.js';
 import { DAY_MS } from '../search/window.js';
-import { checkedQuery, leavesOut, matchOf, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
+import { checkedQuery, leavesOut, logFinished, matchOf, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
 import { plainText } from './text.js';
 
 const NAME = 'Hacker News';
@@ -74,19 +74,26 @@ export async function searchHackerNews(context: SourceContext, input: SourceQuer
   const until = query.until ?? context.now;
   const counts = { skipped: 0, unmatched: 0, leftOut: 0 };
   const finds = new Map<string, SourceFind>();
-  // Search hits must hold every word of the phrase, as on the other sources; thread comments are kept whatever their words.
+  const cutShort: SourceFailure[] = [];
+  // Search hits must hold every word of the phrase, as on the other sources; thread comments are kept whatever their
+  // words. Only what a hit says itself is matched: a comment's title is its thread's.
   const keep = (hits: readonly Hit[], wordsNeeded: boolean) => {
-    for (const found of hits.map(findOf)) {
-      const text = [found.title, found.snippet].join('\n');
-      const outcome = wordsNeeded ? matchOf(text, query) : leavesOut([text], query.exclusions) ? 'leftOut' : 'matched';
-      if (outcome === 'matched') finds.set(found.url, found);
+    for (const found of hits) {
+      const find = findOf(found);
+      const text = [found.title, find.snippet].join('\n');
+      const outcome = wordsNeeded ? matchOf(text, query) : leavesOut(text, query.exclusions) ? 'leftOut' : 'matched';
+      if (outcome === 'matched') finds.set(find.url, find);
       else counts[outcome] += 1;
     }
   };
-  const call = async <T>(label: string, params: Record<string, string>, item: z.ZodType<T>) => {
+  // `at` names the call in the outcome when Algolia matched more than it sent.
+  const call = async <T>(label: string, params: Record<string, string>, item: z.ZodType<T>, at = label) => {
     try {
       const body = envelope(NAME, await callProvider(logger, requestOf(context.endpoints.hackernews, params), { name: NAME, signal: context.signal, timeoutMs: context.timeoutMs }), answer);
-      if (body.nbHits > body.hits.length) logger.warn({ source: 'hackernews', call: label, matched: body.nbHits, returned: body.hits.length }, 'Free source results cut short');
+      if (body.nbHits > body.hits.length) {
+        logger.warn({ source: 'hackernews', call: label, matched: body.nbHits, returned: body.hits.length }, 'Free source results cut short');
+        cutShort.push({ at, error: new Error(`Hacker News matched ${body.nbHits} hits and sent ${body.hits.length}`) });
+      }
       const { items, skipped } = parseItems(body.hits, item);
       counts.skipped += skipped;
       return items;
@@ -98,13 +105,12 @@ export async function searchHackerNews(context: SourceContext, input: SourceQuer
 
   keep(await call('search', { query: query.text, tags: '(story,comment)', numericFilters: between(query.since, until) }, hit), true);
   const { threads, failures } = await freelancerThreads(context, query, until, (params, item) => call('threads', params, item));
-  for (const { objectID } of threads) {
-    const comments = await call('thread', { tags: `comment,story_${objectID}`, numericFilters: between(query.since, until) }, hit);
+  for (const { objectID, title } of threads) {
+    const comments = await call('thread', { tags: `comment,story_${objectID}`, numericFilters: between(query.since, until) }, hit, title);
     keep(comments.filter(comment => comment.parent_id === Number(objectID) && seeking(comment.comment_text)), false);
   }
-  if (counts.skipped > 0) logger.warn({ source: 'hackernews', skipped: counts.skipped }, 'Free source results left out');
-  logger.debug({ source: 'hackernews', finds: finds.size, threads: threads.length, ...counts }, 'Free source search finished');
-  return { finds: [...finds.values()], failures };
+  logFinished(logger, 'hackernews', { finds: finds.size, threads: threads.length, ...counts });
+  return { finds: [...finds.values()], failures: [...cutShort, ...failures] };
 }
 
 /**

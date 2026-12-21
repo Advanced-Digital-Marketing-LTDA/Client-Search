@@ -39,8 +39,12 @@ export const holdsPhrase = (text: string, phrase: string) => folded(text).includ
 /** Whether the text holds a word at all: a phrase of only signs would match every post. */
 export const holdsWord = (text: string) => wordsOf(text).size > 0;
 
-/** Whether the text holds every word of the buyer phrase, in any order, any case and any styled form of its letters. */
+/**
+ * Whether the text holds every word of the buyer phrase, in any order, any case and any styled form of its letters. A
+ * phrase with no word matches nothing.
+ */
 export function hasEveryWord(text: string, phrase: string): boolean {
   const words = wordsOf(text);
-  return [...wordsOf(phrase)].every(word => words.has(word));
+  const wanted = [...wordsOf(phrase)];
+  return wanted.length > 0 && wanted.every(word => words.has(word));
 }

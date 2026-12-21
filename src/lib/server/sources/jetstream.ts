@@ -90,7 +90,9 @@ export class JetstreamStopped extends Error {
  * Listens to Bluesky's Jetstream for new posts until the signal stops it, and hands each to `onPost`. A closed or
  * silent connection is logged and opened again from the last event handled, after a wait that grows while connections
  * bring nothing readable. Throws a JetstreamStopped, after logging, when `onPost` fails, when the stream sends
- * MAX_UNREADABLE events in a row that cannot be read, or when more than MAX_PENDING posts wait to be handled.
+ * MAX_UNREADABLE events in a row that cannot be read, or when more than MAX_PENDING events wait to be handled. A stop
+ * waits for the post handler that is running; a failure does not, so `onPost` must be safe to run twice for one post,
+ * even at the same time.
  */
 export async function listenToJetstream(options: JetstreamOptions): Promise<void> {
   const { logger, signal, retry } = options;

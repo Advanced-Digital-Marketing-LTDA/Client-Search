@@ -42,7 +42,8 @@ describe('searchHackerNews', () => {
       story('104', ago(3 * HOUR_MS), 'Ask HN: pools', { title: null, story_title: null }),
       story('105', ago(3 * HOUR_MS), 'Ask HN: Need pools built?', { story_text: 'A builder, maybe.' }),
       story('106', ago(4 * HOUR_MS), 'Ask HN: Need a builder', { story_text: 'For a pool in Austin' }),
-      story('107', ago(5 * HOUR_MS), 'Need a pool builder')
+      story('107', ago(5 * HOUR_MS), 'Need a pool builder'),
+      comment('108', ago(5 * HOUR_MS), 'Budget 40k', { story_title: 'Ask HN: Need a pool builder' })
     ]);
     answer([story('500', new Date('2026-12-01T16:01:59Z'), DECEMBER, { num_comments: 20 })]);
     answer([]);
@@ -66,7 +67,7 @@ describe('searchHackerNews', () => {
     expect(logs.lines()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ level: 40, msg: 'Free source results left out', source: 'hackernews', skipped: 1 }),
-        expect.objectContaining({ level: 20, msg: 'Free source search finished', source: 'hackernews', finds: 4, threads: 1, skipped: 1, unmatched: 2, leftOut: 1 })
+        expect.objectContaining({ level: 20, msg: 'Free source search finished', source: 'hackernews', finds: 4, threads: 1, skipped: 1, unmatched: 3, leftOut: 1 })
       ])
     );
   });
@@ -94,7 +95,8 @@ describe('searchHackerNews', () => {
       comment('706', ago(HOUR_MS), 'SEEKING FREELANCER', { parent_id: 500, story_id: 500, story_title: DECEMBER, comment_text: null })
     ]);
     const logs = captureLogs();
-    const outcome = await searchHackerNews(contextOf(logs), query({ text: 'pool builder', exclusions: ['agency only'], since }));
+    // A comment's title is its thread's, so a phrase to leave out is looked for in the comment alone.
+    const outcome = await searchHackerNews(contextOf(logs), query({ text: 'pool builder', exclusions: ['agency only', 'ask hn'], since }));
     expect(logs.lines().filter(line => line.level === 40)).toEqual([]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Free source search finished', finds: 2, unmatched: 0, leftOut: 1 }));
     expect(outcome.finds.map(find => [find.url, find.title, find.snippet])).toEqual([
@@ -124,7 +126,8 @@ describe('searchHackerNews', () => {
     answer([story('400', new Date('2026-11-02T16:02:19Z'), 'Ask HN: Freelancer? Seeking freelancer? (November 2026)', { num_comments: 22 })]);
     const logs = captureLogs();
     const outcome = await searchHackerNews(contextOf(logs, early), query({ since: new Date(early.getTime() - 2 * HOUR_MS) }));
-    expect(outcome).toMatchObject({ finds: [{ url: 'https://news.ycombinator.com/item?id=101' }], failures: [] });
+    expect(outcome).toMatchObject({ finds: [{ url: 'https://news.ycombinator.com/item?id=101' }], failures: [{ at: 'search', error: { message: 'Hacker News matched 1500 hits and sent 1' } }] });
+    expect(outcome.failures).toHaveLength(1);
     expect(logs.lines()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ level: 40, msg: 'Free source results cut short', source: 'hackernews', call: 'search', matched: 1500, returned: 1 }),
@@ -144,12 +147,18 @@ describe('searchHackerNews', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Hacker News freelancer thread not found', source: 'hackernews', title: DECEMBER }));
   });
 
-  it('leaves out a find whose title or text holds a phrase to leave out, in any styled form', async () => {
-    answer([story('201', ago(HOUR_MS), '𝗡𝗲𝗲𝗱 𝗮 𝗽𝗼𝗼𝗹 𝗯𝘂𝗶𝗹𝗱𝗲𝗿 (𝗔𝗚𝗘𝗡𝗖𝗬 𝗢𝗡𝗟𝗬)'), comment('202', ago(HOUR_MS), 'need a pool builder, Agency&nbsp;Only'), comment('203', ago(HOUR_MS), 'need a pool builder')]);
+  it('leaves out a find whose own title or text holds any phrase to leave out, in any styled form', async () => {
+    answer([
+      story('201', ago(HOUR_MS), '𝗡𝗲𝗲𝗱 𝗮 𝗽𝗼𝗼𝗹 𝗯𝘂𝗶𝗹𝗱𝗲𝗿 (𝗔𝗚𝗘𝗡𝗖𝗬 𝗢𝗡𝗟𝗬)'),
+      comment('202', ago(HOUR_MS), 'need a pool builder, Agency&nbsp;Only'),
+      comment('203', ago(HOUR_MS), 'need a pool builder'),
+      story('204', ago(HOUR_MS), 'Need a pool builder', { story_text: 'Open for agencies' }),
+      comment('205', ago(HOUR_MS), 'We need a pool builder', { story_title: 'Ask HN: Work for agencies?' })
+    ]);
     answer([story('500', new Date('2026-12-01T16:01:59Z'), DECEMBER, { num_comments: 20 })]);
     answer([]);
-    const outcome = await searchHackerNews(contextOf(), query({ exclusions: ['agency only'] }));
-    expect(outcome.finds.map(find => find.url)).toEqual(['https://news.ycombinator.com/item?id=203']);
+    const outcome = await searchHackerNews(contextOf(), query({ exclusions: ['agency only', 'for agencies'] }));
+    expect(outcome.finds.map(find => find.url)).toEqual(['https://news.ycombinator.com/item?id=203', 'https://news.ycombinator.com/item?id=205']);
   });
 
   it('fails, logged, when a call is refused or its answer does not fit', async () => {
