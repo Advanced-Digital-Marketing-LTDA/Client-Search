@@ -142,7 +142,7 @@ export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): 
 }
 
 const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?) ?(.*)$/;
+const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?)( ?[Z+-].*)?$/;
 const ZONE = /^(?:Z|([+-])(\d{2}):(\d{2}))?$/;
 const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const MINUTE_MS = 60_000;
@@ -155,12 +155,11 @@ export function publishedOf(text: string): Published | null {
   if (DAY_ONLY.test(text)) return onCalendar(Date.parse(`${text}T00:00:00Z`), text) ? { at: new Date(`${text}T00:00:00Z`), precision: 'day' } : null;
   const parts = DATE_TIME.exec(text);
   if (parts) {
-    // Every group of DATE_TIME takes part in a match, so each is a string.
-    const [, , clock, zone] = parts as unknown as [string, string, string, string];
+    const [, , clock, zone = ''] = parts;
     const day = text.slice(0, 10);
     // Date.parse reads 24:00 as the next day's midnight, which then fails the calendar check.
     const utc = Date.parse(`${day}T${clock}Z`);
-    const offset = offsetOf(zone);
+    const offset = offsetOf(zone.trimStart());
     return offset !== null && onCalendar(utc, day) ? { at: new Date(utc - offset), precision: 'time' } : null;
   }
   if (HTTP_DATE.test(text)) {
