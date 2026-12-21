@@ -1,0 +1,91 @@
+import { createServer, type IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { SearchEndpoints } from '../search/adapter.js';
+
+export interface Received {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+export interface Answer {
+  status?: number;
+  /** Sent as JSON unless it is a string, which is sent as it is. */
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Milliseconds to wait before answering. */
+  delayMs?: number;
+  /** Sends the status and headers, then never finishes the body. */
+  stallBody?: boolean;
+}
+
+export interface SearchStandIn {
+  origin: string;
+  /** Every provider's endpoint, and Gemini's redirect, on this server. */
+  endpoints: SearchEndpoints;
+  /** Queues the next answer for a path; each request takes the oldest queued one, and a path with none answers 404. */
+  answer: (path: string, answer: Answer) => void;
+  received: () => Received[];
+  close: () => Promise<void>;
+}
+
+/**
+ * A real HTTP server on this machine that answers each request with what a test queued for its path and keeps what it
+ * received: the local stand-in for the search providers in tests.
+ */
+export async function startSearchStandIn(): Promise<SearchStandIn> {
+  const queued = new Map<string, Answer[]>();
+  const received: Received[] = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => (body += chunk));
+    request.on('end', () => {
+      const url = new URL(request.url ?? '/', 'http://stand-in');
+      received.push({ method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body });
+      const next = queued.get(url.pathname)?.shift();
+      if (!next) {
+        response.writeHead(404, { 'content-type': 'text/plain' }).end(`nothing queued for ${url.pathname}`);
+        return;
+      }
+      const text = typeof next.body === 'string' ? next.body : JSON.stringify(next.body ?? null);
+      setTimeout(() => {
+        if (response.destroyed) return;
+        response.writeHead(next.status ?? 200, { 'content-type': 'application/json', ...next.headers });
+        if (next.stallBody) response.write(text.slice(0, 1));
+        else response.end(text);
+      }, next.delayMs ?? 0);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const at = (path: string) => `${origin}${path}`;
+  return {
+    origin,
+    endpoints: {
+      perplexity: at('/perplexity/search'),
+      xai: at('/xai/v1/responses'),
+      brightdata: at('/brightdata/request'),
+      dataforseo: at('/dataforseo/v3/serp/google/organic/live/advanced'),
+      gemini: at('/gemini/v1beta/models/gemini-3.8-flash:generateContent'),
+      geminiRedirect: origin,
+      parallel: at('/parallel/v1/search'),
+      youcom: at('/youcom/v1/search'),
+      brave: at('/brave/res/v1/web/search'),
+      tavily: at('/tavily/search'),
+      exa: at('/exa/search')
+    },
+    answer: (path, answer) => queued.set(path, [...(queued.get(path) ?? []), answer]),
+    received: () => [...received],
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections();
+        server.close(err => (err ? reject(err) : resolve()));
+      })
+  };
+}

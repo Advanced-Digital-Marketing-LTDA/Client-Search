@@ -1,0 +1,77 @@
+import { z } from 'zod';
+import { credential, envelope, postJson, type SearchAdapter } from '../adapter.js';
+import { isoDay, nextDay } from '../window.js';
+
+/** X post ids carry the time they were posted: milliseconds since X's epoch, above the id's low 22 bits. */
+const X_EPOCH_MS = 1_288_834_974_657n;
+const POST = /^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/(\d{1,20})(?:[/?#]|$)/;
+
+/** The post id in a link to an X post, or null when the link is not one. */
+export function postIdOf(url: string): string | null {
+  return POST.exec(url)?.[1] ?? null;
+}
+
+export const postedAt = (id: string) => new Date(Number((BigInt(id) >> 22n) + X_EPOCH_MS));
+
+const citation = z.object({ type: z.literal('url_citation'), url: z.string(), start_index: z.number().int().nonnegative() });
+const message = z.object({ type: z.literal('message'), content: z.array(z.object({ type: z.string() }).passthrough()) });
+const outputText = z.object({ text: z.string(), annotations: z.array(z.unknown()).optional() });
+const response = z.object({
+  status: z.string(),
+  error: z.unknown().optional(),
+  incomplete_details: z.unknown().optional(),
+  output: z.array(z.object({ type: z.string() }).passthrough()),
+  usage: z.object({ server_side_tool_usage_details: z.object({ x_posts_fetched: z.number().int().nonnegative() }) })
+});
+
+/** The line of the answer that a citation closes: what Grok says the post says. */
+function lineBefore(text: string, end: number): string {
+  return text.slice(text.lastIndexOf('\n', end) + 1, end).trim();
+}
+
+/** xAI X Search through Grok: X posts only, by whole UTC days. Each find is a post Grok cites, with the line it wrote about it. */
+export const xai: SearchAdapter = {
+  provider: 'xai',
+  sitesPerCall: null,
+  paths: false,
+  sites: ['x'],
+  window: { recency: [], range: 'day' },
+  request(call, credentials, endpoints) {
+    if (call.window.kind !== 'range') throw new Error('xAI takes only a date range');
+    const leaveOut = call.exclusions.length > 0 ? ` Leave out posts that say ${call.exclusions.map(phrase => `"${phrase}"`).join(' or ')}.` : '';
+    const prompt = `Find X posts where someone asks for or wants to hire: ${call.text}.${leaveOut} For each post, write one line saying what it asks for, then cite the post.`;
+    return postJson(endpoints.xai, { authorization: `Bearer ${credential(credentials, 'apiKey')}` }, {
+      model: 'grok-4.7',
+      input: [{ role: 'user', content: prompt }],
+      // from_date is inclusive and to_date exclusive, so the last day searched is the span's last.
+      tools: [{ type: 'x_search', from_date: isoDay(call.window.since), to_date: isoDay(nextDay(call.window.until)) }]
+    });
+  },
+  async parse(body) {
+    const answer = envelope('xAI', body, response);
+    if (answer.status !== 'completed') throw new Error(`xAI answered with status ${answer.status}: ${JSON.stringify(answer.error ?? answer.incomplete_details ?? null)}`);
+    const messages = envelope('xAI', answer.output.filter(item => item.type === 'message'), z.array(message));
+    const texts = envelope(
+      'xAI',
+      messages.flatMap(item => item.content.filter(part => part.type === 'output_text')),
+      z.array(outputText)
+    );
+    const seen = new Set<string>();
+    const results = [];
+    let skipped = 0;
+    for (const { text, annotations = [] } of texts) {
+      for (const raw of annotations) {
+        const cited = citation.safeParse(raw);
+        const id = cited.success ? postIdOf(cited.data.url) : null;
+        if (!cited.success || id === null) {
+          skipped += 1;
+          continue;
+        }
+        if (seen.has(id)) continue;
+        seen.add(id);
+        results.push({ url: `https://x.com/i/status/${id}`, title: null, snippet: lineBefore(text, cited.data.start_index), published: { at: postedAt(id), precision: 'time' as const } });
+      }
+    }
+    return { results, skipped, postsFetched: answer.usage.server_side_tool_usage_details.x_posts_fetched };
+  }
+};

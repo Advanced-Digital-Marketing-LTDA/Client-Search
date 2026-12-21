@@ -1,0 +1,177 @@
+import { z } from 'zod';
+import type { Credentials, ProviderId } from '../providers/registry.js';
+import type { SiteFilter, SiteId } from './sites.js';
+import type { Published, Window, WindowSupport } from './window.js';
+
+/** The providers that run searches; the others are for scoring and alerts. */
+export const SEARCH_PROVIDER_IDS = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly ProviderId[];
+export type SearchProviderId = (typeof SEARCH_PROVIDER_IDS)[number];
+
+/** Where each provider is called. Production uses SEARCH_ENDPOINTS; tests point these at local stand-ins. */
+export interface SearchEndpoints {
+  perplexity: string;
+  xai: string;
+  brightdata: string;
+  dataforseo: string;
+  gemini: string;
+  /** The origin of the links Gemini's results go through before reaching the page; only Google's redirect is read. */
+  geminiRedirect: string;
+  parallel: string;
+  youcom: string;
+  brave: string;
+  tavily: string;
+  exa: string;
+}
+
+export const SEARCH_ENDPOINTS: SearchEndpoints = {
+  perplexity: 'https://api.perplexity.ai/search',
+  xai: 'https://api.grok.com/v1/responses',
+  brightdata: 'https://api.brightdata.com/request',
+  dataforseo: 'https://api.dataforseo.com/v3/serp/google/organic/live/advanced',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+  geminiRedirect: 'https://vertexaisearch.cloud.google.com',
+  parallel: 'https://api.parallel.ai/v1/search',
+  youcom: 'https://ydc-index.io/v1/search',
+  brave: 'https://api.search.brave.com/res/v1/web/search',
+  tavily: 'https://api.tavily.com/search',
+  exa: 'https://api.exa.ai/search'
+};
+
+/** One call's share of a search: the buyer phrases, words to leave out, the sites it is limited to (none for the whole web) and its time filter. */
+export interface ProviderCall {
+  text: string;
+  exclusions: readonly string[];
+  filters: readonly SiteFilter[];
+  window: Window;
+}
+
+export interface ProviderRequest {
+  url: URL;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body: string | null;
+}
+
+/** A result as the provider gave it, before it is matched to a site and checked against the span. */
+export interface Found {
+  url: string;
+  title: string | null;
+  snippet: string;
+  published: Published | null;
+}
+
+export interface Parsed {
+  results: Found[];
+  /** Items that did not fit the documented shape and were left out. */
+  skipped: number;
+  /** X posts the provider read to answer, which xAI bills by; zero elsewhere. */
+  postsFetched: number;
+}
+
+/** What parsing may need beyond the body: Gemini reads Google's redirect for each of its links. */
+export interface ParseTools {
+  /** Where a redirect link points, or null, logged, when it does not point anywhere readable. */
+  resolveRedirect: (url: string) => Promise<string | null>;
+}
+
+export interface SearchAdapter {
+  provider: SearchProviderId;
+  /** How many site filters one call takes; null when one call takes them all. */
+  sitesPerCall: number | null;
+  /** Whether its site filter takes paths, such as facebook.com/groups/; if not, calls filter by domain and paths are checked on the results. */
+  paths: boolean;
+  /** The only sites it searches, or null for any. */
+  sites: readonly SiteId[] | null;
+  window: WindowSupport;
+  request: (call: ProviderCall, credentials: Credentials, endpoints: SearchEndpoints) => ProviderRequest;
+  /** Reads a response body, throwing when its envelope does not fit the documented shape. */
+  parse: (body: unknown, tools: ParseTools) => Promise<Parsed>;
+}
+
+const jsonHeaders = (auth: Record<string, string>) => ({ 'content-type': 'application/json', ...auth });
+
+/** A JSON POST to the provider's endpoint. */
+export function postJson(endpoint: string, auth: Record<string, string>, body: unknown): ProviderRequest {
+  return { url: new URL(endpoint), method: 'POST', headers: jsonHeaders(auth), body: JSON.stringify(body) };
+}
+
+/** A credential field the registry guarantees for the provider. */
+export function credential(credentials: Credentials, field: string): string {
+  const value = credentials[field];
+  if (value === undefined) throw new Error(`The key has no ${field}`);
+  return value;
+}
+
+/** A search-engine query with site: and minus operators, for the providers that read Google-style syntax. */
+export function operatorQuery(call: ProviderCall, withPaths: boolean): string {
+  const sites = call.filters.map(filter => `site:${filter.domain}${withPaths && filter.path ? filter.path : ''}`);
+  const scope = sites.length > 1 ? [`(${sites.join(' OR ')})`] : sites;
+  const left = call.exclusions.map(phrase => `-"${phrase}"`);
+  return [call.text, ...scope, ...left].join(' ');
+}
+
+/** The distinct domains of a call's filters, for providers whose filter takes domains only. */
+export const domainsOf = (call: ProviderCall) => [...new Set(call.filters.map(filter => filter.domain))];
+
+/** Each item that fits the schema, and how many did not. */
+export function parseItems<T>(items: readonly unknown[], schema: z.ZodType<T>): { items: T[]; skipped: number } {
+  const fit: T[] = [];
+  for (const item of items) {
+    const parsed = schema.safeParse(item);
+    if (parsed.success) fit.push(parsed.data);
+  }
+  return { items: fit, skipped: items.length - fit.length };
+}
+
+/** A body's envelope, or an error naming what does not fit. */
+export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new Error(`${name} answered with a body that does not fit its documented shape: ${z.prettifyError(parsed.error)}`, { cause: parsed.error });
+  return parsed.data;
+}
+
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?) ?(?:Z|([+-])(0\d|1[0-4]):([0-5]\d))?$/;
+const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const MINUTE_MS = 60_000;
+
+/**
+ * A publication date as providers write it: a day (2026-12-20), a date and time with or without a zone (taken as
+ * UTC), or an HTTP date. Anything else is not a date.
+ */
+export function publishedOf(text: string): Published | null {
+  if (DAY_ONLY.test(text)) return onCalendar(Date.parse(`${text}T00:00:00Z`), text) ? { at: new Date(`${text}T00:00:00Z`), precision: 'day' } : null;
+  const parts = DATE_TIME.exec(text);
+  if (parts) {
+    const [, , clock, sign, hours, minutes] = parts;
+    const day = text.slice(0, 10);
+    const utc = Date.parse(`${day}T${clock}Z`);
+    const offset = sign === undefined ? 0 : (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes)) * MINUTE_MS;
+    return onCalendar(utc, day) ? { at: new Date(utc - offset), precision: 'time' } : null;
+  }
+  if (HTTP_DATE.test(text)) {
+    const at = Date.parse(text);
+    // An HTTP date names the day as "20 Dec 2026", in the same place toUTCString() writes it.
+    return !Number.isNaN(at) && new Date(at).toUTCString().slice(5, 16) === text.slice(5, 16) ? { at: new Date(at), precision: 'time' } : null;
+  }
+  return null;
+}
+
+/** Whether a UTC time falls on the YYYY-MM-DD day it was read from, which Date.parse does not check: it reads 30 February as 2 March. */
+function onCalendar(utc: number, day: string): boolean {
+  return !Number.isNaN(utc) && new Date(utc).toISOString().slice(0, 10) === day;
+}
+
+/** A provider's date field: null or missing stays null; a value that is not a date makes the item malformed. */
+export const publishedField = z
+  .string()
+  .nullish()
+  .transform((text, context) => {
+    if (text === null || text === undefined) return null;
+    const published = publishedOf(text);
+    if (published === null) context.addIssue({ code: 'custom', message: `not a date: ${text}` });
+    return published;
+  });
+
+/** A link a provider returned, which must be a web address. */
+export const webUrl = z.url({ protocol: /^https?$/ });

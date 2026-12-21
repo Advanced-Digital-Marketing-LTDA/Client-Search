@@ -1,0 +1,288 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import * as fc from 'fast-check';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { workspaces } from '../db/schema.js';
+import { saveProviderKey, type KeySettings } from '../providers/keys.js';
+import { appConnection } from '../testing/database.js';
+import { captureLogs } from '../testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import type { SearchAdapter, SearchProviderId } from './adapter.js';
+import { ADAPTERS, planCalls, searchProvider, type SearchContext, type SearchQuery } from './run.js';
+import { SITE_IDS, SITES, type SiteId } from './sites.js';
+import { DAY_MS, HOUR_MS } from './window.js';
+
+const { db, pool } = appConnection();
+let standIn: SearchStandIn;
+beforeAll(async () => {
+  standIn = await startSearchStandIn();
+});
+afterAll(async () => {
+  await standIn.close();
+  await pool.end();
+});
+
+const sealKey = randomBytes(32);
+const now = new Date('2026-12-21T15:00:00.000Z');
+const ago = (ms: number) => new Date(now.getTime() - ms);
+const newWorkspace = async () => (await db.insert(workspaces).values({ name: 'Search test' }).returning({ id: workspaces.id }))[0]!.id;
+const settings = (mode: KeySettings['mode'], appKeys: KeySettings['appKeys'] = {}): KeySettings => ({ mode, appKeys, sealKey });
+const contextOf = (logs = captureLogs(), keys = settings('self-hosted')): SearchContext => ({ db, logger: logs.logger, keys, endpoints: standIn.endpoints, signal: new AbortController().signal, timeoutMs: 2_000, now });
+const pathOf = (provider: SearchProviderId) => new URL(standIn.endpoints[provider]).pathname;
+const requestsTo = (provider: SearchProviderId, after: number) => standIn.received().slice(after).filter(request => request.path === pathOf(provider));
+const query = (overrides: Partial<SearchQuery> = {}): SearchQuery => ({ text: 'need a pool builder', exclusions: [], sites: ['reddit'], since: ago(HOUR_MS), until: null, ...overrides });
+/** A workspace with its own key for the provider, on a self-hosted server. */
+const withKey = async (provider: SearchProviderId, values: Record<string, string>) => {
+  const workspaceId = await newWorkspace();
+  await saveProviderKey(db, captureLogs().logger, sealKey, workspaceId, provider, values, now);
+  return workspaceId;
+};
+const result = (url: string, extra: object = {}) => ({ title: 'Need a pool builder', url, snippet: 'Who can build one?', date: null, ...extra });
+
+describe('searchProvider', () => {
+  it('searches on the workspace’s own key and keeps each find once, on a picked site, inside the span and free of left-out phrases', async () => {
+    const apiKey = randomUUID();
+    const workspaceId = await withKey('perplexity', { apiKey });
+    standIn.answer(pathOf('perplexity'), {
+      body: {
+        id: 'r1',
+        results: [
+          result('https://www.reddit.com/r/pools/comments/a/', { date: '2026-12-21' }),
+          result('https://www.reddit.com/r/pools/comments/a/'),
+          result('https://www.facebook.com/groups/1/posts/2/'),
+          result('https://www.reddit.com/r/pools/comments/old/', { date: '2026-12-19' }),
+          result('https://www.reddit.com/r/forhire/comments/b/', { title: 'Pool builder FOR HIRE' }),
+          result('https://www.reddit.com/r/pools/comments/c/', { snippet: 'My Agency builds pools' }),
+          result('https://old.reddit.com/r/pools/comments/d/'),
+          { title: 'Malformed', url: 'nope', snippet: '', date: null }
+        ]
+      }
+    });
+    const before = standIn.received().length;
+    const logs = captureLogs();
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'perplexity', query({ exclusions: ['for hire', 'my agency'] }));
+    expect(outcome).toEqual({
+      finds: [
+        { url: 'https://www.reddit.com/r/pools/comments/a/', title: 'Need a pool builder', snippet: 'Who can build one?', published: { at: new Date('2026-12-21T00:00:00Z'), precision: 'day' }, site: 'reddit' },
+        { url: 'https://old.reddit.com/r/pools/comments/d/', title: 'Need a pool builder', snippet: 'Who can build one?', published: null, site: 'reddit' }
+      ],
+      calls: 1,
+      postsFetched: 0
+    });
+    const [sent] = requestsTo('perplexity', before);
+    expect(sent?.headers.authorization).toBe(`Bearer ${apiKey}`);
+    expect(JSON.parse(sent!.body)).toEqual({ query: 'need a pool builder', max_results: 20, search_type: 'fast', search_domain_filter: ['reddit.com'], search_recency_filter: 'hour' });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search results left out', workspaceId, provider: 'perplexity', skipped: 1 }));
+    expect(logs.lines().at(-1)).toMatchObject({
+      level: 20,
+      msg: 'Search finished',
+      workspaceId,
+      provider: 'perplexity',
+      source: 'workspace',
+      window: { kind: 'recency', value: 'hour' },
+      calls: 1,
+      finds: 2,
+      postsFetched: 0,
+      skipped: 1,
+      offSite: 1,
+      outsideSpan: 1,
+      leftOut: 2,
+      repeated: 1
+    });
+    expect(logs.raw()).not.toContain(apiKey);
+  });
+
+  it('uses the app’s key on a hosted plan', async () => {
+    const workspaceId = await newWorkspace();
+    const apiKey = randomUUID();
+    standIn.answer(pathOf('tavily'), { body: { results: [] } });
+    const before = standIn.received().length;
+    const logs = captureLogs();
+    expect(await searchProvider(contextOf(logs, settings('hosted', { tavily: { apiKey } })), workspaceId, 'tavily', query())).toEqual({ finds: [], calls: 1, postsFetched: 0 });
+    expect(requestsTo('tavily', before)[0]?.headers.authorization).toBe(`Bearer ${apiKey}`);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', source: 'app' });
+    expect(logs.lines().some(line => line.msg === 'Search results left out')).toBe(false);
+  });
+
+  it('takes one call a site on Brave, plus one for the open web, and counts each', async () => {
+    const workspaceId = await withKey('brave', { apiKey: randomUUID() });
+    const page = (url: string) => ({ type: 'search', web: { results: [{ title: 't', url, description: 'd' }] } });
+    standIn.answer(pathOf('brave'), { body: page('https://www.quora.com/a') });
+    standIn.answer(pathOf('brave'), { body: page('https://www.indiehackers.com/b') });
+    standIn.answer(pathOf('brave'), { body: page('https://example.com/c') });
+    const before = standIn.received().length;
+    const outcome = await searchProvider(contextOf(), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }));
+    expect(outcome.calls).toBe(3);
+    expect(outcome.finds.map(find => [find.url, find.site])).toEqual([
+      ['https://www.quora.com/a', 'forums'],
+      ['https://www.indiehackers.com/b', 'forums'],
+      ['https://example.com/c', 'web']
+    ]);
+    expect(requestsTo('brave', before).map(request => request.query.get('q'))).toEqual(['need a pool builder site:quora.com', 'need a pool builder site:indiehackers.com', 'need a pool builder']);
+  });
+
+  it('keeps a find that two calls return once, and drops one dated after the search', async () => {
+    const workspaceId = await withKey('brave', { apiKey: randomUUID() });
+    const page = (...results: object[]) => ({ type: 'search', web: { results } });
+    standIn.answer(pathOf('brave'), { body: page({ title: 't', url: 'https://www.quora.com/a', description: 'd' }, { title: 't', url: 'https://www.quora.com/later', description: 'd', page_age: '2026-12-21T15:00:01' }) });
+    standIn.answer(pathOf('brave'), { body: page({ title: 't', url: 'https://www.quora.com/a', description: 'd' }) });
+    const logs = captureLogs();
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums'], since: ago(DAY_MS) }));
+    expect(outcome.finds.map(find => find.url)).toEqual(['https://www.quora.com/a']);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', calls: 2, finds: 1, repeated: 1, outsideSpan: 1 });
+  });
+
+  it('stops at the first call that fails, logging how many calls it began', async () => {
+    const workspaceId = await withKey('brave', { apiKey: randomUUID() });
+    standIn.answer(pathOf('brave'), { body: { type: 'search' } });
+    standIn.answer(pathOf('brave'), { status: 500, body: 'boom' });
+    const before = standIn.received().length;
+    const logs = captureLogs();
+    await expect(searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }))).rejects.toThrow(/^Brave answered 500$/);
+    expect(requestsTo('brave', before)).toHaveLength(2);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'brave', callsStarted: 2, calls: 3, err: { message: 'Brave answered 500' } });
+  });
+
+  it('sends nothing once the search is called off', async () => {
+    const workspaceId = await withKey('tavily', { apiKey: randomUUID() });
+    const caller = new AbortController();
+    caller.abort();
+    const before = standIn.received().length;
+    const logs = captureLogs();
+    await expect(searchProvider({ ...contextOf(logs), signal: caller.signal }, workspaceId, 'tavily', query())).rejects.toThrow('Tavily could not be reached');
+    expect(standIn.received().length).toBe(before);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', callsStarted: 1 });
+  });
+
+  it('refuses, logged and with no call, a span that starts or ends after the search', async () => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    for (const [overrides, reason] of [
+      [{ since: new Date(now.getTime() + 1) }, 'it starts after now'],
+      [{ since: ago(HOUR_MS), until: new Date(now.getTime() + 1) }, 'it ends after now']
+    ] as const) {
+      const logs = captureLogs();
+      await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'perplexity', query(overrides)), `Perplexity search for workspace ${workspaceId} refused: ${reason}`, reason);
+    }
+    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
+    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ since: ago(HOUR_MS), until: now }));
+    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
+    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ since: now }));
+  });
+
+  it('adds up the X posts xAI read', async () => {
+    const workspaceId = await withKey('xai', { apiKey: randomUUID() });
+    const text = 'Wants a pool builder [[1]](https://x.com/i/status/2002000000000000000)';
+    standIn.answer(pathOf('xai'), {
+      body: {
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text, annotations: [{ type: 'url_citation', url: 'https://x.com/i/status/2002000000000000000', start_index: 21, end_index: text.length }] }] }],
+        usage: { server_side_tool_usage_details: { x_search_calls: 1, x_posts_fetched: 9 } }
+      }
+    });
+    const outcome = await searchProvider(contextOf(), workspaceId, 'xai', query({ sites: ['x'], exclusions: ['agency'], since: new Date('2025-01-01T00:00:00Z') }));
+    expect(outcome).toMatchObject({ calls: 1, postsFetched: 9, finds: [{ url: 'https://x.com/i/status/2002000000000000000', site: 'x', snippet: 'Wants a pool builder' }] });
+  });
+
+  it('reads each Gemini link through Google’s redirect', async () => {
+    const workspaceId = await withKey('gemini', { apiKey: randomUUID() });
+    standIn.answer('/grounding-api-redirect/a', { status: 302, headers: { location: 'https://www.reddit.com/r/pools/comments/z/' }, body: '' });
+    standIn.answer(pathOf('gemini'), {
+      body: { candidates: [{ finishReason: 'STOP', groundingMetadata: { groundingChunks: [{ web: { uri: `${standIn.origin}/grounding-api-redirect/a`, title: 'reddit.com' } }], groundingSupports: [] } }] }
+    });
+    const outcome = await searchProvider(contextOf(), workspaceId, 'gemini', query({ since: ago(2 * DAY_MS) }));
+    expect(outcome.finds).toEqual([{ url: 'https://www.reddit.com/r/pools/comments/z/', title: null, snippet: '', published: null, site: 'reddit' }]);
+  });
+
+  const refusedWith = async (logs: ReturnType<typeof captureLogs>, run: Promise<unknown>, message: RegExp | string, reason?: string) => {
+    const before = standIn.received().length;
+    await expect(run).rejects.toThrow(message);
+    expect(standIn.received().length).toBe(before);
+    if (reason) expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search refused', reason });
+  };
+
+  it('refuses, logged and with no call, a provider that does not search a picked site', async () => {
+    const workspaceId = await withKey('xai', { apiKey: randomUUID() });
+    const logs = captureLogs();
+    await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x', 'reddit', 'web'] })), `xAI search for workspace ${workspaceId} refused: it does not search Reddit, Open web`, 'it does not search Reddit, Open web');
+  });
+
+  it('refuses, logged and with no call, when no key is there', async () => {
+    const workspaceId = await newWorkspace();
+    const logs = captureLogs();
+    await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'exa', query()), `Exa search for workspace ${workspaceId} refused: no key is there`, 'no key is there');
+  });
+
+  it('refuses, logged and with no call, a query that is not valid', async () => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    const cases: [Partial<SearchQuery>, string][] = [
+      [{ text: '  ' }, 'text'],
+      [{ text: 'a'.repeat(501) }, 'text'],
+      [{ exclusions: [''] }, 'exclusions'],
+      [{ exclusions: ['a'.repeat(101)] }, 'exclusions'],
+      [{ exclusions: Array.from({ length: 21 }, (_, n) => `w${n}`) }, 'exclusions'],
+      [{ sites: [] }, 'sites'],
+      [{ sites: ['reddit', 'reddit'] }, 'names a site twice'],
+      [{ sites: ['nextdoor' as SiteId] }, 'sites'],
+      [{ since: ago(HOUR_MS), until: ago(HOUR_MS) }, 'must end after it starts'],
+      [{ since: ago(HOUR_MS), until: ago(2 * HOUR_MS) }, 'must end after it starts']
+    ];
+    for (const [overrides, named] of cases) {
+      const logs = captureLogs();
+      await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'perplexity', query(overrides)), new RegExp(`^Perplexity search for workspace ${workspaceId} refused: .*${named}`, 's'));
+      expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search refused', workspaceId, provider: 'perplexity' });
+    }
+  });
+
+  it('keeps a valid query’s phrases trimmed and takes the most it allows', async () => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    standIn.answer(pathOf('perplexity'), { body: { results: [] } });
+    const before = standIn.received().length;
+    await searchProvider(contextOf(), workspaceId, 'perplexity', query({ text: `  ${'a'.repeat(500)} `, exclusions: Array.from({ length: 20 }, () => 'b'.repeat(100)), since: ago(2 * HOUR_MS), until: ago(HOUR_MS) }));
+    expect(JSON.parse(requestsTo('perplexity', before)[0]!.body)).toMatchObject({ query: 'a'.repeat(500) });
+  });
+
+  it('refuses, logged and with no call, a span no filter of the provider covers', async () => {
+    const workspaceId = await withKey('brightdata', { apiKey: randomUUID(), zone: 'serp' });
+    const logs = captureLogs();
+    await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'brightdata', query({ since: ago(3 * DAY_MS), until: ago(DAY_MS) })), /^Bright Data has no time filter that covers/);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search refused', workspaceId, provider: 'brightdata', err: { message: expect.stringMatching(/^Bright Data has no time filter/) } });
+  });
+
+  it('fails, logged, when a call fails or its answer cannot be read', async () => {
+    const workspaceId = await withKey('youcom', { apiKey: randomUUID() });
+    standIn.answer(pathOf('youcom'), { status: 402, body: { detail: 'Payment required' } });
+    await expect(searchProvider(contextOf(), workspaceId, 'youcom', query())).rejects.toThrow(/^You.com answered 402$/);
+    standIn.answer(pathOf('youcom'), { body: { results: {} } });
+    const logs = captureLogs();
+    await expect(searchProvider(contextOf(logs), workspaceId, 'youcom', query())).rejects.toThrow(/^You.com answered with a body that does not fit/);
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'youcom', callsStarted: 1, err: { message: expect.stringMatching(/^You.com answered with a body/) } });
+  });
+});
+
+describe('planCalls', () => {
+  const window = { kind: 'recency', value: 'day' } as const;
+  const adapter = (sitesPerCall: number | null, paths: boolean): SearchAdapter => ({ ...ADAPTERS.perplexity, sitesPerCall, paths });
+  const plan = (sitesPerCall: number | null, paths: boolean, sites: SiteId[]) => planCalls(adapter(sitesPerCall, paths), { text: 't', exclusions: ['e'], sites }, window).map(call => call.filters);
+
+  it('groups the sites’ filters as the provider takes them, and adds an unfiltered call for the open web', () => {
+    const linkedin = SITES.linkedin.filters;
+    expect(plan(20, true, ['linkedin', 'reddit'])).toEqual([[...linkedin, { domain: 'reddit.com', path: null }]]);
+    expect(plan(20, false, ['linkedin', 'reddit'])).toEqual([[{ domain: 'linkedin.com', path: null }, { domain: 'reddit.com', path: null }]]);
+    expect(plan(1, true, ['linkedin', 'web'])).toEqual([[linkedin[0]], [linkedin[1]], []]);
+    expect(plan(null, true, ['threads', 'x'])).toEqual([[...SITES.threads.filters, ...SITES.x.filters]]);
+    expect(plan(null, true, ['web'])).toEqual([[]]);
+    expect(planCalls(adapter(2, false), { text: 't', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+  });
+
+  it('asks for every picked filter exactly once, in calls no larger than the provider takes', async () => {
+    await fc.assert(
+      fc.property(fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }), fc.option(fc.integer({ min: 1, max: 5 }), { nil: null }), fc.boolean(), (sites, sitesPerCall, paths) => {
+        const calls = plan(sitesPerCall, paths, sites);
+        const asked = calls.flat().map(filter => `${filter.domain}${filter.path ?? ''}`);
+        const wanted = new Set(sites.flatMap(id => SITES[id].filters).map(filter => `${filter.domain}${paths && filter.path ? filter.path : ''}`));
+        expect(asked.toSorted()).toEqual([...wanted].toSorted());
+        for (const filters of calls) expect(filters.length).toBeLessThanOrEqual(sitesPerCall ?? Infinity);
+        expect(calls.filter(filters => filters.length === 0).length).toBe(sites.includes('web') ? 1 : 0);
+      })
+    );
+  });
+});
