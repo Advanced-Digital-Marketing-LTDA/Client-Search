@@ -14,30 +14,30 @@ test('save a provider key, never see it again, replace it, then remove it', asyn
 
   const perplexity = page.getByRole('region', { name: 'Perplexity' });
   await expect(perplexity.getByText('Off: no key saved.')).toBeVisible();
-  await perplexity.getByLabel('API key').fill('two words');
+  await page.getByLabel('Perplexity API key', { exact: true }).fill('two words');
   await perplexity.getByRole('button', { name: 'Save Perplexity key' }).click();
   await expect(perplexity.getByText('Enter the API key with no spaces, as Perplexity shows it.')).toBeVisible();
   // The error stays with the form that was sent, though Bright Data has a field of the same name.
   await expect(page.getByRole('region', { name: 'Bright Data' }).getByText(/with no spaces/)).toHaveCount(0);
 
   const key = `pplx-${randomUUID()}`;
-  await perplexity.getByLabel('API key').fill(key);
+  await page.getByLabel('Perplexity API key', { exact: true }).fill(key);
   await perplexity.getByRole('button', { name: 'Save Perplexity key' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved the Perplexity key.');
   await expect(perplexity.getByText(/^On: key saved /)).toBeVisible();
-  await expect(perplexity.getByLabel('API key')).toHaveValue('');
+  await expect(page.getByLabel('Perplexity API key', { exact: true })).toHaveValue('');
   expect(await page.content()).not.toContain(key);
   await page.reload();
   expect(await page.content()).not.toContain(key);
 
   const brightData = page.getByRole('region', { name: 'Bright Data' });
-  await brightData.getByLabel('API key').fill(`bd-${randomUUID()}`);
-  await brightData.getByLabel('SERP API zone name').fill('serp_api1');
+  await page.getByLabel('Bright Data API key', { exact: true }).fill(`bd-${randomUUID()}`);
+  await page.getByLabel('Bright Data SERP API zone name', { exact: true }).fill('serp_api1');
   await brightData.getByRole('button', { name: 'Save Bright Data key' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved the Bright Data key.');
   await expect(brightData.getByText(/^On: key saved /)).toBeVisible();
 
-  await perplexity.getByLabel('API key').fill(`pplx-${randomUUID()}`);
+  await page.getByLabel('Perplexity API key', { exact: true }).fill(`pplx-${randomUUID()}`);
   await perplexity.getByRole('button', { name: 'Replace Perplexity key' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved the Perplexity key.');
 
