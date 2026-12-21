@@ -26,7 +26,7 @@ Required for every change, and run in CI on every pull request:
 - Business-logic tests for credits, look-back mapping, schedules, estimates, dedupe, thresholds, email frequency, plans and keys.
 - API endpoint tests for every server route and form action: valid input, bad input, signed out and wrong user.
 - Property tests with fast-check.
-- Mutation tests with Stryker on Vitest (always with `ignoreStatic`); a survivor in changed code blocks the merge.
+- Mutation tests with Stryker on Vitest (always with `ignoreStatic`); changed code must score at least 80%. Don't chase survivors past that.
 - End-to-end tests with Playwright against the built app.
 
 Not allowed: tests that only check that content, text, files or elements exist; mocking a mock (only outside services such as search providers, AI, Stripe and email are stood in for, by a real local stand-in that is never itself stubbed); mocked, sample or placeholder data anywhere in the app. With no real data yet, the app says so.

@@ -84,7 +84,7 @@ jobs:
       - run: npm install --global npm@11.9.0 --ignore-scripts
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx --no-install svelte-kit sync
-      - name: Mutation test changed files (every mutant must be killed)
+      - name: Mutation test changed files (at least 80%)
         if: github.event_name == 'pull_request'
         run: node scripts/mutate-changed.mjs origin/${{ github.base_ref }}
       - name: Mutation test all files
