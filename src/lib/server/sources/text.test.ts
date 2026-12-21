@@ -12,6 +12,12 @@ describe('plainText', () => {
     expect(plainText('  <p>   </p>  spaced\t\tout  ')).toBe('spaced out');
   });
 
+  it('drops markup cut off before its closing sign, so no part of a tag reads as text', () => {
+    expect(plainText('Need a pool builder <a href="https://x.test/')).toBe('Need a pool builder');
+    expect(plainText('<scr<script>ipt>alert(1)</script')).toBe('ipt>alert(1)');
+    expect(plainText('a <b>bold</b> &lt;script&gt; <i')).toBe('a bold <script>');
+  });
+
   it('keeps an entity it cannot read as it is', () => {
     expect(plainText('&bogus; &#99999999; &#x110000; &#128512; &#x10FFFF;')).toBe('&bogus; &#99999999; &#x110000; 😀 \u{10FFFF}');
   });
@@ -29,7 +35,7 @@ describe('plainText', () => {
   });
 
   it('leaves no tag behind', async () => {
-    const tag = fc.constantFrom('<p>', '</p>', '<br>', '<a href="https://x.test/">', '</a>', '<span class="h-card">', '<strong>');
+    const tag = fc.constantFrom('<p>', '</p>', '<br>', '<a href="https://x.test/">', '</a>', '<span class="h-card">', '<strong>', '<a href="');
     await fc.assert(
       fc.property(fc.array(fc.oneof(tag, fc.stringMatching(/^[a-z ]{0,8}$/))), parts => {
         expect(plainText(parts.join(''))).not.toMatch(/[<>]/);

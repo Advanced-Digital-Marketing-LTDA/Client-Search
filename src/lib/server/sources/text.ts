@@ -1,7 +1,8 @@
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const ENTITY = /&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,6}));/gi;
 const BREAK = /<br\s*\/?>|<\/?p(?:\s[^>]*)?>/gi;
-const TAG = /<[^>]*>/g;
+// A tag cut off before its `>` is still a tag: both sources send a literal `<` as `&lt;`.
+const TAG = /<[^>]*>?/g;
 const WORD = /[\p{L}\p{N}]+/gu;
 
 function decoded(entity: string, decimal: string | undefined, hex: string | undefined, named: string | undefined): string {
