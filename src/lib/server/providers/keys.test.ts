@@ -52,7 +52,10 @@ describe('saving and resolving a workspace’s key', () => {
     const workspaceId = await newWorkspace();
     await expect(saveProviderKey(db, quiet(), sealKey, workspaceId, 'brightdata', { apiKey: 'bd' }, at)).rejects.toThrow(/^Bright Data key values are invalid: zone$/);
     await expect(saveProviderKey(db, quiet(), sealKey, workspaceId, 'dataforseo', { login: 'a b', password: 'c d' }, at)).rejects.toThrow(/^DataForSEO key values are invalid: login, password$/);
-    await expect(saveProviderKey(db, quiet(), sealKey, workspaceId, 'brave', { apiKey: 'ok', extra: 'x' }, at)).rejects.toThrow(/^Brave key values are invalid: \(root\)$/);
+    const logs = captureLogs();
+    await expect(saveProviderKey(db, logs.logger, sealKey, workspaceId, 'brave', { apiKey: 'ok', extra: 'x' }, at)).rejects.toThrow(/^Brave key values are invalid: \(root\)$/);
+    expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Provider key values are invalid', workspaceId, provider: 'brave', fields: ['(root)'] }]);
+    expect(JSON.stringify(logs.lines())).not.toContain('"ok"');
     expect(await db.select().from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).toEqual([]);
   });
 
@@ -79,18 +82,23 @@ describe('saving and resolving a workspace’s key', () => {
 
   it('refuses a stored key whose values do not fit the provider', async () => {
     const workspaceId = await newWorkspace();
-    for (const [stored, cause] of [
-      ['{"apiKey":"two words"}', z.ZodError],
-      ['{"key":"x"}', z.ZodError],
-      ['not json', SyntaxError]
+    for (const [stored, cause, reason] of [
+      ['{"apiKey":"two words"}', z.ZodError, 'wrong fields'],
+      ['{"key":"x"}', z.ZodError, 'wrong fields'],
+      ['sk-live-not-json', undefined, 'not JSON']
     ] as const) {
       const sealed = seal(sealKey, Buffer.from(stored), Buffer.from(`provider-key:${workspaceId}:exa`));
       await db.insert(providerKeys).values({ workspaceId, provider: 'exa', sealed, savedAt: at }).onConflictDoUpdate({ target: [providerKeys.workspaceId, providerKeys.provider], set: { sealed } });
       const logs = captureLogs();
       const failure = resolveProviderKey(db, logs.logger, settings('self-hosted'), workspaceId, 'exa');
       await expect(failure).rejects.toThrow(`The Exa key of workspace ${workspaceId} holds values that do not fit the provider; save it again`);
-      await expect(failure.catch((error: Error) => error.cause)).resolves.toBeInstanceOf(cause);
-      expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Provider key holds values that do not fit the provider', workspaceId, provider: 'exa' }]);
+      const thrown: unknown = await failure.catch((error: Error) => error.cause);
+      if (cause) expect(thrown).toBeInstanceOf(cause);
+      else expect(thrown).toBeUndefined();
+      // Not even the parser's message, which quotes the text it could not read.
+      await failure.catch(() => undefined);
+      expect(JSON.stringify(logs.lines())).not.toContain(stored);
+      expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Provider key holds values that do not fit the provider', workspaceId, provider: 'exa', reason }]);
     }
   });
 
@@ -139,7 +147,9 @@ describe('resolveProviderKey', () => {
   it('fails loudly for a workspace that does not exist', async () => {
     const missing = randomUUID();
     await expect(resolveProviderKey(db, quiet(), settings('hosted'), missing, 'perplexity')).rejects.toThrow(`Workspace ${missing} does not exist`);
-    await expect(providerKeyStatus(db, quiet(), settings('hosted'), missing)).rejects.toThrow(`Workspace ${missing} does not exist`);
+    const logs = captureLogs();
+    await expect(providerKeyStatus(db, logs.logger, settings('hosted'), missing)).rejects.toThrow(`Workspace ${missing} does not exist`);
+    expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Workspace does not exist', workspaceId: missing }]);
   });
 });
 

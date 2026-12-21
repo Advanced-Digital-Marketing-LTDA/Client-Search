@@ -29,6 +29,7 @@ describe('app services', () => {
     expect(appServices()).toBe(services);
     expect(logs.lines()).toMatchObject([
       { level: 50, msg: 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts', missing: ['dpoName', 'hosting'] },
+      { level: 40, msg: 'Hosted providers with no app key stay off for every workspace not on the lifetime plan', providers: ['xai', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa', 'anthropic', 'telegram'] },
       { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2, mode: 'hosted', appKeys: ['perplexity', 'brightdata'] }
     ]);
     expect(() => configureApp(env, logs.logger)).toThrow('The app is already configured');

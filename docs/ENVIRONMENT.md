@@ -60,7 +60,7 @@ A source turns on once the key it needs is there, and stays off without one.
 | `DEPLOYMENT_MODE` | Yes | `hosted` or `self-hosted`, as above. |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | 32 random bytes in base64 that encrypt the provider keys workspaces save. Make one with `openssl rand -base64 32`; it must differ from `TOTP_ENCRYPTION_KEY`. Changing it makes every saved key unreadable, and each search that needs one then fails with an error naming this variable, so keep it with the database backups. |
 
-The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is optional; leave out a provider to keep its source off. Paste each value as the provider's dashboard shows it, with no spaces.
+The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is optional; leave out a provider to keep its source off. At startup the server logs a warning naming every provider left out. Paste each value as the provider's dashboard shows it, with no spaces.
 
 | Variable | Provider | What it turns on |
 | --- | --- | --- |

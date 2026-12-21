@@ -40,7 +40,11 @@ const rowOf = (workspaceId: string, provider: ProviderId) => and(eq(providerKeys
 /** Encrypts and saves a workspace's key for a provider, replacing any it had. */
 export async function saveProviderKey(db: Queryable, logger: Logger, sealKey: Buffer, workspaceId: string, provider: ProviderId, credentials: Credentials, now: Date): Promise<void> {
   const parsed = credentialsSchema(provider).safeParse(credentials);
-  if (!parsed.success) throw new Error(`${PROVIDERS[provider].name} key values are invalid: ${parsed.error.issues.map(issue => String(issue.path[0] ?? '(root)')).join(', ')}`);
+  if (!parsed.success) {
+    const fields = parsed.error.issues.map(issue => String(issue.path[0] ?? '(root)'));
+    logger.error({ workspaceId, provider, fields }, 'Provider key values are invalid');
+    throw new Error(`${PROVIDERS[provider].name} key values are invalid: ${fields.join(', ')}`);
+  }
   const sealed = seal(sealKey, Buffer.from(JSON.stringify(parsed.data)), contextOf(workspaceId, provider));
   await db
     .insert(providerKeys)
@@ -56,9 +60,12 @@ export async function removeProviderKey(db: Queryable, logger: Logger, workspace
   return removed;
 }
 
-async function isLifetime(db: Queryable, workspaceId: string): Promise<boolean> {
+async function isLifetime(db: Queryable, logger: Logger, workspaceId: string): Promise<boolean> {
   const [workspace] = await db.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
-  if (!workspace) throw new Error(`Workspace ${workspaceId} does not exist`);
+  if (!workspace) {
+    logger.error({ workspaceId }, 'Workspace does not exist');
+    throw new Error(`Workspace ${workspaceId} does not exist`);
+  }
   return workspace.lifetimeAt !== null;
 }
 
@@ -72,18 +79,19 @@ function openSaved(logger: Logger, sealKey: Buffer, workspaceId: string, provide
     logger.error({ workspaceId, provider, err: cause }, 'Provider key could not be decrypted');
     throw new Error(`The ${name} key of workspace ${workspaceId} could not be decrypted; PROVIDER_KEY_ENCRYPTION_KEY may have changed`, { cause });
   }
-  const doesNotFit = (cause?: unknown): never => {
-    logger.error({ workspaceId, provider, err: cause }, 'Provider key holds values that do not fit the provider');
+  // The parser's own error quotes the text it could not read, which is the key, so only the reason is kept.
+  const doesNotFit = (reason: string, cause?: z.ZodError): never => {
+    logger.error({ workspaceId, provider, reason, err: cause }, 'Provider key holds values that do not fit the provider');
     throw new Error(`The ${name} key of workspace ${workspaceId} holds values that do not fit the provider; save it again`, { cause });
   };
   let values: unknown;
   try {
     values = JSON.parse(text);
-  } catch (cause) {
-    return doesNotFit(cause);
+  } catch {
+    return doesNotFit('not JSON');
   }
   const parsed = credentialsSchema(provider).safeParse(values);
-  return parsed.success ? parsed.data : doesNotFit(parsed.error);
+  return parsed.success ? parsed.data : doesNotFit('wrong fields', parsed.error);
 }
 
 /**
@@ -91,7 +99,7 @@ function openSaved(logger: Logger, sealKey: Buffer, workspaceId: string, provide
  * and on a self-hosted server. Null when that key is not there, which leaves the provider's source off.
  */
 export async function resolveProviderKey(db: Queryable, logger: Logger, settings: KeySettings, workspaceId: string, provider: ProviderId): Promise<ResolvedKey | null> {
-  const source = keySourceFor(settings.mode, await isLifetime(db, workspaceId), provider);
+  const source = keySourceFor(settings.mode, await isLifetime(db, logger, workspaceId), provider);
   let credentials: Credentials | undefined;
   if (source === 'app') {
     credentials = settings.appKeys[provider];
@@ -105,7 +113,7 @@ export async function resolveProviderKey(db: Queryable, logger: Logger, settings
 
 /** Every provider, with whose key the workspace uses for it, whether that key is there, and when it saved its own. */
 export async function providerKeyStatus(db: Queryable, logger: Logger, settings: KeySettings, workspaceId: string): Promise<ProviderKeyStatus[]> {
-  const lifetime = await isLifetime(db, workspaceId);
+  const lifetime = await isLifetime(db, logger, workspaceId);
   const saved = new Map((await db.select({ provider: providerKeys.provider, savedAt: providerKeys.savedAt }).from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).map(row => [row.provider, row.savedAt]));
   logger.debug({ workspaceId, saved: saved.size }, 'Provider key status read');
   return PROVIDER_IDS.map(provider => {

@@ -17,6 +17,8 @@ test('save a provider key, never see it again, replace it, then remove it', asyn
   await perplexity.getByLabel('API key').fill('two words');
   await perplexity.getByRole('button', { name: 'Save Perplexity key' }).click();
   await expect(perplexity.getByText('Enter the API key with no spaces, as Perplexity shows it.')).toBeVisible();
+  // The error stays with the form that was sent, though Bright Data has a field of the same name.
+  await expect(page.getByRole('region', { name: 'Bright Data' }).getByText(/with no spaces/)).toHaveCount(0);
 
   const key = `pplx-${randomUUID()}`;
   await perplexity.getByLabel('API key').fill(key);

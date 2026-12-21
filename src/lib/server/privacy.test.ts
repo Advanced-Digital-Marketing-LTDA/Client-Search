@@ -458,6 +458,7 @@ describe('deleteAccount', () => {
     const workspaceId = await workspaceOf(user);
     const find = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, savedAt: new Date() });
+    await db.insert(providerKeys).values({ workspaceId, provider: 'exa', sealed: Buffer.from('sealed'), savedAt: new Date() });
     await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
     await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: user.email, userId: null }, new Date());
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app' });
@@ -466,6 +467,7 @@ describe('deleteAccount', () => {
     expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
     expect(await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))).toEqual([]);
     expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([]);
+    expect(await db.select().from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
     expect(await db.select().from(emailTokens).where(eq(emailTokens.email, user.email))).toEqual([]);
     expect(await db.select({ id: finds.id }).from(finds).where(eq(finds.id, find.id))).toHaveLength(1);

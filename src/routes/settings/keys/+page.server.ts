@@ -17,7 +17,7 @@ const planOf = (workspace: OwnedWorkspace): Plan => (appServices().keys.mode ===
 export const load: PageServerLoad = async event => {
   const { user } = signedIn(event);
   const { db } = webDatabase();
-  const workspace = await ownedWorkspaceOf(db, user.id);
+  const workspace = await ownedWorkspaceOf(db, event.locals.log, user.id);
   const plan = workspace && planOf(workspace);
   const status = workspace ? await providerKeyStatus(db, event.locals.log, appServices().keys, workspace.id) : [];
   event.locals.log.debug({ userId: user.id, plan }, 'Provider keys shown');
@@ -55,7 +55,7 @@ async function target(event: Event) {
   if (!chosen.ok) return chosen;
   const { provider } = chosen.data;
   const values = { provider };
-  const workspace = await ownedWorkspaceOf(webDatabase().db, user.id);
+  const workspace = await ownedWorkspaceOf(webDatabase().db, event.locals.log, user.id);
   if (!workspace) return { ok: false as const, failure: formError(403, 'Only the workspace’s owner can change its provider keys.', values) };
   return { ok: true as const, provider, workspace, values };
 }

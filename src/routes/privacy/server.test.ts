@@ -25,7 +25,8 @@ describe('the privacy and terms pages', () => {
       expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Legal page served', version: LEGAL_VERSION, language, missing: [] }]);
     }
     expect(appServices().legal).toEqual({ details: CHECKED_TEST_COMPANY, missing: [] });
-    expect(app.logs.lines().filter(line => (line.level as number) >= 40)).toEqual([]);
+    // Startup logs no error; the test app's warning about providers with no app key is not about these pages.
+    expect(app.logs.lines().filter(line => (line.level as number) >= 50)).toEqual([]);
   });
 
   it('shows a detail not filled in yet as a note in the page language, and the others as they are', () => {
