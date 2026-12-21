@@ -12,7 +12,10 @@ import type { Actions, PageServerLoad } from './$types';
 /** Whose keys the workspace runs on: a hosted plan's are the app's, the lifetime plan's and a self-hosted server's its own. */
 type Plan = 'hosted' | 'lifetime' | 'self-hosted';
 
-const planOf = (workspace: OwnedWorkspace): Plan => (appServices().keys.mode === 'self-hosted' ? 'self-hosted' : workspace.lifetime ? 'lifetime' : 'hosted');
+function planOf(workspace: OwnedWorkspace): Plan {
+  if (appServices().keys.mode === 'self-hosted') return 'self-hosted';
+  return workspace.lifetime ? 'lifetime' : 'hosted';
+}
 
 export const load: PageServerLoad = async event => {
   const { user } = signedIn(event);
