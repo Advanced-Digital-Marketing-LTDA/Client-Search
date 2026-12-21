@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import { bigint, boolean, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
@@ -9,7 +10,9 @@ const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull(
 export const workspaces = pgTable('workspaces', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** When the workspace bought the lifetime plan, which runs on its own provider keys. Billing sets it. */
+  lifetimeAt: timestamp('lifetime_at', { withTimezone: true })
 });
 
 /** A public post, job or gig, stored once by its normalised URL and shared by every workspace that finds it. */
@@ -351,4 +354,23 @@ export const workerHeartbeats = pgTable(
     beatAt: timestamp('beat_at', { withTimezone: true }).notNull()
   },
   table => [index('worker_heartbeats_beat_at_idx').on(table.beatAt)]
+);
+
+export const provider = pgEnum('provider', PROVIDER_IDS as [ProviderId, ...ProviderId[]]);
+
+/**
+ * A workspace's own key for one provider: its values as JSON, sealed with PROVIDER_KEY_ENCRYPTION_KEY and bound to the
+ * workspace and provider, so a sealed value copied to another row does not open.
+ */
+export const providerKeys = pgTable(
+  'provider_keys',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    provider: provider('provider').notNull(),
+    sealed: bytea('sealed').notNull(),
+    savedAt: timestamp('saved_at', { withTimezone: true }).notNull()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.provider] })]
 );

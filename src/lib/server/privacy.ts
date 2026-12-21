@@ -7,7 +7,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -40,7 +40,7 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 export async function accountExport(deps: AuthDeps, user: User) {
   const { db } = deps;
   const workspaceRows = await db
-    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt })
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))
@@ -63,6 +63,12 @@ export async function accountExport(deps: AuthDeps, user: User) {
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
         .where(inArray(workspaceFinds.workspaceId, workspaceRows.map(row => row.id)))
         .orderBy(asc(finds.firstSeenAt));
+  // Which providers each workspace saved a key for, and when; never the keys themselves.
+  const keyRows = await db
+    .select({ workspaceId: providerKeys.workspaceId, provider: providerKeys.provider, savedAt: providerKeys.savedAt })
+    .from(providerKeys)
+    .where(inArray(providerKeys.workspaceId, workspaceRows.map(row => row.id)))
+    .orderBy(asc(providerKeys.provider));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
   const codes = single(
@@ -83,7 +89,11 @@ export async function accountExport(deps: AuthDeps, user: User) {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     },
-    workspaces: workspaceRows.map(workspace => ({ ...workspace, finds: findRows.filter(row => row.workspaceId === workspace.id).map(({ workspaceId: _workspace, ...find }) => find) })),
+    workspaces: workspaceRows.map(workspace => ({
+      ...workspace,
+      providerKeys: keyRows.filter(row => row.workspaceId === workspace.id).map(({ workspaceId: _workspace, ...key }) => key),
+      finds: findRows.filter(row => row.workspaceId === workspace.id).map(({ workspaceId: _workspace, ...find }) => find)
+    })),
     sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
     twoFactor: {
       authenticatorApp: totp ?? null,

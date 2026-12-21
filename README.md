@@ -19,7 +19,7 @@ npm run dev
 
 Sign-in mail needs an SMTP server. For development, run any mail catcher on this machine and point `SMTP_URL` at it, such as `smtp://127.0.0.1:1025`.
 
-The end-to-end suite starts its own mail catcher; run the built app against it with `SMTP_URL=smtp://127.0.0.1:2525`, `ORIGIN=http://localhost:4330`, `ADDRESS_HEADER=X-Forwarded-For` and `XFF_DEPTH=1` (each test sends its own address, so rate limits stay per test), then `APP_URL=http://localhost:4330 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> npm run test:e2e`.
+The end-to-end suite starts its own mail catcher; run the built app against it with `SMTP_URL=smtp://127.0.0.1:2525`, `ORIGIN=http://localhost:4330`, `ADDRESS_HEADER=X-Forwarded-For`, `XFF_DEPTH=1` (each test sends its own address, so rate limits stay per test) and `DEPLOYMENT_MODE=self-hosted` (the suite saves provider keys), then `APP_URL=http://localhost:4330 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> npm run test:e2e`.
 
 `npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
 
@@ -34,7 +34,7 @@ npm start
 
 ```sh
 docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
-docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... -e SMTP_URL=... -e EMAIL_FROM=... -e TOTP_ENCRYPTION_KEY=... -e ADMIN_EMAILS=... clientsearch
+docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... -e SMTP_URL=... -e EMAIL_FROM=... -e TOTP_ENCRYPTION_KEY=... -e ADMIN_EMAILS=... -e DEPLOYMENT_MODE=self-hosted -e PROVIDER_KEY_ENCRYPTION_KEY=... clientsearch
 ```
 
 Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); the database setup, the daily retention sweep and the incident register are in [docs/DATABASE.md](docs/DATABASE.md); the worker and its job queue are in [docs/WORKER.md](docs/WORKER.md).

@@ -22,7 +22,7 @@
 
   <section class="card stack" aria-labelledby="data-heading">
     <h2 id="data-heading">Your data</h2>
-    <p>A JSON file with your account, workspace and finds, sign-in records, and the access and security logs about you.</p>
+    <p>A JSON file with your account, workspace and finds, which provider keys you saved and when (never the keys themselves), sign-in records, and the access and security logs about you.</p>
     {#if data.recentSignIn}<a class="button" href="/settings/privacy/export" download>Download my data</a>{/if}
   </section>
 

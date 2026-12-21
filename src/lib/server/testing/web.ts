@@ -14,6 +14,10 @@ import type { User } from '../auth/users.js';
 import type { Connection } from '../db/client.js';
 
 export const ADMIN_EMAIL = 'admin@clientsearch.example';
+/** The key the test web app seals provider keys with. */
+export const TEST_PROVIDER_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 6);
+/** The test web app's own Perplexity key, as the hosted service's would be. */
+export const TEST_APP_PERPLEXITY_KEY = 'pplx-test-app-key';
 
 export interface WebApp {
   connection: Connection;
@@ -30,7 +34,8 @@ export function refusedEmail(label: string): string {
   return `${label}-${randomUUID()}@${REFUSED_DOMAIN}`;
 }
 
-export async function startWebApp(): Promise<WebApp> {
+/** Starts the app as the hosted service would run, with any settings in `overrides` changed. */
+export async function startWebApp(overrides: Record<string, string | undefined> = {}): Promise<WebApp> {
   const logs = captureLogs();
   const catcher = await startMailCatcher({ refuse: address => address.endsWith(`@${REFUSED_DOMAIN}`) });
   const env = loadWebEnv({
@@ -41,7 +46,11 @@ export async function startWebApp(): Promise<WebApp> {
     EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
     ADMIN_EMAILS: ADMIN_EMAIL,
-    ADDRESS_HEADER: 'X-Forwarded-For'
+    ADDRESS_HEADER: 'X-Forwarded-For',
+    DEPLOYMENT_MODE: 'hosted',
+    PROVIDER_KEY_ENCRYPTION_KEY: TEST_PROVIDER_KEY_ENCRYPTION_KEY.toString('base64'),
+    PERPLEXITY_API_KEY: TEST_APP_PERPLEXITY_KEY,
+    ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
   configureApp(env, logs.logger, TEST_COMPANY);

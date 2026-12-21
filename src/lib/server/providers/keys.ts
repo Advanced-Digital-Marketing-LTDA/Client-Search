@@ -1,0 +1,116 @@
+import { and, eq } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import { z } from 'zod';
+import { open, seal } from '../auth/secret-box.js';
+import type { Queryable } from '../db/client.js';
+import { providerKeys, workspaces } from '../db/schema.js';
+import { credentialValue, keySourceFor, PROVIDER_IDS, PROVIDERS, type Credentials, type DeploymentMode, type KeySource, type ProviderId } from './registry.js';
+
+/** What deciding on a key needs: where the app runs, its own keys on the hosted service, and the key that seals saved ones. */
+export interface KeySettings {
+  mode: DeploymentMode;
+  appKeys: Partial<Record<ProviderId, Credentials>>;
+  sealKey: Buffer;
+}
+
+export interface ResolvedKey {
+  source: KeySource;
+  credentials: Credentials;
+}
+
+export interface ProviderKeyStatus {
+  provider: ProviderId;
+  source: KeySource;
+  /** Whether the key this workspace would use is there, so the provider's source runs. */
+  on: boolean;
+  /** When the workspace saved its own key, if it did. */
+  savedAt: Date | null;
+}
+
+/** Exactly the provider's fields, each a valid value. */
+export function credentialsSchema(provider: ProviderId) {
+  return z.strictObject(Object.fromEntries(PROVIDERS[provider].fields.map(field => [field.id, credentialValue])));
+}
+
+/** Binds a sealed key to its row, so a value copied to another workspace or provider does not open. */
+const contextOf = (workspaceId: string, provider: ProviderId) => Buffer.from(`provider-key:${workspaceId}:${provider}`);
+
+const rowOf = (workspaceId: string, provider: ProviderId) => and(eq(providerKeys.workspaceId, workspaceId), eq(providerKeys.provider, provider));
+
+/** Encrypts and saves a workspace's key for a provider, replacing any it had. */
+export async function saveProviderKey(db: Queryable, logger: Logger, sealKey: Buffer, workspaceId: string, provider: ProviderId, credentials: Credentials, now: Date): Promise<void> {
+  const parsed = credentialsSchema(provider).safeParse(credentials);
+  if (!parsed.success) throw new Error(`${PROVIDERS[provider].name} key values are invalid: ${parsed.error.issues.map(issue => String(issue.path[0] ?? '(root)')).join(', ')}`);
+  const sealed = seal(sealKey, Buffer.from(JSON.stringify(parsed.data)), contextOf(workspaceId, provider));
+  await db
+    .insert(providerKeys)
+    .values({ workspaceId, provider, sealed, savedAt: now })
+    .onConflictDoUpdate({ target: [providerKeys.workspaceId, providerKeys.provider], set: { sealed, savedAt: now } });
+  logger.debug({ workspaceId, provider }, 'Provider key saved');
+}
+
+/** Deletes a workspace's own key for a provider. Returns whether there was one. */
+export async function removeProviderKey(db: Queryable, logger: Logger, workspaceId: string, provider: ProviderId): Promise<boolean> {
+  const removed = (await db.delete(providerKeys).where(rowOf(workspaceId, provider)).returning({ provider: providerKeys.provider })).length > 0;
+  logger.debug({ workspaceId, provider, removed }, 'Provider key removed');
+  return removed;
+}
+
+async function isLifetime(db: Queryable, workspaceId: string): Promise<boolean> {
+  const [workspace] = await db.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
+  if (!workspace) throw new Error(`Workspace ${workspaceId} does not exist`);
+  return workspace.lifetimeAt !== null;
+}
+
+/** Decrypts a saved key and checks it still fits its provider. */
+function openSaved(logger: Logger, sealKey: Buffer, workspaceId: string, provider: ProviderId, sealed: Buffer): Credentials {
+  const name = PROVIDERS[provider].name;
+  let text: string;
+  try {
+    text = open(sealKey, sealed, contextOf(workspaceId, provider)).toString('utf8');
+  } catch (cause) {
+    logger.error({ workspaceId, provider, err: cause }, 'Provider key could not be decrypted');
+    throw new Error(`The ${name} key of workspace ${workspaceId} could not be decrypted; PROVIDER_KEY_ENCRYPTION_KEY may have changed`, { cause });
+  }
+  const doesNotFit = (cause?: unknown): never => {
+    logger.error({ workspaceId, provider, err: cause }, 'Provider key holds values that do not fit the provider');
+    throw new Error(`The ${name} key of workspace ${workspaceId} holds values that do not fit the provider; save it again`, { cause });
+  };
+  let values: unknown;
+  try {
+    values = JSON.parse(text);
+  } catch (cause) {
+    return doesNotFit(cause);
+  }
+  const parsed = credentialsSchema(provider).safeParse(values);
+  return parsed.success ? parsed.data : doesNotFit(parsed.error);
+}
+
+/**
+ * The key a workspace's calls to a provider use: the app's own on a hosted plan, the workspace's on the lifetime plan
+ * and on a self-hosted server. Null when that key is not there, which leaves the provider's source off.
+ */
+export async function resolveProviderKey(db: Queryable, logger: Logger, settings: KeySettings, workspaceId: string, provider: ProviderId): Promise<ResolvedKey | null> {
+  const source = keySourceFor(settings.mode, await isLifetime(db, workspaceId), provider);
+  let credentials: Credentials | undefined;
+  if (source === 'app') {
+    credentials = settings.appKeys[provider];
+  } else {
+    const [row] = await db.select({ sealed: providerKeys.sealed }).from(providerKeys).where(rowOf(workspaceId, provider));
+    credentials = row && openSaved(logger, settings.sealKey, workspaceId, provider, row.sealed);
+  }
+  logger.debug({ workspaceId, provider, source, found: credentials !== undefined }, 'Provider key resolved');
+  return credentials ? { source, credentials } : null;
+}
+
+/** Every provider, with whose key the workspace uses for it, whether that key is there, and when it saved its own. */
+export async function providerKeyStatus(db: Queryable, logger: Logger, settings: KeySettings, workspaceId: string): Promise<ProviderKeyStatus[]> {
+  const lifetime = await isLifetime(db, workspaceId);
+  const saved = new Map((await db.select({ provider: providerKeys.provider, savedAt: providerKeys.savedAt }).from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).map(row => [row.provider, row.savedAt]));
+  logger.debug({ workspaceId, saved: saved.size }, 'Provider key status read');
+  return PROVIDER_IDS.map(provider => {
+    const source = keySourceFor(settings.mode, lifetime, provider);
+    const savedAt = saved.get(provider) ?? null;
+    return { provider, source, on: source === 'app' ? settings.appKeys[provider] !== undefined : savedAt !== null, savedAt };
+  });
+}

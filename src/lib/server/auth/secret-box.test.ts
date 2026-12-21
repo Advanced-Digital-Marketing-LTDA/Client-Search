@@ -40,4 +40,12 @@ describe('seal and open', () => {
     box[0] = 2;
     expect(() => open(key, box)).toThrow('Encrypted value has version 2; expected 1');
   });
+
+  it('opens a box only with the context it was sealed with', () => {
+    const box = seal(key, Buffer.from('provider key'), Buffer.from('workspace-a:perplexity'));
+    expect(open(key, box, Buffer.from('workspace-a:perplexity'))).toEqual(Buffer.from('provider key'));
+    expect(() => open(key, box, Buffer.from('workspace-b:perplexity'))).toThrow('Unsupported state or unable to authenticate data');
+    expect(() => open(key, box)).toThrow('Unsupported state or unable to authenticate data');
+    expect(() => open(key, seal(key, Buffer.from('authenticator secret')), Buffer.from('workspace-a:perplexity'))).toThrow('Unsupported state or unable to authenticate data');
+  });
 });

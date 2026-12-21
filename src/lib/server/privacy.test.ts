@@ -7,7 +7,7 @@ import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
-import { accessLogs, emailTokens, finds, memberships, passkeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
@@ -74,6 +74,7 @@ describe('accountExport', () => {
       { userId: user.id, codeHash: `${user.id}-b`.padEnd(64, '0'), usedAt: now }
     ]);
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
+    await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
     const other = await newUser();
     await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });
     // A paused sign-in is recorded by email alone; it is still about this account, unlike one for another address.
@@ -95,6 +96,8 @@ describe('accountExport', () => {
           name: 'My workspace',
           role: 'owner',
           createdAt: workspace!.createdAt,
+          lifetimeAt: null,
+          providerKeys: [{ provider: 'brave', savedAt: now }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now }]
         }
       ],
@@ -121,7 +124,9 @@ describe('accountExport', () => {
       session.token,
       session.session.id,
       Buffer.from('totp-secret-bytes').toString('base64'),
-      'totp-secret-bytes'
+      'totp-secret-bytes',
+      'sealed-key-bytes',
+      Buffer.from('sealed-key-bytes').toString('base64')
     ];
     for (const secret of secrets) expect(text).not.toContain(secret);
     expect(await eventsOf(user.id, 'data_exported')).toMatchObject([{ succeeded: true, createdAt: now }]);
@@ -155,6 +160,21 @@ describe('accountExport', () => {
     const fresh = (await findUserByEmail(db, email))!;
     const log = (await accountExport(deps(), fresh)).securityLog;
     expect(log.filter(entry => entry.event === 'sign_in_password').map(entry => entry.details)).toEqual([{ reason: 'paused, this owner' }]);
+  });
+
+  it('lists each saved provider key only under the workspace that saved it', async () => {
+    const [user, owner] = [await newUser(), await newUser()];
+    const [own, shared] = [await workspaceOf(user), await workspaceOf(owner)];
+    await db.insert(memberships).values({ workspaceId: shared, userId: user.id, role: 'member' });
+    const savedAt = new Date('2026-12-21T09:00:00.000Z');
+    await db.insert(providerKeys).values([
+      { workspaceId: own, provider: 'brave', sealed: Buffer.from('a'), savedAt },
+      { workspaceId: shared, provider: 'exa', sealed: Buffer.from('b'), savedAt }
+    ]);
+    const exported = await accountExport(deps(), user);
+    const keysOf = (id: string) => exported.workspaces.find(workspace => workspace.id === id)!.providerKeys;
+    expect(keysOf(own)).toEqual([{ provider: 'brave', savedAt }]);
+    expect(keysOf(shared)).toEqual([{ provider: 'exa', savedAt }]);
   });
 
   it('lists each find only under the workspace that holds it', async () => {

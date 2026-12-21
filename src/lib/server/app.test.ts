@@ -15,15 +15,21 @@ describe('app services', () => {
       EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
       TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
       ADMIN_EMAILS: 'one@clientsearch.example,two@clientsearch.example',
-      ADDRESS_HEADER: 'X-Forwarded-For'
+      ADDRESS_HEADER: 'X-Forwarded-For',
+      DEPLOYMENT_MODE: 'hosted',
+      PROVIDER_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
+      PERPLEXITY_API_KEY: 'pplx-app',
+      BRIGHT_DATA_API_KEY: 'bd-app',
+      BRIGHT_DATA_ZONE: 'serp'
     });
     const logs = captureLogs();
     const services = configureApp(env, logs.logger, { ...TEST_COMPANY, dpoName: null, hosting: null });
     expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], totpKey: Buffer.alloc(32, 7), rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' }, legal: { details: { ...CHECKED_TEST_COMPANY, dpoName: null, hosting: null }, missing: ['dpoName', 'hosting'] } });
+    expect(services.keys).toEqual({ mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, brightdata: { apiKey: 'bd-app', zone: 'serp' } }, sealKey: Buffer.alloc(32, 9) });
     expect(appServices()).toBe(services);
     expect(logs.lines()).toMatchObject([
       { level: 50, msg: 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts', missing: ['dpoName', 'hosting'] },
-      { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2 }
+      { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2, mode: 'hosted', appKeys: ['perplexity', 'brightdata'] }
     ]);
     expect(() => configureApp(env, logs.logger)).toThrow('The app is already configured');
   });
