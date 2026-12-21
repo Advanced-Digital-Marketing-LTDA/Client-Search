@@ -32,14 +32,17 @@ const story = (id: string, at: Date, title: string, extra: object = {}) => ({ ob
 const comment = (id: string, at: Date, text: string, extra: object = {}) => ({ objectID: id, created_at_i: seconds(at), comment_text: text, story_title: 'Ask HN: Pools?', parent_id: 1, story_id: 1, _tags: ['comment'], ...extra });
 
 describe('searchHackerNews', () => {
-  it('searches stories and comments in the span, and reads each as a find on its Hacker News page', async () => {
+  it('searches stories and comments in the span, and reads each that holds every word of the phrase as a find on its Hacker News page', async () => {
     const before = standIn.received().length;
     answer([
       story('101', ago(HOUR_MS), 'Ask HN: Need a pool builder in Austin', { story_text: '<p>Quotes &amp; ideas?' }),
       comment('102', ago(2 * HOUR_MS), 'We <i>need</i> a pool builder.<p>Budget 40k'),
-      story('103', ago(3 * HOUR_MS), 'Show HN: A pool builder for agencies'),
+      story('103', ago(3 * HOUR_MS), 'Show HN: Need a pool builder for agencies'),
       { objectID: 'x', created_at_i: seconds(ago(HOUR_MS)) },
-      story('104', ago(3 * HOUR_MS), 'Ask HN: pools', { title: null, story_title: null })
+      story('104', ago(3 * HOUR_MS), 'Ask HN: pools', { title: null, story_title: null }),
+      story('105', ago(3 * HOUR_MS), 'Ask HN: Need pools built?', { story_text: 'A builder, maybe.' }),
+      story('106', ago(4 * HOUR_MS), 'Ask HN: Need a builder', { story_text: 'For a pool in Austin' }),
+      story('107', ago(5 * HOUR_MS), 'Need a pool builder')
     ]);
     answer([story('500', new Date('2026-12-01T16:01:59Z'), DECEMBER, { num_comments: 20 })]);
     answer([]);
@@ -49,7 +52,8 @@ describe('searchHackerNews', () => {
       finds: [
         { url: 'https://news.ycombinator.com/item?id=101', title: 'Ask HN: Need a pool builder in Austin', snippet: 'Quotes & ideas?', published: { at: new Date(seconds(ago(HOUR_MS)) * 1000), precision: 'time' }, source: 'hackernews' },
         { url: 'https://news.ycombinator.com/item?id=102', title: 'Ask HN: Pools?', snippet: 'We need a pool builder.\nBudget 40k', published: { at: new Date(seconds(ago(2 * HOUR_MS)) * 1000), precision: 'time' }, source: 'hackernews' },
-        { url: 'https://news.ycombinator.com/item?id=104', title: null, snippet: '', published: { at: new Date(seconds(ago(3 * HOUR_MS)) * 1000), precision: 'time' }, source: 'hackernews' }
+        { url: 'https://news.ycombinator.com/item?id=106', title: 'Ask HN: Need a builder', snippet: 'For a pool in Austin', published: { at: new Date(seconds(ago(4 * HOUR_MS)) * 1000), precision: 'time' }, source: 'hackernews' },
+        { url: 'https://news.ycombinator.com/item?id=107', title: 'Need a pool builder', snippet: '', published: { at: new Date(seconds(ago(5 * HOUR_MS)) * 1000), precision: 'time' }, source: 'hackernews' }
       ],
       failures: []
     });
@@ -62,7 +66,7 @@ describe('searchHackerNews', () => {
     expect(logs.lines()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ level: 40, msg: 'Free source results left out', source: 'hackernews', skipped: 1 }),
-        expect.objectContaining({ level: 20, msg: 'Free source search finished', source: 'hackernews', finds: 3, threads: 1, skipped: 1, leftOut: 1 })
+        expect.objectContaining({ level: 20, msg: 'Free source search finished', source: 'hackernews', finds: 4, threads: 1, skipped: 1, unmatched: 2, leftOut: 1 })
       ])
     );
   });
@@ -92,6 +96,7 @@ describe('searchHackerNews', () => {
     const logs = captureLogs();
     const outcome = await searchHackerNews(contextOf(logs), query({ text: 'pool builder', exclusions: ['agency only'], since }));
     expect(logs.lines().filter(line => line.level === 40)).toEqual([]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Free source search finished', finds: 2, unmatched: 0, leftOut: 1 }));
     expect(outcome.finds.map(find => [find.url, find.title, find.snippet])).toEqual([
       ['https://news.ycombinator.com/item?id=601', 'Ask HN: Freelancer? Seeking freelancer? (November 2026)', 'SEEKING FREELANCER | Remote\nBrand designer for a pool company'],
       ['https://news.ycombinator.com/item?id=701', DECEMBER, 'SEEKING FREELANCER | NYC | Shopify developer']

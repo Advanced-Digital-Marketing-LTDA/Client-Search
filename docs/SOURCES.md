@@ -1,10 +1,10 @@
 # Free sources
 
-Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search reads them (`src/lib/server/sources`). The search runner (CSEARCH-8) queues them; this module reads them and returns finds. A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
+Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search will read them (`src/lib/server/sources`). This module reads them and returns finds; the search runner (CSEARCH-8) will queue them, and until then nothing calls them. A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
 
 | Source | How it is read | What counts as a find |
 | --- | --- | --- |
-| Hacker News | Algolia's free HN Search API, `search_by_date`, one call for up to 1,000 hits | Stories and comments in the span that Algolia matches to the buyer phrase |
+| Hacker News | Algolia's free HN Search API, `search_by_date`, one call for up to 1,000 hits | Stories and comments in the span that Algolia matches and that hold every word of the buyer phrase in their title or text |
 | Hacker News freelancer thread | The monthly "Ask HN: Freelancer? Seeking freelancer?" thread of each month the span touches, through the same API | Every top-level comment in it that starts "SEEKING FREELANCER", whatever its words, since each is someone hiring |
 | Mastodon | The public hashtag timeline of `#hiring`, `#freelance` and `#getfedihired` on each instance in `SOURCE_ENDPOINTS` | Posts in the span that hold every word of the buyer phrase |
 | Bluesky | Jetstream's live tail of new posts, over one WebSocket | Posts that hold every word of the buyer phrase |
@@ -32,7 +32,7 @@ The instances are those whose `timelines_access.hashtag_feeds` setting is `publi
 - **Reconnecting.** When the connection closes, `Bluesky stream closed` is logged with the code and the cursor, and the listener reconnects from the last event it handled. Jetstream sends that event again, so `onPost` must be safe to run twice for one post; its `uri` names it. The wait starts at `retry.firstMs` and doubles while connections bring nothing, up to `retry.maxMs`.
 - **Silence.** A stream with no event for `idleMs` is taken as dead: `Bluesky stream went quiet` is logged, and the listener closes it and reconnects.
 - **Bad events.** An event that is not a Jetstream message, a commit or a post is logged as `Bluesky event left out` with the reason, and the stream goes on. Only readable events count as a connection bringing something, for the wait before reconnecting.
-- **Failures.** The listener stops, logs `Bluesky stream failed` at `error` and throws a `JetstreamStopped` when `onPost` throws, when 100 events in a row cannot be read (the stream's format is not the one documented), or when more than 1,000 posts wait for `onPost`. Its `cursor` is the last event handled, to start again from, and its `cause` is the failure.
+- **Failures.** The listener stops, logs `Bluesky stream failed` at `error` and throws a `JetstreamStopped` when `onPost` throws, when 100 events in a row cannot be read (the stream's format is not the one documented), or when more than 1,000 events wait to be handled behind a slow `onPost`. Its `cursor` is the last event handled, to start again from, and its `cause` is the failure.
 
 ## Tests
 

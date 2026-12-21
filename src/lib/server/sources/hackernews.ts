@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { envelope, parseItems, type ProviderRequest } from '../search/adapter.js';
 import { callProvider } from '../search/http.js';
 import { DAY_MS } from '../search/window.js';
-import { checkedQuery, leavesOut, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
+import { checkedQuery, leavesOut, matchOf, type SourceContext, type SourceFailure, type SourceFind, type SourceOutcome, type SourceQuery, type ValidSourceQuery } from './source.js';
 import { plainText } from './text.js';
 
 const NAME = 'Hacker News';
@@ -72,12 +72,15 @@ export async function searchHackerNews(context: SourceContext, input: SourceQuer
   const { logger } = context;
   const query = checkedQuery(logger, 'hackernews', input, context.now);
   const until = query.until ?? context.now;
-  const counts = { skipped: 0, leftOut: 0 };
+  const counts = { skipped: 0, unmatched: 0, leftOut: 0 };
   const finds = new Map<string, SourceFind>();
-  const keep = (hits: readonly Hit[]) => {
+  // Search hits must hold every word of the phrase, as on the other sources; thread comments are kept whatever their words.
+  const keep = (hits: readonly Hit[], wordsNeeded: boolean) => {
     for (const found of hits.map(findOf)) {
-      if (leavesOut([found.title, found.snippet], query.exclusions)) counts.leftOut += 1;
-      else finds.set(found.url, found);
+      const text = [found.title, found.snippet].join('\n');
+      const outcome = wordsNeeded ? matchOf(text, query) : leavesOut([text], query.exclusions) ? 'leftOut' : 'matched';
+      if (outcome === 'matched') finds.set(found.url, found);
+      else counts[outcome] += 1;
     }
   };
   const call = async <T>(label: string, params: Record<string, string>, item: z.ZodType<T>) => {
@@ -93,11 +96,11 @@ export async function searchHackerNews(context: SourceContext, input: SourceQuer
     }
   };
 
-  keep(await call('search', { query: query.text, tags: '(story,comment)', numericFilters: between(query.since, until) }, hit));
+  keep(await call('search', { query: query.text, tags: '(story,comment)', numericFilters: between(query.since, until) }, hit), true);
   const { threads, failures } = await freelancerThreads(context, query, until, (params, item) => call('threads', params, item));
   for (const { objectID } of threads) {
     const comments = await call('thread', { tags: `comment,story_${objectID}`, numericFilters: between(query.since, until) }, hit);
-    keep(comments.filter(comment => comment.parent_id === Number(objectID) && seeking(comment.comment_text)));
+    keep(comments.filter(comment => comment.parent_id === Number(objectID) && seeking(comment.comment_text)), false);
   }
   if (counts.skipped > 0) logger.warn({ source: 'hackernews', skipped: counts.skipped }, 'Free source results left out');
   logger.debug({ source: 'hackernews', finds: finds.size, threads: threads.length, ...counts }, 'Free source search finished');

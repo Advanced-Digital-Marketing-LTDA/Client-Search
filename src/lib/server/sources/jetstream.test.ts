@@ -232,7 +232,7 @@ describe('listenToJetstream', () => {
       () => null,
       (err: unknown) => err
     );
-    expect(failed).toMatchObject({ cursor: null, cause: { message: `More than ${MAX_PENDING} Bluesky posts are waiting to be handled` } });
+    expect(failed).toMatchObject({ cursor: null, cause: { message: `More than ${MAX_PENDING} Bluesky events are waiting to be handled` } });
     expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([expect.objectContaining({ level: 50, source: 'bluesky', cursor: null })]);
   });
 

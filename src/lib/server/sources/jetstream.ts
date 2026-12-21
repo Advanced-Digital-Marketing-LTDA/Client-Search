@@ -143,7 +143,7 @@ function connection(options: JetstreamOptions, socket: WebSocket, cursor: number
     socket.addEventListener('message', event => {
       idle.refresh();
       pending += 1;
-      if (pending > MAX_PENDING) fail(new Error(`More than ${MAX_PENDING} Bluesky posts are waiting to be handled`));
+      if (pending > MAX_PENDING) fail(new Error(`More than ${MAX_PENDING} Bluesky events are waiting to be handled`));
       work = work.then(async () => {
         pending -= 1;
         if (failure !== null) return;
