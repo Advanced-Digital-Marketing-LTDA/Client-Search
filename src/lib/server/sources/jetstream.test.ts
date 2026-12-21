@@ -1,0 +1,346 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
+import { startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
+import { blueskyFind, JetstreamStopped, listenToJetstream, MAX_PENDING, MAX_UNREADABLE, type BlueskyPost, type JetstreamOptions } from './jetstream.js';
+
+const COMMIT = 'network.bsky.jetstream.subscribeEvents#commit';
+const time = '2026-12-21T15:29:59.123456Z';
+
+let standIn: JetstreamStandIn;
+beforeAll(async () => {
+  standIn = await startJetstreamStandIn();
+});
+afterAll(() => standIn.close());
+
+/** A frame with every field the live stream sent on 21 Dec 2026, in its order, with this test's own text. */
+const event = (seq: number, overrides: object = {}) => ({
+  $type: 'message',
+  payload: {
+    $type: COMMIT,
+    cid: 'bafyreigwnxqttkhzha2ig4io6wwht3qiugtor4ruglceyfdbnyq53a55fe',
+    collection: 'app.bsky.feed.post',
+    did: 'did:plc:7e6kocyzb77xkncplrkoojej',
+    operation: 'create',
+    record: {
+      $type: 'app.bsky.feed.post',
+      createdAt: '2020-01-01T00:00:00Z',
+      langs: ['en'],
+      reply: { parent: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' }, root: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' } },
+      text: `need a pool builder ${seq}`
+    },
+    rev: '3msx2efqjtc27',
+    rkey: `3msx${seq}`,
+    seq,
+    time,
+    witnessedAt: time,
+    ...overrides
+  }
+});
+
+interface Listening {
+  posts: BlueskyPost[];
+  logs: CapturedLogs;
+  stop: AbortController;
+  done: Promise<void>;
+}
+
+function listen(overrides: Partial<JetstreamOptions> = {}): Listening {
+  const posts: BlueskyPost[] = [];
+  const logs = captureLogs();
+  const stop = new AbortController();
+  const done = listenToJetstream({
+    endpoint: standIn.endpoint,
+    logger: logs.logger,
+    signal: stop.signal,
+    cursor: null,
+    onPost: async post => {
+      posts.push(post);
+    },
+    retry: { firstMs: 10, maxMs: 40 },
+    idleMs: 5_000,
+    ...overrides
+  });
+  return { posts, logs, stop, done };
+}
+
+const logged = (logs: CapturedLogs, msg: string) => logs.lines().filter(line => line.msg === msg);
+
+describe('listenToJetstream', () => {
+  it('asks for new posts only and hands each one on, in order, until stopped', async () => {
+    const listening = listen();
+    const connection = await standIn.connection();
+    expect(Object.fromEntries(connection.query)).toEqual({ collections: 'app.bsky.feed.post', kinds: 'commit' });
+    expect(connection.protocol).toBe('xrpc.v1.json');
+    connection.send(event(1));
+    connection.send(event(2, { operation: 'delete', record: undefined, cid: undefined }));
+    connection.send(event(3, { collection: 'app.bsky.feed.like', record: { subject: {} } }));
+    connection.send({ $type: 'message', payload: { $type: 'network.bsky.jetstream.subscribeEvents#identity', seq: 4, did: 'did:plc:x' } });
+    connection.send(event(5, { operation: 'update' }));
+    connection.send(event(6));
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(2));
+    expect(logged(listening.logs, 'Bluesky event left out')).toEqual([]);
+    expect(logged(listening.logs, 'Bluesky stream opened')).toEqual([expect.objectContaining({ level: 20, source: 'bluesky', cursor: null })]);
+    expect(listening.posts).toEqual([
+      { uri: 'at://did:plc:7e6kocyzb77xkncplrkoojej/app.bsky.feed.post/3msx1', url: 'https://bsky.app/profile/did:plc:7e6kocyzb77xkncplrkoojej/post/3msx1', text: 'need a pool builder 1', published: new Date(time), seq: 1 },
+      { uri: 'at://did:plc:7e6kocyzb77xkncplrkoojej/app.bsky.feed.post/3msx6', url: 'https://bsky.app/profile/did:plc:7e6kocyzb77xkncplrkoojej/post/3msx6', text: 'need a pool builder 6', published: new Date(time), seq: 6 }
+    ]);
+    listening.stop.abort();
+    await listening.done;
+    expect(await connection.closed).toEqual({ code: 1000, reason: 'stopped' });
+    expect(logged(listening.logs, 'Bluesky stream closed')).toEqual([]);
+    expect(listening.logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Bluesky stream stopped', source: 'bluesky', cursor: 6 });
+  });
+
+  it('logs each event it cannot read and goes on past it', async () => {
+    const listening = listen();
+    const connection = await standIn.connection();
+    connection.send(Buffer.from('{}'));
+    connection.send('not json');
+    connection.send({ $type: 'other', payload: { $type: COMMIT, seq: 1 } });
+    connection.send({ $type: 'message', payload: { $type: COMMIT, seq: -1 } });
+    connection.send(event(2, { did: 'not a did' }));
+    connection.send(event(3, { rkey: '../../x' }));
+    connection.send(event(4, { time: 'yesterday' }));
+    connection.send(event(5, { record: { text: 7 } }));
+    connection.send(event(6));
+    await vi.waitFor(() => expect(listening.posts.map(post => post.seq)).toEqual([6]));
+    expect(logged(listening.logs, 'Bluesky event left out').map(line => [line.source, line.reason, line.seq])).toEqual([
+      ['bluesky', 'not text', null],
+      ['bluesky', 'not JSON', undefined],
+      ['bluesky', 'not a Jetstream message', null],
+      ['bluesky', 'not a Jetstream message', null],
+      ['bluesky', 'not a commit', 2],
+      ['bluesky', 'not a commit', 3],
+      ['bluesky', 'not a commit', 4],
+      ['bluesky', 'not a post', 5]
+    ]);
+    expect(logged(listening.logs, 'Bluesky event left out')[1]).toMatchObject({ level: 40, err: { type: 'SyntaxError' } });
+    listening.stop.abort();
+    await listening.done;
+    expect(listening.logs.lines().at(-1)).toMatchObject({ msg: 'Bluesky stream stopped', cursor: 6 });
+  });
+
+  it('reconnects from the last event it handled when the stream closes', async () => {
+    const listening = listen({ cursor: 41 });
+    const opened = await standIn.connection();
+    expect(opened.query.get('cursor')).toBe('41');
+    opened.send(event(42));
+    opened.send({ $type: 'message', payload: { $type: 'network.bsky.jetstream.subscribeEvents#account', seq: 43 } });
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(1));
+    await vi.waitFor(() => expect(listening.logs.lines().some(line => line.msg === 'Bluesky stream opened')).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    opened.close(1011);
+    const again = await standIn.connection();
+    expect(again.query.get('cursor')).toBe('43');
+    expect(logged(listening.logs, 'Bluesky stream closed')).toEqual([expect.objectContaining({ level: 40, source: 'bluesky', code: 1011, cursor: 43, retryInMs: 10 })]);
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky stream opened').map(line => line.cursor)).toEqual([41, 43]));
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('waits longer each time a connection brings nothing readable, and starts over once one does', async () => {
+    for (let n = 0; n < 2; n += 1) standIn.refuseNext(503);
+    const listening = listen();
+    const connection = await standIn.connection();
+    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20]);
+    expect(logged(listening.logs, 'Bluesky stream closed')[0]).toMatchObject({ code: 1006, reason: '' });
+    connection.send('not json');
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky event left out')).toHaveLength(1));
+    connection.close(1001);
+    const second = await standIn.connection();
+    second.send(event(1));
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(1));
+    second.close(1001);
+    const third = await standIn.connection();
+    third.send(event(2, { operation: 'delete', record: undefined, cid: undefined }));
+    await vi.waitFor(() => expect(listening.logs.lines().at(-1)).toMatchObject({ msg: 'Bluesky stream opened' }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    third.close(1001);
+    await standIn.connection();
+    expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20, 40, 10, 10]);
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('takes a silent stream as dead, closes it and reconnects', async () => {
+    const listening = listen({ idleMs: 60 });
+    const silent = await standIn.connection();
+    expect(await silent.closed).toEqual({ code: 4000, reason: 'quiet' });
+    await standIn.connection();
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([expect.objectContaining({ level: 40, source: 'bluesky', idleMs: 60 })]);
+    expect(logged(listening.logs, 'Bluesky stream closed')[0]).toMatchObject({ code: 4000, reason: 'quiet' });
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('stays connected while events keep coming', async () => {
+    const listening = listen({ idleMs: 80 });
+    const connection = await standIn.connection();
+    for (let seq = 1; seq <= 6; seq += 1) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      connection.send(event(seq));
+    }
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(6));
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
+    listening.stop.abort();
+    await listening.done;
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
+  });
+
+  it('gives up on a connection that never opens, and reconnects', async () => {
+    standIn.holdNext();
+    const listening = listen({ idleMs: 60 });
+    await standIn.connection();
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toHaveLength(1);
+    expect(logged(listening.logs, 'Bluesky stream closed')).toEqual([expect.objectContaining({ code: 1006 })]);
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('stops while a connection is still opening', async () => {
+    standIn.holdNext();
+    const listening = listen();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    listening.stop.abort();
+    await listening.done;
+    expect(logged(listening.logs, 'Bluesky stream closed')).toEqual([]);
+  });
+
+  it('stops, logged, when the stream sends nothing it can read', async () => {
+    const listening = listen();
+    const connection = await standIn.connection();
+    for (let n = 1; n < MAX_UNREADABLE; n += 1) connection.send('not json');
+    connection.send(event(1));
+    for (let n = 0; n < MAX_UNREADABLE; n += 1) connection.send({ $type: 'message', payload: { $type: COMMIT, seq: 100 + n } });
+    const failed = await listening.done.then(
+      () => null,
+      (err: unknown) => err
+    );
+    expect(failed).toBeInstanceOf(JetstreamStopped);
+    expect(failed).toMatchObject({ message: 'Bluesky stream failed', cursor: 100 + MAX_UNREADABLE - 1, cause: { message: `Bluesky sent ${MAX_UNREADABLE} events in a row that could not be read` } });
+    expect(listening.posts.map(post => post.seq)).toEqual([1]);
+    expect(await connection.closed).toEqual({ code: 4001, reason: 'failed' });
+  });
+
+  it('stops, logged, when posts arrive faster than they are handled', async () => {
+    const listening = listen({ onPost: () => new Promise(() => {}) });
+    const connection = await standIn.connection();
+    // The first post is taken up at once and never finishes; the ones after it wait.
+    for (let seq = 1; seq <= MAX_PENDING + 2; seq += 1) connection.send(event(seq));
+    const failed = await listening.done.then(
+      () => null,
+      (err: unknown) => err
+    );
+    expect(failed).toMatchObject({ cursor: null, cause: { message: `More than ${MAX_PENDING} Bluesky posts are waiting to be handled` } });
+    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([expect.objectContaining({ level: 50, source: 'bluesky', cursor: null })]);
+  });
+
+  it('lets as many posts wait as it allows, and hands each on once the handler catches up', async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const seen: number[] = [];
+    const listening = listen({
+      onPost: async post => {
+        await gate;
+        seen.push(post.seq);
+      }
+    });
+    const connection = await standIn.connection();
+    for (let seq = 1; seq <= MAX_PENDING + 1; seq += 1) connection.send(event(seq));
+    await vi.waitFor(() => expect(listening.logs.lines().length).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    release();
+    await vi.waitFor(() => expect(seen).toHaveLength(MAX_PENDING + 1));
+    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([]);
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('stops, logged, when a post fails after its connection has closed', async () => {
+    let closedNow = () => {};
+    const closing = new Promise<void>(resolve => (closedNow = resolve));
+    const failure = new Error('lost the database while the stream closed');
+    const listening = listen({
+      onPost: async () => {
+        await closing;
+        throw failure;
+      }
+    });
+    const connection = await standIn.connection();
+    connection.send(event(1));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    connection.close(1001);
+    await connection.closed;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    closedNow();
+    await expect(listening.done).rejects.toMatchObject({ cursor: null, cause: failure });
+  });
+
+  it('stops, logged, when a post cannot be handled, and hands on nothing after it', async () => {
+    const failure = new Error('database is down');
+    const handled: number[] = [];
+    const listening = listen({
+      onPost: async post => {
+        handled.push(post.seq);
+        if (post.seq === 2) throw failure;
+      }
+    });
+    const connection = await standIn.connection();
+    connection.send(event(1));
+    connection.send(event(2));
+    connection.send(event(3));
+    const failed = await listening.done.then(
+      () => null,
+      (err: unknown) => err
+    );
+    expect(failed).toBeInstanceOf(JetstreamStopped);
+    expect(failed).toMatchObject({ message: 'Bluesky stream failed', cursor: 1, cause: failure });
+    expect(handled).toEqual([1, 2]);
+    expect(await connection.closed).toEqual({ code: 4001, reason: 'failed' });
+    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([expect.objectContaining({ level: 50, source: 'bluesky', cursor: 1, err: expect.objectContaining({ message: 'database is down' }) })]);
+  });
+
+  it('waits before it reconnects', async () => {
+    standIn.refuseNext(503);
+    const started = Date.now();
+    const listening = listen({ retry: { firstMs: 250, maxMs: 250 } });
+    await standIn.connection();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(240);
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('stops while it waits to reconnect', async () => {
+    standIn.refuseNext(503);
+    const listening = listen({ retry: { firstMs: 60_000, maxMs: 60_000 } });
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky stream closed')).toHaveLength(1));
+    const started = Date.now();
+    listening.stop.abort();
+    await listening.done;
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe('listenToJetstream, stopped before it starts', () => {
+  it('opens nothing', async () => {
+    const before = standIn.connections();
+    const stop = new AbortController();
+    stop.abort();
+    const logs = captureLogs();
+    await listenToJetstream({ endpoint: standIn.endpoint, logger: logs.logger, signal: stop.signal, cursor: 7, onPost: async () => {}, retry: { firstMs: 10, maxMs: 40 }, idleMs: 5_000 });
+    expect(standIn.connections()).toBe(before);
+    expect(logs.lines()).toEqual([expect.objectContaining({ level: 20, msg: 'Bluesky stream stopped', source: 'bluesky', cursor: 7 })]);
+  });
+});
+
+describe('blueskyFind', () => {
+  const post: BlueskyPost = { uri: 'at://did:plc:a/app.bsky.feed.post/1', url: 'https://bsky.app/profile/did:plc:a/post/1', text: 'We NEED a builder for our pool!', published: new Date(time), seq: 9 };
+
+  it('reads a post that holds every word of the phrase, and none to leave out, as a find', () => {
+    expect(blueskyFind(post, { text: 'need pool builder', exclusions: ['agency'] })).toEqual({ url: post.url, title: null, snippet: post.text, published: { at: new Date(time), precision: 'time' }, source: 'bluesky' });
+    expect(blueskyFind(post, { text: 'need pool designer', exclusions: [] })).toBeNull();
+    expect(blueskyFind(post, { text: 'pool', exclusions: ['our pool'] })).toBeNull();
+    expect(blueskyFind({ ...post, text: '𝗡𝗲𝗲𝗱 𝗮 𝗽𝗼𝗼𝗹 𝗯𝘂𝗶𝗹𝗱𝗲𝗿, 𝗮𝗴𝗲𝗻𝗰𝘆 𝗼𝗻𝗹𝘆' }, { text: 'need pool builder', exclusions: ['Agency only'] })).toBeNull();
+  });
+});
