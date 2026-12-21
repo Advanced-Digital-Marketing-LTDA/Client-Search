@@ -272,7 +272,7 @@ describe('searchProvider', () => {
     const workspaceId = await withKey('youcom', { apiKey: randomUUID() });
     standIn.answer(pathOf('youcom'), { status: 402, body: { detail: 'Payment required' } });
     await expect(searchProvider(contextOf(), workspaceId, 'youcom', query())).rejects.toThrow(/^You.com answered 402$/);
-    standIn.answer(pathOf('youcom'), { body: { results: {} } });
+    standIn.answer(pathOf('youcom'), { body: { results: { web: 'none' } } });
     const logs = captureLogs();
     await expect(searchProvider(contextOf(logs), workspaceId, 'youcom', query())).rejects.toThrow(/^You.com answered with a body that does not fit/);
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'youcom', callsStarted: 1, err: { message: expect.stringMatching(/^You.com answered with a body/) } });

@@ -28,7 +28,8 @@ export const brave: SearchAdapter = {
   },
   request(call, credentials, endpoints) {
     const url = new URL(endpoints.brave);
-    url.search = new URLSearchParams({ q: operatorQuery(call, false), count: '20', freshness: freshness(call.window) }).toString();
+    // Plain text, so a phrase to leave out is not hidden by the <strong> tags Brave adds to matches by default.
+    url.search = new URLSearchParams({ q: operatorQuery(call, false), count: '20', freshness: freshness(call.window), text_decorations: 'false' }).toString();
     return { url, method: 'GET', headers: { accept: 'application/json', 'x-subscription-token': credential(credentials, 'apiKey') }, body: null };
   },
   async parse(body) {

@@ -33,7 +33,7 @@ Each site a search can pick maps to the filters below (`sites.ts`). A result is 
 | xAI | Grok `grok-4.7` with X Search | X only | whole days |
 | Gemini | `gemini-3.8-flash` with Grounding with Google Search | all sites, named in the request | days, named in the request |
 
-Where a provider takes only domains, the paths are checked on the results. Phrases to leave out go into the query as `-"phrase"` where the provider reads search operators (Brave, Bright Data, DataForSEO) and into the request in words for xAI and Gemini. Every provider's results are also checked for them.
+Where a provider takes only domains, the paths are checked on the results. Brave is asked for plain text, so the `<strong>` tags it adds to matches by default cannot hide a phrase to leave out. Phrases to leave out go into the query as `-"phrase"` where the provider reads search operators (Brave, Bright Data, DataForSEO) and into the request in words for xAI and Gemini. Every provider's results are also checked for them.
 
 ## Look-back
 

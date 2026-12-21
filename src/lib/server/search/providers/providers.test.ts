@@ -86,7 +86,7 @@ describe('Brave', () => {
     const request = brave.request(call(recency('pd'), [groups], ['for hire']), { apiKey: key }, SEARCH_ENDPOINTS);
     expect(request).toEqual({ url: request.url, method: 'GET', headers: { accept: 'application/json', 'x-subscription-token': key }, body: null });
     expect(`${request.url.origin}${request.url.pathname}`).toBe('https://api.search.brave.com/res/v1/web/search');
-    expect(Object.fromEntries(request.url.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com -"for hire"', count: '20', freshness: 'pd' });
+    expect(Object.fromEntries(request.url.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com -"for hire"', count: '20', freshness: 'pd', text_decorations: 'false' });
     expect(brave.request(call(past, []), { apiKey: key }, SEARCH_ENDPOINTS).url.searchParams.get('freshness')).toBe('2026-12-17to2026-12-22');
   });
 
@@ -200,13 +200,15 @@ describe('You.com', () => {
     expect(bodyOf(youcom.request(call(past, []), { apiKey: key }, SEARCH_ENDPOINTS))).toEqual({ query: 'need a pool builder', count: 20, freshness: '2026-12-17to2026-12-22' });
   });
 
-  it('reads each web result and its age', async () => {
+  it('reads each web result and its age, with the fields its docs leave optional', async () => {
     const body = {
       results: {
         web: [
           { url: 'https://www.reddit.com/r/a/', title: 'Need a builder', description: 'Quotes?', snippets: ['Quotes?'], page_age: '2026-12-16T21:26:51' },
           { url: 'https://www.reddit.com/r/b/', title: 'Undated', description: 'Who' },
-          { url: 'https://www.reddit.com/r/c/', description: 'No title' }
+          { url: 'https://www.reddit.com/r/c/', description: 'No title' },
+          { url: 'https://www.reddit.com/r/d/', title: 'No description' },
+          { title: 'No link', description: 'Nowhere' }
         ]
       },
       metadata: { search_uuid: 'x', query: 'q', latency: 0.3 }
@@ -214,12 +216,18 @@ describe('You.com', () => {
     expect(await youcom.parse(body, noRedirects)).toEqual({
       results: [
         { url: 'https://www.reddit.com/r/a/', title: 'Need a builder', snippet: 'Quotes?', published: time('2026-12-16T21:26:51Z') },
-        { url: 'https://www.reddit.com/r/b/', title: 'Undated', snippet: 'Who', published: null }
+        { url: 'https://www.reddit.com/r/b/', title: 'Undated', snippet: 'Who', published: null },
+        { url: 'https://www.reddit.com/r/c/', title: null, snippet: 'No title', published: null },
+        { url: 'https://www.reddit.com/r/d/', title: 'No description', snippet: '', published: null }
       ],
       skipped: 1,
       postsFetched: 0
     });
-    await expect(youcom.parse({ results: {} }, noRedirects)).rejects.toThrow(/^You.com answered with a body that does not fit/);
+  });
+
+  it('reads an answer with no results or no web section as no finds, and fails on one of the wrong shape', async () => {
+    for (const body of [{}, { results: {} }, { results: { news: [] } }]) expect(await youcom.parse(body, noRedirects)).toEqual({ results: [], skipped: 0, postsFetched: 0 });
+    for (const body of [{ results: [] }, { results: { web: 'none' } }, null]) await expect(youcom.parse(body, noRedirects)).rejects.toThrow(/^You.com answered with a body that does not fit/);
   });
 });
 
