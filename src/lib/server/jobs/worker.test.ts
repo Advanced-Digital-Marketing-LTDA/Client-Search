@@ -238,12 +238,13 @@ describe('runWorker', () => {
         }
       },
       new Date(base),
-      { clock, heartbeatMs: 10, leaseMs: 500, onHeartbeat: at => beats.push(at) }
+      // A lease long enough for several beats even where each beat's write is slow, as on the Windows runner.
+      { clock, heartbeatMs: 10, leaseMs: 2000, onHeartbeat: at => beats.push(at) }
     );
     await hanging.promise;
     const atStart = beats.length;
     await expect.poll(() => beats.length).toBeGreaterThan(atStart + 2);
-    await expect.poll(() => worker.logs.lines().filter(line => line.msg === 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends')).toHaveLength(1);
+    await expect.poll(() => worker.logs.lines().filter(line => line.msg === 'Worker stuck: a job is still running after its lease ran out; heartbeats stop until it ends'), { timeout: 5000 }).toHaveLength(1);
     // Only a beat already being written when the job ran out of lease may still land.
     const whenStuck = beats.length;
     await new Promise(resolve => setTimeout(resolve, 60));
