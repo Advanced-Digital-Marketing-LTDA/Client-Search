@@ -43,8 +43,13 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await page.getByLabel('Lowest score').selectOption('');
   await page.getByRole('button', { name: 'Show finds' }).click();
   const deck = page.getByRole('link', { name: 'Deck builder wanted', exact: true });
+  const asked: string[] = [];
+  page.on('request', request => asked.push(request.url()));
+  // Past the wait after which SvelteKit loads a link the pointer rests on.
+  await page.clock.install();
   await deck.hover();
-  await page.waitForTimeout(300);
+  await page.clock.runFor(1_000);
+  expect(asked.filter(url => new URL(url).pathname.startsWith('/app/'))).toEqual([]);
   await page.reload();
   await expect(titles(page)).toHaveText(['Pool builder wanted', 'Deck builder wanted', 'Fence builder wanted']);
   await deck.click();
@@ -56,13 +61,17 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await post.close();
 
   // One mark takes the place of the other.
-  const [relevant, irrelevant] = [page.getByRole('button', { name: 'Relevant', exact: true }), page.getByRole('button', { name: 'Not relevant' })];
+  const [relevant, irrelevant] = [page.getByRole('radio', { name: 'Relevant', exact: true }), page.getByRole('radio', { name: 'Not relevant' })];
   await relevant.click();
-  await expect(relevant).toHaveAttribute('aria-pressed', 'true');
-  await irrelevant.click();
+  await expect(relevant).toHaveAttribute('aria-checked', 'true');
+  // The arrow keys reach the other answer without giving it.
+  await relevant.press('ArrowRight');
+  await expect(irrelevant).toBeFocused();
+  await expect(irrelevant).toHaveAttribute('aria-checked', 'false');
+  await irrelevant.press('Enter');
   await expect(page.getByRole('status')).toHaveText('Marked not relevant. Pools scores its next finds by it.');
-  await expect(irrelevant).toHaveAttribute('aria-pressed', 'true');
-  await expect(relevant).toHaveAttribute('aria-pressed', 'false');
+  await expect(irrelevant).toHaveAttribute('aria-checked', 'true');
+  await expect(relevant).toHaveAttribute('aria-checked', 'false');
 
   await page.getByLabel('Where it stands').selectOption('Won');
   await page.getByLabel('Notes').fill('Signed on Monday');

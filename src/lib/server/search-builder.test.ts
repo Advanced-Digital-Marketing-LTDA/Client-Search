@@ -177,6 +177,15 @@ describe('creditsOf', () => {
     expect(creditsOf([])).toEqual({ credits: 0, perPost: 0, queries: {} });
   });
 
+  it('counts each engine only on the platforms the search saved for it', () => {
+    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 2, each on one platform of its own.
+    const routes = [
+      { provider: 'perplexity' as const, sites: ['reddit' as const] },
+      { provider: 'brave' as const, sites: ['upwork' as const] }
+    ];
+    expect(creditsOf([{ phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 2));
+  });
+
   it('takes the credits of a query two searches share once, as a run does', () => {
     const hourly = { phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
     const shared = creditsOf([hourly, { ...hourly, phrases: ['A', 'b'] }]);

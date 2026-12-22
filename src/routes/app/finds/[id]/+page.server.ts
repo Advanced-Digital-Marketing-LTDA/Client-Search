@@ -18,7 +18,7 @@ export const load: PageServerLoad = async event => {
   const find = await openFind(db, event.locals.log, workspace.id, pathId(event), now);
   if (!find) httpError(event.locals, 404, 'Not Found');
   const business = await businessOf(db, event.locals.log, workspace.id);
-  return { find, now, pastWork: business && business.portfolio, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
+  return { find, now, pastWork: business?.portfolio ?? null, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
 };
 
 export const actions: Actions = {
