@@ -557,6 +557,27 @@ describe('shared queries', () => {
     expect(await db.select({ amount: creditEntries.amount, reason: creditEntries.reason }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, oneRun!.id)))).toEqual([{ amount: -1, reason: 'search run' }]);
   });
 
+  it('gives back only the credits its own attempt set aside when it fails, not those of an attempt that took over', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 5);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now);
+    const [query] = await queriesOf(searchId);
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, searchId));
+    await dispatchRuns(db, captureLogs().logger, 'hosted', query!.nextRunAt);
+    const [run] = await runsOf(query!.id);
+    standIn.answer(pathOf('perplexity'), { status: 503, body: { error: 'busy' }, delayMs: 300 });
+    const before = standIn.received().length;
+    const failing = runQuery(db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now), logger: captureLogs().logger, now, signal: new AbortController().signal });
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+    // An attempt that took over once this one's lease ran out gave back this one's credits and set its own aside.
+    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)));
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: run!.id, createdAt: now });
+    await expect(failing).rejects.toThrow(/503/);
+    expect(await db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)))).toEqual([{ amount: -1 }]);
+    expect(await creditBalance(db, workspaceId)).toBe(4);
+  });
+
   it('leaves a first run as it ended when another attempt finished it while this one was starting', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();

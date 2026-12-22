@@ -33,9 +33,14 @@ export interface RunnerSettings {
 
 const runJobKey = (runId: string) => `${RUN_JOB}:${runId}`;
 
-/** Gives back the credits a run set aside. Returns how many workspaces got theirs back. */
-async function releaseHolds(tx: Queryable, runId: string): Promise<number> {
-  return (await tx.delete(creditEntries).where(and(eq(creditEntries.runId, runId), eq(creditEntries.reason, HOLD_REASON))).returning({ id: creditEntries.id })).length;
+/**
+ * Gives back the credits a run set aside: only the holds `ids` names, which one attempt set aside, or every hold of the
+ * run when there are none. Returns how many were given back.
+ */
+async function releaseHolds(tx: Queryable, runId: string, ids?: readonly string[]): Promise<number> {
+  if (ids?.length === 0) return 0;
+  const own = ids === undefined ? undefined : inArray(creditEntries.id, [...ids]);
+  return (await tx.delete(creditEntries).where(and(eq(creditEntries.runId, runId), eq(creditEntries.reason, HOLD_REASON), own)).returning({ id: creditEntries.id })).length;
 }
 
 /** Lets a search link's first run be queued again by a later dispatch. */
@@ -66,9 +71,9 @@ export async function creditBalance(db: Queryable, workspaceId: string): Promise
  * first run. A workspace whose run takes credits and that holds fewer than the run's fewest is left out, and so is a
  * workspace on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
  * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
- * cannot spend the same credits; call it in a transaction then.
+ * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
  */
-async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mode'], query: Query, searchId: string | null, hold: { runId: string; now: Date } | null = null): Promise<Recipient[]> {
+async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mode'], query: Query, searchId: string | null, hold: { runId: string; now: Date; ids: string[] } | null = null): Promise<Recipient[]> {
   const linked = await db
     .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt })
     .from(searchQueries)
@@ -100,7 +105,11 @@ async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mo
         logger.info({ queryId: query.id, workspaceId: link.workspaceId, balance, least }, 'Run left out a workspace: not enough credits');
         continue;
       }
-      if (hold !== null) await db.insert(creditEntries).values({ workspaceId: link.workspaceId, amount: -least, reason: HOLD_REASON, runId: hold.runId, createdAt: hold.now });
+      if (hold !== null) {
+        const [held] = await db.insert(creditEntries).values({ workspaceId: link.workspaceId, amount: -least, reason: HOLD_REASON, runId: hold.runId, createdAt: hold.now }).returning({ id: creditEntries.id });
+        if (!held) throw new Error('insert returned no hold');
+        hold.ids.push(held.id);
+      }
     }
     recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, charged });
   }
@@ -303,6 +312,9 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     return;
   }
   const { run, query } = row;
+  // This attempt's holds: an attempt that takes over after a lost lease gives back every hold, but each attempt
+  // settles or gives back only its own, so it never frees the credits another attempt still calls with.
+  const holds: string[] = [];
   const recipients = await db.transaction(async tx => {
     // Another attempt, such as one whose lease ran out, may have ended the run since it was read.
     const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, runId)).for('update');
@@ -313,7 +325,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     // Set aside by an earlier attempt of this run that never finished.
     const released = await releaseHolds(tx, runId);
     if (released > 0) logger.info({ runId, released }, 'Run gave back the credits an earlier attempt set aside');
-    const taking = await recipientsOf(tx, logger, settings.keys.mode, query, run.searchId, { runId, now });
+    const taking = await recipientsOf(tx, logger, settings.keys.mode, query, run.searchId, { runId, now, ids: holds });
     if (taking.length === 0) {
       await tx.update(queryRuns).set({ status: 'skipped', finishedAt: now }).where(eq(queryRuns.id, runId));
       if (run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
@@ -335,12 +347,12 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
       // Up to now, which every provider's filters can reach: Google's and Parallel's take no end time.
       { text: query.text, exclusions: query.exclusions, since: run.since, until: null, sites: query.sites }
     );
-    await storeRun(db, logger, { run, query, recipients, found, calls, postsFetched }, now);
+    await storeRun(db, logger, { run, query, recipients, holds, found, calls, postsFetched }, now);
   } catch (err) {
     const last = job.attempt >= job.maxAttempts;
     logger.warn({ runId, queryId: query.id, attempt: job.attempt, last, err }, 'Run failed');
     await db.transaction(async tx => {
-      await releaseHolds(tx, runId);
+      await releaseHolds(tx, runId, holds);
       if (!last) return;
       const error = (err instanceof Error ? err.message : String(err)).slice(0, RUN_ERROR_LIMIT);
       const failed = await tx.update(queryRuns).set({ status: 'failed', error, finishedAt: now }).where(and(eq(queryRuns.id, runId), eq(queryRuns.status, 'started'))).returning({ id: queryRuns.id });
@@ -354,22 +366,24 @@ interface Results {
   run: typeof queryRuns.$inferSelect;
   query: Query;
   recipients: readonly Recipient[];
+  /** The credits this attempt set aside. */
+  holds: readonly string[];
   found: readonly Find[];
   calls: number;
   postsFetched: number;
 }
 
 /** Stores a run's results in one transaction, unless the run ended while its provider was called. */
-async function storeRun(db: Database, logger: Logger, { run, query, recipients, found, calls, postsFetched }: Results, now: Date): Promise<void> {
+async function storeRun(db: Database, logger: Logger, { run, query, recipients, holds, found, calls, postsFetched }: Results, now: Date): Promise<void> {
   const credits = creditsFor(query.provider, { calls, postsFetched });
   await db.transaction(async tx => {
     const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
     if (locked?.status !== 'started') {
-      await releaseHolds(tx, run.id);
+      await releaseHolds(tx, run.id, holds);
       logger.warn({ runId: run.id, status: locked?.status }, 'Run results not stored: the run ended while its provider was called');
       return;
     }
-    await releaseHolds(tx, run.id);
+    await releaseHolds(tx, run.id, holds);
     const { stored, given, expired } = await deliver(tx, found, recipients, now);
     const day = isoDay(now);
     for (const recipient of recipients) {
