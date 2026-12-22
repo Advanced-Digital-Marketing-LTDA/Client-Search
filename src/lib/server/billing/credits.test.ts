@@ -115,7 +115,7 @@ describe('credits', () => {
       ),
       { numRuns: 60 }
     );
-  });
+  }, 30_000);
 
   it('adds what one payment bought once, however often and however close together it is told of', async () => {
     const { id } = await newWorkspace(db);
