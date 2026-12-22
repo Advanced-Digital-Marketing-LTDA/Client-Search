@@ -67,6 +67,26 @@ async function searchAll(context: PreviewContext, signal: AbortSignal, workspace
   return found;
 }
 
+/** Searches, and scores the newest of what it finds, within the time a preview may take. */
+async function makePreview(context: PreviewContext, workspaceId: string, search: ValidSearch): Promise<Preview> {
+  const timeout = AbortSignal.timeout(context.timeoutMs);
+  const signal = AbortSignal.any([context.signal, timeout]);
+  let scoring = false;
+  try {
+    const posts = [...distinct(await searchAll(context, signal, workspaceId, search)).values()];
+    scoring = true;
+    const finds = await scoreNewest(context, signal, workspaceId, search, posts);
+    if (posts.length > 0 && finds.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
+    signal.throwIfAborted();
+    return { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
+  } catch (err) {
+    const late = timeout.aborted && !context.signal.aborted;
+    context.logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
+    if (!late) throw err;
+    throw scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
+  }
+}
+
 /**
  * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds. It stores nothing
  * and takes no credits. On the app's keys a workspace gets one, which counts only once it has finds to show;
@@ -84,23 +104,7 @@ export async function previewSearch(context: PreviewContext, workspaceId: string
     logger.info({ workspaceId }, 'Search not previewed: the workspace had its free preview');
     return 'used';
   }
-  const timeout = AbortSignal.timeout(context.timeoutMs);
-  const signal = AbortSignal.any([context.signal, timeout]);
-  let preview: Preview;
-  let scoring = false;
-  try {
-    const posts = [...distinct(await searchAll(context, signal, workspaceId, search)).values()];
-    scoring = true;
-    const finds = await scoreNewest(context, signal, workspaceId, search, posts);
-    if (posts.length > 0 && finds.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
-    signal.throwIfAborted();
-    preview = { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
-  } catch (err) {
-    const late = timeout.aborted && !context.signal.aborted;
-    logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
-    if (!late) throw err;
-    throw scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
-  }
+  const preview = await makePreview(context, workspaceId, search);
   // Another preview may have finished meanwhile, and only one is free. One with nothing to show does not count.
   if (once && preview.found > 0 && (await db.update(workspaces).set({ previewedAt: now }).where(unused).returning({ id: workspaces.id })).length === 0) {
     logger.warn({ workspaceId }, 'Preview not shown: another one of the workspace finished first');

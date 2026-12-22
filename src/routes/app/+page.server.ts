@@ -11,6 +11,13 @@ import { searchesOf } from '#lib/server/runner/searches.js';
 import { inWorkspace, ownedWorkspaceOf } from '#lib/server/workspaces.js';
 import type { Actions, PageServerLoad } from './$types';
 
+/** What someone has to do before finds come in. Only the owner can fill in the profile and build searches. */
+function nextStep(owner: boolean, hasBusiness: boolean, hasSearches: boolean): 'business' | 'search' | null {
+  if (!owner) return null;
+  if (!hasBusiness) return 'business';
+  return hasSearches ? null : 'search';
+}
+
 export const load: PageServerLoad = async event => {
   const { user } = signedIn(event);
   const query = findQuery.safeParse(Object.fromEntries(event.url.searchParams));
