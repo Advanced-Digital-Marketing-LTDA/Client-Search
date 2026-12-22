@@ -289,6 +289,31 @@ describe('replyIdea', () => {
     }
   });
 
+  it('counts as lost from when Claude is asked, not from before it waited its turn', async () => {
+    const own = appConnection('assistant-late-turn');
+    try {
+      const { workspaceId, findId } = await scoredFind();
+      const asked = new Date(NOW.getTime() + REPLY_LOST_MS);
+      let now = NOW;
+      let answer!: Promise<ReplyIdea>;
+      const before = claude.received().length;
+      claude.answer(MESSAGES_PATH, { ...claudeAnswer({ reply: REPLY }), delayMs: 500 });
+      await db.transaction(async tx => {
+        await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+        answer = replyIdea(contextOf({ db: own.db, clock: () => now }), workspaceId, findId);
+        await expect.poll(() => sessionsWaitingForLock(db, 'assistant-late-turn', workspaces), { timeout: 5_000 }).toBe(1);
+        now = asked;
+      });
+      await vi.waitFor(() => expect(claude.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+      await dropLostReplies(db, captureLogs().logger, new Date(asked.getTime() + REPLY_LOST_MS - 1));
+      expect(await answer).toEqual({ text: REPLY });
+      expect(await ideaOf(workspaceId, findId)).toMatchObject({ text: REPLY, startedAt: asked });
+      expect(await creditBalance(db, workspaceId)).toBe(4);
+    } finally {
+      await own.pool.end();
+    }
+  });
+
   it('fails, logged at error, when the credit cannot be given back, which the worker then gives back', async () => {
     const { workspaceId, findId } = await scoredFind();
     const own = appConnection('assistant-lost-database');
