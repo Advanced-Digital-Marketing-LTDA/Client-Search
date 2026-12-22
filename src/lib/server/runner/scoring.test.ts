@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
+import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
 import type { Score } from '../ai/score.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
@@ -12,7 +12,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink } from './plan.js';
 import { deliver, type Recipient } from './runs.js';
-import { EXAMPLES_LIMIT, rateFind, scoreFound, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
+import { EXAMPLES_LIMIT, rateFind, scoreFound, SCORES_AT_A_TIME, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
 
 const { db, pool } = appConnection();
 let claude: SearchStandIn;
@@ -33,12 +33,22 @@ const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | 
   return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'] }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
-const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin }, posts, recipients) });
+/** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
+const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = []) => {
+  const store = async (group: readonly ScoredFind[]) => {
+    groups.push([...group]);
+    return { stored: group.length, given: group.flatMap(find => find.scores).length, expired: 0 };
+  };
+  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, store }, posts, recipients);
+  return { ...scored, finds: groups.flat(), groups };
+};
+const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoring(posts, recipients, logs) });
 /** How many calls since `before` were made on the workspace's key; calls another test gave up on may still arrive. */
 const callsOn = (recipient: Recipient, before: number) => claude.received().slice(before).filter(request => keyOf(request) === recipient.claudeKey).length;
 const keyOf = (request: Received) => String(request.headers.authorization).replace('Bearer ', '');
 const refusedKey = { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } };
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+const limitedKey = { ...down, status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
 const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind => {
   const { snippet: _snippet, ...kept } = post;
   return { ...kept, urlHash: findLink(post.url).urlHash, scores };
@@ -64,7 +74,7 @@ describe('scoreFound', () => {
     expect(calls).toHaveLength(4);
     for (const call of calls) expect(claudeRequest(call).context).toEqual({ offer: keyOf(call) === pools.claudeKey ? 'Custom pools' : null, phrases: ['need a pool builder'], examples: [] });
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', finds: 2, scored: 4 }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', posts: 2, scored: 4, stored: 2, given: 4 }));
     for (const secret of ['555-0147', pools.claudeKey, decks.claudeKey]) expect(logs.raw()).not.toContain(secret);
   });
 
@@ -94,16 +104,19 @@ describe('scoreFound', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out: Claude could not score it', workspaceId: recipient.workspaceId, searchId: recipient.searchId, site: 'reddit', urlHash: findLink(bad.url).urlHash, err: expect.anything() }));
   });
 
-  it('leaves out of a shared search a workspace whose own key Claude turns down, logged once, and scores for the rest', async () => {
+  it.each([
+    ['turns down', refusedKey, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
+    ['limits', limitedKey, 'limited', 'Workspace left out: Claude limits its own key']
+  ] as const)('leaves out of a shared search a workspace whose own key Claude %s, logged once, and scores for the rest', async (_what, answer, reason, message) => {
     const [refused, fine] = [await newRecipient({ ownClaudeKey: true }), await newRecipient()];
-    claude.respond(MESSAGES_PATH, request => (keyOf(request) === refused.claudeKey ? refusedKey : claudeAnswer(PLAIN_SCORE)));
+    claude.respond(MESSAGES_PATH, request => (keyOf(request) === refused.claudeKey ? answer : claudeAnswer(PLAIN_SCORE)));
     const posts = Array.from({ length: SCORING_AT_ONCE * 3 }, () => newPost());
     const before = claude.received().length;
     const { done, logs } = run(posts, [refused, fine]);
     const scored = await done;
-    expect(scored.turnedDown).toEqual([refused.workspaceId]);
+    expect(scored).toMatchObject({ turnedDown: [], limited: [], [reason]: [refused.workspaceId], skipped: posts.length });
     expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual(posts.map(() => [fine.workspaceId]));
-    expect(logs.lines().filter(line => line.msg === 'Workspace left out: Claude turned down its own key')).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
+    expect(logs.lines().filter(line => line.msg === message)).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
     // Once a key is turned down, no further call is made on it.
     expect(callsOn(refused, before)).toBeLessThan(SCORING_AT_ONCE);
   });
@@ -111,7 +124,7 @@ describe('scoreFound', () => {
   it.each([
     ['the app’s key is turned down', false, refusedKey, ClaudeKeyRefused],
     ['Claude is down, even on a workspace’s own key', true, down, ClaudeUnavailable],
-    ['Claude is busy, even on a workspace’s own key', true, { ...down, status: 429 }, ClaudeUnavailable]
+    ['Claude limits the app’s key', false, limitedKey, ClaudeLimited]
   ])('fails, and stops calling, when %s', async (_when, ownClaudeKey, answer, failure) => {
     const recipient = await newRecipient({ ownClaudeKey });
     claude.respond(MESSAGES_PATH, () => answer);
@@ -129,6 +142,20 @@ describe('scoreFound', () => {
     await expect(run([newPost({ title: 'bad' }), newPost(), newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeKeyRefused);
     await new Promise(resolve => setTimeout(resolve, 400));
     expect(callsOn(recipient, before)).toBe(3);
+  });
+
+  it('hands over what it scored in groups, so a failure loses only its own group', async () => {
+    const recipients = [await newRecipient(), await newRecipient()];
+    // Each post is scored twice and never split, so a group ends with the post that fills it.
+    const posts = Array.from({ length: SCORES_AT_A_TIME + 1 }, (_, n) => newPost({ title: String(n) }));
+    const groups: ScoredFind[][] = [];
+    const whole = await scoring(posts, recipients, captureLogs(), groups);
+    expect(groups.map(group => group.length)).toEqual([SCORES_AT_A_TIME / 2, SCORES_AT_A_TIME / 2, 1]);
+    expect(whole).toMatchObject({ stored: posts.length, given: posts.length * 2 });
+    claude.respond(MESSAGES_PATH, request => (Number(claudeRequest(request).input.title) >= SCORES_AT_A_TIME / 2 ? down : claudeAnswer(PLAIN_SCORE)));
+    const kept: ScoredFind[][] = [];
+    await expect(scoring(posts, recipients, captureLogs(), kept)).rejects.toBeInstanceOf(ClaudeUnavailable);
+    expect(kept.map(group => group.map(find => find.title))).toEqual([posts.slice(0, SCORES_AT_A_TIME / 2).map(post => post.title)]);
   });
 
   it('scores at most so many posts at once', async () => {

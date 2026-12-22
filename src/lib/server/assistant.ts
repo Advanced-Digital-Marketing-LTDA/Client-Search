@@ -203,6 +203,20 @@ async function dropReply({ db, logger }: AssistantContext, ask: Ask, begun: Begu
   }
 }
 
+/** Has Claude write a reply idea that was begun, and keeps it. When Claude writes none, it is dropped and its credit given back. */
+async function writeBegun(context: AssistantContext, ask: Ask, begun: Begun, write: (signal: AbortSignal) => Promise<string>): Promise<{ text: string } | 'declined'> {
+  try {
+    const text = await inTime(context, write);
+    await keepReply(context, ask, begun, text);
+    return { text };
+  } catch (err) {
+    context.logger.warn({ ...ask, err }, 'Reply idea not written');
+    await dropReply(context, ask, begun, err);
+    if (err instanceof ClaudeDeclined) return 'declined';
+    throw err;
+  }
+}
+
 /**
  * The reply idea of a workspace's find, written on the first ask and kept, so later asks cost nothing. On the app's
  * keys it takes one credit, held in the transaction that records it, before Claude is called, charged with the text,
@@ -221,14 +235,5 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   if (claude === null) return 'no-key';
   const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  try {
-    const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, find));
-    await keepReply(context, ask, begun, text);
-    return { text };
-  } catch (err) {
-    logger.warn({ ...ask, err }, 'Reply idea not written');
-    await dropReply(context, ask, begun, err);
-    if (err instanceof ClaudeDeclined) return 'declined';
-    throw err;
-  }
+  return writeBegun(context, ask, begun, signal => writeReply(claude.client, logger, signal, find.offer, find));
 }
