@@ -169,7 +169,7 @@ jobs:
       - name: The worker ran the daily retention sweep when it started
         run: docker logs clientsearch-worker 2>&1 | grep -q '"msg":"Retention sweep finished"' || { echo 'The worker did not run the retention sweep'; exit 1; }
       - name: The worker dispatched the due search runs when it started
-        run: docker logs clientsearch-worker 2>&1 | grep -q '"msg":"Runs dispatched"' || { echo 'The worker did not dispatch the search runs'; exit 1; }
+        run: docker logs clientsearch-worker 2>&1 | grep '"msg":"Runs dispatched"' | grep -q '"failed":0,' || { echo 'The worker did not dispatch every due search run'; exit 1; }
       - name: Run the retention sweep from the image by hand
         env:
           DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable

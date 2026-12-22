@@ -28,7 +28,7 @@ export const finds = pgTable(
     site: text('site').notNull(),
     /** Null for a post with no title of its own, such as a Mastodon or Bluesky post. */
     title: text('title'),
-    /** No longer written: a post's text is read once for scoring and never stored. Older rows may still hold one. */
+    /** Never written: a post's text is read once for scoring and never stored. No release before this column became nullable stored finds. */
     snippet: text('snippet'),
     publishedAt: timestamp('published_at', { withTimezone: true }),
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow()

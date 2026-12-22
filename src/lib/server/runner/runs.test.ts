@@ -257,7 +257,7 @@ describe('runQuery', () => {
     const [queued] = await runsOf(query!.id);
     const expired = 'https://www.reddit.com/r/pools/comments/gone/';
     await db.insert(expiredFinds).values({ urlHash: findLink(expired).urlHash, expiredAt: saved }).onConflictDoNothing();
-    standIn.answer(pathOf('perplexity'), perplexityAnswer('https://www.reddit.com/r/pools/comments/a1/?utm_source=share#c', expired, `https://www.reddit.com/r/pools/comments/z${randomUUID()}/`));
+    standIn.answer(pathOf('perplexity'), perplexityAnswer('https://www.reddit.com/r/pools/comments/a1/?utm_source=share#c', expired, `https://www.reddit.com/r/pools/comments/z${randomUUID()}/`, 'https://reddit.com/r/pools/comments/a1'));
     const before = standIn.received().length;
     const ran = new Date(due.getTime() + 60_000);
     const logs = captureLogs();

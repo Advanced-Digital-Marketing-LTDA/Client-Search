@@ -249,14 +249,17 @@ export async function dispatchRuns(db: Database, logger: Logger, mode: KeySettin
 
 /**
  * Stores a run's finds once each, leaving out any whose link a retention sweep expired, and gives each recipient the
- * ones it does not have yet. Returns how many finds the recipients were given in all, and how many were left out as
- * expired.
+ * ones it does not have yet. A link found more than once in the run counts once. Returns how many finds were stored,
+ * how many the recipients were given in all, and how many were left out as expired.
  */
-async function deliver(tx: Queryable, found: readonly Find[], recipients: readonly Recipient[], now: Date): Promise<{ given: number; expired: number }> {
+async function deliver(tx: Queryable, found: readonly Find[], recipients: readonly Recipient[], now: Date): Promise<{ stored: number; given: number; expired: number }> {
+  const seen = new Set<string>();
   let given = 0;
   let expired = 0;
   for (const find of found) {
     const { url, urlHash } = findLink(find.url);
+    if (seen.has(urlHash)) continue;
+    seen.add(urlHash);
     if ((await tx.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, urlHash))).length > 0) {
       expired += 1;
       continue;
@@ -276,7 +279,7 @@ async function deliver(tx: Queryable, found: readonly Find[], recipients: readon
       given += added.length;
     }
   }
-  return { given, expired };
+  return { stored: seen.size - expired, given, expired };
 }
 
 const runPayload = z.object({ runId: z.uuid() });
@@ -364,7 +367,7 @@ async function storeRun(db: Database, logger: Logger, { run, query, recipients, 
       return;
     }
     await releaseHolds(tx, run.id);
-    const { given, expired } = await deliver(tx, found, recipients, now);
+    const { stored, given, expired } = await deliver(tx, found, recipients, now);
     const day = isoDay(now);
     for (const recipient of recipients) {
       const charge = recipient.charged ? credits : 0;
@@ -377,8 +380,8 @@ async function storeRun(db: Database, logger: Logger, { run, query, recipients, 
           set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${charge}` }
         });
     }
-    await tx.update(queryRuns).set({ status: 'done', until: now, calls, postsFetched, finds: found.length - expired, finishedAt: now }).where(eq(queryRuns.id, run.id));
+    await tx.update(queryRuns).set({ status: 'done', until: now, calls, postsFetched, finds: stored, finishedAt: now }).where(eq(queryRuns.id, run.id));
     if (run.searchId === null) await tx.update(queries).set({ coveredUntil: sql`greatest(${queries.coveredUntil}, ${now})` }).where(eq(queries.id, query.id));
-    logger.debug({ runId: run.id, queryId: query.id, recipients: recipients.length, calls, postsFetched, credits, finds: found.length - expired, expired, given }, 'Run finished');
+    logger.debug({ runId: run.id, queryId: query.id, recipients: recipients.length, calls, postsFetched, credits, finds: stored, expired, given }, 'Run finished');
   });
 }
