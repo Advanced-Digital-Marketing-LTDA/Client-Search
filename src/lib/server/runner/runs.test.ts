@@ -342,7 +342,7 @@ describe('saving while the unused queries are deleted', () => {
     const unused = [...(await queriesOf(old)), ...(await freeQueriesOf(old))].sort((a, b) => (a.hash < b.hash ? -1 : 1));
     await deleteSearch(db, captureLogs().logger, workspaceId, old);
     const name = `saving-${randomUUID()}`;
-    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    const [own, holder, observer, dispatcher] = [appConnection(name), appConnection(), appConnection(), appConnection(`${name}-dispatch`)];
     let finish!: () => void;
     const finishing = new Promise<void>(resolve => (finish = resolve));
     try {
@@ -357,15 +357,17 @@ describe('saving while the unused queries are deleted', () => {
       await held;
       const saving = saveSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase] }), now);
       await expect.poll(() => sessionsWaitingForLock(observer.db, name, queries), { timeout: 5_000 }).toBe(1);
-      const dispatched = dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
-      await new Promise(resolve => setTimeout(resolve, 200));
+      let dispatchDone = false;
+      const dispatched = dispatchRuns(dispatcher.db, captureLogs().logger, keysOf('hosted'), now).finally(() => (dispatchDone = true));
+      // By now it has deleted the unused queries, or waits for one of these.
+      await expect.poll(async () => dispatchDone || (await sessionsWaitingForLock(observer.db, `${name}-dispatch`, queries)) === 1, { timeout: 5_000 }).toBe(true);
       finish();
       await other;
       const [searchId] = await Promise.all([saving, dispatched]);
       expect([...(await queriesOf(searchId)), ...(await freeQueriesOf(searchId))].map(query => query.hash).sort()).toEqual(unused.map(query => query.hash));
     } finally {
       finish();
-      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end(), dispatcher.pool.end()]);
     }
   });
 

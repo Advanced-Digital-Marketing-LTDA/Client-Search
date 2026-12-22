@@ -76,10 +76,13 @@ const estimated = (id: SearchProviderId): EstimatedProvider => ({ id, sitesPerCa
 
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
 export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
-  const estimates = saved.map(({ phrases, exclusions, routes, frequency }) => {
-    const search = { everyMs: FREQUENCY_MS[frequency], providers: routes.map(route => estimated(route.provider)), sites: [...new Set(routes.flatMap(route => route.sites))] };
-    return { queries: queryCredits({ ...search, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
-  });
+  // Each engine on its own, since a search may look on other platforms with each.
+  const estimates = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
+    routes.map(({ provider, sites }) => {
+      const search = { everyMs: FREQUENCY_MS[frequency], providers: [estimated(provider)], sites };
+      return { queries: queryCredits({ ...search, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
+    })
+  );
   const queries: QueryCredits = Object.assign({}, ...estimates.map(each => each.queries));
   return { credits: creditsTogether(queries), perPost: Math.max(0, ...estimates.map(each => each.perPost)), queries };
 }
