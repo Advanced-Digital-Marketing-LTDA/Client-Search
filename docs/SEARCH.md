@@ -51,7 +51,7 @@ A refused call (any status that is not OK), a body that stops arriving, a body t
 
 ## Runs
 
-Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves a workspace's search and links it to one query for each of its buyer phrases on each of its providers. A query is what one provider call plan asks: the phrase, the phrases to leave out and the sites, in lower case with single spaces, and how often it runs. Searches on the app's keys that ask the same thing as often share one query by its hash, so the provider is asked once for all of them. A lifetime workspace and every workspace on a self-hosted server keep their own queries, on their own keys.
+Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves a workspace's search and links it to one query for each of its buyer phrases on each of its providers, and on each free source ([SOURCES.md](SOURCES.md#runs)). A query is what one provider call plan asks: the phrase, the phrases to leave out and the sites, in lower case with single spaces, and how often it runs. Searches on the app's keys that ask the same thing as often share one query by its hash, so the provider is asked once for all of them. A lifetime workspace and every workspace on a self-hosted server keep their own queries, on their own keys.
 
 - **Times.** Every query on one frequency (every 15 or 30 minutes, every 1, 3, 6 or 12 hours, daily or weekly) is due at the same times, whole intervals from midnight UTC: hourly runs come on the hour, daily ones at midnight UTC and weekly ones on Thursdays at midnight UTC. Every minute the worker's `search-dispatch` job records a run for each due query in `query_runs`, before any provider is called, and queues a `search-run` job for it in the same transaction.
 - **Spans.** A query's run searches from where its last finished run left off (`covered_until`) up to the time the run is made, so a failed or skipped run's span is picked up by the next one, at most 30 days back. A query with a run still going waits for it. A search link's first run looks back over the search's look-back and is the search's own: its finds and charge go to that search's workspace only.
@@ -61,7 +61,7 @@ Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves
 
 ## Credits
 
-Searches on the app's keys, on the hosted service, take credits once their run finishes; the lifetime plan and self-hosted servers take none. Each workspace a shared run is for is charged the run's full credits, the same as running it alone. Each charge is a row in `credit_entries`, and a workspace's balance is the sum of its rows. `usage_days` adds up each workspace's calls, X posts read and credits per UTC day and provider, on every plan.
+Searches on the app's keys, on the hosted service, take credits once their run finishes; the lifetime plan, self-hosted servers and the free sources take none. Each workspace a shared run is for is charged the run's full credits, the same as running it alone. Each charge is a row in `credit_entries`, and a workspace's balance is the sum of its rows. `usage_days` adds up each workspace's calls, X posts read and credits per UTC day and provider, on every plan.
 
 | Provider | Credits |
 | --- | --- |

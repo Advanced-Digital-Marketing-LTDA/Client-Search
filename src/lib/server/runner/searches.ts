@@ -8,7 +8,8 @@ import { keySourceFor, PROVIDERS } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
-import { FREQUENCIES, LOOK_BACKS, nextSlot, queryHash, queryPlan } from './plan.js';
+import { holdsWord } from '../sources/text.js';
+import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
 
 const providerIds = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -24,7 +25,8 @@ const route = z
 export const newSearch = z
   .object({
     name: z.string().trim().min(1).max(100),
-    phrases: z.array(queryFields.text).min(1).max(10),
+    // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
+    phrases: z.array(queryFields.text.refine(holdsWord, { message: 'must hold a word' })).min(1).max(10),
     exclusions: queryFields.exclusions,
     routes: z.array(route).min(1).max(10),
     lookBack: z.enum(LOOK_BACKS),
@@ -34,9 +36,9 @@ export const newSearch = z
 export type NewSearch = z.input<typeof newSearch>;
 
 /**
- * Saves a search and links it to a query for each of its buyer phrases on each of its providers, sharing a query
- * another search on the app's keys already runs. Its links' first runs look back over its look-back; the worker makes
- * them. The caller has checked that the user may change this workspace. Throws, after logging, when the search is not
+ * Saves a search and links it to a query for each of its buyer phrases on each of its providers and each free source,
+ * sharing a query another search on the app's keys, or any search on a free source, already runs. Its links' first
+ * runs look back over its look-back; the worker makes them. Bluesky is read live, so its links have no first run. The caller has checked that the user may change this workspace. Throws, after logging, when the search is not
  * valid or a provider it uses has no key this workspace can use.
  */
 export async function saveSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, input: NewSearch, now: Date): Promise<string> {
@@ -62,20 +64,21 @@ export async function saveSearch(db: Database, logger: Logger, keys: KeySettings
     const [saved] = await tx.insert(searches).values({ workspaceId, ...search }).returning({ id: searches.id });
     if (!saved) throw new Error('insert returned no search');
     const hashes = new Set<string>();
+    const link = async (plan: QueryPlan, owner: string | null) => {
+      const hash = queryHash(plan, owner);
+      hashes.add(hash);
+      await tx
+        .insert(queries)
+        .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
+        .onConflictDoNothing({ target: queries.hash });
+      const [query] = await tx.select({ id: queries.id }).from(queries).where(eq(queries.hash, hash));
+      if (!query) throw new Error(`query ${hash} is missing after its insert`);
+      const backfilledAt = plan.provider === LIVE_SOURCE ? now : null;
+      await tx.insert(searchQueries).values({ searchId: saved.id, queryId: query.id, joinedAt: now, backfilledAt }).onConflictDoNothing();
+    };
     for (const phrase of search.phrases) {
-      for (const each of search.routes) {
-        const plan = queryPlan(phrase, search.exclusions, each, search.frequency);
-        const owner = keySourceFor(keys.mode, workspace.lifetimeAt !== null, plan.provider) === 'app' ? null : workspaceId;
-        const hash = queryHash(plan, owner);
-        hashes.add(hash);
-        await tx
-          .insert(queries)
-          .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
-          .onConflictDoNothing({ target: queries.hash });
-        const [query] = await tx.select({ id: queries.id }).from(queries).where(eq(queries.hash, hash));
-        if (!query) throw new Error(`query ${hash} is missing after its insert`);
-        await tx.insert(searchQueries).values({ searchId: saved.id, queryId: query.id, joinedAt: now }).onConflictDoNothing();
-      }
+      for (const each of search.routes) await link(queryPlan(phrase, search.exclusions, each, search.frequency), keySourceFor(keys.mode, workspace.lifetimeAt !== null, each.provider) === 'app' ? null : workspaceId);
+      for (const source of FREE_SOURCES) await link(freeQueryPlan(phrase, search.exclusions, source), null);
     }
     logger.debug({ workspaceId, searchId: saved.id, phrases: search.phrases.length, providers: search.routes.length, queries: hashes.size }, 'Search saved');
     return saved.id;

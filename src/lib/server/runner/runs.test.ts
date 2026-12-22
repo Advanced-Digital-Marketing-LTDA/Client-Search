@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { creditEntries, expiredFinds, finds, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import type { ClaimedJob } from '../jobs/queue.js';
@@ -11,7 +11,7 @@ import { sessionsWaitingForLock } from '../testing/locks.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { findLink, nextSlot } from './plan.js';
+import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { creditBalance, dispatchRuns, HOLD_REASON, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { saveSearch, type NewSearch } from './searches.js';
 
@@ -30,7 +30,12 @@ afterAll(async () => {
 const nextNow = earlierEachTime(new Date('2399-12-01T00:00:00.000Z'));
 const sealKey = randomBytes(32);
 const appKeys: KeySettings['appKeys'] = { perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' } };
-const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({ keys: { mode, appKeys: mode === 'hosted' ? appKeys : {}, sealKey }, endpoints: standIn.endpoints });
+const HN_PATH = '/api/v1/search_by_date';
+const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({
+  keys: { mode, appKeys: mode === 'hosted' ? appKeys : {}, sealKey },
+  endpoints: standIn.endpoints,
+  sources: { hackernews: `${standIn.origin}${HN_PATH}`, mastodon: [standIn.origin], jetstream: 'ws://127.0.0.1:1/' }
+});
 const pathOf = (provider: SearchProviderId) => new URL(standIn.endpoints[provider]).pathname;
 const jobOf = (now: Date, attempt = 1): ClaimedJob => ({ id: randomUUID(), kind: RUN_JOB, payload: {}, attempt, maxAttempts: RUN_ATTEMPTS, lockedBy: 'runner-test', lockedUntil: now });
 
@@ -48,14 +53,18 @@ const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   frequency: '1h',
   ...overrides
 });
-const queriesOf = (searchId: string) =>
+const linkedQueries = (searchId: string, free: boolean) =>
   db
     .select({ query: queries })
     .from(searchQueries)
     .innerJoin(queries, eq(queries.id, searchQueries.queryId))
-    .where(eq(searchQueries.searchId, searchId))
+    .where(and(eq(searchQueries.searchId, searchId), (free ? inArray : notInArray)(queries.provider, [...FREE_SOURCES])))
     .orderBy(asc(queries.text), asc(queries.provider))
     .then(rows => rows.map(row => row.query));
+/** The search's queries on paid providers. */
+const queriesOf = (searchId: string) => linkedQueries(searchId, false);
+/** The search's queries on the free sources. */
+const freeQueriesOf = (searchId: string) => linkedQueries(searchId, true);
 const runsOf = (queryId: string) => db.select().from(queryRuns).where(eq(queryRuns.queryId, queryId)).orderBy(asc(queryRuns.startedAt), asc(queryRuns.searchId));
 const findsOf = (workspaceId: string) =>
   db
@@ -99,7 +108,8 @@ describe('saveSearch', () => {
     const [ofD] = await queriesOf(d);
     expect(ofD).toMatchObject({ workspaceId: null, frequency: '15m', nextRunAt: nextSlot(now, '15m') });
     expect(ofD!.id).not.toBe(ofB!.id);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Search saved', workspaceId: first, searchId: a, phrases: 2, providers: 2, queries: 4 }));
+    // Two phrases on two providers and on the three free sources.
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Search saved', workspaceId: first, searchId: a, phrases: 2, providers: 2, queries: 10 }));
   });
 
   it('keeps every query of a self-hosted server to its own workspace', async () => {
@@ -148,7 +158,8 @@ describe('dispatchRuns', () => {
     const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ lookBack: '3d' }), saved);
     const [query] = await queriesOf(searchId);
     const first = await dispatchRuns(db, captureLogs().logger, 'hosted', saved);
-    expect(first).toMatchObject({ backfills: 1, runs: 0 });
+    // Its Perplexity query's, Hacker News' and Mastodon's; Bluesky is read live.
+    expect(first).toMatchObject({ backfills: 3, runs: 0 });
     const [backfill] = await runsOf(query!.id);
     expect(backfill).toMatchObject({ searchId, since: new Date(saved.getTime() - 3 * DAY_MS), until: saved, status: 'started', startedAt: saved });
     const [job] = await db.select().from(jobs).where(eq(jobs.dedupeKey, `${RUN_JOB}:${backfill!.id}`));
@@ -156,7 +167,8 @@ describe('dispatchRuns', () => {
     expect(await dispatchRuns(db, captureLogs().logger, 'hosted', saved)).toMatchObject({ backfills: 0, runs: 0 });
     const due = query!.nextRunAt;
     const logs = captureLogs();
-    expect(await dispatchRuns(db, logs.logger, 'hosted', due)).toMatchObject({ runs: 1, backfills: 0 });
+    // The free sources run every 15 minutes, so they are due on the hour too.
+    expect(await dispatchRuns(db, logs.logger, 'hosted', due)).toMatchObject({ runs: 3, backfills: 0 });
     const scheduled = (await runsOf(query!.id))[1];
     expect(scheduled).toMatchObject({ searchId: null, since: saved, until: due, status: 'started' });
     expect((await db.select().from(queries).where(eq(queries.id, query!.id)))[0]).toMatchObject({ nextRunAt: nextSlot(due, '1h'), coveredUntil: saved });
@@ -217,7 +229,7 @@ describe('dispatchRuns', () => {
     const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ lookBack: '3d' }), now);
     const [query] = await queriesOf(searchId);
     const since = new Date(now.getTime() - 3 * DAY_MS);
-    const backfilledAt = async () => (await db.select().from(searchQueries).where(eq(searchQueries.searchId, searchId)))[0]!.backfilledAt;
+    const backfilledAt = async () => (await db.select().from(searchQueries).where(and(eq(searchQueries.searchId, searchId), eq(searchQueries.queryId, query!.id))))[0]!.backfilledAt;
     await dispatchRuns(db, captureLogs().logger, 'hosted', now);
     const [first] = await runsOf(query!.id);
     standIn.answer(pathOf('perplexity'), { status: 503, body: { error: 'busy' } });
@@ -325,7 +337,8 @@ describe('runQuery', () => {
     }
     // Its query, on the app's keys, outlives the workspace until the next dispatch finds no search on it.
     const logs = captureLogs();
-    expect(await dispatchRuns(db, logs.logger, 'hosted', saved)).toMatchObject({ unused: 1 });
+    // With its three free-source queries.
+    expect(await dispatchRuns(db, logs.logger, 'hosted', saved)).toMatchObject({ unused: 4 });
     expect(await db.select().from(queries).where(eq(queries.id, queryId!))).toEqual([]);
   });
 
@@ -483,7 +496,7 @@ describe('shared queries', () => {
     expect(await runOnce(runnerOf('hosted'), first!.id, now, logs)).toMatchObject({ status: 'skipped' });
     expect(standIn.received()).toHaveLength(before);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run left out a workspace: its plan uses its own key, so its search must be saved again to run on it', workspaceId, searchId }));
-    expect((await db.select().from(searchQueries).where(eq(searchQueries.searchId, searchId)))[0]!.backfilledAt).toBeNull();
+    expect((await db.select().from(searchQueries).where(and(eq(searchQueries.searchId, searchId), eq(searchQueries.queryId, query!.id))))[0]!.backfilledAt).toBeNull();
   });
 
   it('does not run a query that has covered up to now, and never moves its coverage back', async () => {
@@ -540,7 +553,8 @@ describe('shared queries', () => {
     await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, two));
     const [[oneQuery], [twoQuery]] = [await queriesOf(one), await queriesOf(two)];
     const due = oneQuery!.nextRunAt;
-    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', due)).toMatchObject({ runs: 2 });
+    // Each search's Perplexity, Hacker News and Mastodon queries.
+    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', due)).toMatchObject({ runs: 6 });
     const [[oneRun], [twoRun]] = [await runsOf(oneQuery!.id), await runsOf(twoQuery!.id)];
     // An attempt lost after setting credits aside leaves them set aside until the run is tried again.
     await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: oneRun!.id, createdAt: due });
@@ -615,11 +629,15 @@ describe('shared queries', () => {
     try {
       let finish!: () => void;
       const finishing = new Promise<void>(resolve => (finish = resolve));
+      let hold!: () => void;
+      const held = new Promise<void>(resolve => (hold = resolve));
       const other = holder.db.transaction(async tx => {
         await tx.select().from(queryRuns).where(eq(queryRuns.id, run!.id)).for('update');
+        hold();
         await finishing;
         await tx.update(queryRuns).set({ status: 'done', finishedAt: now }).where(eq(queryRuns.id, run!.id));
       });
+      await held;
       const logs = captureLogs();
       const attempt = runQuery(own.db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now, 2), logger: logs.logger, now, signal: new AbortController().signal });
       await expect.poll(() => sessionsWaitingForLock(observer.db, name, queryRuns), { timeout: 5_000 }).toBe(1);
@@ -627,7 +645,7 @@ describe('shared queries', () => {
       await other;
       await attempt;
       expect((await runsOf(query!.id))[0]).toMatchObject({ status: 'done' });
-      expect((await db.select().from(searchQueries).where(eq(searchQueries.searchId, searchId)))[0]!.backfilledAt).toEqual(now);
+      expect((await db.select().from(searchQueries).where(and(eq(searchQueries.searchId, searchId), eq(searchQueries.queryId, query!.id))))[0]!.backfilledAt).toEqual(now);
       expect(await db.select().from(creditEntries).where(eq(creditEntries.runId, run!.id))).toEqual([]);
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Run not made again: it already ended', status: 'done' }));
     } finally {
@@ -658,3 +676,117 @@ describe('shared queries', () => {
   });
 });
 
+
+describe('free sources', () => {
+  const MASTODON_PATH = '/api/v1/timelines/tag/hiring';
+  const seconds = (time: Date) => Math.floor(time.getTime() / 1000);
+  const story = (id: string, at: Date, title: string) => ({ objectID: id, created_at_i: seconds(at), title, story_text: null, _tags: ['story'] });
+  const hackerNewsAnswer = (hits: unknown[]) => ({ body: { hits, nbHits: hits.length, page: 0, nbPages: 1, hitsPerPage: 1000 } });
+  const toot = (id: string, at: Date, content: string) => ({ id, uri: `https://origin.test/users/a/statuses/${id}`, url: `https://origin.test/@a/${id}`, created_at: at.toISOString(), content, spoiler_text: '', visibility: 'public', account: { id: '1', acct: 'a' }, reblog: null });
+  const freeQuery = async (searchId: string, source: string) => (await freeQueriesOf(searchId)).find(query => query.provider === source)!;
+
+  it('links each phrase of every search to one query on each free source, shared by every workspace whatever its plan', async () => {
+    const now = nextNow();
+    const [hosted, lifetime] = [await newWorkspace(), await newWorkspace(now)];
+    await saveOwnKey(lifetime);
+    const phrases = [newPhrase(), newPhrase()];
+    const one = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, hosted, search({ phrases, frequency: '1d' }), now);
+    const two = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, lifetime, search({ phrases: [phrases[0]!.toUpperCase()] }), now);
+    const ofOne = await freeQueriesOf(one);
+    expect(ofOne.map(query => [query.text, query.provider])).toEqual([...phrases].sort().flatMap(phrase => FREE_SOURCES.map(source => [phrase, source])).sort((a, b) => Number(a.join() > b.join()) - Number(a.join() < b.join())));
+    expect(ofOne.every(query => query.workspaceId === null && query.frequency === '15m' && query.sites.length === 0 && query.nextRunAt.getTime() === nextSlot(now, '15m').getTime())).toBe(true);
+    expect((await freeQueriesOf(two)).map(query => query.id)).toEqual(ofOne.filter(query => query.text === phrases[0]).map(query => query.id));
+    const links = await db.select({ queryId: searchQueries.queryId, backfilledAt: searchQueries.backfilledAt }).from(searchQueries).where(eq(searchQueries.searchId, one));
+    for (const query of ofOne) expect(links.find(link => link.queryId === query.id)?.backfilledAt).toEqual(query.provider === 'bluesky' ? now : null);
+    const logs = captureLogs();
+    await expect(saveSearch(db, logs.logger, runnerOf('hosted').keys, hosted, search({ phrases: ['!!!'] }), now)).rejects.toThrow(/must hold a word/);
+  });
+
+  it('runs Hacker News for every workspace on it, without credits, and records what it left unread', async () => {
+    const saved = nextNow();
+    // One workspace has no credits and one is on the lifetime plan: neither matters to a free source.
+    const [broke, lifetime] = [await newWorkspace(), await newWorkspace(saved)];
+    await saveOwnKey(lifetime);
+    const phrase = newPhrase();
+    const brokeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, broke, search({ phrases: [phrase] }), saved);
+    const lifetimeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, lifetime, search({ phrases: [phrase] }), saved);
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, [brokeSearch, lifetimeSearch]));
+    const query = await freeQuery(brokeSearch, 'hackernews');
+    const due = query.nextRunAt;
+    await dispatchRuns(db, captureLogs().logger, 'hosted', due);
+    const [run] = await runsOf(query.id);
+    expect(run).toMatchObject({ searchId: null, since: saved, until: due, status: 'started' });
+    const id = String(Date.now());
+    standIn.answer(HN_PATH, hackerNewsAnswer([story(id, new Date(due.getTime() - 60_000), `Ask HN: ${phrase} in Austin`), story(`${id}1`, new Date(due.getTime() - 60_000), 'Ask HN: something else')]));
+    standIn.answer(HN_PATH, hackerNewsAnswer([]));
+    const logs = captureLogs();
+    const ran = await runOnce(runnerOf('hosted'), run!.id, due, logs);
+    // The month's freelancer thread is not on the stand-in, which Hacker News reports as a part it could not read.
+    expect(ran).toMatchObject({ status: 'done', calls: 0, postsFetched: 0, finds: 1, error: expect.stringMatching(/^Left unread: Ask HN: Freelancer\? Seeking freelancer\? \(/) });
+    for (const [workspaceId, searchId] of [
+      [broke, brokeSearch],
+      [lifetime, lifetimeSearch]
+    ] as const) {
+      expect(await findsOf(workspaceId)).toEqual([{ url: `https://news.ycombinator.com/item?id=${id}`, title: `Ask HN: ${phrase} in Austin`, snippet: null, site: 'hackernews', searchId }]);
+      expect(await creditBalance(db, workspaceId)).toBe(0);
+      expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([]);
+    }
+    expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]!.coveredUntil).toEqual(due);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run finished with part of its source unread', runId: run!.id }));
+  });
+
+  it('fails a free run when its source fails as a whole, leaving its span to the next run, and takes no credits', async () => {
+    const saved = nextNow();
+    const workspaceId = await newWorkspace();
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [newPhrase()] }), saved);
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(eq(searchQueries.searchId, searchId));
+    const query = await freeQuery(searchId, 'hackernews');
+    const due = query.nextRunAt;
+    await dispatchRuns(db, captureLogs().logger, 'hosted', due);
+    const [run] = await runsOf(query.id);
+    for (const attempt of [1, RUN_ATTEMPTS]) {
+      standIn.answer(HN_PATH, { status: 503, body: { message: 'busy' } });
+      const logs = captureLogs();
+      await expect(runQuery(db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(due, attempt), logger: logs.logger, now: due, signal: new AbortController().signal })).rejects.toThrow(/503/);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run failed', runId: run!.id, attempt, last: attempt === RUN_ATTEMPTS }));
+    }
+    expect((await runsOf(query.id))[0]).toMatchObject({ status: 'failed', finishedAt: due, error: expect.stringMatching(/503/) });
+    expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]!.coveredUntil).toEqual(query.coveredUntil);
+    expect(query.coveredUntil!.getTime()).toBeLessThan(due.getTime());
+    expect(await findsOf(workspaceId)).toEqual([]);
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.workspaceId, workspaceId))).toEqual([]);
+    expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([]);
+  });
+
+  it('runs Mastodon on each instance, keeping what the others found when one fails', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase], lookBack: '1h' }), now);
+    await dispatchRuns(db, captureLogs().logger, 'hosted', now);
+    const query = await freeQuery(searchId, 'mastodon');
+    const [first] = await runsOf(query.id);
+    expect(first).toMatchObject({ searchId, since: new Date(now.getTime() - HOUR_MS), until: now });
+    const id = String(Date.now());
+    standIn.answer(MASTODON_PATH, { body: [toot(id, new Date(now.getTime() - 60_000), `<p>We ${phrase}</p>`), toot(`${id}1`, new Date(now.getTime() - 60_000), '<p>Hiring a web developer</p>')] });
+    // The page after holds nothing, so the instance has been read back to the start of the span.
+    standIn.answer(MASTODON_PATH, { body: [] });
+    const unreachable = 'http://127.0.0.1:1';
+    const runner = runnerOf('hosted');
+    const ran = await runOnce({ ...runner, sources: { ...runner.sources, mastodon: [standIn.origin, unreachable] } }, first!.id, now);
+    expect(ran).toMatchObject({ status: 'done', finds: 1, error: `Left unread: ${unreachable}` });
+    expect(await findsOf(workspaceId)).toEqual([{ url: `https://origin.test/@a/${id}`, title: null, snippet: null, site: 'mastodon', searchId }]);
+    // A first run is the search's own, so the query's coverage waits for its scheduled runs.
+    expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]!.coveredUntil).toEqual(now);
+  });
+
+  it('never queues a run of a Bluesky query, which the live listener reads instead', async () => {
+    const now = nextNow();
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, await newWorkspace(), search(), now);
+    const query = await freeQuery(searchId, 'bluesky');
+    await db.update(searchQueries).set({ backfilledAt: null }).where(eq(searchQueries.queryId, query.id));
+    await dispatchRuns(db, captureLogs().logger, 'hosted', now);
+    await dispatchRuns(db, captureLogs().logger, 'hosted', query.nextRunAt);
+    expect(await runsOf(query.id)).toEqual([]);
+  });
+});

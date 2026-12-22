@@ -1,41 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
-import { startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
+import { JETSTREAM_COMMIT as COMMIT, jetstreamPost as event, JETSTREAM_TIME as time, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
 import { blueskyFind, JetstreamStopped, listenToJetstream, MAX_PENDING, MAX_UNREADABLE, type BlueskyPost, type JetstreamOptions } from './jetstream.js';
 
-const COMMIT = 'network.bsky.jetstream.subscribeEvents#commit';
-const time = '2026-12-21T15:29:59.123456Z';
 
 let standIn: JetstreamStandIn;
 beforeAll(async () => {
   standIn = await startJetstreamStandIn();
 });
 afterAll(() => standIn.close());
-
-/** A frame with every field the live stream sent on 21 Dec 2026, in its order, with this test's own text. */
-const event = (seq: number, overrides: object = {}) => ({
-  $type: 'message',
-  payload: {
-    $type: COMMIT,
-    cid: 'bafyreigwnxqttkhzha2ig4io6wwht3qiugtor4ruglceyfdbnyq53a55fe',
-    collection: 'app.bsky.feed.post',
-    did: 'did:plc:7e6kocyzb77xkncplrkoojej',
-    operation: 'create',
-    record: {
-      $type: 'app.bsky.feed.post',
-      createdAt: '2020-01-01T00:00:00Z',
-      langs: ['en'],
-      reply: { parent: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' }, root: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' } },
-      text: `need a pool builder ${seq}`
-    },
-    rev: '3msx2efqjtc27',
-    rkey: `3msx${seq}`,
-    seq,
-    time,
-    witnessedAt: time,
-    ...overrides
-  }
-});
 
 interface Listening {
   posts: BlueskyPost[];

@@ -62,11 +62,12 @@ export function blueskyFind(found: BlueskyPost, query: Pick<ValidSourceQuery, 't
   return { url: found.url, title: null, snippet: found.text, published: { at: found.published, precision: 'time' }, source: 'bluesky' };
 }
 
-/** Resolves after `ms`, or as soon as the signal stops the listener. */
-const waitFor = (ms: number, signal: AbortSignal) => {
+/** Resolves after `ms`, or as soon as the signal stops the listener; at once when it already has. */
+export async function waitFor(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
   const either = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
-  return new Promise<void>(resolve => either.addEventListener('abort', () => resolve()));
-};
+  await new Promise<void>(resolve => either.addEventListener('abort', () => resolve()));
+}
 
 function socketOf(endpoint: string, cursor: number | null): WebSocket {
   const url = new URL(endpoint);

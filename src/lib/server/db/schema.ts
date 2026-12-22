@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../search/sites.js';
-import { FREQUENCIES, LOOK_BACKS, type SearchRoute } from '../runner/plan.js';
+import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
@@ -412,7 +412,8 @@ export const searches = pgTable(
 /**
  * One provider call plan, run on a schedule. Searches that ask the same thing of the same provider as often share it
  * by `hash` when they run on the app's keys (`workspace_id` null); a workspace on its own keys has its own. Each run
- * covers the time from `covered_until` to its slot.
+ * covers the time from `covered_until` to its slot. A free source's query is shared by every workspace; Bluesky's is
+ * matched against the live stream instead of run.
  */
 export const queries = pgTable(
   'queries',
@@ -420,7 +421,7 @@ export const queries = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     hash: text('hash').notNull().unique(),
     workspaceId: uuid('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
-    provider: text('provider').$type<SearchProviderId>().notNull(),
+    provider: text('provider').$type<QueryProvider>().notNull(),
     text: text('text').notNull(),
     exclusions: text('exclusions').array().notNull(),
     sites: text('sites').array().$type<SiteId[]>().notNull(),
@@ -514,4 +515,15 @@ export const usageDays = pgTable(
     primaryKey({ columns: [table.workspaceId, table.day, table.provider] }),
     check('usage_days_not_negative', sql`${table.calls} >= 0 and ${table.postsFetched} >= 0 and ${table.credits} >= 0`)
   ]
+);
+
+/** Where a live stream the worker reads left off, so a restarted worker picks up from there. */
+export const streamCursors = pgTable(
+  'stream_cursors',
+  {
+    stream: text('stream').primaryKey(),
+    cursor: bigint('cursor', { mode: 'number' }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull()
+  },
+  table => [check('stream_cursors_cursor_not_negative', sql`${table.cursor} >= 0`)]
 );

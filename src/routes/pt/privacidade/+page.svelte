@@ -34,13 +34,14 @@
   <p>Excluímos os dados quando a finalidade é cumprida, como exige a LGPD (arts. 15 e 16). Uma rotina diária exclui sessões e links expirados, contadores de limite e registros com mais de 6 meses.</p>
 
   <h2>Posts públicos que o ClientSearch encontra</h2>
-  <p>Para cada post, vaga ou trabalho público que um serviço de busca devolve para uma busca, o ClientSearch guarda o link, o site, o título quando houver e a data da publicação. Nunca guarda o texto do post, os comentários nem a página do link, e nunca visita essa página. A base legal é o legítimo interesse (art. 7º, IX), para posts que os autores tornaram públicos (art. 7º, § 4º). Um resultado que nenhum workspace salvou é excluído 90 dias depois de o ClientSearch encontrá-lo, e um hash do link é guardado para que o mesmo post não seja encontrado de novo.</p>
+  <p>Para cada post, vaga ou trabalho público que um serviço de busca devolve para uma busca, e cada post no Hacker News, no Mastodon ou no Bluesky que contém a frase de uma busca, o ClientSearch guarda o link, o site, o título quando houver e a data da publicação. Nunca guarda o texto do post, os comentários nem a página do link, e nunca visita essa página. A base legal é o legítimo interesse (art. 7º, IX), para posts que os autores tornaram públicos (art. 7º, § 4º). Um resultado que nenhum workspace salvou é excluído 90 dias depois de o ClientSearch encontrá-lo, e um hash do link é guardado para que o mesmo post não seja encontrado de novo.</p>
 
   <h2>Quem trata dados para nós</h2>
   <ul>
     <li>{legal.hosting}: hospeda o app e o banco de dados.</li>
     <li>{legal.emailProvider}: entrega os e-mails que enviamos a você.</li>
     <li>Os serviços de busca em que suas buscas rodam (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily e Exa): recebem as frases, os sites e as datas de cada busca, nunca seu e-mail ou sua conta. No plano vitalício ou em um servidor próprio, são as suas próprias contas nesses serviços.</li>
+    <li>A Algolia, que opera a busca do Hacker News: recebe as frases e as datas de cada busca, nunca seu e-mail ou sua conta. Os servidores do Mastodon e o Bluesky não recebem nada das suas buscas: o ClientSearch lê os posts públicos deles e faz a comparação por conta própria.</li>
   </ul>
   <p>Não vendemos seus dados nem os compartilhamos para publicidade. Só os revelamos a autoridades quando a lei ou uma ordem judicial exige.</p>
 
