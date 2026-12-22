@@ -4,6 +4,13 @@ import { businessProfiles, memberships, searches, workspaces } from '#lib/server
 import { webDatabase } from '#lib/server/db/web.js';
 import type { PageServerLoad } from './$types';
 
+/** What someone has to do before finds come in. Only the owner can fill in the profile and build searches. */
+function nextStep(owner: boolean, hasBusiness: boolean, hasSearches: boolean): 'business' | 'search' | null {
+  if (!owner) return null;
+  if (!hasBusiness) return 'business';
+  return hasSearches ? null : 'search';
+}
+
 export const load: PageServerLoad = async event => {
   const { user } = signedIn(event);
   const rows = await webDatabase()
@@ -17,6 +24,5 @@ export const load: PageServerLoad = async event => {
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id));
-  // Only the owner can fill in the profile and build searches.
-  return { email: user.email, workspaces: rows.map(({ role, hasBusiness, hasSearches, ...workspace }) => ({ ...workspace, toDo: role !== 'owner' ? null : !hasBusiness ? ('business' as const) : !hasSearches ? ('search' as const) : null })) };
+  return { email: user.email, workspaces: rows.map(({ role, hasBusiness, hasSearches, ...workspace }) => ({ ...workspace, toDo: nextStep(role === 'owner', hasBusiness, hasSearches) })) };
 };
