@@ -25,6 +25,7 @@ export const load: PageServerLoad = async event => {
       frequency: FREQUENCY_LABELS[search.frequency],
       paused: search.pausedAt !== null,
       estimate: credits ? creditsOf([search]) : null,
+      notifies: search.notifySince !== null,
       emails: emailText(search),
       emailsPaused: search.emailPausedAt !== null,
       emailFailedAt: failed.get(search.id) ?? null

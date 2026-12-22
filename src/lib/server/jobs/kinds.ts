@@ -1,4 +1,6 @@
-import { dispatchAlerts, EMAIL_JOB, sendAlert, type AlertSettings } from '../alerts/email.js';
+import { dispatchAlerts, type AlertSettings } from '../alerts/dispatch.js';
+import { EMAIL_JOB, sendAlert } from '../alerts/email.js';
+import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { dropLostReplies } from '../assistant.js';
 import type { Database } from '../db/client.js';
 import { sweepRetention } from '../retention.js';
@@ -13,7 +15,7 @@ export const DISPATCH_JOB = 'search-dispatch';
 /** The job that gives back the credits of reply ideas whose server stopped while it wrote them. */
 const LOST_REPLIES_JOB = 'lost-replies';
 
-/** The job that queues the emails of new finds that are due. */
+/** The job that queues the emails and notifications of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
 
 /** The work the worker knows how to do, by job kind. */
@@ -32,7 +34,8 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
       await dispatchAlerts(db, logger, now);
     },
-    [EMAIL_JOB]: (payload, context) => sendAlert(db, alerts, payload, context)
+    [EMAIL_JOB]: (payload, context) => sendAlert(db, alerts, payload, context),
+    [PUSH_JOB]: (payload, context) => sendPush(db, alerts.push, payload, context)
   };
 }
 

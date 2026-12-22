@@ -10,6 +10,7 @@ export function appEnv(overrides: Record<string, string | undefined>): WebEnv {
     EMAIL_FROM: 'ClientSearch <alerts@clientsearch.example>',
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
     ADMIN_EMAILS: 'one@clientsearch.example',
+    PUSH_PRIVATE_KEY: Buffer.alloc(32, 8).toString('base64'),
     PROVIDER_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
     ...overrides
   });

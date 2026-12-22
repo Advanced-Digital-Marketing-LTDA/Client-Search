@@ -27,8 +27,9 @@ const csp: Config['csp'] = {
   }
 };
 
+// The page that turns on notifications registers the service worker, so no other visitor's browser runs one.
 export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter(), csp })],
+  plugins: [sveltekit({ adapter: adapter(), csp, serviceWorker: { register: false } })],
   test: {
     environment: 'node',
     globalSetup: ['src/lib/server/testing/global-setup.ts'],

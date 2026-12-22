@@ -8,6 +8,8 @@ export interface Received {
   query: URLSearchParams;
   headers: IncomingHttpHeaders;
   body: string;
+  /** The body as it was sent, for one that is not text. */
+  bytes: Buffer;
 }
 
 export interface Answer {
@@ -35,19 +37,19 @@ export interface SearchStandIn {
 
 /**
  * A real HTTP server on this machine that answers each request with what a test queued for its path and keeps what it
- * received: the local stand-in for the search providers, and for Claude, in tests.
+ * received: the local stand-in for the search providers, for Claude and for browsers' push services, in tests.
  */
 export async function startSearchStandIn(): Promise<SearchStandIn> {
   const queued = new Map<string, Answer[]>();
   const responders = new Map<string, (request: Received) => Answer>();
   const received: Received[] = [];
   const server = createServer((request, response) => {
-    let body = '';
-    request.setEncoding('utf8');
-    request.on('data', chunk => (body += chunk));
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
       const url = new URL(request.url ?? '/', 'http://stand-in');
-      const arrived = { method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body };
+      const bytes = Buffer.concat(chunks);
+      const arrived = { method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body: bytes.toString('utf8'), bytes };
       received.push(arrived);
       const next = queued.get(url.pathname)?.shift() ?? responders.get(url.pathname)?.(arrived);
       if (!next) {

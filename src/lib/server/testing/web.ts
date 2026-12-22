@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
+import { PUSH_SERVICES } from '../alerts/devices.js';
 import { configureApp, type Outside } from '../app.js';
 import { SEARCH_ENDPOINTS } from '../search/adapter.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
+import { TEST_PUSH_PRIVATE_KEY } from './alerts.js';
 import { TEST_COMPANY } from './company.js';
 import { loadWebEnv } from '../env.js';
 import { captureLogs, type CapturedLogs } from './log-capture.js';
@@ -51,13 +53,14 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
     ADMIN_EMAILS: ADMIN_EMAIL,
     ADDRESS_HEADER: 'X-Forwarded-For',
+    PUSH_PRIVATE_KEY: TEST_PUSH_PRIVATE_KEY.toString('base64'),
     DEPLOYMENT_MODE: 'hosted',
     PROVIDER_KEY_ENCRYPTION_KEY: TEST_PROVIDER_KEY_ENCRYPTION_KEY.toString('base64'),
     PERPLEXITY_API_KEY: TEST_APP_PERPLEXITY_KEY,
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, ...outside });
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, pushServices: PUSH_SERVICES, ...outside });
   return {
     connection,
     catcher,

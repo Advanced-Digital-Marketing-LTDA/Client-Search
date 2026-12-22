@@ -1,11 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
 const PROVIDER_KEY = Buffer.alloc(32, 8);
+const PUSH_KEY = Buffer.alloc(32, 9);
 const db = {
   DATABASE_URL: LOCAL_DB,
   SMTP_URL: 'smtps://mailer:pass@smtp.example:465',
@@ -14,7 +15,8 @@ const db = {
   ADMIN_EMAILS: 'Owner@ClientSearch.example',
   ADDRESS_HEADER: 'X-Forwarded-For',
   DEPLOYMENT_MODE: 'hosted',
-  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY.toString('base64')
+  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY.toString('base64'),
+  PUSH_PRIVATE_KEY: PUSH_KEY.toString('base64')
 };
 const parsedRest = {
   SMTP_URL: db.SMTP_URL,
@@ -23,7 +25,8 @@ const parsedRest = {
   ADMIN_EMAILS: ['owner@clientsearch.example'],
   ADDRESS_HEADER: 'X-Forwarded-For',
   DEPLOYMENT_MODE: 'hosted',
-  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY
+  PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY,
+  PUSH_PRIVATE_KEY: PUSH_KEY
 };
 
 describe('loadWebEnv', () => {
@@ -263,8 +266,8 @@ describe('database URLs', () => {
 
 describe('loadWorkerEnv', () => {
   const mail = { ORIGIN: 'https://app.clientsearch.example', SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM };
-  const providers = { ...mail, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
-  const parsedProviders = { ...mail, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
+  const providers = { ...mail, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
+  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
 
   it('reads the database, log level, health check address, mail and provider settings, listening where the image says by default', () => {
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, TOTP_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
@@ -279,7 +282,7 @@ describe('loadWorkerEnv', () => {
       /^Invalid environment: DATABASE_URL: .*; LOG_LEVEL: .*; HOST: must name the address to listen on, such as 0\.0\.0\.0; PORT: /
     );
     for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port, ...providers })).toThrow(/^Invalid environment: PORT: /);
-    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; ORIGIN: .*; SMTP_URL: .*; EMAIL_FROM: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
+    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; ORIGIN: .*; SMTP_URL: .*; EMAIL_FROM: .*; PUSH_PRIVATE_KEY: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
   });
 
   it('checks the app keys as the web server does', () => {
@@ -321,6 +324,19 @@ describe('mail and sign-in settings', () => {
       expect(web({ EMAIL_FROM: from })).toThrow(/^Invalid environment: EMAIL_FROM: /);
     }
     expect(web({ EMAIL_FROM: 'nope' })).toThrow('EMAIL_FROM: must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+  });
+
+  it('takes a push key that is on the P-256 curve, and refuses any other', () => {
+    // The curve's order, in hex, is the first number that is no key; the one before it is the last that is.
+    const order = 'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551';
+    const last = Buffer.from(order.replace(/1$/, '0'), 'hex');
+    expect(web({ PUSH_PRIVATE_KEY: last.toString('base64') })().PUSH_PRIVATE_KEY).toEqual(last);
+    for (const hex of [order, '00'.repeat(32), 'ff'.repeat(32)]) expect(web({ PUSH_PRIVATE_KEY: Buffer.from(hex, 'hex').toString('base64') })).toThrow('Invalid environment: PUSH_PRIVATE_KEY: is not a key on the P-256 curve; make another with: openssl rand -base64 32');
+    expect(web({ PUSH_PRIVATE_KEY: undefined })).toThrow(/^Invalid environment: PUSH_PRIVATE_KEY: /);
+  });
+
+  it('reads the address of a sender with or without a name', () => {
+    expect(['ClientSearch <alerts@clientsearch.example>', '<alerts@clientsearch.example>', 'alerts@clientsearch.example'].map(senderAddress)).toEqual(Array(3).fill('alerts@clientsearch.example'));
   });
 
   it('decodes a 32-byte base64 encryption key and refuses any other length or text', async () => {

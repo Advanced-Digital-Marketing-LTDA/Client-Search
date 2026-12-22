@@ -29,6 +29,7 @@
   let emailHour = $derived(start.emailHour);
   let emailWeekday = $derived(start.emailWeekday);
   let emailTimeZone = $derived(start.emailTimeZone || (browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
+  let notify = $derived(start.notify);
   // A browser may name its time zone by an older name than the server lists.
   const timeZones = $derived(emailTimeZone === '' || builder.timeZones.includes(emailTimeZone) ? builder.timeZones : [emailTimeZone, ...builder.timeZones]);
   /** Every find marked in a preview, the latest first. */
@@ -169,7 +170,9 @@
   </fieldset>
 
   <fieldset class="card stack" disabled={busy}>
-    <legend>6. Get new finds by email</legend>
+    <legend>6. Hear about new finds</legend>
+    <label class="choice"><input type="checkbox" name="notify" bind:checked={notify} aria-describedby="notify-hint" /> Notify my devices</label>
+    <p class="muted" id="notify-hint">Turn on each phone or computer in <a href="/settings/notifications" target="_blank">Notifications</a>.</p>
     <label>Email me new finds
       <select name="emailFrequency" bind:value={emailFrequency} aria-describedby={describedBy('emailFrequency', 'emailFrequency-hint')}><option value="">Never</option>{#each builder.emailFrequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
     </label>

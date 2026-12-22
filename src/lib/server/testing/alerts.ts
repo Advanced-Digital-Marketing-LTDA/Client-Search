@@ -1,7 +1,49 @@
-import type { AlertSettings } from '../alerts/email.js';
+import { eq } from 'drizzle-orm';
+import type { AlertSettings } from '../alerts/dispatch.js';
+import { pushKeys, type PushSettings } from '../alerts/push.js';
+import { createUser } from '../auth/users.js';
+import type { Database } from '../db/client.js';
+import { finds, findScores, memberships, workspaceFinds } from '../db/schema.js';
 import { createMailer } from '../mail/mailer.js';
-import { ORIGIN } from './auth.js';
+import { ORIGIN, uniqueEmail } from './auth.js';
+import { newFind } from './finds.js';
 import { captureLogs } from './log-capture.js';
 
-/** Email settings for tests of jobs that send none: nothing answers at its mail server, so an email fails. */
-export const NO_EMAILS: AlertSettings = { mailer: createMailer('smtp://127.0.0.1:1', 'ClientSearch <alerts@clientsearch.example>', captureLogs().logger), origin: ORIGIN };
+/** The app's key for push services in tests. */
+export const TEST_PUSH_PRIVATE_KEY = Buffer.alloc(32, 7);
+export const TEST_PUSH: PushSettings = { ...pushKeys(TEST_PUSH_PRIVATE_KEY), contact: 'mailto:alerts@clientsearch.example' };
+
+/** Alert settings for tests of jobs that send none: nothing answers at its mail server, so an email fails. */
+export const NO_EMAILS: AlertSettings = { mailer: createMailer('smtp://127.0.0.1:1', 'ClientSearch <alerts@clientsearch.example>', captureLogs().logger), origin: ORIGIN, push: TEST_PUSH };
+
+/** A new user with a confirmed address and the workspace they own. */
+export interface Owned {
+  workspaceId: string;
+  userId: string;
+  email: string;
+}
+export async function newOwner(db: Database): Promise<Owned> {
+  const email = uniqueEmail('alerts');
+  const user = await createUser(db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
+  const [membership] = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
+  return { workspaceId: membership!.workspaceId, userId: user.id, email };
+}
+
+export interface FoundFields {
+  score?: number;
+  status?: 'new' | 'opened';
+  title?: string | null;
+  savedAt?: Date | null;
+  /** A find that is stored already. */
+  id?: string;
+}
+/** Gives a workspace a scored find, as a run of its search would. */
+export async function found(db: Database, search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, id }: FoundFields = {}): Promise<string> {
+  if (id === undefined) {
+    ({ id } = await newFind(db));
+    await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
+  }
+  await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, savedAt });
+  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', scoredAt: at });
+  return id;
+}

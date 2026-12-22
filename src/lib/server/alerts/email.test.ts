@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createSession } from '../auth/sessions.js';
 import { createUser } from '../auth/users.js';
-import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, users, workspaceFinds } from '../db/schema.js';
+import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, sessions, users, workspaceFinds } from '../db/schema.js';
 import { ALERTS_JOB, builtInSchedules, jobHandlers } from '../jobs/kinds.js';
 import { failAbandonedJobs, failJob, type ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
@@ -14,14 +15,17 @@ import { newFind } from '../testing/finds.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
-import { NO_EMAILS } from '../testing/alerts.js';
-import { dispatchAlerts, EMAIL_ATTEMPTS, EMAIL_JOB, failedEmails, MOST_AT_ONCE, sendAlert, type AlertSettings } from './email.js';
+import { found as foundIn, newOwner as newOwnerIn, NO_EMAILS, type FoundFields, type Owned } from '../testing/alerts.js';
+import { newPushBrowser } from '../testing/push-browser.js';
+import { saveDevice } from './devices.js';
+import { dispatchAlerts } from './dispatch.js';
+import { EMAIL_ATTEMPTS, EMAIL_JOB, failedEmails, MOST_AT_ONCE, sendAlert, type EmailSettings } from './email.js';
 import type { EmailSchedule } from './schedule.js';
 import { emailFields, emailScheduleOf, pauseEmails, searchOfEmailKey, stopEmails } from './settings.js';
 
 const { db, pool } = appConnection();
 let catcher: MailCatcher;
-let alerts: AlertSettings;
+let alerts: EmailSettings;
 beforeAll(async () => {
   catcher = await startMailCatcher();
   alerts = { mailer: createMailer(catcher.url, 'ClientSearch <alerts@clientsearch.example>', captureLogs().logger), origin: ORIGIN };
@@ -41,16 +45,7 @@ const nextNow = () => {
 const after = (time: Date, ms: number) => new Date(time.getTime() + ms);
 const quiet = () => captureLogs().logger;
 
-interface Owned {
-  workspaceId: string;
-  email: string;
-}
-async function newOwner(): Promise<Owned> {
-  const email = uniqueEmail('alerts');
-  const user = await createUser(db, quiet(), { email, passwordHash: null, verified: true }, new Date());
-  const [membership] = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
-  return { workspaceId: membership!.workspaceId, email };
-}
+const newOwner = () => newOwnerIn(db);
 
 /** Stores a search that emails its finds on a schedule from `since` on. */
 async function emailing(owner: Owned, schedule: EmailSchedule, since: Date, overrides: Partial<typeof searches.$inferInsert> = {}) {
@@ -61,16 +56,7 @@ async function emailing(owner: Owned, schedule: EmailSchedule, since: Date, over
   return search!;
 }
 
-/** Gives a workspace a scored find, as a run of its search would. */
-async function found(search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, id }: { score?: number; status?: 'new' | 'opened'; title?: string; savedAt?: Date | null; id?: string } = {}) {
-  if (id === undefined) {
-    ({ id } = await newFind(db));
-    await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
-  }
-  await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, savedAt });
-  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', scoredAt: at });
-  return id;
-}
+const found = (search: { id: string; workspaceId: string }, at: Date, fields?: FoundFields) => foundIn(db, search, at, fields);
 
 const notificationsOf = (workspaceId: string) => db.select().from(notifications).where(eq(notifications.workspaceId, workspaceId)).orderBy(asc(notifications.createdAt), asc(notifications.id));
 const toldIn = async (notificationId: string) => (await db.select({ findId: notificationFinds.findId }).from(notificationFinds).where(eq(notificationFinds.notificationId, notificationId))).map(row => row.findId);
@@ -79,7 +65,7 @@ const told = async (workspaceId: string) => Promise.all((await notificationsOf(w
 const nextAt = async (searchId: string) => (await db.select({ at: searches.emailNextAt }).from(searches).where(eq(searches.id, searchId)))[0]!.at;
 const mailsTo = (email: string) => catcher.messages().filter(mail => mail.to.includes(email));
 const jobOf = (attempt: number): ClaimedJob => ({ id: randomUUID(), kind: EMAIL_JOB, payload: {}, attempt, maxAttempts: EMAIL_ATTEMPTS, lockedBy: 'alerts-test', lockedUntil: new Date() });
-const send = (notificationId: string, now: Date, { settings = alerts, attempt = 1, logs = captureLogs() }: { settings?: AlertSettings; attempt?: number; logs?: ReturnType<typeof captureLogs> } = {}) =>
+const send = (notificationId: string, now: Date, { settings = alerts, attempt = 1, logs = captureLogs() }: { settings?: EmailSettings; attempt?: number; logs?: ReturnType<typeof captureLogs> } = {}) =>
   sendAlert(db, settings, { notificationId }, { job: jobOf(attempt), logger: logs.logger, now });
 
 describe('dispatchAlerts', () => {
@@ -97,7 +83,7 @@ describe('dispatchAlerts', () => {
     const due = after(now, HOUR_MS);
     const logs = captureLogs();
     expect(await dispatchAlerts(db, logs.logger, due)).toMatchObject({ emails: 1, finds: 2 });
-    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Email alerts dispatched', due: 1, emails: 1, finds: 2, failed: 0 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Alerts dispatched', due: 1, emails: 1, pushes: 0, finds: 2, failed: 0 });
     expect(await told(owner.workspaceId)).toEqual([[atStart, atScore].sort()]);
     const [notification] = await notificationsOf(owner.workspaceId);
     expect(notification).toMatchObject({ searchId: search.id, channel: 'email', createdAt: due, attemptedAt: null, sentAt: null, failedAt: null });
@@ -181,10 +167,23 @@ describe('dispatchAlerts', () => {
     const good = await emailing(fine, { frequency: 'immediate' }, now);
     await found(good, now);
     const logs = captureLogs();
-    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('The email alerts of 1 of 2 searches could not be queued');
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Email alert could not be queued', searchId: bad.id, err: expect.objectContaining({ message: expect.stringContaining('not a time zone') }) }));
+    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('1 of 2 alerts could not be queued');
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Alert could not be queued', channel: 'email', searchId: bad.id, err: expect.objectContaining({ message: expect.stringContaining('not a time zone') }) }));
     expect(await told(fine.workspaceId)).toHaveLength(1);
     await db.delete(searches).where(eq(searches.id, bad.id));
+  });
+
+  it('tells of a find both by email and on the devices of its user', async () => {
+    const now = nextNow();
+    const owner = await newOwner();
+    const { session } = await createSession(db, quiet(), owner.userId, 'signed_in', now);
+    await saveDevice(db, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
+    const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now });
+    const id = await found(search, now);
+    expect(await dispatchAlerts(db, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, finds: 2 });
+    const channels = await db.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, id));
+    expect(channels.map(row => row.channel).sort()).toEqual(['email', 'push']);
+    await db.delete(sessions).where(eq(sessions.id, session.id));
   });
 
   it('never records a find in two emails, whatever comes when and however many workers dispatch at once', async () => {
@@ -372,7 +371,7 @@ describe('the worker’s jobs', () => {
     const owner = await newOwner();
     await found(await emailing(owner, { frequency: 'immediate' }, now), now);
     const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: {} as never, sources: {} as never, claude: '' };
-    const handlers = jobHandlers(db, runner, alerts);
+    const handlers = jobHandlers(db, runner, { ...NO_EMAILS, ...alerts });
     const context = { job: jobOf(1), logger: quiet(), now, signal: new AbortController().signal };
     await handlers[ALERTS_JOB]!({}, context);
     const [notification] = await notificationsOf(owner.workspaceId);

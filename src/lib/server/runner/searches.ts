@@ -47,7 +47,9 @@ export const newSearch = z
     minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE),
     examples: z.array(ratedExample).max(EXAMPLES_LIMIT).default([]),
     /** When it emails its new finds, or null for never. */
-    email: emailSchedule.nullable().default(null)
+    email: emailSchedule.nullable().default(null),
+    /** Whether it notifies the owner's devices of its new finds. */
+    notify: z.boolean().default(false)
   })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
@@ -142,8 +144,8 @@ export async function saveSearch(db: Database, logger: Logger, keys: KeySettings
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
-    const { email, ...fields } = search;
-    const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now) }).returning({ id: searches.id }));
+    const { email, notify, ...fields } = search;
+    const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now), notifySince: notify ? now : null }).returning({ id: searches.id }));
     const asked = await linkQueries(tx, keys, workspaceId, lifetime, id, search, now);
     logger.debug({ workspaceId, searchId: id, phrases: search.phrases.length, providers: search.routes.length, queries: asked }, 'Search saved');
     return id;
@@ -162,12 +164,13 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
-    const { email, ...fields } = search;
+    const { email, notify, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
     const { emailNextAt, ...emails } = emailFields(email, now);
     if (email !== null) Object.assign(emails, { emailSince: sql`coalesce(${searches.emailSince}, ${now})`, emailNextAt: sql`case when ${searches.emailNextAt} <= ${now} then ${searches.emailNextAt} else ${emailNextAt} end` });
     else Object.assign(emails, { emailNextAt });
-    const updated = await tx.update(searches).set({ ...fields, ...emails }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
+    const notifySince = notify ? sql`coalesce(${searches.notifySince}, ${now})` : null;
+    const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys, workspaceId, await checkKeys(tx, logger, keys, workspaceId, search), searchId, search, now);
     return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
   });

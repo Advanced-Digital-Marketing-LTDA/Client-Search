@@ -1,0 +1,112 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { submitting } from '#lib/forms.js';
+  import { pushState, turnOnPush, type PushState } from '#lib/push.js';
+  let { data, form } = $props();
+  let busy = $state(false);
+  let browser = $state<PushState>();
+  let problem = $state('');
+  let subscription = $state('');
+  let turnedOnForm: HTMLFormElement;
+  const here = $derived(data.devices.find(device => device.here));
+  /** Whether this browser takes the notifications the server sends it. It may have dropped them on its own. */
+  const on = $derived(here !== undefined && here.endedAt === null && browser?.endpoint === here.endpoint);
+  const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
+
+  const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  async function look() {
+    try {
+      browser = await pushState();
+    } catch (error) {
+      problem = `This browser’s notifications could not be checked: ${message(error)}`;
+    }
+  }
+  onMount(look);
+
+  async function turnOn() {
+    busy = true;
+    problem = '';
+    try {
+      const answer = await turnOnPush(data.publicKey);
+      await look();
+      if (answer === null) {
+        if (!browser?.blocked) problem = 'Notifications were not allowed. Try again and choose Allow.';
+        return;
+      }
+      subscription = answer;
+    } catch (error) {
+      problem = `This browser could not turn on notifications: ${message(error)}`;
+    } finally {
+      busy = false;
+    }
+  }
+  // Sent once the field holds what the browser answered.
+  $effect(() => {
+    if (subscription) turnedOnForm.requestSubmit();
+  });
+</script>
+
+<svelte:head><title>Notifications · ClientSearch</title></svelte:head>
+
+<main class="narrow">
+  <p><a href="/app">Back to your finds</a></p>
+  <h1>Notifications</h1>
+  <p>See new finds on this phone or computer as they come in, even with ClientSearch closed.</p>
+  {#if form?.errors}<p class="error" role="alert">{Object.values(form.errors)[0]}</p>{/if}
+  {#if form?.turnedOff}<p class="success" role="status">Turned off.</p>{/if}
+
+  <section class="card stack" aria-labelledby="here-heading">
+    <h2 id="here-heading">This device</h2>
+    {#if problem}<p class="error" role="alert">{problem}</p>{/if}
+    {#if !browser}
+      {#if !problem}<p class="muted" role="status">Checking this browser…</p>{/if}
+    {:else if browser.missing === 'home-screen'}
+      <p>On an iPhone or iPad, notifications work from the Home Screen. Tap Share, then Add to Home Screen. Open ClientSearch from there, sign in and come back to this page.</p>
+    {:else if browser.missing === 'unsupported'}
+      <p>This browser cannot show notifications. Open this page in Chrome, Edge, Firefox or Safari.</p>
+    {:else if browser.blocked}
+      <p>Notifications from ClientSearch are blocked. Allow them for this site in your browser’s settings, then reload this page.</p>
+    {:else if on}
+      <p class="success" role="status">On.</p>
+    {:else}
+      <p>{here ? 'This browser stopped taking notifications. Turn them on again to get them.' : 'Off.'}</p>
+      <button class="primary" onclick={turnOn} disabled={busy}>{busy ? 'Turning on…' : 'Turn on notifications on this device'}</button>
+    {/if}
+    <form method="POST" action="?/on" hidden bind:this={turnedOnForm} {@attach submitting(sending => (busy = sending))}><input type="hidden" name="subscription" value={subscription} /></form>
+  </section>
+
+  <section class="card stack" aria-labelledby="searches-heading">
+    <h2 id="searches-heading">Searches that notify you</h2>
+    {#if data.notifying.length > 0}
+      <ul>{#each data.notifying as name, at (at)}<li>{name}</li>{/each}</ul>
+    {:else}
+      <p>{data.searches === 0 ? 'You have no searches yet.' : 'None of your searches notifies you.'}</p>
+    {/if}
+    <p>{#if data.searches === 0}<a href="/app/searches/new">Build your first search</a>{:else}<a href="/app/searches">Choose in each search’s settings</a>{/if}</p>
+  </section>
+
+  <section class="card stack" aria-labelledby="devices-heading">
+    <h2 id="devices-heading">Devices with notifications on</h2>
+    {#each data.devices as device (device.id)}
+      <form method="POST" action="?/off" class="bar" {@attach submitting(sending => (busy = sending))}>
+        <input type="hidden" name="device" value={device.id} />
+        <div>
+          <strong>{device.name}</strong> <span class="muted">{device.here ? 'this device, ' : ''}since {day(device.createdAt)}</span>
+          {#if device.endedAt}
+            <p class="error">It stopped taking notifications on {day(device.endedAt)}. Turn them on again there.</p>
+          {:else if device.failedAt}
+            <p class="error">The last notification could not be delivered on {day(device.failedAt)}.</p>
+          {/if}
+        </div>
+        <button disabled={busy}>Turn off on {device.name}</button>
+      </form>
+    {:else}
+      <p class="muted">None yet. Signing out of a device turns off its notifications too.</p>
+    {/each}
+  </section>
+</main>
+
+<style>
+  section p, section ul { margin: 0; }
+  li { overflow-wrap: anywhere; }
+</style>

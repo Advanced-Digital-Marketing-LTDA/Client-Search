@@ -40,6 +40,7 @@
     <nav aria-label="Account">
       <a href="/app/searches">Searches</a>
       <a href="/settings/business">Business profile</a>
+      <a href="/settings/notifications">Notifications</a>
       <a href="/settings/security">Security settings</a>
       <a href="/settings/privacy">Privacy settings</a>
       <a href="/settings/keys">Provider keys</a>

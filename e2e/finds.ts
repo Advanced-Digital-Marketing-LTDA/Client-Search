@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
-import { dispatchAlerts, EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
+import { dispatchAlerts } from '../src/lib/server/alerts/dispatch.js';
+import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
 import { finds, findScores, memberships, replyIdeas, searches, users, workspaceFinds } from '../src/lib/server/db/schema.js';

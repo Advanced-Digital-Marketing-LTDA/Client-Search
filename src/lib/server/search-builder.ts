@@ -64,6 +64,7 @@ export interface SearchValues {
   emailHour: string;
   emailWeekday: string;
   emailTimeZone: string;
+  notify: boolean;
   /** The finds of its previews the user marked relevant or not, as JSON. */
   examples: string;
 }
@@ -87,6 +88,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
     frequency: '1d',
     minScore: String(DEFAULT_MIN_SCORE),
     ...NO_EMAIL,
+    notify: true,
     examples: '[]'
   };
 };
@@ -106,6 +108,7 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   emailHour: String(search.emailHour ?? NO_EMAIL.emailHour),
   emailWeekday: String(search.emailWeekday ?? NO_EMAIL.emailWeekday),
   emailTimeZone: search.emailTimeZone ?? NO_EMAIL.emailTimeZone,
+  notify: search.notifySince !== null,
   examples: JSON.stringify(search.examples ?? [])
 });
 
@@ -215,6 +218,7 @@ const searchForm = z
     emailHour: z.string(),
     emailWeekday: z.string(),
     emailTimeZone: z.string(),
+    notify: z.boolean(),
     examples: markedFinds
   })
   .transform(({ sites, providers, minScore, emailFrequency, emailHour, emailWeekday, emailTimeZone, ...rest }, context): NewSearch => {
@@ -238,7 +242,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;

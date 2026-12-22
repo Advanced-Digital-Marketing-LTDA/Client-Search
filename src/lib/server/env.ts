@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { z } from 'zod';
 import { credentialValue, DEPLOYMENT_MODES, PROVIDER_IDS, PROVIDERS, type ProviderId } from './providers/registry.js';
 
@@ -64,17 +65,29 @@ export function smtpAllowsPlainText(value: string): boolean {
 
 const emailAddress = z.email().transform(value => value.toLowerCase());
 
+/** The address of a sender written with or without a name. */
+export function senderAddress(from: string): string {
+  return /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(from)?.[1] ?? from;
+}
+
 /** A sender such as alerts@example.com or ClientSearch <alerts@example.com>. */
-const emailFrom = z.string().refine(value => {
-  const match = /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(value);
-  return z.email().safeParse(match ? match[1] : value).success;
-}, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+const emailFrom = z.string().refine(value => z.email().safeParse(senderAddress(value)).success, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
 
 /** 32 random bytes in base64, as `openssl rand -base64 32` prints them. */
 const encryptionKey = z
   .string()
   .regex(/^[A-Za-z0-9+/]{43}=$/, 'must be 32 random bytes in base64; make one with: openssl rand -base64 32')
   .transform(value => Buffer.from(value, 'base64'));
+
+/** The private key that signs web push notifications: 32 random bytes in base64 that are a key on the P-256 curve, as all but one in four billion are. */
+const pushKey = encryptionKey.refine(value => {
+  try {
+    createECDH('prime256v1').setPrivateKey(value);
+  } catch {
+    return false;
+  }
+  return true;
+}, 'is not a key on the P-256 curve; make another with: openssl rand -base64 32');
 
 /** Comma-separated emails of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
 const adminEmails = z
@@ -119,6 +132,7 @@ const webSchema = coreSchema
     EMAIL_FROM: emailFrom,
     TOTP_ENCRYPTION_KEY: encryptionKey,
     ADMIN_EMAILS: adminEmails,
+    PUSH_PRIVATE_KEY: pushKey,
     ADDRESS_HEADER: addressHeader.optional(),
     XFF_DEPTH: forwardedDepth.optional(),
     ...providerSettings
@@ -151,6 +165,7 @@ const workerSchema = z
     ORIGIN: origin,
     SMTP_URL: smtpUrl,
     EMAIL_FROM: emailFrom,
+    PUSH_PRIVATE_KEY: pushKey,
     ...providerSettings
   })
   // Checked even when other settings are bad, so one error still names every bad variable.

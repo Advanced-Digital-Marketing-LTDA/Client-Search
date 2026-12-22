@@ -70,6 +70,7 @@ export const workspaceFinds = pgTable(
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     index('workspace_finds_find_id_idx').on(table.findId),
+    index('workspace_finds_search_id_idx').on(table.searchId, table.createdAt),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
     check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`),
     check('workspace_finds_before_hidden', sql`(${table.status} = 'hidden') = (${table.statusBeforeHidden} is not null) and ${table.statusBeforeHidden} is distinct from 'hidden'`)
@@ -195,6 +196,29 @@ export const sessions = pgTable(
   },
   table => [index('sessions_user_id_idx').on(table.userId), index('sessions_expires_at_idx').on(table.expiresAt), check('sessions_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
 );
+
+/**
+ * A browser that shows notifications of new finds, by the address its push service gave it. It belongs to the sign-in
+ * it was turned on in, so signing out there, or everywhere, ends its notifications too.
+ */
+export const pushDevices = pgTable('push_devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: text('session_id')
+    .notNull()
+    .unique()
+    .references(() => sessions.id, { onDelete: 'cascade' }),
+  /** Its browser and system, such as Chrome on Android. */
+  name: text('name').notNull(),
+  endpoint: text('endpoint').notNull().unique(),
+  /** The browser's public key and secret, which each notification is encrypted for. */
+  p256dh: text('p256dh').notNull(),
+  auth: text('auth').notNull(),
+  createdAt: createdAt(),
+  /** When the last notification could not be delivered; cleared once one is. */
+  failedAt: timestamp('failed_at', { withTimezone: true }),
+  /** When its push service said it takes no more notifications, such as after its user blocked them. */
+  endedAt: timestamp('ended_at', { withTimezone: true })
+});
 
 export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password', 'change_email']);
 
@@ -492,7 +516,9 @@ export const searches = pgTable(
     emailSince: timestamp('email_since', { withTimezone: true }),
     emailPausedAt: timestamp('email_paused_at', { withTimezone: true }),
     /** What the links in its emails that pause them or turn them off carry, so they work without signing in. */
-    emailKey: uuid('email_key').unique().defaultRandom()
+    emailKey: uuid('email_key').unique().defaultRandom(),
+    /** When it was last set to notify its owner's devices of new finds: it tells of no find that came before. Null when it notifies none. */
+    notifySince: timestamp('notify_since', { withTimezone: true })
   },
   table => [
     index('searches_workspace_id_idx').on(table.workspaceId),
@@ -507,7 +533,7 @@ export const searches = pgTable(
 );
 
 /** How a workspace is told of new finds. */
-export const alertChannel = pgEnum('alert_channel', ['email']);
+export const alertChannel = pgEnum('alert_channel', ['email', 'push']);
 
 /**
  * One message that tells a workspace of new finds, recorded with them before it is sent. `attempted_at` is set just

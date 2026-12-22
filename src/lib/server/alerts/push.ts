@@ -1,0 +1,171 @@
+import { createECDH } from 'node:crypto';
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import { generateRequestDetails } from 'web-push';
+import { z } from 'zod';
+import type { PushMessage } from '../../push-message.js';
+import type { Database, Queryable } from '../db/client.js';
+import { finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
+import { ofScore } from '../finds.js';
+import { enqueueJob } from '../jobs/queue.js';
+import type { JobContext } from '../jobs/worker.js';
+import { NOTHING, type Queued } from './email.js';
+import { recordMessage, waitingFinds } from './record.js';
+
+/** The job that sends one notification to one device. */
+export const PUSH_JOB = 'alert-push';
+/** How many times a notification is tried, over about 10 minutes: later than that, the find is in the inbox anyway. */
+export const PUSH_ATTEMPTS = 5;
+/** How long a push service keeps a notification for a device that is off. */
+const KEPT_SECONDS = 86_400;
+const PUSH_TIMEOUT_MS = 15_000;
+/** The longest title or summary a notification carries; phones show less, and a push service takes at most 4 KB. */
+const LONGEST_TEXT = 200;
+
+export interface PushSettings {
+  /** The key browsers know the app by, and the one that signs its notifications, in base64url. */
+  publicKey: string;
+  privateKey: string;
+  /** How a push service reaches the app's operator, as a mailto: address. */
+  contact: string;
+}
+
+/** The keys of the app for push services, from PUSH_PRIVATE_KEY. */
+export function pushKeys(privateKey: Buffer): Pick<PushSettings, 'publicKey' | 'privateKey'> {
+  const curve = createECDH('prime256v1');
+  curve.setPrivateKey(privateKey);
+  return { publicKey: curve.getPublicKey('base64url'), privateKey: privateKey.toString('base64url') };
+}
+
+/** A search that notifies devices and is not paused. */
+const notifying = and(isNotNull(searches.notifySince), isNull(searches.pausedAt));
+
+/** A device of the workspace's owner that takes notifications and is still signed in. */
+const liveDevices = (db: Queryable, now: Date) =>
+  db
+    .select({ id: pushDevices.id, workspaceId: memberships.workspaceId, createdAt: pushDevices.createdAt })
+    .from(pushDevices)
+    .innerJoin(sessions, eq(sessions.id, pushDevices.sessionId))
+    .innerJoin(memberships, and(eq(memberships.userId, sessions.userId), eq(memberships.role, 'owner')))
+    .where(and(isNull(pushDevices.endedAt), gt(sessions.expiresAt, now)))
+    .as('live_devices');
+
+/** The searches that notify devices, of owners who have one. */
+export async function pushesDue(db: Queryable, now: Date): Promise<string[]> {
+  const live = liveDevices(db, now);
+  const due = await db.selectDistinct({ id: searches.id }).from(searches).innerJoin(live, eq(live.workspaceId, searches.workspaceId)).where(notifying).orderBy(asc(searches.id));
+  return due.map(({ id }) => id);
+}
+
+/** Records one notification of a search's waiting finds and queues it for each device. It tells of no find that came before the first of them was turned on. */
+export async function queuePush(tx: Queryable, logger: Logger, searchId: string, now: Date): Promise<Queued> {
+  const [search] = await tx
+    .select()
+    .from(searches)
+    .where(and(eq(searches.id, searchId), notifying))
+    .for('update', { skipLocked: true });
+  if (!search) {
+    logger.debug({ searchId }, 'Notification not queued: the search changed or another worker has it');
+    return NOTHING;
+  }
+  const live = liveDevices(tx, now);
+  const devices = await tx.select().from(live).where(eq(live.workspaceId, search.workspaceId)).orderBy(asc(live.createdAt));
+  const [first] = devices;
+  if (!first) return NOTHING;
+  const waiting = await waitingFinds(tx, searchId, 'push', sql`${workspaceFinds.createdAt} >= ${first.createdAt}`);
+  if (waiting.length === 0) return NOTHING;
+  const notificationId = await recordMessage(tx, search, 'push', waiting, now);
+  for (const { id: deviceId } of devices) await enqueueJob(tx, logger, { kind: PUSH_JOB, payload: { notificationId, deviceId }, runAt: now, dedupeKey: `${PUSH_JOB}:${notificationId}:${deviceId}`, maxAttempts: PUSH_ATTEMPTS });
+  logger.debug({ searchId, notificationId, finds: waiting.length, devices: devices.length }, 'Notification queued');
+  return { messages: 1, finds: waiting.length };
+}
+
+/** A text cut between characters, never inside one. */
+const shortened = (text: string) => {
+  const characters = Array.from(text);
+  return characters.length > LONGEST_TEXT ? `${characters.slice(0, LONGEST_TEXT - 1).join('')}…` : text;
+};
+
+/** The notification for these finds of a search, best first. */
+export function pushMessage(tag: string, search: { id: string; name: string }, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
+  const best = told[0]!;
+  const title = shortened(best.title ?? best.summary);
+  if (told.length === 1) return { title, body: `Score ${best.score} · ${best.site} · ${search.name}`, path: `/app/finds/${best.id}`, tag };
+  return { title: `${told.length} new finds: ${search.name}`, body: `Best: ${title}`, path: `/app?${new URLSearchParams({ search: search.id })}`, tag };
+}
+
+const pushPayload = z.object({ notificationId: z.uuid(), deviceId: z.uuid() });
+/** What a push service answers for a browser that takes no more notifications. */
+const GONE = new Set([404, 410]);
+
+/** Posts one notification to a device's push service. Returns false when the service says the device takes no more. Throws, after logging, on any other refusal. */
+async function post(logger: Logger, settings: PushSettings, device: typeof pushDevices.$inferSelect, message: PushMessage, signal: AbortSignal): Promise<boolean> {
+  const { endpoint, p256dh, auth } = device;
+  const service = new URL(endpoint).host;
+  const { headers, body } = generateRequestDetails({ endpoint, keys: { p256dh, auth } }, JSON.stringify(message), {
+    vapidDetails: { subject: settings.contact, publicKey: settings.publicKey, privateKey: settings.privateKey },
+    TTL: KEPT_SECONDS,
+    urgency: 'high'
+  });
+  logger.debug({ deviceId: device.id, service }, 'Notification sent to the push service');
+  let response: Response;
+  try {
+    response = await fetch(endpoint, { method: 'POST', headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, String(value)])), body: new Uint8Array(body!), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(PUSH_TIMEOUT_MS)]) });
+  } catch (err) {
+    logger.warn({ deviceId: device.id, service, err }, 'Push service could not be reached');
+    throw new Error(`The push service ${service} could not be reached`, { cause: err });
+  }
+  const answer = await response.text();
+  if (response.ok) return true;
+  logger.warn({ deviceId: device.id, service, status: response.status, body: answer }, 'Push service refused a notification');
+  if (GONE.has(response.status)) return false;
+  throw new Error(`The push service ${service} answered ${response.status}`);
+}
+
+/**
+ * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
+ * notifies no more, or its user has seen every find in it. A refusal is tried again: a notification that arrives twice
+ * shows once, by its tag.
+ */
+export async function sendPush(db: Database, settings: PushSettings, payload: unknown, { logger, now, signal }: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
+  const { notificationId, deviceId } = pushPayload.parse(payload);
+  const [row] = await db
+    .select({ device: pushDevices, search: { id: searches.id, name: searches.name } })
+    .from(notifications)
+    .innerJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
+    .innerJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
+    .where(eq(notifications.id, notificationId));
+  const told = await db
+    .select({ id: finds.id, site: finds.site, title: finds.title, summary: findScores.summary, score: findScores.intent })
+    .from(notificationFinds)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .innerJoin(findScores, ofScore)
+    .where(and(eq(notificationFinds.notificationId, notificationId), eq(workspaceFinds.status, 'new')))
+    .orderBy(desc(findScores.intent), asc(finds.id));
+  if (!row || told.length === 0) {
+    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen');
+    return;
+  }
+  const { device, search } = row;
+  const isDevice = eq(pushDevices.id, deviceId);
+  let taken: boolean;
+  try {
+    taken = await post(logger, settings, device, pushMessage(notificationId, search, told), signal);
+  } catch (err) {
+    await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
+    logger.error({ err, notificationId, deviceId }, 'Notification not sent');
+    throw err;
+  }
+  if (!taken) {
+    await db.update(pushDevices).set({ endedAt: now }).where(isDevice);
+    logger.warn({ notificationId, deviceId }, 'Device takes no more notifications; its user is told to turn them on again');
+    return;
+  }
+  await db.update(pushDevices).set({ failedAt: null }).where(isDevice);
+  await db
+    .update(notifications)
+    .set({ attemptedAt: now, sentAt: now })
+    .where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
+  logger.info({ notificationId, deviceId, searchId: search.id, finds: told.length }, 'Notification sent');
+}

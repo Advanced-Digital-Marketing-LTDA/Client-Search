@@ -26,7 +26,7 @@ export const PREVIEW_TIMEOUT_MS = 90_000;
 /** The preview's searches took longer than it may. */
 export class PreviewTooLate extends Error {}
 
-export interface PreviewContext extends Outside {
+export interface PreviewContext extends Pick<Outside, 'claude' | 'search'> {
   db: Database;
   logger: Logger;
   keys: KeySettings;
