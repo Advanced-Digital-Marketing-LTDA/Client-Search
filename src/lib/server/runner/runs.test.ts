@@ -17,6 +17,7 @@ import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE }
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { creditBalance, dispatchRuns, HOLD_REASON, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
+import { SCORES_AT_A_TIME } from './scoring.js';
 import { deleteSearch, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -1151,6 +1152,7 @@ describe('free sources', () => {
 
 describe('scoring in runs', () => {
   const claudeDown = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+  const claudeLimited = { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
   /** A workspace with credits and a search whose first run is queued. */
   const queued = async () => {
     const now = nextNow();
@@ -1242,6 +1244,71 @@ describe('scoring in runs', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run left out a workspace: it has no Claude key to score finds with', queryId: query.id, workspaceId: keyless }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Run left out a workspace: its Claude key cannot be read', queryId: query.id, workspaceId: unreadable }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude turned down its own key', workspaceId: refused }));
+  });
+
+  it('keeps what an attempt scored before it failed, charging nothing for it, and has the next one score only the rest', async () => {
+    const { now, workspaceId, runId, query } = await queued();
+    const answer = perplexityAnswer(...Array.from({ length: SCORES_AT_A_TIME + 2 }, () => `https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    standIn.answer(pathOf('perplexity'), answer);
+    const before = claude.received().length;
+    let scored = 0;
+    claude.respond(MESSAGES_PATH, () => ((scored += 1) > SCORES_AT_A_TIME ? claudeDown : claudeAnswer(PLAIN_SCORE)));
+    await expect(runOnce(runnerOf('hosted'), runId, now)).rejects.toThrow('Claude answered 529');
+    expect(await findsOf(workspaceId)).toHaveLength(SCORES_AT_A_TIME);
+    expect(await creditBalance(db, workspaceId)).toBe(10);
+    expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]!.coveredUntil).toEqual(query.coveredUntil);
+
+    // Claude refuses what is left, but the run brought finds already, so it takes its credits.
+    const again = claude.received().length;
+    expect(again).toBeLessThanOrEqual(before + SCORES_AT_A_TIME + 2);
+    claude.respond(MESSAGES_PATH, () => claudeAnswer('', { stop_reason: 'refusal' }));
+    standIn.answer(pathOf('perplexity'), answer);
+    expect(await runOnce(runnerOf('hosted'), runId, now)).toMatchObject({ status: 'done', finds: SCORES_AT_A_TIME, error: 'Left unscored: 2' });
+    answerScores(claude);
+    expect(claude.received()).toHaveLength(again + 2);
+    expect(await creditBalance(db, workspaceId)).toBe(9);
+  });
+
+  it('gives a free run’s finds to the rest while Claude limits one workspace’s own key, and leaves it out only on the last attempt', async () => {
+    const saved = nextNow();
+    const phrase = newPhrase();
+    const [hosted, limited] = [await newWorkspace(), await newWorkspace(saved)];
+    await saveOwnKey(limited);
+    const ids = [];
+    for (const workspaceId of [hosted, limited]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, ids));
+    const query = (await freeQueriesOf(ids[0]!)).find(each => each.provider === 'hackernews')!;
+    const runAt = async (due: Date) => {
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+      return (await runsOf(query.id)).at(-1)!.id;
+    };
+    const finding = (id: string, at: Date) => {
+      standIn.answer(HN_PATH, hackerNewsAnswer([story(id, new Date(at.getTime() - 60_000), `Ask HN: ${phrase}`)]));
+      standIn.answer(HN_PATH, hackerNewsAnswer([]));
+    };
+    const limit = () => claude.respond(MESSAGES_PATH, request => (request.headers.authorization === `Bearer claude-${limited}` ? claudeLimited : claudeAnswer(PLAIN_SCORE)));
+    const first = query.nextRunAt;
+    const firstRun = await runAt(first);
+    limit();
+    const id = String(Date.now());
+    finding(id, first);
+    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Claude limits the key of 1 of the 2 workspaces the run is for');
+    expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
+    answerScores(claude);
+    finding(id, first);
+    expect(await runOnce(runnerOf('hosted'), firstRun, first)).toMatchObject({ status: 'done', finds: 1 });
+    expect(await findsOf(limited)).toMatchObject([{ url: (await findsOf(hosted))[0]!.url }]);
+
+    const second = new Date(first.getTime() + 3_600_000);
+    const secondRun = await runAt(second);
+    limit();
+    finding(`${id}1`, second);
+    const logs = captureLogs();
+    await runQuery(db, runnerOf('hosted'), { runId: secondRun }, { job: { ...jobOf(second), attempt: RUN_ATTEMPTS }, logger: logs.logger, now: second, signal: new AbortController().signal });
+    answerScores(claude);
+    expect((await runsOf(query.id)).find(run => run.id === secondRun)).toMatchObject({ status: 'done', finds: 1, error: expect.stringMatching(new RegExp(`; Claude limits the key of: ${limited}$`)) });
+    expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([2, 1]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude limits its own key', workspaceId: limited }));
   });
 
   it('charges nothing for a run whose every find Claude left unscored', async () => {

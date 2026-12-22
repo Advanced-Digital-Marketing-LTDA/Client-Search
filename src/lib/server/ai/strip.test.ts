@@ -91,7 +91,7 @@ describe('forClaude', () => {
   });
 
   it('lets no name through after words that introduce one', () => {
-    const name = fc.stringMatching(/^[A-Z][b-df-hj-np-tv-z]{2,8}$/);
+    const name = fc.stringMatching(/^[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]{2,8}$/u);
     const cue = fc.constantFrom('my name is', 'My name is', 'Regards,', 'ask for', 'Posted by', 'Meu nome é', 'Me chamo', 'Mrs.', 'Dr');
     fc.assert(
       fc.property(around, around, cue, name, fc.option(name, { nil: undefined }), (before, after, cue, first, last) => {
