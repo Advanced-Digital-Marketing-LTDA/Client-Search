@@ -1,11 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { SITE_IDS, SITES } from '../search/sites.js';
+import type { KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import type { EmailFrequency } from './alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
 import { newSearch, OFFER_LIMIT } from './runner/searches.js';
-import { creditsOf, emailText, searchIn, valuesIn, withDraft, type SearchValues } from './search-builder.js';
+import { creditsOf, emailText, searchIn, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
 
 const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', examples: '[]' };
@@ -17,6 +18,13 @@ const errorsOf = (changes: Partial<SearchValues>) => {
   return read.ok ? undefined : { status: read.failure.status, errors: read.failure.data.errors, kept: read.failure.data.values };
 };
 const refusal = (changes: Partial<SearchValues>, errors: Record<string, string>) => expect(errorsOf(changes)).toEqual({ status: 400, errors, kept: { ...filled, ...changes } });
+
+describe('takesCredits', () => {
+  it('is only for a workspace on the hosted service that did not buy the lifetime plan', () => {
+    const takes = (mode: KeySettings['mode'], lifetime: boolean) => takesCredits({ mode, appKeys: {}, sealKey: Buffer.alloc(32) }, { id: 'w1', name: 'Pools', lifetime, previewed: false });
+    expect([takes('hosted', false), takes('hosted', true), takes('self-hosted', false), takes('self-hosted', true)]).toEqual([true, false, false, false]);
+  });
+});
 
 describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {

@@ -65,7 +65,8 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await acceptTerms(page);
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'My workspace' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Searches', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Searches', exact: true }).click();
+  await expect(page.getByText('No searches yet.')).toBeVisible();
   const cookie = (await page.context().cookies()).find(entry => entry.name === 'session');
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax' });
   await signOut(page);

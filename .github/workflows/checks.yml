@@ -106,6 +106,7 @@ jobs:
       XFF_DEPTH: '1'
       # The E2E suite saves provider keys in settings, as on a self-hosted server.
       DEPLOYMENT_MODE: self-hosted
+      DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -127,13 +128,10 @@ jobs:
         env:
           DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
           MIGRATION_DATABASE_URL: postgres://clientsearch_owner:ownerForEndToEndTests0000@127.0.0.1:5432/clientsearch?sslmode=disable
-          DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
           docker run --rm --network host -e DATABASE_SETUP_URL -e MIGRATION_DATABASE_URL -e DATABASE_URL clientsearch node build/cli/setup-database.js
           docker run --rm --network host -e MIGRATION_DATABASE_URL clientsearch node build/cli/migrate.js
       - name: Check container
-        env:
-          DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
           docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
@@ -163,7 +161,7 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
           E2E_SMTP_PORT: 2525
           E2E_ADMIN_EMAIL: admin@e2e.clientsearch.example
-          E2E_DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
+          E2E_DATABASE_URL: ${{ env.DATABASE_URL }}
         run: |
           npx --no-install playwright install --with-deps chromium
           npm run test:e2e
@@ -172,8 +170,6 @@ jobs:
       - name: The worker dispatched the due search runs when it started
         run: docker logs clientsearch-worker 2>&1 | grep '"msg":"Runs dispatched"' | grep -q '"failed":0,' || { echo 'The worker did not dispatch every due search run'; exit 1; }
       - name: Run the retention sweep from the image by hand
-        env:
-          DATABASE_URL: postgres://clientsearch_app:appForEndToEndTests000000@127.0.0.1:5432/clientsearch?sslmode=disable
         run: |
           status=0
           docker run --rm --network host -e DATABASE_URL clientsearch npm run retention > retention.log 2>&1 || status=$?

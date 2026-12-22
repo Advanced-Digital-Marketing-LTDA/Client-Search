@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { ago, dollars, listQuery } from './finds.js';
+import { ago, dollars, listAddress } from './finds.js';
 import { FIND_TYPES } from './server/ai/find-types.js';
 import { findQuery, LISTS, SCORES } from './server/finds.js';
 
@@ -45,17 +45,20 @@ describe('dollars', () => {
   });
 });
 
-describe('listQuery', () => {
+describe('listAddress', () => {
   it('leaves out what the first page of the inbox does not need', () => {
-    expect(listQuery(findQuery.parse({}))).toBe('');
-    expect(listQuery(findQuery.parse({ show: 'won', page: '3' }))).toBe('show=won&page=3');
+    expect(listAddress(findQuery.parse({}))).toBe('/app');
+    expect(listAddress(findQuery.parse({ show: 'won', page: '3' }))).toBe('/app?show=won&page=3');
   });
 
   it('is read back by the page as the list it was made for', () => {
     const query = fc.record({ show: fc.constantFrom(...LISTS), kind: fc.constantFrom('' as const, ...FIND_TYPES), score: fc.constantFrom('' as const, ...SCORES), search: fc.oneof(fc.constant(''), fc.uuid()), page: fc.integer({ min: 1, max: 10_000 }) });
     fc.assert(
       fc.property(query, asked => {
-        expect(findQuery.parse(Object.fromEntries(new URLSearchParams(listQuery(asked))))).toEqual(asked);
+        const [list, pressed] = [listAddress(asked), listAddress(asked, 'save')].map(address => new URL(address, 'https://clientsearch.example').searchParams);
+        expect(findQuery.parse(Object.fromEntries(list!))).toEqual(asked);
+        // SvelteKit runs the action the address names, on the same list.
+        expect([...pressed!]).toEqual([['/save', ''], ...list!]);
       })
     );
   });

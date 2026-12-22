@@ -73,20 +73,23 @@ const lines = (values: readonly string[]) => values.join('\n');
 /** What the hour, day and time zone show until the user picks others: Monday at 9; the page fills in the time zone of its browser. */
 const NO_EMAIL = { emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '' };
 
-/** A new search before its user changes anything: a week of look-back, one run a day, on the first provider that is on. */
-const blankSearch = (providers: readonly { id: string; on: boolean }[]): SearchValues => ({
-  name: '',
-  offer: '',
-  phrases: '',
-  exclusions: '',
-  sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'],
-  providers: providers.filter(provider => provider.on).slice(0, 1).map(provider => provider.id),
-  lookBack: '7d',
-  frequency: '1d',
-  minScore: String(DEFAULT_MIN_SCORE),
-  ...NO_EMAIL,
-  examples: '[]'
-});
+/** A new search before its user changes anything: a week of look-back, one run a day, on the first provider that is on, and on the sites it searches when it searches only some. */
+const blankSearch = (providers: readonly { id: string; on: boolean; sites: readonly SiteId[] | null }[]): SearchValues => {
+  const first = providers.find(provider => provider.on);
+  return {
+    name: '',
+    offer: '',
+    phrases: '',
+    exclusions: '',
+    sites: [...(first?.sites ?? ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'])],
+    providers: first ? [first.id] : [],
+    lookBack: '7d',
+    frequency: '1d',
+    minScore: String(DEFAULT_MIN_SCORE),
+    ...NO_EMAIL,
+    examples: '[]'
+  };
+};
 
 /** A saved search as the builder's fields. */
 const savedValues = (search: SavedSearch): SearchValues => ({

@@ -8,7 +8,7 @@ import { findQuery, findsOf } from '#lib/server/finds.js';
 import { readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { searchesOf } from '#lib/server/runner/searches.js';
-import { ownedWorkspaceOf } from '#lib/server/workspaces.js';
+import { inWorkspace, ownedWorkspaceOf } from '#lib/server/workspaces.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
@@ -22,7 +22,11 @@ export const load: PageServerLoad = async event => {
   const { log } = event.locals;
   const workspace = await ownedWorkspaceOf(db, log, user.id);
   // Only the owner can fill in the profile, build searches and work on finds.
-  if (!workspace) return { email: user.email, inbox: null };
+  if (!workspace) {
+    if (await inWorkspace(db, user.id)) return { email: user.email, inbox: null };
+    log.error({ userId: user.id }, 'User belongs to no workspace');
+    httpError(event.locals, 500, 'Your account has no workspace. Contact support with the reference on this page.');
+  }
   const searches = await searchesOf(db, log, workspace.id);
   const toDo = (await businessOf(db, log, workspace.id)) === null ? ('business' as const) : searches.length === 0 ? ('search' as const) : null;
   const { finds, more, lower } = await findsOf(db, log, workspace.id, query.data);

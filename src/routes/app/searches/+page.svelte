@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   let { data, form } = $props();
   let busy = $state(false);
   let deleting = $state('');
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
+  /** The search whose deletion was called off last, whose button takes the focus back. */
+  let kept = $state('');
   const credits = (value: number) => Math.round(value).toLocaleString('en');
 </script>
 
@@ -38,11 +41,11 @@
         {#if search.paused}{@render act('resume', `Resume ${search.name}`, search.id)}{:else}{@render act('pause', `Pause ${search.name}`, search.id)}{/if}
         {#if search.emails}{#if search.emailsPaused}{@render act('resumeEmails', `Resume emails of ${search.name}`, search.id)}{:else}{@render act('pauseEmails', `Pause emails of ${search.name}`, search.id)}{/if}{/if}
         {#if deleting === search.id}
-          <p>Delete it? Its finds stay.</p>
+          <p tabindex="-1" {@attach focused}>Delete it? Its finds stay.</p>
           {@render act('delete', `Yes, delete ${search.name}`, search.id, true)}
-          <button onclick={() => (deleting = '')}>Keep {search.name}</button>
+          <button onclick={() => ([deleting, kept] = ['', search.id])}>Keep {search.name}</button>
         {:else}
-          <button class="danger" onclick={() => (deleting = search.id)}>Delete {search.name}</button>
+          <button class="danger" {@attach kept === search.id && focused} onclick={() => (deleting = search.id)}>Delete {search.name}</button>
         {/if}
       </div>
     </section>

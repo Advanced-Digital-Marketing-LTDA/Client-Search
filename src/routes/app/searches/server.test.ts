@@ -110,6 +110,13 @@ describe('building a new search', () => {
     expect(builderIn(await ask(loadNew, await lifetimeUser()))).toMatchObject({ values: { providers: [] }, claudeOn: false });
   });
 
+  it('starts on the platforms its engine searches when that one searches only some', async () => {
+    const user = await lifetimeUser('xai', 'anthropic');
+    const { values } = builderIn(await ask(loadNew, user));
+    expect(values).toMatchObject({ providers: ['xai'], sites: ['x'] });
+    expect(await saved(user, { ...values, ...fields({ sites: values.sites, providers: values.providers }) })).toMatchObject({ routes: [{ provider: 'xai', sites: ['x'] }] });
+  });
+
   it('saves the search in the user’s workspace as it was filled in, and goes to the list', async () => {
     const user = await newUser();
     const values = fields({ name: ' Pools ', sites: ['reddit', 'x'], providers: ['perplexity', 'xai'] });

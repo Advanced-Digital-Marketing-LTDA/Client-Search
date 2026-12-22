@@ -1,8 +1,11 @@
 import nlp from 'compromise/three';
 
-declare const stripped: unique symbol;
-/** Text with contact details taken out, and the names of people others wrote: the only text a call to Claude takes. */
-export type Stripped = string & { readonly [stripped]: true };
+declare const contactFree: unique symbol;
+declare const nameless: unique symbol;
+/** Text with contact details taken out: what a user wrote of their own business, as a call to Claude takes it. */
+export type ContactFree = string & { readonly [contactFree]: true };
+/** Text with contact details and the names of people taken out: the only text by others that a call to Claude takes. */
+export type Stripped = ContactFree & { readonly [nameless]: true };
 
 // Only what is written as contact details is taken out, so prices, dates and places are still there to be read.
 const INVISIBLE = /\p{Cf}/gu;
@@ -89,7 +92,7 @@ function withoutNames(text: string): string {
  * a place such as Austin or a trade such as grant writing reads as one. Styled letters and digits are read as plain
  * ones first, and invisible characters dropped, so neither hides a detail.
  */
-export function withoutContacts(text: string): Stripped {
+export function withoutContacts(text: string): ContactFree {
   return text
     .normalize('NFKC')
     .replace(INVISIBLE, '')
@@ -99,7 +102,7 @@ export function withoutContacts(text: string): Stripped {
     .replace(NAMED_HANDLE, '$1$2[username]')
     .replace(HANDLE, '[username]')
     .replace(PHONE, (match: string, known: string | undefined, at: number, whole: string) => (known === undefined && isPhone(match, whole.slice(Math.max(0, at - 5), at)) ? '[phone]' : match))
-    .replace(CUE, '$1$2[name]') as Stripped;
+    .replace(CUE, '$1$2[name]') as ContactFree;
 }
 
 /** Any other text as it may go to Claude: as `withoutContacts` leaves it, with every name of a person its grammar shows taken out too. */

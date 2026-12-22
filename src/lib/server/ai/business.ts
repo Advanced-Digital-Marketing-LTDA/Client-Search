@@ -1,5 +1,5 @@
 import type { Business } from '../business.js';
-import { withoutContacts, type Stripped } from './strip.js';
+import { withoutContacts, type ContactFree } from './strip.js';
 
 const optional = (text: string | null) => (text === null ? null : withoutContacts(text));
 
@@ -13,6 +13,6 @@ const parts = {
 };
 
 /** What a task needs of a business profile, as it may go to Claude, or null when the workspace has none. */
-export function sharedBusiness(business: Business | null, needed: readonly (keyof typeof parts)[]): Record<string, Stripped | boolean | null> | null {
+export function sharedBusiness(business: Business | null, needed: readonly (keyof typeof parts)[]): Record<string, ContactFree | boolean | null> | null {
   return business === null ? null : Object.fromEntries(needed.map(part => [part, parts[part](business)]));
 }

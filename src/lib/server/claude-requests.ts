@@ -1,4 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
+import type { Logger } from 'pino';
 import { ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { appServices } from './app.js';
 import { ASSISTANT_TIMEOUT_MS, type AssistantContext } from './assistant.js';
@@ -18,9 +19,13 @@ export const missingKeys = (workspace: OwnedWorkspace, names: readonly string[])
   takesCredits(appServices().keys, workspace) ? `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} not available yet.` : `Save your ${names.join(' and ')} ${names.length === 1 ? 'key' : 'keys'} in Provider keys first.`;
 
 /** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
-export function claudeProblem(err: unknown, workspace: OwnedWorkspace, whenDown: string): { status: number; message: string } {
-  if (err instanceof ClaudeUnavailable) return { status: 503, message: `Claude is busy or down. ${whenDown}` };
+export function claudeProblem(logger: Logger, err: unknown, workspace: OwnedWorkspace, whenDown: string): { status: number; message: string } {
+  const told = (status: number, message: string) => {
+    logger.debug({ workspaceId: workspace.id, status }, 'User told why Claude gave nothing');
+    return { status, message };
+  };
+  if (err instanceof ClaudeUnavailable) return told(503, `Claude is busy or down. ${whenDown}`);
   const badKey = err instanceof ClaudeKeyRefused || err instanceof UnreadableKey;
-  if (badKey && !takesCredits(appServices().keys, workspace)) return { status: 409, message: 'Your Claude key does not work. Save it again in Provider keys.' };
+  if (badKey && !takesCredits(appServices().keys, workspace)) return told(409, 'Your Claude key does not work. Save it again in Provider keys.');
   throw err;
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { navigating } from '$app/state';
   import FindFacts from '#lib/components/FindFacts.svelte';
-  import { KIND_NAMES, listQuery, STATUS_NAMES } from '#lib/finds.js';
+  import { DONE, KIND_NAMES, listAddress, STATUS_NAMES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
   import type { FindButton } from '#lib/server/find-actions.js';
   import type { FindQuery, ListedFind } from '#lib/server/finds.js';
@@ -10,7 +10,6 @@
   let busy = $state(false);
   const inbox = $derived(data.inbox);
   const LISTS = { inbox: 'Inbox', new: STATUS_NAMES.new, contacted: STATUS_NAMES.contacted, won: STATUS_NAMES.won, lost: STATUS_NAMES.lost, saved: 'Saved', hidden: STATUS_NAMES.hidden };
-  const DONE: Record<FindButton, string> = { save: 'Saved. It stays until you unsave it.', unsave: 'Unsaved. The daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', hide: 'Hidden. It is in the Hidden list.', unhide: 'Unhidden. It stands where it did before.' };
   const EMPTY: Record<FindQuery['show'], string> = {
     inbox: 'No finds yet. Your searches add them here as they run.',
     new: 'Nothing new. Finds you have not opened yet show here.',
@@ -22,12 +21,12 @@
   };
 
   /** The address of the list with some of what it asks for changed. */
-  const listed = (changes: Partial<FindQuery>) => (inbox ? listQuery({ ...inbox.query, ...changes }) : '');
+  const listed = (changes: Partial<FindQuery>, button?: FindButton) => (inbox ? listAddress({ ...inbox.query, ...changes }, button) : '');
   const nameOf = (find: ListedFind) => find.title ?? find.summary;
 </script>
 
 {#snippet press(button: FindButton, label: string, find: ListedFind)}
-  <form method="POST" action="?/{button}&{listed({})}" {@attach submitting(on => (busy = on))}>
+  <form method="POST" action={listed({}, button)} {@attach submitting(on => (busy = on))}>
     <input type="hidden" name="find" value={find.id} />
     <button disabled={busy} aria-label="{label} {nameOf(find)}">{label}</button>
   </form>
@@ -65,7 +64,7 @@
 
     <nav aria-label="Lists of finds" class="lists">
       {#each Object.entries(LISTS) as [show, name] (show)}
-        <a href="/app?{listed({ show: show as FindQuery['show'], page: 1 })}" aria-current={inbox.query.show === show ? 'page' : undefined}>{name}</a>
+        <a href={listed({ show: show as FindQuery['show'], page: 1 })} aria-current={inbox.query.show === show ? 'page' : undefined}>{name}</a>
       {/each}
     </nav>
 
@@ -106,8 +105,6 @@
           <!-- Opening a find marks it as opened, so its page is not loaded before it is asked for. -->
           <h2><a href="/app/finds/{find.id}" data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
           <FindFacts {find} now={inbox.now} />
-          {#if find.title !== null}<p>{find.summary}</p>{/if}
-          <p class="muted">{STATUS_NAMES[find.status]}{find.saved ? ' · Saved' : ''}{find.search ? ` · From ${find.search}` : ''}</p>
           <div class="actions">
             <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>
             {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
@@ -117,11 +114,11 @@
       {:else}
         <li class="card">
           {#if inbox.lower > 0}
-            <p>Nothing here scores high enough. <a href="/app?{listed({ score: '0' })}">Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
+            <p>Nothing here scores high enough. <a href={listed({ score: '0' })}>Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
           {:else if inbox.query.page > 1}
-            <p>No more finds. <a href="/app?{listed({ page: 1 })}">Go to the newest</a></p>
+            <p>No more finds. <a href={listed({ page: 1 })}>Go to the newest</a></p>
           {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== ''}
-            <p>Nothing here matches. <a href="/app?{listed({ kind: '', search: '', score: '' })}">Show every find in this list</a></p>
+            <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '' })}>Show every find in this list</a></p>
           {:else}
             <p>{EMPTY[inbox.query.show]}</p>
           {/if}
@@ -130,8 +127,8 @@
     </ol>
     {#if inbox.finds.length > 0 && (inbox.query.page > 1 || inbox.more)}
       <nav aria-label="Pages of finds" class="actions">
-        {#if inbox.query.page > 1}<a class="button" href="/app?{listed({ page: inbox.query.page - 1 })}">Newer finds</a>{/if}
-        {#if inbox.more}<a class="button" href="/app?{listed({ page: inbox.query.page + 1 })}">Older finds</a>{/if}
+        {#if inbox.query.page > 1}<a class="button" href={listed({ page: inbox.query.page - 1 })}>Newer finds</a>{/if}
+        {#if inbox.more}<a class="button" href={listed({ page: inbox.query.page + 1 })}>Older finds</a>{/if}
       </nav>
     {/if}
     <p class="muted">A saved find stays until you unsave it. Any other is deleted 90 days after ClientSearch first found it.</p>

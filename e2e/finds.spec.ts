@@ -78,7 +78,7 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
 test('a reply idea shows on the find’s page with the links to past work, and stays there', async ({ page }) => {
   const address = email('finds-reply');
   await signInByLink(page, address, 'new account');
-  const [link] = await giveFinds(address, ['Pool builder wanted']);
+  const [link, spa] = await giveFinds(address, ['Pool builder wanted', 'Spa repair wanted']);
   await page.goto('/settings/business');
   await page.getByLabel('Industry').fill('Pools');
   await page.getByLabel(/^Services/).fill('Gunite pools');
@@ -104,11 +104,21 @@ test('a reply idea shows on the find’s page with the links to past work, and s
   await expect(page.getByLabel('Notes')).toHaveValue('Called');
   await page.reload();
   await expect(card.getByText('Ask who pulls the permit.')).toBeVisible();
+  await page.unroute('**/app/finds/*?/reply');
+
+  // Whoever stays on the button, which goes, is taken to the reply.
+  await page.goto('/app');
+  await page.getByRole('link', { name: 'Spa repair wanted', exact: true }).click();
+  await expect(button).toBeVisible();
+  await giveReply(address, spa!, 'Ask how old the pump is.');
+  await button.press('Enter');
+  await expect(card.getByText('Ask how old the pump is.')).toBeVisible();
+  await expect(card.getByRole('heading', { name: 'Reply idea' })).toBeFocused();
 });
 
 test.describe('a refused change', () => {
-  // A value that is not an amount answers 400, and a reply idea without a Claude key 409.
-  test.use({ allowedStatuses: [400, 409] });
+  // A value that is not an amount answers 400.
+  test.use({ allowedStatuses: [400] });
 
   test('to a find says what is wrong with the field and keeps what was typed', async ({ page }) => {
     const address = email('finds-refused');
@@ -125,8 +135,13 @@ test.describe('a refused change', () => {
     await expect(page.getByLabel('Notes')).toHaveValue('Called twice');
     await expect(page.getByLabel('Value won')).toHaveValue('a lot');
   });
+});
 
-  test('to a reply idea says why in its own card, leaves the other forms their answers, and does not call back who left', async ({ page }) => {
+test.describe('a refused reply idea', () => {
+  // A value that is not an amount answers 400, and a reply idea without a Claude key 409.
+  test.use({ allowedStatuses: [400, 409] });
+
+  test('says why in its own card, leaves the other forms their answers, and is given up by who leaves', async ({ page, browserProblems }) => {
     const address = email('finds-late');
     await signInByLink(page, address, 'new account');
     await giveFinds(address, ['Pool builder wanted']);
@@ -151,13 +166,12 @@ test.describe('a refused change', () => {
     await expect(page.getByLabel('Value won')).toHaveAccessibleDescription(wrong);
 
     held = hold();
-    await card.getByRole('button', { name: 'Write a reply idea' }).click();
+    const again = card.getByRole('button', { name: 'Write a reply idea' });
+    await expect(again).toBeEnabled();
+    await again.click();
     await page.getByRole('link', { name: 'Back to your finds' }).click();
     await expect(page.getByRole('heading', { name: 'Pool builder wanted' })).toBeVisible();
-    const late = page.waitForResponse(/\/reply$/);
+    await expect.poll(() => browserProblems.splice(0)).toEqual([expect.stringMatching(/^request failed: POST .*\?\/reply net::ERR_ABORTED$/)]);
     answer();
-    await late;
-    await page.waitForTimeout(500);
-    await expect(page).toHaveURL(/\/app$/);
   });
 });
