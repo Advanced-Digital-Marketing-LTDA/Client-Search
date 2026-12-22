@@ -126,7 +126,6 @@ export type ReplyIdea = { text: string } | 'writing' | 'missing' | 'no-key' | 'n
 export async function replyIdea(context: AssistantContext, workspaceId: string, findId: string): Promise<ReplyIdea> {
   const { db, logger, clock } = context;
   if (context.timeoutMs >= REPLY_LOST_MS) throw new RangeError(`A reply idea may not wait ${context.timeoutMs} ms: it counts as lost after ${REPLY_LOST_MS} ms`);
-  const now = clock();
   const missing = () => {
     logger.debug({ workspaceId, findId }, 'No reply idea: the workspace has no such find');
     return 'missing' as const;
@@ -147,12 +146,14 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   if (claude === null) return 'no-key';
   const business = await businessOf(db, logger, workspaceId);
 
-  const begun = await db.transaction(async (tx): Promise<ReplyIdea | { chargeId: string | null }> => {
+  const begun = await db.transaction(async (tx): Promise<ReplyIdea | { chargeId: string | null; startedAt: Date }> => {
     // Two asks at once, or an ask and a run, wait for each other here, so they never spend the same credit.
     await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
+    // Read once its turn has come, since a reply counts as lost by how long ago it started.
+    const startedAt = clock();
     const [kept] = await tx.select({ findId: findScores.findId }).from(findScores).where(scored).for('key share');
     if (!kept) return missing();
-    const lost = await dropUnwritten(tx, and(mine, lte(replyIdeas.startedAt, lostStart(now))));
+    const lost = await dropUnwritten(tx, and(mine, lte(replyIdeas.startedAt, lostStart(startedAt))));
     if (lost.length > 0) logger.warn({ workspaceId, findId }, 'Reply idea was lost while it was written; it is written again');
     const [earlier] = await tx.select({ text: replyIdeas.text }).from(replyIdeas).where(mine);
     if (earlier) return earlier.text === null ? 'writing' : { text: earlier.text };
@@ -163,16 +164,16 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
         logger.info({ workspaceId, findId, balance }, 'No reply idea: not enough credits');
         return 'no-credits';
       }
-      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD_REASON, createdAt: now }).returning({ id: creditEntries.id })).id;
+      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD_REASON, createdAt: startedAt }).returning({ id: creditEntries.id })).id;
     }
-    await tx.insert(replyIdeas).values({ workspaceId, findId, startedAt: now, chargeId });
-    return { chargeId };
+    await tx.insert(replyIdeas).values({ workspaceId, findId, startedAt, chargeId });
+    return { chargeId, startedAt };
   });
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  const { chargeId } = begun;
+  const { chargeId, startedAt } = begun;
 
   // A later ask may have dropped this one as lost and started its own.
-  const attempt = and(mine, eq(replyIdeas.startedAt, now), isNull(replyIdeas.text));
+  const attempt = and(mine, eq(replyIdeas.startedAt, startedAt), isNull(replyIdeas.text));
   try {
     const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
     const kept = await db.transaction(async tx => {
