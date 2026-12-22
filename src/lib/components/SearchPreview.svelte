@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RelevantChoice from '#lib/components/RelevantChoice.svelte';
   import { markOf, withMark } from '#lib/search/marks.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
   import type { Preview, PreviewFind } from '#lib/server/preview.js';
@@ -19,10 +20,7 @@
         <a href={find.url} target="_blank" rel="noopener noreferrer nofollow">{find.title ?? find.summary}</a>
         <p class="muted">Score {find.intent} · {facts(find)}</p>
         {#if find.title !== null}<p>{find.summary}</p>{/if}
-        <div role="group" aria-label="Rate find {at + 1}" class="bar">
-          <button type="button" aria-label="Relevant: find {at + 1}" aria-pressed={markOf(marks, find) === true} onclick={() => (marks = withMark(marks, find, true, mostMarks))}>Relevant</button>
-          <button type="button" aria-label="Not relevant: find {at + 1}" aria-pressed={markOf(marks, find) === false} onclick={() => (marks = withMark(marks, find, false, mostMarks))}>Not relevant</button>
-        </div>
+        <RelevantChoice label="Rate find {at + 1}" about="find {at + 1}" relevant={markOf(marks, find)} button={relevant => ({ type: 'button', onclick: () => (marks = withMark(marks, find, relevant, mostMarks)) })} />
       </li>
     {/each}
   </ol>
@@ -32,6 +30,5 @@
   .finds { display: grid; gap: 1rem; margin: 0; padding: 0; list-style: none; }
   li { display: grid; gap: .5rem; border-top: 1px solid var(--line); padding-top: 1rem; }
   li p { margin: 0; }
-  .bar { justify-content: flex-start; }
   a { overflow-wrap: anywhere; }
 </style>

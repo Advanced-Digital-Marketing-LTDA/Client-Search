@@ -15,8 +15,11 @@ export function assistantContext(event: Pick<RequestEvent, 'locals' | 'request'>
 }
 
 /** How a workspace gets a key it is missing: by saving it, or, where the app's keys run its plan, only by waiting for the app to have it. */
-export const missingKeys = (workspace: OwnedWorkspace, names: readonly string[]) =>
-  takesCredits(appServices().keys, workspace) ? `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} not available yet.` : `Save your ${names.join(' and ')} ${names.length === 1 ? 'key' : 'keys'} in Provider keys first.`;
+export function missingKeys(workspace: OwnedWorkspace, names: readonly string[]): string {
+  const named = names.join(' and ');
+  const [be, key] = names.length === 1 ? ['is', 'key'] : ['are', 'keys'];
+  return takesCredits(appServices().keys, workspace) ? `${named} ${be} not available yet.` : `Save your ${named} ${key} in Provider keys first.`;
+}
 
 /** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
 export function claudeProblem(logger: Logger, err: unknown, workspace: OwnedWorkspace, whenDown: string): { status: number; message: string } {

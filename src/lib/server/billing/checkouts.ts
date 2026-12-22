@@ -59,6 +59,22 @@ async function close(db: Database, logger: Logger, checkout: Checkout, outcome: 
   return { open: false, outcome };
 }
 
+/** How a checkout stands that Stripe gave no id for: still opening, or lost once every request for one is over. */
+async function settleUnnamed(db: Database, logger: Logger, checkout: Checkout, now: Date): Promise<CheckoutState> {
+  if (now.getTime() - checkout.startedAt.getTime() < LOST_MS) return { open: true, url: null };
+  logger.warn({ checkoutId: checkout.id, workspaceId: checkout.workspaceId }, 'Checkout lost: its server stopped before Stripe opened it');
+  return close(db, logger, checkout, 'failed', now);
+}
+
+/** Starts the monthly plan a checkout paid for, with its first month's credits. Throws, after logging, when Stripe names no paid month. */
+async function startPlan(db: Database, ask: AskStripe, logger: Logger, { id: checkoutId, workspaceId }: Checkout, { subscription, invoice }: Pick<z.infer<typeof session>, 'subscription' | 'invoice'>, now: Date): Promise<void> {
+  if (subscription === null || invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
+  await syncSubscription(db, ask, logger, subscription, now);
+  if ((await settleInvoice(db, ask, logger, invoice, now)) !== null) return;
+  logger.error({ checkoutId, workspaceId, invoiceId: invoice }, 'Checkout complete but its invoice paid for no month');
+  throw new StripeFailed(`Checkout ${checkoutId} is complete but its invoice paid for no month`, undefined);
+}
+
 /**
  * Looks up in Stripe how a checkout went and gives its workspace what it paid for. Stripe's message, the user coming
  * back and the worker all call it, in any order and at once: what a payment bought is given once.
@@ -66,11 +82,7 @@ async function close(db: Database, logger: Logger, checkout: Checkout, outcome: 
 export async function settleCheckout(db: Database, ask: AskStripe, logger: Logger, checkout: Checkout, now: Date): Promise<CheckoutState> {
   const { id: checkoutId, workspaceId, sessionId, product } = checkout;
   if (checkout.outcome !== null) return { open: false, outcome: checkout.outcome };
-  if (sessionId === null) {
-    if (now.getTime() - checkout.startedAt.getTime() < LOST_MS) return { open: true, url: null };
-    logger.warn({ checkoutId, workspaceId }, 'Checkout lost: its server stopped before Stripe opened it');
-    return close(db, logger, checkout, 'failed', now);
-  }
+  if (sessionId === null) return settleUnnamed(db, logger, checkout, now);
   const { status, payment_status: payment, url, ...paid } = await ask(logger, 'read a checkout', session, stripe => stripe.checkout.sessions.retrieve(sessionId));
   if (status === 'open') return { open: true, url };
   if (status === 'expired') return close(db, logger, checkout, 'expired', now);
@@ -81,12 +93,7 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
   const { kind, credits } = PRODUCTS[product];
   if (kind === 'lifetime') return close(db, logger, checkout, 'paid', now, tx => startLifetime(tx, logger, workspaceId, now));
   if (kind === 'monthly') {
-    if (paid.subscription === null || paid.invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
-    await syncSubscription(db, ask, logger, paid.subscription, now);
-    if ((await settleInvoice(db, ask, logger, paid.invoice, now)) === null) {
-      logger.error({ checkoutId, workspaceId, invoiceId: paid.invoice }, 'Checkout complete but its invoice paid for no month');
-      throw new StripeFailed(`Checkout ${checkoutId} is complete but its invoice paid for no month`, undefined);
-    }
+    await startPlan(db, ask, logger, checkout, paid, now);
     return close(db, logger, checkout, 'paid', now);
   }
   return close(db, logger, checkout, 'paid', now, tx => grantPack(tx, logger, { workspaceId, credits, source: SOURCES.checkout(sessionId) }, now));
@@ -109,9 +116,12 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
   }
   const monthly = PRODUCTS[product].kind === 'monthly';
   const refusal = async (on: Queryable) => {
-    const plan = (await isLifetime(on, logger, workspaceId)) ? 'lifetime' : monthly && subscribed(await accountOf(on, workspaceId)) ? 'subscribed' : null;
-    if (plan) logger.info({ workspaceId, product, plan }, 'Checkout not opened: the workspace has a plan');
-    return plan;
+    const refused = (plan: 'lifetime' | 'subscribed') => {
+      logger.info({ workspaceId, product, plan }, 'Checkout not opened: the workspace has a plan');
+      return plan;
+    };
+    if (await isLifetime(on, logger, workspaceId)) return refused('lifetime');
+    return monthly && subscribed(await accountOf(on, workspaceId)) ? refused('subscribed') : null;
   };
   const before = await refusal(db);
   if (before) return before;

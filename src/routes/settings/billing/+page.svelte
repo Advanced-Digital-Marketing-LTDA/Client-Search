@@ -84,7 +84,8 @@
 
       <section class="card stack" aria-labelledby="credits">
         <h2 id="credits">Credits</h2>
-        <p class="total">{count(billing.credits.total)} {billing.credits.total === 1 ? 'credit' : 'credits'} left</p>
+        <p class="total">{count(Math.max(0, billing.credits.total))} {billing.credits.total === 1 ? 'credit' : 'credits'} left</p>
+        {#if billing.credits.total < 0}<p>Your last searches used {count(-billing.credits.total)} more than you had. They come off the next credits you get.</p>{/if}
         {#if billing.credits.plan > 0 && planCreditsEnd}<p>{count(billing.credits.plan)} of them came with your plan and run out on {day(planCreditsEnd)}. They are used first.</p>{/if}
         {#if billing.wait !== 'none'}<p>{WAITING[billing.wait]}</p>{/if}
         <h3>Add credits</h3>

@@ -65,7 +65,7 @@ async function connectChat(db: Queryable, logger: Logger, update: unknown, now: 
   const started = start.safeParse(update);
   if (!started.success) return false;
   const { text, chat } = started.data.message;
-  return db.transaction(async tx => {
+  return await db.transaction(async tx => {
     const [link] = await tx.delete(telegramLinks).where(working(text.slice('/start '.length), now)).returning({ userId: telegramLinks.userId });
     if (!link) {
       logger.warn('Telegram chat not connected: its link was used, replaced or is over');

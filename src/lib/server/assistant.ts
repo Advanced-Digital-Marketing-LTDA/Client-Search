@@ -116,6 +116,97 @@ export async function dropLostReplies(db: Database, logger: Logger, now: Date): 
 /** A find's reply idea, or why there is none: it is being written by an earlier ask, or the find, key or credits are not there, or Claude would not write one. */
 export type ReplyIdea = { text: string } | 'writing' | 'missing' | 'no-key' | 'no-credits' | 'declined';
 
+/** The find a reply idea is for, in the workspace that asks. */
+interface Ask {
+  workspaceId: string;
+  findId: string;
+}
+const scoreOf = ({ workspaceId, findId }: Ask) => and(eq(findScores.workspaceId, workspaceId), eq(findScores.findId, findId));
+const replyOf = ({ workspaceId, findId }: Ask) => and(eq(replyIdeas.workspaceId, workspaceId), eq(replyIdeas.findId, findId));
+
+/** What a reply to the find is written from, or null when the workspace has no such find. */
+async function findAsked(db: Queryable, ask: Ask) {
+  const [find] = await db
+    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, offer: searches.offer })
+    .from(findScores)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
+    .innerJoin(finds, eq(finds.id, findScores.findId))
+    .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
+    .where(scoreOf(ask));
+  return find ?? null;
+}
+
+function missing(logger: Logger, ask: Ask): 'missing' {
+  logger.debug(ask, 'No reply idea: the workspace has no such find');
+  return 'missing';
+}
+
+/** Holds a reply idea's credit and returns the hold's id, or null when the workspace has too few. */
+async function holdCredit(tx: Queryable, logger: Logger, ask: Ask, now: Date): Promise<string | null> {
+  const { workspaceId } = ask;
+  const balance = await creditBalance(tx, workspaceId);
+  if (balance < REPLY_CREDITS) {
+    logger.info({ ...ask, balance }, 'No reply idea: not enough credits');
+    return null;
+  }
+  return single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD, createdAt: now }).returning({ id: creditEntries.id })).id;
+}
+
+/** A reply idea this ask writes, and the credit held for it, if it takes one. */
+interface Begun {
+  chargeId: string | null;
+  startedAt: Date;
+}
+
+/** Records that this ask writes the reply idea and holds its credit, or tells why it does not write one. */
+async function beginReply(tx: Queryable, { logger, clock }: AssistantContext, ask: Ask, source: KeySource): Promise<ReplyIdea | Begun> {
+  // Two asks at once, or an ask and a run, wait for each other here, so they never spend the same credit.
+  await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, ask.workspaceId)).for('no key update');
+  // Read once its turn has come, since a reply counts as lost by how long ago it started.
+  const startedAt = clock();
+  const [kept] = await tx.select({ findId: findScores.findId }).from(findScores).where(scoreOf(ask)).for('key share');
+  if (!kept) return missing(logger, ask);
+  const lost = await dropUnwritten(tx, and(replyOf(ask), lte(replyIdeas.startedAt, lostStart(startedAt))));
+  if (lost.length > 0) logger.warn(ask, 'Reply idea was lost while it was written; it is written again');
+  const [earlier] = await tx.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
+  if (earlier) {
+    logger.debug({ ...ask, written: earlier.text !== null }, 'Reply idea not started: an earlier ask came first');
+    return earlier.text === null ? 'writing' : { text: earlier.text };
+  }
+  const chargeId = source === 'app' ? await holdCredit(tx, logger, ask, startedAt) : null;
+  if (source === 'app' && chargeId === null) return 'no-credits';
+  await tx.insert(replyIdeas).values({ ...ask, startedAt, chargeId });
+  return { chargeId, startedAt };
+}
+
+/** The reply idea while this ask still writes it: a later ask may have dropped it as lost and started its own. */
+const stillWriting = (ask: Ask, { startedAt }: Begun) => and(replyOf(ask), eq(replyIdeas.startedAt, startedAt), isNull(replyIdeas.text));
+
+/** Stores a written reply idea and charges the credit held for it. */
+async function keepReply({ db, logger, clock }: AssistantContext, ask: Ask, begun: Begun, text: string): Promise<void> {
+  const kept = await db.transaction(async tx => {
+    if (begun.chargeId !== null) await tx.update(creditEntries).set({ reason: REPLY_REASON }).where(eq(creditEntries.id, begun.chargeId));
+    return tx.update(replyIdeas).set({ text, writtenAt: clock() }).where(stillWriting(ask, begun)).returning({ findId: replyIdeas.findId });
+  });
+  if (kept.length === 0) logger.warn(ask, 'Reply idea not kept: its find was deleted, or a later ask took it over');
+  else logger.debug(ask, 'Reply idea written');
+}
+
+/** Drops a reply idea that was not written and gives its credit back. Throws, after logging, when that fails too. */
+async function dropReply({ db, logger }: AssistantContext, ask: Ask, begun: Begun, err: unknown): Promise<void> {
+  const { chargeId } = begun;
+  try {
+    await db.transaction(async tx => {
+      // By its own id, since the row is gone when its find was deleted meanwhile.
+      if (chargeId !== null) await releaseHeld(tx, eq(creditEntries.id, chargeId));
+      await tx.delete(replyIdeas).where(stillWriting(ask, begun));
+    });
+  } catch (cause) {
+    logger.error({ ...ask, chargeId, err: cause }, 'Reply idea’s credit not given back; the worker gives it back');
+    throw new AggregateError([err, cause], 'The reply idea was not written and its credit was not given back');
+  }
+}
+
 /**
  * The reply idea of a workspace's find, written on the first ask and kept, so later asks cost nothing. On the app's
  * keys it takes one credit, held in the transaction that records it, before Claude is called, charged with the text,
@@ -123,80 +214,25 @@ export type ReplyIdea = { text: string } | 'writing' | 'missing' | 'no-key' | 'n
  * key, and when the workspace's own key cannot be read.
  */
 export async function replyIdea(context: AssistantContext, workspaceId: string, findId: string): Promise<ReplyIdea> {
-  const { db, logger, clock } = context;
+  const { db, logger } = context;
   if (context.timeoutMs >= REPLY_LOST_MS) throw new RangeError(`A reply idea may not wait ${context.timeoutMs} ms: it counts as lost after ${REPLY_LOST_MS} ms`);
-  const missing = () => {
-    logger.debug({ workspaceId, findId }, 'No reply idea: the workspace has no such find');
-    return 'missing' as const;
-  };
-  const scored = and(eq(findScores.workspaceId, workspaceId), eq(findScores.findId, findId));
-  const [find] = await db
-    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, offer: searches.offer })
-    .from(findScores)
-    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
-    .innerJoin(finds, eq(finds.id, findScores.findId))
-    .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
-    .where(scored);
-  if (!find) return missing();
-  const mine = and(eq(replyIdeas.workspaceId, workspaceId), eq(replyIdeas.findId, findId));
-  const [written] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(mine);
+  const ask: Ask = { workspaceId, findId };
+  const find = await findAsked(db, ask);
+  if (find === null) return missing(logger, ask);
+  const [written] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
   if (written?.text) return { text: written.text };
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
   const business = await businessOf(db, logger, workspaceId);
-
-  const begun = await db.transaction(async (tx): Promise<ReplyIdea | { chargeId: string | null; startedAt: Date }> => {
-    // Two asks at once, or an ask and a run, wait for each other here, so they never spend the same credit.
-    await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
-    // Read once its turn has come, since a reply counts as lost by how long ago it started.
-    const startedAt = clock();
-    const [kept] = await tx.select({ findId: findScores.findId }).from(findScores).where(scored).for('key share');
-    if (!kept) return missing();
-    const lost = await dropUnwritten(tx, and(mine, lte(replyIdeas.startedAt, lostStart(startedAt))));
-    if (lost.length > 0) logger.warn({ workspaceId, findId }, 'Reply idea was lost while it was written; it is written again');
-    const [earlier] = await tx.select({ text: replyIdeas.text }).from(replyIdeas).where(mine);
-    if (earlier) {
-      logger.debug({ workspaceId, findId, written: earlier.text !== null }, 'Reply idea not started: an earlier ask came first');
-      return earlier.text === null ? 'writing' : { text: earlier.text };
-    }
-    let chargeId: string | null = null;
-    if (claude.source === 'app') {
-      const balance = await creditBalance(tx, workspaceId);
-      if (balance < REPLY_CREDITS) {
-        logger.info({ workspaceId, findId, balance }, 'No reply idea: not enough credits');
-        return 'no-credits';
-      }
-      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD, createdAt: startedAt }).returning({ id: creditEntries.id })).id;
-    }
-    await tx.insert(replyIdeas).values({ workspaceId, findId, startedAt, chargeId });
-    return { chargeId, startedAt };
-  });
+  const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  const { chargeId, startedAt } = begun;
-
-  // A later ask may have dropped this one as lost and started its own.
-  const attempt = and(mine, eq(replyIdeas.startedAt, startedAt), isNull(replyIdeas.text));
   try {
     const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
-    const kept = await db.transaction(async tx => {
-      if (chargeId !== null) await tx.update(creditEntries).set({ reason: REPLY_REASON }).where(eq(creditEntries.id, chargeId));
-      return tx.update(replyIdeas).set({ text, writtenAt: clock() }).where(attempt).returning({ findId: replyIdeas.findId });
-    });
-    if (kept.length === 0) logger.warn({ workspaceId, findId }, 'Reply idea not kept: its find was deleted, or a later ask took it over');
-    else logger.debug({ workspaceId, findId }, 'Reply idea written');
+    await keepReply(context, ask, begun, text);
     return { text };
   } catch (err) {
-    logger.warn({ workspaceId, findId, err }, 'Reply idea not written');
-    try {
-      await db.transaction(async tx => {
-        // By its own id, since the row is gone when its find was deleted meanwhile.
-        if (chargeId !== null) await releaseHeld(tx, eq(creditEntries.id, chargeId));
-        await tx.delete(replyIdeas).where(attempt);
-      });
-    } catch (cause) {
-      logger.error({ workspaceId, findId, chargeId, err: cause }, 'Reply idea’s credit not given back; the worker gives it back');
-      throw new AggregateError([err, cause], 'The reply idea was not written and its credit was not given back');
-    }
+    logger.warn({ ...ask, err }, 'Reply idea not written');
+    await dropReply(context, ask, begun, err);
     if (err instanceof ClaudeDeclined) return 'declined';
     throw err;
   }
