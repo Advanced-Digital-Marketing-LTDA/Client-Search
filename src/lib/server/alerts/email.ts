@@ -8,7 +8,7 @@ import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { findsMessage } from '../mail/finds.js';
-import { MailNotSent, type Mailer } from '../mail/mailer.js';
+import { MailNotSent, type Mail, type Mailer } from '../mail/mailer.js';
 import { DAY_MS } from '../search/window.js';
 import { recordMessage, toldBy, waitingFinds } from './record.js';
 import { nextEmailAt } from './schedule.js';
@@ -94,8 +94,10 @@ export async function recordFailedEmails(db: Queryable, logger: Logger, now: Dat
 
 const emailPayload = z.object({ notificationId: z.uuid() });
 
+type Notification = typeof notifications.$inferSelect;
+
 /** The confirmed address of the user who owns a notification's workspace. */
-async function ownersEmail(db: Queryable, { id, workspaceId }: typeof notifications.$inferSelect): Promise<string> {
+async function ownersEmail(db: Queryable, { id, workspaceId }: Notification): Promise<string> {
   const [owner] = await db
     .select({ email: users.email })
     .from(memberships)
@@ -105,13 +107,64 @@ async function ownersEmail(db: Queryable, { id, workspaceId }: typeof notificati
   return owner.email;
 }
 
+/** Whether a recorded email is over: sent, failed, or given up now since a worker stopped while sending it. */
+async function isOver(db: Database, logger: Logger, { id: notificationId, workspaceId, sentAt, failedAt, attemptedAt }: Notification, now: Date): Promise<boolean> {
+  if (sentAt !== null || failedAt !== null) {
+    logger.debug({ notificationId, sentAt, failedAt }, 'Email alert not sent again: it is over');
+    return true;
+  }
+  if (attemptedAt === null) return false;
+  await db.update(notifications).set({ failedAt: now }).where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
+  logger.error({ notificationId, workspaceId, attemptedAt }, 'Email alert given up: a worker stopped while sending it, so it may have arrived and is not sent again');
+  return true;
+}
+
+/** The finds an email tells of that its user still wants to hear of, best first. */
+function findsToldBy(db: Queryable, notificationId: string) {
+  return db
+    .select({ id: finds.id, url: finds.url, site: finds.site, title: finds.title, publishedAt: finds.publishedAt, foundAt: workspaceFinds.createdAt, kind: findScores.type, score: findScores.intent, summary: findScores.summary })
+    .from(notificationFinds)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .innerJoin(findScores, ofScore)
+    .where(and(toldBy(notificationId, 'email'), ne(workspaceFinds.status, 'hidden')))
+    .orderBy(desc(findScores.intent), asc(finds.id));
+}
+
+/** Sends an email unless another worker does, and returns whether it went out. Throws, after logging, when the mail server refused it, so it is tried again. */
+async function sendOnce(db: Database, mailer: Mailer, mail: Mail, { id: notificationId, workspaceId }: Notification, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<boolean> {
+  const isThis = eq(notifications.id, notificationId);
+  // Only one worker sends it, also when one stalled past its lease and another took its job over.
+  const claimed = await db.update(notifications).set({ attemptedAt: now }).where(and(isThis, isNull(notifications.attemptedAt))).returning({ id: notifications.id });
+  if (claimed.length === 0) {
+    logger.warn({ notificationId, workspaceId }, 'Email alert left to the worker that is already sending it');
+    return false;
+  }
+  try {
+    await mailer.send(mail, 'new finds');
+  } catch (err) {
+    // Only the mailer can tell that nothing went out.
+    if (!(err instanceof MailNotSent) || err.mayHaveArrived) {
+      await db.update(notifications).set({ failedAt: now }).where(isThis);
+      logger.error({ err, notificationId, workspaceId }, 'Email alert given up: it may have arrived, so it is not sent again');
+      return false;
+    }
+    await db.update(notifications).set({ attemptedAt: null }).where(isThis);
+    logger.error({ err, notificationId, workspaceId, attempt: job.attempt }, 'Email alert not sent: the mail server refused it');
+    throw err;
+  }
+  await db.update(notifications).set({ sentAt: now, failedAt: null }).where(isThis);
+  return true;
+}
+
 /**
  * Sends one recorded email of new finds. An email its user no longer wants, since they paused or turned off the
  * search's emails, also when they resumed them since, or hid its finds, is dropped with its record, so a find that was never emailed can still be. One the
  * mail server refused is tried again. One whose worker stopped or whose connection broke while sending it may have
  * arrived, so it is not sent again, and is recorded as failed.
  */
-export async function sendAlert(db: Database, { mailer, origin }: EmailSettings, payload: unknown, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
+export async function sendAlert(db: Database, { mailer, origin }: EmailSettings, payload: unknown, context: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
+  const { logger, now } = context;
   const { notificationId } = emailPayload.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [email] = await db
@@ -125,23 +178,8 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
   }
   const { notification, search } = email;
   const { workspaceId } = notification;
-  if (notification.sentAt !== null || notification.failedAt !== null) {
-    logger.debug({ notificationId, sentAt: notification.sentAt, failedAt: notification.failedAt }, 'Email alert not sent again: it is over');
-    return;
-  }
-  if (notification.attemptedAt !== null) {
-    await db.update(notifications).set({ failedAt: now }).where(and(isThis, isNull(notifications.sentAt)));
-    logger.error({ notificationId, workspaceId, attemptedAt: notification.attemptedAt }, 'Email alert given up: a worker stopped while sending it, so it may have arrived and is not sent again');
-    return;
-  }
-  const told = await db
-    .select({ id: finds.id, url: finds.url, site: finds.site, title: finds.title, publishedAt: finds.publishedAt, foundAt: workspaceFinds.createdAt, kind: findScores.type, score: findScores.intent, summary: findScores.summary })
-    .from(notificationFinds)
-    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
-    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
-    .innerJoin(findScores, ofScore)
-    .where(and(toldBy(notificationId, 'email'), ne(workspaceFinds.status, 'hidden')))
-    .orderBy(desc(findScores.intent), asc(finds.id));
+  if (await isOver(db, logger, notification, now)) return;
+  const told = await findsToldBy(db, notificationId);
   if (!search || !email.wanted || told.length === 0) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed');
@@ -150,27 +188,7 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
   const { id: searchId, name, emailKey } = search;
   if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails, so notification ${notificationId} cannot be sent`);
   const mail = findsMessage(await ownersEmail(db, notification), origin, { id: searchId, name, emailKey }, told, now);
-  // Only one worker sends it, also when one stalled past its lease and another took its job over.
-  const claimed = await db.update(notifications).set({ attemptedAt: now }).where(and(isThis, isNull(notifications.attemptedAt))).returning({ id: notifications.id });
-  if (claimed.length === 0) {
-    logger.warn({ notificationId, workspaceId }, 'Email alert left to the worker that is already sending it');
-    return;
-  }
-  try {
-    await mailer.send(mail, 'new finds');
-  } catch (err) {
-    // Only the mailer can tell that nothing went out.
-    if (!(err instanceof MailNotSent) || err.mayHaveArrived) {
-      await db.update(notifications).set({ failedAt: now }).where(isThis);
-      logger.error({ err, notificationId, workspaceId }, 'Email alert given up: it may have arrived, so it is not sent again');
-      return;
-    }
-    await db.update(notifications).set({ attemptedAt: null }).where(isThis);
-    logger.error({ err, notificationId, workspaceId, attempt: job.attempt }, 'Email alert not sent: the mail server refused it');
-    throw err;
-  }
-  await db.update(notifications).set({ sentAt: now, failedAt: null }).where(isThis);
-  logger.info({ notificationId, workspaceId, searchId, finds: told.length }, 'Email alert sent');
+  if (await sendOnce(db, mailer, mail, notification, context)) logger.info({ notificationId, workspaceId, searchId, finds: told.length }, 'Email alert sent');
 }
 
 /** The searches of a workspace with an email of finds that could not be sent in the last week, and when the newest failed. */

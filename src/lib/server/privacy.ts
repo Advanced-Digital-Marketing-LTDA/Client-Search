@@ -41,9 +41,8 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspaceId: string): Omit<T, 'workspaceId'>[] =>
   rows.filter(row => row.workspaceId === workspaceId).map(({ workspaceId: _workspace, ...rest }) => rest);
 
-/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
-export async function accountExport(deps: AuthDeps, user: User) {
-  const { db } = deps;
+/** The user's workspaces with what each holds. */
+async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
     .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt })
     .from(memberships)
@@ -122,6 +121,22 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .from(usageDays)
     .where(inArray(usageDays.workspaceId, workspaceIds))
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  return workspaceRows.map(workspace => ({
+    ...workspace,
+    business: rowsOf(businessRows, workspace.id)[0] ?? null,
+    providerKeys: rowsOf(keyRows, workspace.id),
+    searches: rowsOf(searchRows, workspace.id),
+    finds: rowsOf(findRows, workspace.id),
+    ratings: rowsOf(ratingRows, workspace.id),
+    credits: rowsOf(creditRows, workspace.id),
+    usage: rowsOf(usageRows, workspace.id)
+  }));
+}
+
+/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
+export async function accountExport(deps: AuthDeps, user: User) {
+  const { db } = deps;
+  const held = await workspacesOf(db, user);
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
   const codes = single(
@@ -142,16 +157,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     },
-    workspaces: workspaceRows.map(workspace => ({
-      ...workspace,
-      business: rowsOf(businessRows, workspace.id)[0] ?? null,
-      providerKeys: rowsOf(keyRows, workspace.id),
-      searches: rowsOf(searchRows, workspace.id),
-      finds: rowsOf(findRows, workspace.id),
-      ratings: rowsOf(ratingRows, workspace.id),
-      credits: rowsOf(creditRows, workspace.id),
-      usage: rowsOf(usageRows, workspace.id)
-    })),
+    workspaces: held,
     sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
     notificationDevices: await db
       .select({ name: pushDevices.name, createdAt: pushDevices.createdAt, failedAt: pushDevices.failedAt, endedAt: pushDevices.endedAt })
@@ -174,7 +180,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };
   await recordEvent(db, deps.logger, deps.context, { event: 'data_exported', succeeded: true, userId: user.id, at: deps.now });
-  deps.logger.debug({ userId: user.id, workspaces: result.workspaces.length, finds: findRows.length }, 'Account data exported');
+  deps.logger.debug({ userId: user.id, workspaces: held.length, finds: held.reduce((sum, workspace) => sum + workspace.finds.length, 0) }, 'Account data exported');
   return result;
 }
 

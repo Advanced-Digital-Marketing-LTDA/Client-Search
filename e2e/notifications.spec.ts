@@ -100,7 +100,7 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Need a pool in Austin');
 
   await page.goto('/settings/notifications');
-  await devices.getByRole('button', { name: /^Turn off on Chrome on/ }).click();
+  await devices.getByRole('button', { name: /^Turn off on Chrome on \w+, this device, since/ }).click();
   await expect(page.getByText('Turned off.')).toBeVisible();
   await expect(here).toContainText('Off.');
   await expect(devices).toContainText('None yet.');

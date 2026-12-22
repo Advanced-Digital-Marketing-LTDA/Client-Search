@@ -21,10 +21,10 @@ const HOURLY: EmailSchedule = { frequency: '1h' };
 
 const newSearch = async (workspaceId: string, schedule: EmailSchedule | null = HOURLY) =>
   (await app.connection.db.insert(searches).values({ workspaceId, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...emailFields(schedule, FAR) }).returning())[0]!;
-const emailsOf = async (workspaceId: string) => app.connection.db.select({ frequency: searches.emailFrequency, pausedAt: searches.emailPausedAt }).from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.createdAt), asc(searches.id));
+const emailsOf = (workspaceId: string) => app.connection.db.select({ frequency: searches.emailFrequency, pausedAt: searches.emailPausedAt }).from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.createdAt), asc(searches.id));
 /** Opens the page, signed out, as a link in an email does. */
 const open = async (query: Record<string, string>) => {
-  const event = await webEvent(app.connection, `/email-alerts?${new URLSearchParams(query)}`);
+  const event = await webEvent(app.connection, `/email-alerts?${new URLSearchParams(query).toString()}`);
   return outcomeOf(() => (load as (event: never) => unknown)(event as never));
 };
 const click = async (action: 'pause' | 'stop', form: Record<string, string>) => {
