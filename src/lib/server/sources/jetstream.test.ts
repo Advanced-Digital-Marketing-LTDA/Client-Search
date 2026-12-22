@@ -161,6 +161,17 @@ describe('listenToJetstream', () => {
     expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
   });
 
+  it('does not call a connection quiet that is slow to close once it was told to stop', async () => {
+    const listening = listen({ idleMs: 200 });
+    (await standIn.connection()).send(event(1));
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(1));
+    listening.stop.abort();
+    // Nothing else runs meanwhile, so the time to be quiet is up before the close arrives.
+    for (const until = performance.now() + 250; performance.now() < until; );
+    await listening.done;
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
+  });
+
   it('gives up on a connection that never opens, and reconnects', async () => {
     standIn.holdNext();
     const listening = listen({ idleMs: 60 });
