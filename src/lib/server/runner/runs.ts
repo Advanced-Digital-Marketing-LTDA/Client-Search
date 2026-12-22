@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, ne, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
@@ -76,6 +76,19 @@ function deleteUnused(db: Database): Promise<number> {
 async function reopenFirstRun(tx: Queryable, searchId: string, queryId: string): Promise<void> {
   await tx.update(searchQueries).set({ backfilledAt: null }).where(and(eq(searchQueries.searchId, searchId), eq(searchQueries.queryId, queryId)));
 }
+
+/**
+ * Locks these searches and their workspaces, so none can be deleted before the transaction ends, and returns the ids of
+ * those that still exist. A deletion locks a workspace, then its searches, then their runs and credits, so a transaction
+ * calls this before it locks any of the latter: the two then wait for each other rather than deadlock.
+ */
+async function keepSearches(tx: Queryable, which: SQL): Promise<Set<string>> {
+  await tx.select({ id: workspaces.id }).from(workspaces).where(inArray(workspaces.id, tx.select({ id: searches.workspaceId }).from(searches).where(which))).orderBy(asc(workspaces.id)).for('key share');
+  const kept = await tx.select({ id: searches.id }).from(searches).where(which).orderBy(asc(searches.id)).for('key share');
+  return new Set(kept.map(search => search.id));
+}
+
+const ofRecipients = (recipients: readonly { searchId: string }[]) => inArray(searches.id, recipients.map(each => each.searchId));
 
 type Query = typeof queries.$inferSelect;
 
@@ -295,6 +308,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
     }
     try {
       await db.transaction(async tx => {
+        await keepSearches(tx, eq(searches.id, link.searchId));
         // Left for a later dispatch until the search can take it, such as once its workspace has credits.
         if ((await recipientsOf(tx, logger, keys, link.query, link.searchId)).length === 0) {
           counts.skipped += 1;
@@ -333,9 +347,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
  */
 export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now: Date): Promise<{ stored: number; given: number; expired: number }> {
   const expired = new Set(await expiredAmong(tx, scored.map(find => find.urlHash)));
-  const searchIds = scored.flatMap(find => find.scores.map(({ recipient }) => recipient.searchId));
-  // Locked, so none of them can be deleted before its finds are stored.
-  const kept = new Set((await tx.select({ id: searches.id }).from(searches).where(inArray(searches.id, searchIds)).orderBy(asc(searches.id)).for('key share')).map(search => search.id));
+  const kept = await keepSearches(tx, ofRecipients(scored.flatMap(find => find.scores.map(({ recipient }) => recipient))));
   let given = 0;
   for (const { url, urlHash, site, title, published, scores } of scored) {
     if (expired.has(urlHash)) continue;
@@ -381,6 +393,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
   // settles or gives back only its own, so it never frees the credits another attempt still calls with.
   const holds: string[] = [];
   const recipients = await db.transaction(async tx => {
+    await keepSearches(tx, inArray(searches.id, tx.select({ id: searchQueries.searchId }).from(searchQueries).where(eq(searchQueries.queryId, query.id))));
     // Another attempt, such as one whose lease ran out, may have ended the run since it was read.
     const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, runId)).for('update');
     if (locked?.status !== 'started') {
@@ -413,6 +426,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     const last = job.attempt >= job.maxAttempts;
     logger.warn({ runId, queryId: query.id, attempt: job.attempt, last, err }, 'Run failed');
     await db.transaction(async tx => {
+      await keepSearches(tx, ofRecipients(recipients));
       await releaseHolds(tx, runId, holds);
       if (!last) return;
       const error = (err instanceof Error ? err.message : String(err)).slice(0, RUN_ERROR_LIMIT);
@@ -464,6 +478,7 @@ async function storeRun(db: Database, logger: Logger, { run, query, recipients, 
   const nothing = scored.declined > 0 && scored.finds.length === 0;
   const credits = isFreeSource(provider) || nothing ? 0 : creditsFor(provider, { calls, postsFetched });
   await db.transaction(async tx => {
+    await keepSearches(tx, ofRecipients(recipients));
     const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
     if (locked?.status !== 'started') {
       await releaseHolds(tx, run.id, holds);
