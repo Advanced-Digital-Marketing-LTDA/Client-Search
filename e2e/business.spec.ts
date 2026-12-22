@@ -21,9 +21,12 @@ test('a new user fills in the business profile, corrects a link, goes on to a se
   await expect(page.getByLabel('Services you offer')).toHaveValue('Gunite pools and spas');
   // A save that fails takes the answer of the one before it away.
   await page.route('**/settings/business?/save', route => route.abort());
+  const reported = page.waitForResponse('**/api/client-errors');
   await save.click();
   await expect(page.getByRole('alert')).toContainText('Nothing you typed was lost');
   await expect(page.getByRole('status')).toHaveCount(0);
+  // The page tells the server of the error; leaving it before that is done would break the report off.
+  await (await reported).finished();
   browserProblems.length = 0;
   await page.unroute('**/settings/business?/save');
   await page.reload();
