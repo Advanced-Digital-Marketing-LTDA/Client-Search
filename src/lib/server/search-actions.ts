@@ -48,13 +48,13 @@ export async function draftAction(event: Event) {
     if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values);
     return { drafted: true, values: withDraft(values, draft) };
   } catch (err) {
-    return claudeFailure(err, workspace, values, 'draft', 'Try again in a minute, or write the phrases yourself.');
+    return claudeFailure(event, err, workspace, values, 'draft', 'Try again in a minute, or write the phrases yourself.');
   }
 }
 
 /** The builder's failure for a failed ask of Claude the user can do something about; any other error is thrown on. */
-function claudeFailure(err: unknown, workspace: OwnedWorkspace, values: SearchValues, field: string, whenDown: string): BuilderFailure {
-  const { status, message } = claudeProblem(err, workspace, whenDown);
+function claudeFailure(event: Event, err: unknown, workspace: OwnedWorkspace, values: SearchValues, field: string, whenDown: string): BuilderFailure {
+  const { status, message } = claudeProblem(event.locals.log, err, workspace, whenDown);
   return builderError(status, field, message, values);
 }
 
@@ -90,7 +90,7 @@ export async function previewAction(event: Event) {
       const next = takesCredits(keys, workspace) ? 'Try again in a minute. A preview that fails does not use up your free one.' : `Check your ${err.provider} key in Provider keys, or try again in a minute.`;
       return builderError(503, 'preview', `${err.provider} could not run the search. ${next}`, values);
     }
-    return claudeFailure(err, workspace, values, 'preview', 'Try the preview again in a minute.');
+    return claudeFailure(event, err, workspace, values, 'preview', 'Try the preview again in a minute.');
   }
 }
 

@@ -10,6 +10,7 @@ import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#l
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { sweepRetention } from '#lib/server/retention.js';
 import { creditBalance } from '#lib/server/runner/runs.js';
+import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { newFind } from '#lib/server/testing/finds.js';
@@ -143,6 +144,9 @@ describe('the list of finds', () => {
     expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
     const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 70 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
     expect(new Set(await idsOf(user))).toEqual(new Set(kept));
+    // Hiding is an action too, so the list of hidden finds holds each of them, whatever it scored.
+    const hidden = await addFind(user, { score: 1, status: 'hidden' });
+    expect(await idsOf(user, 'show=hidden')).toEqual([hidden]);
     // A score the user picks holds for every find.
     expect(new Set(await idsOf(user, 'score=70'))).toEqual(new Set([under, kept[0], kept[2]]));
     expect(await idsOf(user, 'score=0')).toHaveLength(7);
@@ -196,6 +200,14 @@ describe('the list of finds', () => {
     expect(await listOf(member)).toEqual({ email: member.email, inbox: null });
     await expect(ask(loadList, undefined)).rejects.toThrow(SIGNED_OUT);
   });
+
+  it('fails, logged, for a user who belongs to no workspace at all', async () => {
+    const user = await newUser();
+    await db().delete(memberships).where(eq(memberships.userId, user.id));
+    const logs = captureLogs();
+    expect(await ask(loadList, user, { logs })).toMatchObject({ error: { status: 500, message: 'Your account has no workspace. Contact support with the reference on this page.' } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'User belongs to no workspace', userId: user.id }));
+  });
 });
 
 describe('the buttons of a find in the list', () => {
@@ -239,7 +251,9 @@ describe('the buttons of a find in the list', () => {
     const id = await addFind(owner);
     const [stranger, member] = [await newUser(), await memberOf(owner)];
     for (const button of ['save', 'unsave', 'hide', 'unhide'] as const) {
-      expect(await press(stranger, button, id)).toEqual(GONE);
+      const logs = captureLogs();
+      expect(await press(stranger, button, id, logs)).toEqual(GONE);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find not changed: the workspace has no such find, or not the search a mark needs', workspaceId: await workspaceIdOf(stranger), findId: id, change: button }));
       expect(await press(owner, button, randomUUID())).toEqual(GONE);
       expect(await press(owner, button, 'all')).toEqual({ failure: { status: 400, data: { errors: { find: 'Pick a find from the list.' }, values: { find: 'all' } } } });
       expect(await press(member, button, id)).toEqual(NOT_OWNER);
@@ -249,12 +263,20 @@ describe('the buttons of a find in the list', () => {
   });
 });
 
+it('refuses to store a hidden find without where it stood, or where another stood before it was hidden', async () => {
+  const user = await newUser();
+  const id = await addFind(user);
+  const refused: Partial<typeof workspaceFinds.$inferInsert>[] = [{ status: 'hidden' }, { status: 'hidden', statusBeforeHidden: 'hidden' }, { statusBeforeHidden: 'opened' }];
+  for (const change of refused) await expect(db().update(workspaceFinds).set(change).where(eq(workspaceFinds.findId, id))).rejects.toMatchObject({ cause: { constraint: 'workspace_finds_before_hidden' } });
+  expect(await stored(user, id)).toMatchObject({ status: 'new', statusBeforeHidden: null });
+});
+
 describe('the 90-day cleanup', () => {
   it('keeps a find saved here until it is unsaved', async () => {
     // Long before the rows of any other test, since the cleanup deletes whatever is due in the whole database.
     const now = new Date('1990-06-01T00:00:00.000Z');
     const user = await newUser();
-    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'won' })];
+    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'hidden' })];
     await press(user, 'save', kept);
     await sweepRetention(db(), quiet(), now);
     expect(await idsOf(user)).toEqual([kept]);
@@ -364,7 +386,9 @@ describe('marking a find relevant or not', () => {
     const owner = await newUser();
     const searchId = await addSearch(owner);
     const id = await addFind(owner, { searchId });
-    const orphan = await addFind(owner);
+    const deleted = await addSearch(owner, 'Spas');
+    const orphan = await addFind(owner, { searchId: deleted });
+    expect(await deleteSearch(db(), quiet(), await workspaceIdOf(owner), deleted)).toBe(true);
     const [stranger, member] = [await newUser(), await memberOf(owner)];
     for (const action of [findActions.relevant, findActions.irrelevant]) {
       expect(await ask(action, owner, { id: orphan, form: {} })).toEqual(SEARCH_GONE);
@@ -378,7 +402,7 @@ describe('marking a find relevant or not', () => {
 
 describe('a find’s reply idea', () => {
   const REPLY = 'Ask each builder who pulls the permit.';
-  const reply = (user: User | undefined, id: string) => ask(findActions.reply, user, { id, form: {} });
+  const reply = (user: User | undefined, id: string, logs = captureLogs()) => ask(findActions.reply, user, { id, form: {}, logs });
   const refused = (status: number, message: string) => ({ failure: { status, data: { errors: { form: message }, values: {} } } });
   const failing = (status: number, type: string) => claude.answer(MESSAGES_PATH, { status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type, message: 'No.' } } });
   const pageOf = async (user: User, id: string) => ((await ask(loadFind, user, { id })) as { data: { find: { reply: string | null }; pastWork: string[] | null; replyCredits: number } }).data;
@@ -436,6 +460,7 @@ describe('a find’s reply idea', () => {
     Object.assign(event, { params: { id }, request: new Request(event.request, { signal: leaving.signal }) });
     const asked = expect(outcomeOf(() => (findActions.reply as Run)(event as never))).rejects.toThrow();
     await vi.waitFor(() => expect(claude.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+    expect(await balanceOf(user)).toBe(0);
     leaving.abort();
     await asked;
     expect(await balanceOf(user)).toBe(1);
@@ -457,7 +482,9 @@ describe('a find’s reply idea', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
     expect(await reply(user, id)).toEqual(refused(422, 'Claude could not write a reply idea for this find. No credit was taken.'));
     failing(529, 'overloaded_error');
-    expect(await reply(user, id)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute.'));
+    const logs = captureLogs();
+    expect(await reply(user, id, logs)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute.'));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, workspaceId: await workspaceIdOf(user), status: 503, msg: 'User told why Claude gave nothing' }));
     // The user can do nothing about the app's own key, so that is an error of the app.
     failing(401, 'authentication_error');
     await expect(reply(user, id)).rejects.toThrow(ClaudeKeyRefused);

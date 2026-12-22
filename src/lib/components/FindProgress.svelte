@@ -20,7 +20,7 @@
 </script>
 
 {#snippet problem(name: string)}
-  {#if errors[name]}<p class="error" id="{name}-error">{errors[name]}</p>{/if}
+  {#if errors[name]}<p class="error" id="{name}-error" role="alert">{errors[name]}</p>{/if}
 {/snippet}
 
 <form method="POST" action="?/mark" class="card stack" {@attach submitted}>
@@ -41,4 +41,5 @@
 
 <style>
   p { margin: 0; }
+  textarea { resize: vertical; }
 </style>

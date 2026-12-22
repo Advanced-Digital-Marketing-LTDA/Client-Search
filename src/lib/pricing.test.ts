@@ -23,7 +23,6 @@ describe('packsFor', () => {
     expect(picked(0)).toEqual([[], 0]);
     expect(picked(1)).toEqual([[[1_500, 1]], 999]);
     expect(picked(1_501)).toEqual([[[1_500, 2]], 1_998]);
-    // Four small packs hold 6,000 for less than one of 5,000 with a small one.
     expect(picked(6_000)).toEqual([[[1_500, 4]], 3_996]);
     expect(picked(6_500)).toEqual([[[1_500, 1], [5_000, 1]], 4_198]);
     expect(picked(9_000)).toEqual([[[10_000, 1]], 5_799]);

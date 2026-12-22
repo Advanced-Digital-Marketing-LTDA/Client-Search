@@ -30,7 +30,10 @@ const GONE = 'That find is not there any more.';
 /** Makes a change to a find of the signed-in user's own workspace, named as `did` for the page to say what was done. */
 export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange, gone = GONE) {
   const workspace = await ownWorkspace(event, 'finds');
-  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) return formError(404, gone);
+  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) {
+    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find, or not the search a mark needs');
+    return formError(404, gone);
+  }
   return { did };
 }
 
@@ -65,7 +68,7 @@ export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' |
         return formError(422, `Claude could not write a reply idea for this find.${takesCredits(appServices().keys, workspace) ? ' No credit was taken.' : ''}`);
     }
   } catch (err) {
-    const { status, message } = claudeProblem(err, workspace, 'Try again in a minute.');
+    const { status, message } = claudeProblem(event.locals.log, err, workspace, 'Try again in a minute.');
     return formError(status, message);
   }
 }

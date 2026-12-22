@@ -18,7 +18,7 @@ const [SMALL, MEDIUM, LARGE] = PACKS;
 /** The packs that hold at least the given credits for the least money, how many of each, and what they cost together. */
 export function packsFor(credits: number): { packs: { pack: CreditPack; count: number }[]; cents: number } {
   const fewest = Math.floor(credits / LARGE.credits);
-  // A large pack costs less a credit than the others, so only the last one bought may be better as smaller packs.
+  // As many large packs as fit, or one more, each with up to two medium ones and small ones for what is left.
   const choices = [fewest, fewest + 1].flatMap(large =>
     [0, 1, 2].map(medium => {
       const left = Math.max(0, credits - large * LARGE.credits - medium * MEDIUM.credits);

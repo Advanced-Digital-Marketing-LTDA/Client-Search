@@ -233,7 +233,8 @@ describe('preview limit', () => {
 });
 
 describe('reply idea limit', () => {
-  it('limits the reply ideas one account asks for, whatever its address', async () => {
+  it('limits the reply ideas one account asks for to 30 an hour, whatever its address', async () => {
+    expect(LIMITS.replies).toMatchObject({ max: 30, windowMs: 3_600_000 });
     const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
     const failed = (status: number, form: string) => ({ failure: { status, data: { errors: { form }, values: {} } } });
     const asked = async (event: { params: Record<string, string> }) => findPage.reply!(Object.assign(event, { params: { id: randomUUID() } }) as never);
