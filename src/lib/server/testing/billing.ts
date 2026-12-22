@@ -78,6 +78,13 @@ export function billingBench() {
     get service() {
       return service;
     },
-    ...{ work, start, checkoutsOf, opened, settle, bought, subscriber, settingsOf }
+    work,
+    start,
+    checkoutsOf,
+    opened,
+    settle,
+    bought,
+    subscriber,
+    settingsOf
   };
 }

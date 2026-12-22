@@ -7,6 +7,13 @@ export const PLAN_CENTS = 1_399;
 export const LIFETIME_CENTS = 7_299;
 export const LIFETIME_PLACES = 1_000;
 
+/** What a workspace is told of the lifetime places: how many are left, and that its open checkout holds one. */
+export function placesText(places: number, holdsPlace: boolean): string {
+  const count = (value: number) => value.toLocaleString('en');
+  const left = places > 0 ? `${count(places)} of ${count(LIFETIME_PLACES)} places left.` : `${holdsPlace ? 'All other places are' : `All ${count(LIFETIME_PLACES)} places are`} taken.`;
+  return holdsPlace ? `Your open checkout holds a place for you. ${left}` : left;
+}
+
 export interface CreditPack {
   credits: number;
   cents: number;

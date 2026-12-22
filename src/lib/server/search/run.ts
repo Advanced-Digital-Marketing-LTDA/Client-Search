@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Queryable } from '../db/client.js';
-import { resolveProviderKey, type KeySettings } from '../providers/keys.js';
+import { resolveProviderKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
 import { PROVIDERS, type KeySource } from '../providers/registry.js';
 import { type Found, type ProviderCall, type SearchAdapter, type SearchEndpoints, type SearchProviderId } from './adapter.js';
 import { callProvider, CallRefused, resolveRedirect, type CallOptions } from './http.js';
@@ -115,6 +115,49 @@ function keptAs(found: Found, query: ValidQuery, now: Date, finds: ReadonlyMap<s
   return finds.has(found.url) ? { dropped: 'repeated' } : site;
 }
 
+/** A search that can run: whose it is, on which key, and the time filter that covers its span. */
+interface Planned {
+  workspaceId: string;
+  provider: SearchProviderId;
+  credentials: ResolvedKey['credentials'];
+  query: ValidQuery;
+  window: Window;
+}
+
+/** Makes the calls of a search one after another, keeps each find once and counts why the other results were dropped. Throws a SearchStopped, after logging, when a call fails. */
+async function makeCalls(context: SearchContext, { workspaceId, provider, credentials, query, window }: Planned) {
+  const { logger } = context;
+  const { name } = PROVIDERS[provider];
+  const adapter = ADAPTERS[provider];
+  const options: CallOptions = { name, signal: context.signal, timeoutMs: context.timeoutMs };
+  const tools = { resolveRedirect: (link: string) => resolveRedirect(logger, link, context.endpoints.geminiRedirect, options) };
+  const calls = planCalls(adapter, query, window);
+  const finds = new Map<string, Find>();
+  const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
+  let postsFetched = 0;
+  /** Calls begun, each of which may have reached the provider. */
+  let callsStarted = 0;
+  for (const call of calls) {
+    let answer;
+    try {
+      const request = adapter.request(call, credentials, context.endpoints);
+      callsStarted += 1;
+      answer = await adapter.parse(await callProvider(logger, request, options), tools);
+    } catch (err) {
+      logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
+      throw new SearchStopped(name, err);
+    }
+    dropped.skipped += answer.skipped;
+    postsFetched += answer.postsFetched;
+    for (const found of answer.results) {
+      const kept = keptAs(found, query, context.now, finds);
+      if (typeof kept === 'string') finds.set(found.url, { ...found, site: kept });
+      else dropped[kept.dropped] += 1;
+    }
+  }
+  return { calls: calls.length, finds, dropped, postsFetched };
+}
+
 /**
  * Runs one search on one provider for a workspace, on the key its plan uses, and returns each find once. Throws, after
  * logging, when the query is invalid, the provider does not search a picked site, no key is there, no time filter
@@ -144,34 +187,9 @@ export async function searchProvider(context: SearchContext, workspaceId: string
     logger.warn({ workspaceId, provider, err }, 'Search refused');
     throw err;
   }
-  const options: CallOptions = { name, signal: context.signal, timeoutMs: context.timeoutMs };
-  const tools = { resolveRedirect: (link: string) => resolveRedirect(logger, link, context.endpoints.geminiRedirect, options) };
-  const calls = planCalls(adapter, query, window);
-  const finds = new Map<string, Find>();
-  const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
-  let postsFetched = 0;
-  /** Calls begun, each of which may have reached the provider. */
-  let callsStarted = 0;
-  for (const call of calls) {
-    let answer;
-    try {
-      const request = adapter.request(call, key.credentials, context.endpoints);
-      callsStarted += 1;
-      answer = await adapter.parse(await callProvider(logger, request, options), tools);
-    } catch (err) {
-      logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
-      throw new SearchStopped(name, err);
-    }
-    dropped.skipped += answer.skipped;
-    postsFetched += answer.postsFetched;
-    for (const found of answer.results) {
-      const kept = keptAs(found, query, context.now, finds);
-      if (typeof kept === 'string') finds.set(found.url, { ...found, site: kept });
-      else dropped[kept.dropped] += 1;
-    }
-  }
+  const { calls, finds, dropped, postsFetched } = await makeCalls(context, { workspaceId, provider, credentials: key.credentials, query, window });
   if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');
   const undated = [...finds.values()].filter(find => find.published === null).length;
-  logger.debug({ workspaceId, provider, source: key.source, window, calls: calls.length, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
-  return { finds: [...finds.values()], calls: calls.length, postsFetched };
+  logger.debug({ workspaceId, provider, source: key.source, window, calls, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
+  return { finds: [...finds.values()], calls, postsFetched };
 }

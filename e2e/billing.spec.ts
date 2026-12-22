@@ -46,7 +46,7 @@ test('credits used beyond what a workspace had come off the next ones it gets', 
   await overdraw(user, 12);
   await page.goto('/settings/billing');
   await expect(page.getByText(/^0 credits left$/)).toBeVisible();
-  await expect(page.getByText('Your last searches used 12 more than you had. They come off the next credits you get.')).toBeVisible();
+  await expect(page.getByText('You have used 12 more than you had. They come off the next credits you get.')).toBeVisible();
   await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
   await page.getByRole('button', { name: 'Pay', exact: true }).click();
   await expect(page.getByText('1,488 credits left')).toBeVisible();
