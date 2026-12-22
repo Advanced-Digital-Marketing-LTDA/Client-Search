@@ -9,7 +9,7 @@ export function randomHash(): string {
 
 /** A random word of lower-case letters, so no part of it reads as a phone number. */
 export function randomWord(): string {
-  return Array.from(randomBytes(10), byte => String.fromCharCode(97 + (byte % 26))).join('');
+  return Array.from(randomBytes(10), byte => String.fromCodePoint(97 + (byte % 26))).join('');
 }
 
 /** A find with a unique link, first seen now unless a time is given. */
