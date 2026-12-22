@@ -155,11 +155,18 @@ describe('creditsOf', () => {
       { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
       { provider: 'xai' as const, sites: ['x' as const] }
     ];
-    const daily = { phrases: ['a', 'b'], routes, frequency: '1d' as const };
-    const often = { phrases: ['a', 'b'], routes: routes.slice(0, 1), frequency: '15m' as const };
-    expect(creditsOf([daily])).toEqual({ credits: 30 * (2 + 8), perPost: 1 });
-    expect(creditsOf([often])).toEqual({ credits: 5_760, perPost: 0 });
-    expect(creditsOf([daily, often])).toEqual({ credits: 6_060, perPost: 1 });
-    expect(creditsOf([])).toEqual({ credits: 0, perPost: 0 });
+    const daily = { phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
+    const often = { phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
+    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (2 + 8), perPost: 1 });
+    expect(creditsOf([often])).toMatchObject({ credits: 5_760, perPost: 0 });
+    expect(creditsOf([daily, often])).toMatchObject({ credits: 6_060, perPost: 1 });
+    expect(creditsOf([])).toEqual({ credits: 0, perPost: 0, queries: {} });
+  });
+
+  it('takes the credits of a query two searches share once, as a run does', () => {
+    const hourly = { phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    const shared = creditsOf([hourly, { ...hourly, phrases: ['A', 'b'] }]);
+    expect(shared.credits).toBe(1_440);
+    expect(Object.values(shared.queries)).toEqual([720, 720]);
   });
 });
