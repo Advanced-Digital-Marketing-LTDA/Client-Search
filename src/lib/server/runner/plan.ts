@@ -6,14 +6,14 @@ import { DAY_MS, HOUR_MS } from '../search/window.js';
 const MINUTE_MS = 60_000;
 
 /** How often a search runs, from every 15 minutes to once a week. */
-export const FREQUENCY_MS = { '15m': 15 * MINUTE_MS, '30m': 30 * MINUTE_MS, '1h': HOUR_MS, '3h': 3 * HOUR_MS, '6h': 6 * HOUR_MS, '12h': 12 * HOUR_MS, '1d': DAY_MS, '7d': 7 * DAY_MS } as const;
-export type Frequency = keyof typeof FREQUENCY_MS;
-export const FREQUENCIES = Object.keys(FREQUENCY_MS) as Frequency[];
+export const FREQUENCIES = ['15m', '30m', '1h', '3h', '6h', '12h', '1d', '7d'] as const;
+export type Frequency = (typeof FREQUENCIES)[number];
+export const FREQUENCY_MS: Record<Frequency, number> = { '15m': 15 * MINUTE_MS, '30m': 30 * MINUTE_MS, '1h': HOUR_MS, '3h': 3 * HOUR_MS, '6h': 6 * HOUR_MS, '12h': 12 * HOUR_MS, '1d': DAY_MS, '7d': 7 * DAY_MS };
 
 /** How far back a new search's first run looks. */
-export const LOOK_BACK_MS = { '1h': HOUR_MS, '6h': 6 * HOUR_MS, '24h': DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS } as const;
-export type LookBack = keyof typeof LOOK_BACK_MS;
-export const LOOK_BACKS = Object.keys(LOOK_BACK_MS) as LookBack[];
+export const LOOK_BACKS = ['1h', '6h', '24h', '3d', '7d', '30d'] as const;
+export type LookBack = (typeof LOOK_BACKS)[number];
+export const LOOK_BACK_MS: Record<LookBack, number> = { '1h': HOUR_MS, '6h': 6 * HOUR_MS, '24h': DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS };
 
 /** The longest span one run covers. A query whose runs failed or were skipped for longer picks up only this far back. */
 export const LONGEST_CATCH_UP_MS = LOOK_BACK_MS['30d'];

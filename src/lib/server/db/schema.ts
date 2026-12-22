@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../search/sites.js';
-import { FREQUENCIES, LOOK_BACKS, type Frequency, type LookBack, type SearchRoute } from '../runner/plan.js';
+import { FREQUENCIES, LOOK_BACKS, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
@@ -382,8 +382,8 @@ export const providerKeys = pgTable(
   table => [primaryKey({ columns: [table.workspaceId, table.provider] })]
 );
 
-export const lookBack = pgEnum('look_back', LOOK_BACKS as unknown as [LookBack, ...LookBack[]]);
-export const searchFrequency = pgEnum('search_frequency', FREQUENCIES as unknown as [Frequency, ...Frequency[]]);
+export const lookBack = pgEnum('look_back', LOOK_BACKS);
+export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 
 /**
  * A workspace's saved search: the buyer phrases it looks for, the phrases that leave a result out, and where it looks,

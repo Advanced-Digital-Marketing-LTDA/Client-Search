@@ -8,7 +8,7 @@ import { keySourceFor, PROVIDERS } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
-import { FREQUENCIES, LOOK_BACKS, nextSlot, queryHash, queryPlan, type Frequency, type LookBack } from './plan.js';
+import { FREQUENCIES, LOOK_BACKS, nextSlot, queryHash, queryPlan } from './plan.js';
 
 const providerIds = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -27,8 +27,8 @@ export const newSearch = z
     phrases: z.array(queryFields.text).min(1).max(10),
     exclusions: queryFields.exclusions,
     routes: z.array(route).min(1).max(10),
-    lookBack: z.enum(LOOK_BACKS as [LookBack, ...LookBack[]]),
-    frequency: z.enum(FREQUENCIES as [Frequency, ...Frequency[]])
+    lookBack: z.enum(LOOK_BACKS),
+    frequency: z.enum(FREQUENCIES)
   })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
