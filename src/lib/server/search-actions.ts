@@ -9,7 +9,7 @@ import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
 import { previewSearch, PreviewTooLate } from './preview.js';
 import { UnreadableKey } from './providers/keys.js';
-import { NoProviderKey, saveSearch, updateSearch } from './runner/searches.js';
+import { NoProviderKey, saveSearch, updateSearch, type NewSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
 import { ownedWorkspaceOf, type OwnedWorkspace } from './workspaces.js';
@@ -124,16 +124,21 @@ export async function previewAction(event: Event) {
   }
 }
 
+/** Stores a search as a new one, or in place of the one `searchId` names; a 404 when the workspace has no such search. */
+async function store(event: Event, workspaceId: string, searchId: string | null, search: NewSearch): Promise<void> {
+  const { keys } = appServices();
+  const { db } = webDatabase();
+  if (searchId === null) await saveSearch(db, event.locals.log, keys, workspaceId, search, new Date());
+  else if (!(await updateSearch(db, event.locals.log, keys, workspaceId, searchId, search, new Date()))) httpError(event.locals, 404, 'Not Found');
+}
+
 /** Saves the builder's search, new or in place of the one `searchId` names, and goes to the list of searches. */
 export async function saveAction(event: Event, searchId: string | null) {
   const workspace = await searchWorkspace(event);
   const read = readSearch(event, workspace, await event.request.formData(), { action: 'save', searchId });
   if (!read.ok) return read.failure;
-  const { keys } = appServices();
-  const { db } = webDatabase();
   try {
-    if (searchId === null) await saveSearch(db, event.locals.log, keys, workspace.id, read.search, new Date());
-    else if (!(await updateSearch(db, event.locals.log, keys, workspace.id, searchId, read.search, new Date()))) httpError(event.locals, 404, 'Not Found');
+    await store(event, workspace.id, searchId, read.search);
   } catch (err) {
     // `saveSearch` has logged which providers have no key.
     if (err instanceof NoProviderKey) return builderError(409, 'form', missingKeys(workspace, err.providers), read.values);
