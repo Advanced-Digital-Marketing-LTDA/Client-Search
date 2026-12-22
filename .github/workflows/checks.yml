@@ -180,7 +180,8 @@ jobs:
           grep -q '"msg":"Retention sweep finished"' retention.log || { echo 'The sweep did not log its result'; exit 1; }
       - name: Stop the worker cleanly, then fail the worker health check once its heartbeat is stale, while the web server stays healthy
         run: |
-          docker stop clientsearch-worker
+          # It finishes the job it is running first, which can take as long as a job's 5-minute lease.
+          docker stop -t 330 clientsearch-worker
           status=$(docker inspect --format '{{.State.ExitCode}}' clientsearch-worker)
           [ "$status" = 0 ] || { echo "The worker exited with status $status"; exit 1; }
           docker logs clientsearch-worker 2>&1 | grep -q '"msg":"Worker stopped"' || { echo 'The worker did not log a clean stop'; exit 1; }
