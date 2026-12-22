@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray } from 'drizzle-orm';
+import { and, asc, eq, notInArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
@@ -84,9 +84,10 @@ async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings, works
   return workspace.lifetimeAt !== null;
 }
 
-/** Where the queries a search runs now left off, by what they ask where. */
+/** Where the queries a search runs now left off, by what they ask where: one whose first run was not made yet is still where the query it replaced left off. */
 async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPlan) => Date | undefined> {
-  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil: queries.coveredUntil }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
+  const coveredUntil = sql`case when ${searchQueries.backfilledAt} is null then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
+  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
   return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text)?.coveredUntil;
 }
 

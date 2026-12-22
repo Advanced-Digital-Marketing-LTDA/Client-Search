@@ -83,6 +83,8 @@ type Query = typeof queries.$inferSelect;
 export interface Recipient {
   workspaceId: string;
   searchId: string;
+  /** What the search is for and its phrases as the run started, since its user may delete it before its finds are scored. */
+  asks: Pick<typeof searches.$inferSelect, 'offer' | 'phrases'>;
   charged: boolean;
   /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
   claudeKey: string;
@@ -142,7 +144,7 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
  */
 export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySettings, query: Query, searchId: string | null, hold: Hold | null = null): Promise<Recipient[]> {
   const linked = await db
-    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt })
+    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, asks: { offer: searches.offer, phrases: searches.phrases } })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))
@@ -171,7 +173,7 @@ export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySetti
     if (claude === null) continue;
     const charged = keys.mode === 'hosted' && source === 'app';
     if (charged && !(await setAside(db, logger, query.id, link.workspaceId, least, hold))) continue;
-    recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, charged, ...claude });
+    recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, asks: link.asks, charged, ...claude });
   }
   return recipients;
 }
@@ -325,11 +327,15 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
 
 /**
  * Stores scored finds once each, leaving out any whose link a retention sweep expired meanwhile, and gives each with its
- * score to the workspaces it was scored for, unless they got it meanwhile. Returns how many finds were stored, how many
+ * score to the workspaces it was scored for, unless they got it meanwhile. A workspace keeps its finds when their search
+ * was deleted meanwhile, as it keeps those from before. Returns how many finds were stored, how many
  * the workspaces were given in all, and how many were left out as expired.
  */
 export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now: Date): Promise<{ stored: number; given: number; expired: number }> {
   const expired = new Set(await expiredAmong(tx, scored.map(find => find.urlHash)));
+  const searchIds = scored.flatMap(find => find.scores.map(({ recipient }) => recipient.searchId));
+  // Locked, so none of them can be deleted before its finds are stored.
+  const kept = new Set((await tx.select({ id: searches.id }).from(searches).where(inArray(searches.id, searchIds)).orderBy(asc(searches.id)).for('key share')).map(search => search.id));
   let given = 0;
   for (const { url, urlHash, site, title, published, scores } of scored) {
     if (expired.has(urlHash)) continue;
@@ -341,7 +347,7 @@ export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now:
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);
     for (const { recipient, score } of scores) {
       const { workspaceId, searchId } = recipient;
-      const added = await tx.insert(workspaceFinds).values({ workspaceId, findId: stored.id, searchId }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
+      const added = await tx.insert(workspaceFinds).values({ workspaceId, findId: stored.id, searchId: kept.has(searchId) ? searchId : null }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
       if (added.length === 0) continue;
       await tx.insert(findScores).values({ workspaceId, findId: stored.id, ...score, scoredAt: now });
       given += 1;

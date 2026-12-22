@@ -24,6 +24,11 @@
   let busy = $state(false);
   /** The button that sent the form last. */
   let sent = $state<'draft' | 'save'>('save');
+  let phrasesBox: HTMLTextAreaElement;
+  // Sending the form turned its fields off, which took the focus from the button; the drafted phrases are what comes next.
+  $effect(() => {
+    if (form?.drafted && sent === 'draft' && !busy) phrasesBox.focus();
+  });
   const errors = $derived(form?.errors ?? {});
   const phraseCount = $derived(phrasesIn(phrases).length);
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
@@ -76,7 +81,7 @@
     {/if}
     {@render errorOf('draft')}
     {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
-    <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
+    <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
     <p class="muted" id="phrases-hint">{phraseCount} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
     {@render errorOf('phrases')}
     <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions')}></textarea></label>
@@ -127,3 +132,7 @@
   {@render errorOf('form')}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
 </form>
+
+<style>
+  textarea { resize: vertical; }
+</style>

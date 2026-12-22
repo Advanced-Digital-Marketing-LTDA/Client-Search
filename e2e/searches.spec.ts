@@ -76,7 +76,9 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await search.getByRole('button', { name: 'Resume Pools' }).click();
   await expect(search.getByText('Every day. 2 phrases.')).toBeVisible();
   await search.getByRole('button', { name: 'Delete Pools' }).click();
+  await expect(search.getByText('Delete it? Its finds stay.')).toBeFocused();
   await search.getByRole('button', { name: 'Keep Pools' }).click();
+  await expect(search.getByRole('button', { name: 'Delete Pools' })).toBeFocused();
   await search.getByRole('button', { name: 'Delete Pools' }).click();
   await search.getByRole('button', { name: 'Yes, delete Pools' }).click();
   await expect(page.getByText('No searches yet.')).toBeVisible();

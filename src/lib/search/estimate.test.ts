@@ -68,6 +68,12 @@ describe('monthlyEstimate', () => {
     expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, perPost: 0, providers: [] });
   });
 
+  it('counts X posts only for an engine that has a platform to search', () => {
+    const perPostOf = (sites: SiteId[]) => monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [wide, xOnly], sites }).perPost;
+    expect(perPostOf(['reddit'])).toBe(0);
+    expect(perPostOf(['reddit', 'x'])).toBe(1);
+  });
+
   it('never falls when a search gains a phrase or a site or runs more often, and adds up its engines', () => {
     fc.assert(
       fc.property(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 15, max: 10_080 }), fc.integer({ min: 2, max: 5 }), anyProviders, anySites, fc.constantFrom(...SITE_IDS), (phrases, minutes, factor, providers, sites, site) => {
