@@ -45,3 +45,32 @@ export function siteOf(url: URL, picked: readonly SiteId[]): SiteId | null {
   if (site) return site;
   return picked.includes('web') ? 'web' : null;
 }
+
+/** How much one call to a provider can be limited to. */
+export interface SiteLimits {
+  /** How many site filters one call takes; null when one call takes them all. */
+  sitesPerCall: number | null;
+  /** Whether its site filter takes paths, such as facebook.com/groups/; if not, calls filter by domain and paths are checked on the results. */
+  paths: boolean;
+}
+
+/**
+ * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
+ * by domain where the provider takes no paths, and one call with no site filter when the open web is picked.
+ */
+export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[]): SiteFilter[][] {
+  const filters: SiteFilter[] = [];
+  const seen = new Set<string>();
+  for (const filter of sites.flatMap(id => SITES[id].filters)) {
+    const kept = adapter.paths ? filter : { domain: filter.domain, path: null };
+    const key = JSON.stringify([kept.domain, kept.path]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    filters.push(kept);
+  }
+  const size = adapter.sitesPerCall ?? filters.length;
+  const groups: SiteFilter[][] = [];
+  for (let start = 0; start < filters.length; start += size) groups.push(filters.slice(start, start + size));
+  if (sites.includes('web')) groups.push([]);
+  return groups;
+}

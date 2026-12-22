@@ -8,7 +8,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { SearchAdapter, SearchProviderId } from './adapter.js';
 import { ADAPTERS, planCalls, searchProvider, type SearchContext, type SearchQuery } from './run.js';
-import { SITE_IDS, SITES, type SiteId } from './sites.js';
+import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from './window.js';
 
 const { db, pool } = appConnection();

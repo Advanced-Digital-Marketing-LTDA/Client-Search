@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
-import { SITE_IDS } from '../search/sites.js';
+import { SITE_IDS } from '../../search/sites.js';
 import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, nextSlot, queryHash, queryPlan } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];

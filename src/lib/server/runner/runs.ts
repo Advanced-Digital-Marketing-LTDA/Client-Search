@@ -9,12 +9,13 @@ import type { JobContext } from '../jobs/worker.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings } from '../providers/keys.js';
 import { keySourceFor } from '../providers/registry.js';
 import type { SearchEndpoints } from '../search/adapter.js';
-import { ADAPTERS, searchProvider, siteGroups } from '../search/run.js';
+import { siteGroups } from '../../search/sites.js';
+import { ADAPTERS, searchProvider } from '../search/run.js';
 import { isoDay } from '../search/window.js';
 import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
-import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot } from './plan.js';
+import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot, type LookBack } from './plan.js';
 import { expiredAmong, scoreFound, type FoundPost, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
@@ -48,6 +49,27 @@ async function releaseHolds(tx: Queryable, runId: string, ids?: readonly string[
   if (ids?.length === 0) return 0;
   const own = ids === undefined ? undefined : inArray(creditEntries.id, [...ids]);
   return (await tx.delete(creditEntries).where(and(eq(creditEntries.runId, runId), eq(creditEntries.reason, HOLD_REASON), own)).returning({ id: creditEntries.id })).length;
+}
+
+/**
+ * Gives back the credits set aside for runs deleted since with their query or search. An attempt that still calls for
+ * such a run stores and charges nothing, so its credits are free at once.
+ */
+async function releaseLostHolds(db: Queryable, logger: Logger): Promise<void> {
+  const lost = await db.delete(creditEntries).where(and(isNull(creditEntries.runId), eq(creditEntries.reason, HOLD_REASON))).returning({ workspaceId: creditEntries.workspaceId });
+  if (lost.length > 0) logger.info({ holds: lost.length, workspaces: [...new Set(lost.map(hold => hold.workspaceId))] }, 'Credits given back: their runs were deleted with their query or search');
+}
+
+/** Deletes the queries no search runs any more, and returns how many. */
+function deleteUnused(db: Database): Promise<number> {
+  const unused = sql`not exists (select 1 from ${searchQueries} where ${searchQueries.queryId} = ${queries.id})`;
+  return db.transaction(async tx => {
+    // One that a save is linking right now is locked, and left alone.
+    const locked = await tx.select({ id: queries.id }).from(queries).where(unused).for('update', { skipLocked: true });
+    // Asked again now that no link can be added, since a save may have added one just before the lock.
+    const deleted = await tx.delete(queries).where(and(inArray(queries.id, locked.map(query => query.id)), unused)).returning({ id: queries.id });
+    return deleted.length;
+  });
 }
 
 /** Lets a search link's first run be queued again by a later dispatch. */
@@ -174,12 +196,20 @@ export interface DispatchCounts {
   unused: number;
 }
 
+/** Where a search link's first run starts: its look-back before it joined, or where the query it replaced left off when that is earlier, at most 30 days before. */
+function firstSince(joinedAt: Date, lookBack: LookBack, leftOffAt: Date | null): Date {
+  const start = joinedAt.getTime() - LOOK_BACK_MS[lookBack];
+  if (leftOffAt === null) return new Date(start);
+  return new Date(Math.min(start, Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS)));
+}
+
 /**
  * Records and queues the runs that are due: each query whose time has come and that has no run going, from where its
  * last run left off, and the first run of each new search link over the search's look-back. A query no workspace can
  * take a run of is moved to its next time without one. A run whose job failed for good is marked failed and gives back
  * the credits it set aside, so its query runs again and covers the span. A first run that failed is queued again once a
- * run of its query's frequency has passed. A query no search runs any more is deleted. Each query is dispatched on its own:
+ * run of its query's frequency has passed. A query no search runs any more is deleted, and credits set aside for a run deleted
+ * with its query or search are given back. Each query is dispatched on its own:
  * one that fails is logged and the rest go on, and the call then throws.
  */
 export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettings, now: Date): Promise<DispatchCounts> {
@@ -201,11 +231,9 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
     }
     return ended;
   });
-  const unused = await db
-    .delete(queries)
-    .where(sql`not exists (select 1 from ${searchQueries} where ${searchQueries.queryId} = ${queries.id})`)
-    .returning({ id: queries.id });
-  const counts: DispatchCounts = { runs: 0, backfills: 0, skipped: 0, lost: lost.length, unused: unused.length };
+  const unused = await deleteUnused(db);
+  await releaseLostHolds(db, logger);
+  const counts: DispatchCounts = { runs: 0, backfills: 0, skipped: 0, lost: lost.length, unused };
   const failures: unknown[] = [];
   const due = await db
     .select()
@@ -247,6 +275,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
     .select({
       searchId: searchQueries.searchId,
       joinedAt: searchQueries.joinedAt,
+      leftOffAt: searchQueries.leftOffAt,
       lookBack: searches.lookBack,
       query: queries,
       lastFailedAt: sql`(select max(${queryRuns.finishedAt}) from ${queryRuns} where ${queryRuns.searchId} = ${searchQueries.searchId} and ${queryRuns.queryId} = ${searchQueries.queryId} and ${queryRuns.status} = 'failed')`.mapWith(queryRuns.finishedAt)
@@ -279,7 +308,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
           logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run not queued: another dispatch queued it');
           return;
         }
-        const since = new Date(link.joinedAt.getTime() - LOOK_BACK_MS[link.lookBack]);
+        const since = firstSince(link.joinedAt, link.lookBack, link.leftOffAt);
         const runId = await recordRun(tx, logger, { queryId: link.query.id, searchId: link.searchId, since, until: now }, now);
         counts.backfills += 1;
         logger.debug({ queryId: link.query.id, searchId: link.searchId, runId, since, until: now }, 'First run queued');

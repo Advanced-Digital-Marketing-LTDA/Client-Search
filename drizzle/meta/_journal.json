@@ -120,6 +120,20 @@
       "when": 1797949867537,
       "tag": "0016_index_reply_idea_charges",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797950614786,
+      "tag": "0017_add_search_min_score",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797952065127,
+      "tag": "0018_add_left_off_and_run_index",
+      "breakpoints": true
     }
   ]
 }

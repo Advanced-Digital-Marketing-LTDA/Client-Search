@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Credentials } from '../providers/registry.js';
-import type { SiteFilter, SiteId } from './sites.js';
+import type { SiteFilter, SiteId, SiteLimits } from '../../search/sites.js';
 import type { Published, Window, WindowSupport } from './window.js';
 
 /** The providers that run searches; the others are for scoring and alerts. */
@@ -73,12 +73,8 @@ export interface ParseTools {
   resolveRedirect: (url: string) => Promise<string | null>;
 }
 
-export interface SearchAdapter {
+export interface SearchAdapter extends SiteLimits {
   provider: SearchProviderId;
-  /** How many site filters one call takes; null when one call takes them all. */
-  sitesPerCall: number | null;
-  /** Whether its site filter takes paths, such as facebook.com/groups/; if not, calls filter by domain and paths are checked on the results. */
-  paths: boolean;
   /** The only sites it searches, or null for any. */
   sites: readonly SiteId[] | null;
   window: WindowSupport;

@@ -1,0 +1,119 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { SITE_IDS, SITES } from '../search/sites.js';
+import { PROVIDERS } from './providers/registry.js';
+import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
+import { newSearch, OFFER_LIMIT } from './runner/searches.js';
+import { creditsOf, searchIn, valuesIn, withDraft, type SearchValues } from './search-builder.js';
+import { ADAPTERS } from './search/run.js';
+
+const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70' };
+const providerIds = Object.keys(ADAPTERS);
+
+/** The errors the fields get, or undefined when they describe a search. */
+const errorsOf = (changes: Partial<SearchValues>) => {
+  const read = searchIn({ ...filled, ...changes });
+  return read.ok ? undefined : { status: read.failure.status, errors: read.failure.data.errors, kept: read.failure.data.values };
+};
+const refusal = (changes: Partial<SearchValues>, errors: Record<string, string>) => expect(errorsOf(changes)).toEqual({ status: 400, errors, kept: { ...filled, ...changes } });
+
+describe('searchIn', () => {
+  it('reads the fields as the search they describe', () => {
+    expect(searchIn(filled)).toEqual({
+      ok: true,
+      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70 }
+    });
+    expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' })).toMatchObject({
+      ok: true,
+      search: { routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }], minScore: 0 }
+    });
+  });
+
+  it('takes each field at its limit and refuses one past it, saying what to change and keeping what was typed', () => {
+    const many = (count: number, length = 8) => Array.from({ length: count }, (_, n) => String(n).padStart(length, 'a')).join('\n');
+    for (const atLimit of [{ name: 'a'.repeat(100) }, { offer: 'a'.repeat(OFFER_LIMIT) }, { phrases: many(20) }, { phrases: 'a'.repeat(500) }, { exclusions: many(20, 100) }, { exclusions: '' }, { minScore: '100' }]) expect(errorsOf(atLimit)).toBeUndefined();
+    refusal({ name: ' ' }, { name: 'Name this search.' });
+    refusal({ name: 'a'.repeat(101) }, { name: 'Use at most 100 characters.' });
+    refusal({ offer: '\n' }, { offer: 'Say what you sell, to whom and where.' });
+    refusal({ offer: 'a'.repeat(OFFER_LIMIT + 1) }, { offer: 'Use at most 500 characters.' });
+    refusal({ phrases: ' \n ' }, { phrases: 'Write at least one phrase a buyer would use.' });
+    refusal({ phrases: many(21) }, { phrases: 'Use at most 20 phrases, one on each line.' });
+    refusal({ phrases: 'need a pool\n?!' }, { phrases: 'Phrase 2 must hold a word and at most 500 characters.' });
+    refusal({ phrases: 'a'.repeat(501) }, { phrases: 'Phrase 1 must hold a word and at most 500 characters.' });
+    refusal({ exclusions: many(21) }, { exclusions: 'Use at most 20 phrases to leave out, one on each line.' });
+    refusal({ exclusions: 'a'.repeat(101) }, { exclusions: 'Keep each phrase to leave out to at most 100 characters.' });
+    refusal({ sites: [] }, { sites: 'Pick at least one platform.' });
+    refusal({ sites: ['reddit', 'myspace'] }, { sites: 'Pick from the list.' });
+    refusal({ providers: [] }, { providers: 'Pick at least one search engine.' });
+    refusal({ providers: ['anthropic'] }, { providers: 'Pick from the list.' });
+    refusal({ lookBack: '90d' }, { lookBack: 'Pick how far back to look.' });
+    refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
+    for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
+    expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('refuses an engine left with no platform, saying which to pick or clear', () => {
+    refusal({ sites: ['reddit'], providers: ['xai'] }, { sites: 'None of your search engines searches Reddit. Pick an engine that does, or clear it.', providers: 'xAI searches only X. Pick X, or clear xAI.' });
+    refusal({ sites: ['reddit'], providers: ['perplexity', 'xai'] }, { providers: 'xAI searches only X. Pick X, or clear xAI.' });
+    refusal({ sites: ['x'], providers: ['brave', 'xai'] }, { providers: 'Brave has no platform left to search. Pick another platform, or clear Brave.' });
+  });
+
+  it('refuses a platform no picked engine searches, rather than leave it out unsaid', () => {
+    refusal({ sites: ['x', 'reddit', 'web'], providers: ['xai'] }, { sites: 'None of your search engines searches Reddit, Open web. Pick an engine that does, or clear them.' });
+  });
+
+  it('gives only searches that can be saved, on every picked engine and site', () => {
+    fc.assert(
+      fc.property(
+        fc.record({ sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS)), providers: fc.uniqueArray(fc.constantFrom(...providerIds)), lookBack: fc.constantFrom(...LOOK_BACKS), frequency: fc.constantFrom(...FREQUENCIES), minScore: fc.integer({ min: -5, max: 105 }).map(String), phrases: fc.string(), exclusions: fc.string() }),
+        picked => {
+          const values = { ...filled, ...picked };
+          const read = searchIn(values);
+          if (!read.ok) {
+            expect(Object.keys(read.failure.data.errors)).not.toEqual([]);
+            return;
+          }
+          expect(newSearch.safeParse(read.search).success).toBe(true);
+          expect(read.search.routes.map(route => route.provider)).toEqual(picked.providers);
+          expect(new Set(read.search.routes.flatMap(route => route.sites))).toEqual(new Set(picked.sites));
+        }
+      ),
+      { numRuns: 500 }
+    );
+  });
+});
+
+describe('valuesIn', () => {
+  it('reads every value of a list, and a field that was not sent or is a file as empty', () => {
+    const form = new FormData();
+    form.append('name', 'Pools');
+    form.append('sites', 'reddit');
+    form.append('sites', 'x');
+    form.append('sites', new File(['x'], 'x.txt'));
+    form.append('offer', new File(['x'], 'x.txt'));
+    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '' });
+  });
+});
+
+describe('withDraft', () => {
+  it('replaces both lists and leaves the other fields as they were typed', () => {
+    expect(withDraft(filled, { phrases: ['one', 'two'], exclusions: ['three'] })).toEqual({ ...filled, phrases: 'one\ntwo', exclusions: 'three' });
+  });
+});
+
+describe('creditsOf', () => {
+  it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
+    // Perplexity: 2 phrases, 1 call, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 2 credits. xAI charges by the post.
+    const routes = [
+      { provider: 'perplexity' as const, sites: ['reddit' as const, 'upwork' as const] },
+      { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
+      { provider: 'xai' as const, sites: ['x' as const] }
+    ];
+    const daily = { phrases: ['a', 'b'], routes, frequency: '1d' as const };
+    const often = { phrases: ['a', 'b'], routes: routes.slice(0, 1), frequency: '15m' as const };
+    expect(creditsOf([daily])).toEqual({ credits: 30 * (2 + 8), perPost: 1 });
+    expect(creditsOf([often])).toEqual({ credits: 5_760, perPost: 0 });
+    expect(creditsOf([daily, often])).toEqual({ credits: 6_060, perPost: 1 });
+    expect(creditsOf([])).toEqual({ credits: 0, perPost: 0 });
+  });
+});

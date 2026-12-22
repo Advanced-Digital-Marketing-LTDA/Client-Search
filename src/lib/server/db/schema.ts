@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import { FIND_TYPES } from '../ai/find-types.js';
 import type { SearchProviderId } from '../search/adapter.js';
-import type { SiteId } from '../search/sites.js';
+import type { SiteId } from '../../search/sites.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
@@ -431,6 +431,9 @@ export const providerKeys = pgTable(
 export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 
+/** The lowest score a search shows until its user picks another. */
+export const DEFAULT_MIN_SCORE = 70;
+
 /**
  * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
  * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs
@@ -451,10 +454,12 @@ export const searches = pgTable(
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
     lookBack: lookBack('look_back').notNull(),
     frequency: searchFrequency('frequency').notNull(),
+    /** The lowest score, from 0 to 100, of a find this search shows and alerts about. */
+    minScore: integer('min_score').default(DEFAULT_MIN_SCORE),
     createdAt: createdAt(),
     pausedAt: timestamp('paused_at', { withTimezone: true })
   },
-  table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
+  table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_min_score', sql`${table.minScore} between 0 and 100`), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
 );
 
 /**
@@ -481,7 +486,10 @@ export const queries = pgTable(
   table => [index('queries_next_run_at_idx').on(table.nextRunAt), check('queries_hash_is_sha256', sql`${table.hash} ~ '^[0-9a-f]{64}$'`)]
 );
 
-/** Which queries each search runs. A link's own first run looks back over the search's look-back, once. */
+/**
+ * Which queries each search runs. A link's own first run looks back over the search's look-back, once, or further when
+ * the query it took the place of on an edit had left off before that, at `left_off_at`.
+ */
 export const searchQueries = pgTable(
   'search_queries',
   {
@@ -492,7 +500,8 @@ export const searchQueries = pgTable(
       .notNull()
       .references(() => queries.id, { onDelete: 'cascade' }),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull(),
-    backfilledAt: timestamp('backfilled_at', { withTimezone: true })
+    backfilledAt: timestamp('backfilled_at', { withTimezone: true }),
+    leftOffAt: timestamp('left_off_at', { withTimezone: true })
   },
   table => [primaryKey({ columns: [table.searchId, table.queryId] }), index('search_queries_query_id_idx').on(table.queryId)]
 );
@@ -543,7 +552,7 @@ export const creditEntries = pgTable(
     runId: uuid('run_id').references(() => queryRuns.id, { onDelete: 'set null' }),
     createdAt: createdAt()
   },
-  table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
+  table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), index('credit_entries_run_id_idx').on(table.runId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
 );
 
 /**

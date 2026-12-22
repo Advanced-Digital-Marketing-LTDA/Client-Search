@@ -1,0 +1,86 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { monthlyEstimate, routesFor, type EstimatedProvider } from './estimate.js';
+import { SITE_IDS, type SiteId } from './sites.js';
+
+const MINUTE = 60_000;
+const provider = (id: string, overrides: Partial<EstimatedProvider> = {}): EstimatedProvider => ({ id, sitesPerCall: 20, paths: false, sites: null, perCall: 1, perPost: 0, ...overrides });
+const wide = provider('wide');
+const oneSite = provider('oneSite', { sitesPerCall: 1, perCall: 2 });
+const xOnly = provider('xOnly', { sitesPerCall: null, sites: ['x'], perCall: 0, perPost: 1 });
+
+const anyProviders = fc.uniqueArray(fc.constantFrom(wide, oneSite, xOnly), { minLength: 1 });
+const anySites = fc.uniqueArray(fc.constantFrom(...SITE_IDS));
+
+describe('routesFor', () => {
+  it('gives X to the engine that searches only X and the rest to the others, and everything to the others without it', () => {
+    const sitesOf = (providers: EstimatedProvider[], picked: SiteId[]) => routesFor(providers, picked).map(route => [route.provider.id, route.sites]);
+    expect(sitesOf([wide, xOnly, oneSite], ['reddit', 'x'])).toEqual([['wide', ['reddit']], ['xOnly', ['x']], ['oneSite', ['reddit']]]);
+    expect(sitesOf([wide], ['reddit', 'x'])).toEqual([['wide', ['reddit', 'x']]]);
+    expect(sitesOf([wide, xOnly], ['reddit'])).toEqual([['wide', ['reddit']], ['xOnly', []]]);
+  });
+
+  it('searches every picked site an engine can, and no other', () => {
+    fc.assert(
+      fc.property(anyProviders, anySites, (providers, picked) => {
+        const routes = routesFor(providers, picked);
+        expect(routes.map(route => route.provider)).toEqual(providers);
+        const covered = new Set(routes.flatMap(route => route.sites));
+        expect(covered).toEqual(new Set(providers.some(each => each.sites === null) ? picked : picked.filter(site => site === 'x')));
+      })
+    );
+  });
+});
+
+describe('monthlyEstimate', () => {
+  it('counts runs, searches and credits as the scope’s frequency table does, for three phrases on one engine', () => {
+    const table: [everyMinutes: number, runs: number, searches: number][] = [
+      [15, 2_880, 8_640],
+      [30, 1_440, 4_320],
+      [60, 720, 2_160],
+      [180, 240, 720],
+      [360, 120, 360],
+      [720, 60, 180],
+      [1_440, 30, 90]
+    ];
+    for (const [every, runs, searches] of table) expect(monthlyEstimate({ phrases: 3, everyMs: every * MINUTE, providers: [wide], sites: ['reddit', 'upwork'] })).toMatchObject({ runs, searches, credits: searches, perPost: 0 });
+  });
+
+  it('counts a call for each site on an engine that takes one a call, at that engine’s credits', () => {
+    // Quora and Indie Hackers are the two sites of forums, and the open web is a call of its own.
+    expect(monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [wide, oneSite, xOnly], sites: ['reddit', 'forums', 'web', 'x'] })).toEqual({
+      runs: 30,
+      searches: 30 * (4 + 8 + 2),
+      credits: 30 * (4 + 16),
+      perPost: 1,
+      providers: [
+        { id: 'wide', searchesPerRun: 4, creditsPerRun: 4, searches: 120 },
+        { id: 'oneSite', searchesPerRun: 8, creditsPerRun: 16, searches: 240 },
+        { id: 'xOnly', searchesPerRun: 2, creditsPerRun: 0, searches: 60 }
+      ]
+    });
+  });
+
+  it('is nothing before a phrase, a site or an engine is picked', () => {
+    const none = { searches: 0, credits: 0 };
+    expect(monthlyEstimate({ phrases: 0, everyMs: 60 * MINUTE, providers: [wide], sites: ['reddit'] })).toMatchObject(none);
+    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [wide], sites: [] })).toMatchObject(none);
+    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, perPost: 0, providers: [] });
+  });
+
+  it('never falls when a search gains a phrase or a site or runs more often, and adds up its engines', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 15, max: 10_080 }), fc.integer({ min: 2, max: 5 }), anyProviders, anySites, fc.constantFrom(...SITE_IDS), (phrases, minutes, factor, providers, sites, site) => {
+        const search = { phrases, everyMs: minutes * factor * MINUTE, providers, sites };
+        const base = monthlyEstimate(search);
+        const more = [monthlyEstimate({ ...search, phrases: phrases + 1 }), monthlyEstimate({ ...search, everyMs: minutes * MINUTE }), monthlyEstimate({ ...search, sites: [...new Set([...sites, site])] })];
+        for (const each of more) {
+          expect(each.searches).toBeGreaterThanOrEqual(base.searches);
+          expect(each.credits).toBeGreaterThanOrEqual(base.credits);
+        }
+        expect(more[1]!.searches).toBeCloseTo(base.searches * factor, 6);
+        expect(base.providers.reduce((sum, each) => sum + each.searches, 0)).toBeCloseTo(base.searches, 6);
+      })
+    );
+  });
+});

@@ -7,7 +7,7 @@ import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import type { Found } from '../search/adapter.js';
-import type { SiteId } from '../search/sites.js';
+import type { SiteId } from '../../search/sites.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { findLink } from './plan.js';
 import type { Recipient } from './runs.js';

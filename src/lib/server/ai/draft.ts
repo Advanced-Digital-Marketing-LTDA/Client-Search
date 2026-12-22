@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { normalPhrase } from '../runner/plan.js';
+import { normalPhrase } from '../../search/phrases.js';
 import { buyerPhrase, MOST_PHRASES } from '../runner/searches.js';
 import { queryFields } from '../search/run.js';
 import { askClaude } from './claude.js';

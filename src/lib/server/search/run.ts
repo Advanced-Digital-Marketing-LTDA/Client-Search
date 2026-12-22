@@ -15,7 +15,7 @@ import { perplexity } from './providers/perplexity.js';
 import { tavily } from './providers/tavily.js';
 import { xai } from './providers/xai.js';
 import { youcom } from './providers/youcom.js';
-import { SITE_IDS, SITES, siteOf, type SiteFilter, type SiteId } from './sites.js';
+import { SITE_IDS, siteGroups, SITES, siteOf, type SiteId } from '../../search/sites.js';
 import { chooseWindow, inSpan, spanRefusal, type Window } from './window.js';
 
 export const ADAPTERS: Record<SearchProviderId, SearchAdapter> = { perplexity, xai, brightdata, dataforseo, gemini, parallel, youcom, brave, tavily, exa };
@@ -60,27 +60,6 @@ export interface SearchOutcome {
   calls: number;
   /** X posts xAI read to answer; zero for the other providers. */
   postsFetched: number;
-}
-
-/**
- * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
- * by domain where the provider takes no paths, and one call with no site filter when the open web is picked.
- */
-export function siteGroups(adapter: SearchAdapter, sites: readonly SiteId[]): SiteFilter[][] {
-  const filters: SiteFilter[] = [];
-  const seen = new Set<string>();
-  for (const filter of sites.flatMap(id => SITES[id].filters)) {
-    const kept = adapter.paths ? filter : { domain: filter.domain, path: null };
-    const key = JSON.stringify([kept.domain, kept.path]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    filters.push(kept);
-  }
-  const size = adapter.sitesPerCall ?? filters.length;
-  const groups: SiteFilter[][] = [];
-  for (let start = 0; start < filters.length; start += size) groups.push(filters.slice(start, start + size));
-  if (sites.includes('web')) groups.push([]);
-  return groups;
 }
 
 /** The calls a search takes on a provider, one for each of its site groups. */

@@ -1,0 +1,37 @@
+/** Credits the monthly plan holds each month. */
+export const PLAN_CREDITS = 2_000;
+
+export interface CreditPack {
+  credits: number;
+  cents: number;
+}
+
+/** The credit packs, smallest first. */
+export const PACKS = [
+  { credits: 1_500, cents: 999 },
+  { credits: 5_000, cents: 3_199 },
+  { credits: 10_000, cents: 5_799 }
+] as const satisfies readonly CreditPack[];
+
+const [SMALL, MEDIUM, LARGE] = PACKS;
+
+/** The packs that hold at least the given credits for the least money, how many of each, and what they cost together. */
+export function packsFor(credits: number): { packs: { pack: CreditPack; count: number }[]; cents: number } {
+  const fewest = Math.floor(credits / LARGE.credits);
+  // A large pack costs less a credit than the others, so only the last one bought may be better as smaller packs.
+  const choices = [fewest, fewest + 1].flatMap(large =>
+    [0, 1, 2].map(medium => {
+      const left = Math.max(0, credits - large * LARGE.credits - medium * MEDIUM.credits);
+      const counts = [Math.ceil(left / SMALL.credits), medium, large];
+      return { packs: PACKS.map((pack, at) => ({ pack, count: counts[at]! })).filter(each => each.count > 0), cents: PACKS.reduce((sum, pack, at) => sum + pack.cents * counts[at]!, 0) };
+    })
+  );
+  return choices.reduce((best, choice) => (choice.cents < best.cents ? choice : best));
+}
+
+/** What a month of `credits` takes beyond the monthly plan: the credits over it or left in it, and the packs that cover what is over. */
+export function monthlyBill(credits: number) {
+  const total = Math.round(credits);
+  const over = Math.max(0, total - PLAN_CREDITS);
+  return { total, over, left: Math.max(0, PLAN_CREDITS - total), ...packsFor(over) };
+}

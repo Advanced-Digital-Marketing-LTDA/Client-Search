@@ -21,6 +21,8 @@ export const LIMITS = {
   emailsTo: { name: 'email', max: 5, windowMs: 15 * MINUTE },
   /** Sign-in, reset and sign-up emails asked for from one caller's address. */
   emailsFrom: { name: 'email_ip', max: 20, windowMs: 15 * MINUTE },
+  /** Drafts of a search one user asks Claude for. */
+  drafts: { name: 'drafts', max: 20, windowMs: 60 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 
