@@ -21,7 +21,7 @@
     <FindFacts {find} now={data.now} />
     <div class="actions">
       <a class="button primary" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>
-      <form method="POST" action="?/{find.saved ? 'unsave' : 'save'}" {@attach submitting(on => (busy = on), error => (broken = error))}>
+      <form method="POST" action={find.saved ? '?/unsave' : '?/save'} {@attach submitting(on => (busy = on), error => (broken = error))}>
         <button disabled={busy}>{find.saved ? 'Unsave this find' : 'Save this find'}</button>
       </form>
     </div>

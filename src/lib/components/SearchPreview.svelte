@@ -20,8 +20,8 @@
         <p class="muted">Score {find.intent} · {facts(find)}</p>
         {#if find.title !== null}<p>{find.summary}</p>{/if}
         <div role="group" aria-label="Rate find {at + 1}" class="bar">
-          <button type="button" aria-pressed={markOf(marks, find) === true} onclick={() => (marks = withMark(marks, find, true, mostMarks))}>Relevant</button>
-          <button type="button" aria-pressed={markOf(marks, find) === false} onclick={() => (marks = withMark(marks, find, false, mostMarks))}>Not relevant</button>
+          <button type="button" aria-label="Relevant: find {at + 1}" aria-pressed={markOf(marks, find) === true} onclick={() => (marks = withMark(marks, find, true, mostMarks))}>Relevant</button>
+          <button type="button" aria-label="Not relevant: find {at + 1}" aria-pressed={markOf(marks, find) === false} onclick={() => (marks = withMark(marks, find, false, mostMarks))}>Not relevant</button>
         </div>
       </li>
     {/each}

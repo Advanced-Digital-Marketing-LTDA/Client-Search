@@ -6,7 +6,7 @@ import { signedIn } from './auth/requests.js';
 import { webDatabase } from './db/web.js';
 import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
-import { PREVIEW_TIMEOUT_MS, previewSearch, PreviewTooLate } from './preview.js';
+import { previewSearch, PreviewTooLate } from './preview.js';
 import { UnreadableKey } from './providers/keys.js';
 import { NoProviderKey, saveSearch, updateSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
@@ -35,7 +35,7 @@ export async function draftAction(event: Event) {
   const { user } = signedIn(event);
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
-  const checked = searchIn(values);
+  const checked = searchIn(values, event.locals.log);
   const marked = values.examples !== '[]';
   if (!checked.ok) {
     const { errors, values: kept } = checked.failure.data;
@@ -47,7 +47,7 @@ export async function draftAction(event: Event) {
   if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
   const { keys, claude } = appServices();
   const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: event.request.signal, clock: () => new Date() };
-  const tried = marked && checked.ok ? { phrases: checked.search.phrases, examples: checked.search.examples ?? [] } : null;
+  const tried = marked && checked.ok ? { phrases: checked.search.phrases, examples: checked.search.examples } : null;
   try {
     const draft = await draftFor(context, workspace.id, values.offer, tried);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
@@ -69,7 +69,7 @@ function claudeFailure(err: unknown, workspace: OwnedWorkspace, values: SearchVa
 /** The search the form describes and what was typed, or the failure that names each bad field, logged. */
 function readSearch(event: Event, workspace: OwnedWorkspace, form: FormData, action: string, searchId: string | null) {
   const values = valuesIn(form);
-  const read = searchIn(values);
+  const read = searchIn(values, event.locals.log);
   if (read.ok) return { ok: true as const, values, search: read.search };
   event.locals.log.info({ workspaceId: workspace.id, action, searchId, fields: Object.keys(read.failure.data.errors) }, 'Search refused: some fields are not valid');
   return read;
@@ -84,8 +84,8 @@ export async function previewAction(event: Event) {
   const { values } = read;
   const wait = await refusal(event, [[LIMITS.previews, user.id]]);
   if (wait !== undefined) return builderError(429, 'preview', waitMessage(wait), values);
-  const { keys, claude, search } = appServices();
-  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, search, timeoutMs: PREVIEW_TIMEOUT_MS, signal: event.request.signal, now: new Date() };
+  const { keys, claude, search, previewTimeoutMs } = appServices();
+  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, search, timeoutMs: previewTimeoutMs, signal: event.request.signal, now: new Date() };
   try {
     const preview = await previewSearch(context, workspace.id, read.search);
     if (preview === 'used') return builderError(409, 'preview', 'Your workspace has had its free preview. Save the search to run it.', values);
@@ -95,7 +95,11 @@ export async function previewAction(event: Event) {
     if (err instanceof ClaudeDeclined) return builderError(422, 'preview', 'Claude could not score what this search found. Reword the offer, or try other phrases.', values);
     if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases or search engines.', values);
     if (err instanceof SearchStopped) {
-      const next = takesCredits(keys, workspace) ? 'Try again in a minute. A preview that fails does not use up your free one.' : `Check your ${err.provider} key in Provider keys, or try again in a minute.`;
+      const next = takesCredits(keys, workspace)
+        ? 'Try again in a minute. A preview that fails does not use up your free one.'
+        : err.keyRefused
+          ? `Check your ${err.provider} key in Provider keys, or try again in a minute.`
+          : 'Try again in a minute.';
       return builderError(503, 'preview', `${err.provider} could not run the search. ${next}`, values);
     }
     return claudeFailure(err, workspace, values, 'preview', 'Try the preview again in a minute.');
