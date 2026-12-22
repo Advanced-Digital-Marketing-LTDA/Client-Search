@@ -207,6 +207,24 @@ describe('credits', () => {
     });
   });
 
+  it('counts what an earlier month paid for once, though a run was on when the next month was paid', async () => {
+    await unseen(db, async tx => {
+      const { id } = await newWorkspace(tx);
+      await tx.transaction(inner => grantPack(inner, quiet(), bought(id, 1_500), at(500)));
+      await grantMonth(tx, quiet(), bought(id, 2_000), at(531), at(500));
+      await spend(id, 1_500, at(501), tx);
+      const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -10, reason: 'search run hold', createdAt: at(530) }).returning({ id: creditEntries.id });
+      await grantMonth(tx, quiet(), bought(id, 2_000), at(561), at(530));
+      await tx.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
+      await spend(id, 30, at(530), tx);
+      await expirePlanCredits(tx, quiet(), at(530), going);
+      await spend(id, 1_000, at(540), tx);
+      expect(await creditsLeft(tx, id)).toEqual({ total: 2_500, plan: 1_000 });
+      await expirePlanCredits(tx, quiet(), at(561), going);
+      expect(await creditsLeft(tx, id)).toEqual({ total: 1_500, plan: 0 });
+    });
+  });
+
   it('takes back no more than there is after an X search took the balance below nothing', async () => {
     const { id } = await newWorkspace(db);
     await grantMonth(db, quiet(), bought(id, 10), at(430), at(400));
