@@ -3,8 +3,8 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { finds, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
 import type { KeySettings } from '../providers/keys.js';
-import { JetstreamStopped, MAX_UNREADABLE } from '../sources/jetstream.js';
-import { appConnection } from '../testing/database.js';
+import { MAX_UNREADABLE } from '../sources/jetstream.js';
+import { appConnection, ownerConnection } from '../testing/database.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
@@ -124,11 +124,51 @@ describe('listenToBluesky', () => {
     const restarted = await standIn.connection();
     expect(restarted.query.get('cursor')).toBe(String(100 + MAX_UNREADABLE - 1));
     expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener stopped on a failure; it listens again after a wait', cursor: 100 + MAX_UNREADABLE - 1 }));
+    // Failures on different events are not in a row, so more of them than `giveUpAfter` do not end it.
+    let latest = restarted;
+    for (const start of [1_000, 2_000, 3_000]) {
+      for (let n = 0; n < MAX_UNREADABLE; n += 1) latest.send({ $type: 'message', payload: { $type: JETSTREAM_COMMIT, seq: start + n } });
+      latest = await standIn.connection();
+      expect(latest.query.get('cursor')).toBe(String(start + MAX_UNREADABLE - 1));
+    }
+    latest.send(jetstreamPost(4_000, {}, `${phrase} at last`));
+    await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(2);
     listening.stop.abort();
     await listening.done;
   });
 
-  it('gives up, failing the worker, once it fails again and again on the same post, without passing that post', async () => {
+  it('passes over a post it fails to store again and again while its database answers, and stores the next one', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 5_000_000 + Math.floor(Math.random() * 1_000_000);
+    const owner = ownerConnection();
+    const constraint = sql.identifier(`refuses_${seq}`);
+    await owner.db.execute(sql`alter table ${finds} add constraint ${constraint} check (url <> ${sql.raw(`'${postUrl(seq)}'`)}) not valid`);
+    try {
+      const listening = listen(settingsOf());
+      let connection = await standIn.connection();
+      connection.send(jetstreamPost(seq - 1, {}, phrase));
+      for (let failure = 1; failure <= 3; failure += 1) {
+        connection.send(jetstreamPost(seq, {}, `${phrase} again`));
+        connection = await standIn.connection();
+      }
+      // Its place is saved past the post, which Jetstream still sends again, as it does every event at the cursor.
+      expect(connection.query.get('cursor')).toBe(String(seq));
+      expect(await savedCursor()).toBe(seq);
+      connection.send(jetstreamPost(seq, {}, `${phrase} again`));
+      connection.send(jetstreamPost(seq + 1, {}, `${phrase} at last`));
+      await expect.poll(async () => (await findsOf(workspaceId)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([postUrl(seq - 1), postUrl(seq + 1)]);
+      expect(listening.logs.lines().filter(line => line.msg === 'Bluesky post left out: it failed again and again')).toEqual([expect.objectContaining({ level: 50, seq, failures: 3, uri: expect.stringContaining(String(seq)), err: expect.anything() })]);
+      listening.stop.abort();
+      await listening.done;
+    } finally {
+      await owner.db.execute(sql`alter table ${finds} drop constraint ${constraint}`);
+      await owner.pool.end();
+    }
+  });
+
+  it('gives up, failing the worker, when the database does not take its place either, without passing the post', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
     await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
@@ -145,10 +185,20 @@ describe('listenToBluesky', () => {
       expect(again.query.get('cursor')).toBe('30');
       again.send(jetstreamPost(31, {}, `${phrase} again`));
     }
-    await expect(listening.done).rejects.toThrow(JetstreamStopped);
-    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it failed on the same event again and again', cursor: 30, failures: 3 }));
+    await expect(listening.done).rejects.toThrow(/stream_cursors/);
+    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it could not save its place past a post it failed on', cursor: 30, seq: 31, failures: 3 }));
     expect(listening.logs.lines().filter(line => line.msg === 'Bluesky listener stopped on a failure; it listens again after a wait')).toHaveLength(2);
     expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
+  it('gives up when the stream itself keeps failing on the same event, with no post to leave out', async () => {
+    const listening = listen(settingsOf());
+    for (let failure = 1; failure <= 3; failure += 1) {
+      const connection = await standIn.connection();
+      for (let n = 0; n < MAX_UNREADABLE; n += 1) connection.send({ $type: 'message', payload: { $type: JETSTREAM_COMMIT, seq: 700 } });
+    }
+    await expect(listening.done).rejects.toThrow('Bluesky stream failed');
+    expect(listening.logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Bluesky listener gave up: its stream failed again and again', cursor: 700, failures: 3 });
   });
 
   it('stops when told to while a post it is storing fails, rather than waiting to listen again', async () => {

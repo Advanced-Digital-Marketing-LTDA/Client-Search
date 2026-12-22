@@ -19,7 +19,7 @@ export interface LiveSettings {
   idleMs: number;
   /** The wait before listening again after the listener stopped on a failure. */
   restartMs: number;
-  /** How many failures in a row on the same event the listener takes before it gives up and fails. */
+  /** How many failures in a row on the same event the listener takes before it leaves that event's post out. */
   giveUpAfter: number;
   /** How often the searches matched against the stream are read again, so new and paused ones count. */
   reloadMs: number;
@@ -68,8 +68,9 @@ async function savePlace(db: Database, logger: Logger, cursor: number, now: Date
  * that is not paused whose phrase it matches, as a find that costs no credits. Starts from the place saved when the
  * worker last stopped, and saves its place every `saveMs` and when it stops. When the listener stops on a failure,
  * such as a find it could not store, the failure is logged and it listens again from the last post it handled after
- * `restartMs`; after `giveUpAfter` failures in a row on the same event, it throws the last one. Searches are read again
- * every `reloadMs`.
+ * `restartMs`. A post it fails on `giveUpAfter` times in a row is logged and left out, so it never holds up the rest:
+ * its place is saved past that post first, and the listener fails when the database does not take that either. Searches
+ * are read again every `reloadMs`.
  */
 export async function listenToBluesky(db: Database, logger: Logger, settings: LiveSettings, signal: AbortSignal, clock: () => Date): Promise<void> {
   let cursor = await savedCursor(db);
@@ -84,7 +85,12 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
     }
     return loaded.queries;
   };
+  let handling: BlueskyPost | null = null;
+  let leftOut: number | null = null;
   const onPost = async (post: BlueskyPost) => {
+    // Jetstream sends the event at the cursor again, which a post left out would otherwise fail on once more.
+    if (post.seq === leftOut) return;
+    handling = post;
     const now = clock();
     for (const query of await matching()) {
       const find = blueskyFind(post, query);
@@ -95,11 +101,29 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
         logger.debug({ queryId: query.id, uri: post.uri, recipients: recipients.length, stored, given, expired }, 'Bluesky post found');
       });
     }
+    handling = null;
     cursor = post.seq;
     if (now.getTime() - savedAt.getTime() >= settings.saveMs) {
       await savePlace(db, logger, post.seq, now);
       savedAt = now;
     }
+  };
+  const passOver = async (err: JetstreamStopped, failures: number) => {
+    if (handling === null) {
+      logger.error({ err, cursor, failures }, 'Bluesky listener gave up: its stream failed again and again');
+      throw err;
+    }
+    const { seq, uri } = handling;
+    try {
+      await savePlace(db, logger, seq, clock());
+    } catch (saveError) {
+      logger.error({ err: saveError, cursor, seq, uri, failures }, 'Bluesky listener gave up: it could not save its place past a post it failed on');
+      throw saveError;
+    }
+    logger.error({ err, seq, uri, failures }, 'Bluesky post left out: it failed again and again');
+    handling = null;
+    leftOut = seq;
+    cursor = seq;
   };
   let stuck: { cursor: number | null; failures: number } | null = null;
   while (!signal.aborted) {
@@ -110,8 +134,9 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       cursor = err.cursor ?? cursor;
       stuck = stuck !== null && stuck.cursor === cursor ? { cursor, failures: stuck.failures + 1 } : { cursor, failures: 1 };
       if (stuck.failures >= settings.giveUpAfter) {
-        logger.error({ err, cursor, failures: stuck.failures }, 'Bluesky listener gave up: it failed on the same event again and again');
-        throw err;
+        await passOver(err, stuck.failures);
+        stuck = null;
+        continue;
       }
       logger.error({ err, cursor, restartMs: settings.restartMs }, 'Bluesky listener stopped on a failure; it listens again after a wait');
       await waitFor(settings.restartMs, signal);

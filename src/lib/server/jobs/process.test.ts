@@ -187,4 +187,33 @@ describe('runWorkerProcess', () => {
     expect(stopped).toBe(true);
     expect(loopFailed.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Worker stopping: part of it failed', part: 'job loop', err: expect.objectContaining({ message: 'handlers gone' }) }));
   });
+
+  it('logs each part that fails by name, and fails with all of them', async () => {
+    const logs = captureLogs('worker');
+    const [first, second] = [new Error('stream gone'), new Error('place not saved')];
+    const failed = runWorkerProcess(
+      { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 },
+      logs.logger,
+      new AbortController().signal,
+      {
+        handlers: () => ({}),
+        schedules: [],
+        listeners: [
+          async () => {
+            throw first;
+          },
+          async (_db, signal) => {
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            throw second;
+          }
+        ]
+      },
+      () => PAST
+    );
+    await expect(failed).rejects.toMatchObject({ message: '2 parts of the worker failed', errors: [first, second] });
+    expect(logs.lines().filter(line => 'part' in line)).toEqual([
+      expect.objectContaining({ level: 50, msg: 'Worker stopping: part of it failed', part: 'listener 1', err: expect.objectContaining({ message: 'stream gone' }) }),
+      expect.objectContaining({ level: 50, msg: 'Worker part failed while stopping', part: 'listener 2', err: expect.objectContaining({ message: 'place not saved' }) })
+    ]);
+  });
 });

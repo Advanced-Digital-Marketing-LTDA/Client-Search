@@ -629,11 +629,15 @@ describe('shared queries', () => {
     try {
       let finish!: () => void;
       const finishing = new Promise<void>(resolve => (finish = resolve));
+      let hold!: () => void;
+      const held = new Promise<void>(resolve => (hold = resolve));
       const other = holder.db.transaction(async tx => {
         await tx.select().from(queryRuns).where(eq(queryRuns.id, run!.id)).for('update');
+        hold();
         await finishing;
         await tx.update(queryRuns).set({ status: 'done', finishedAt: now }).where(eq(queryRuns.id, run!.id));
       });
+      await held;
       const logs = captureLogs();
       const attempt = runQuery(own.db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now, 2), logger: logs.logger, now, signal: new AbortController().signal });
       await expect.poll(() => sessionsWaitingForLock(observer.db, name, queryRuns), { timeout: 5_000 }).toBe(1);

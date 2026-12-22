@@ -70,7 +70,7 @@ export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, st
       await task();
       if (!signal.aborted) throw new Error(`${part[0]!.toUpperCase()}${part.slice(1)} ended before the worker was stopped`);
     })().catch((err: unknown) => {
-      if (!halt.signal.aborted) logger.error({ err, part }, 'Worker stopping: part of it failed');
+      logger.error({ err, part }, signal.aborted ? 'Worker part failed while stopping' : 'Worker stopping: part of it failed');
       halt.abort();
       throw err;
     });
