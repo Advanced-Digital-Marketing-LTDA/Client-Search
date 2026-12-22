@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
+import { creditBalance } from '../billing/credits.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { removeProviderKey, saveProviderKey, type KeySettings } from '../providers/keys.js';
 import type { ProviderId } from '../providers/registry.js';
@@ -10,14 +11,14 @@ import type { SearchProviderId } from '../search/adapter.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { appConnection } from '../testing/database.js';
 import { NO_EMAILS } from '../testing/alerts.js';
-import { randomWord } from '../testing/finds.js';
+import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
-import { creditBalance, dispatchRuns, HOLD_REASON, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
+import { dispatchRuns, HOLD_REASON, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { deleteSearch, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -96,7 +97,7 @@ const story = (id: string, at: Date, title: string) => ({ objectID: id, created_
 const hackerNewsAnswer = (hits: unknown[]) => ({ body: { hits, nbHits: hits.length, page: 0, nbPages: 1, hitsPerPage: 1000 } });
 /** Makes the queued run of a query and returns it once it ended. */
 const runOnce = async (runner: RunnerSettings, runId: string, now: Date, logs = captureLogs()) => {
-  await jobHandlers(db, runner, NO_EMAILS)[RUN_JOB]!({ runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
+  await jobHandlers(db, runner, NO_EMAILS, null)[RUN_JOB]!({ runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
   return (await db.select().from(queryRuns).where(eq(queryRuns.id, runId)))[0]!;
 };
 
@@ -416,7 +417,7 @@ describe('dispatchRuns', () => {
     const [unpaid] = await queriesOf(brokeSearch);
     const logs = captureLogs();
     const dueAt = unpaid!.nextRunAt;
-    await jobHandlers(db, runnerOf('hosted'), NO_EMAILS)[DISPATCH_JOB]!({}, { job: jobOf(dueAt), logger: logs.logger, now: dueAt, signal: new AbortController().signal });
+    await jobHandlers(db, runnerOf('hosted'), NO_EMAILS, null)[DISPATCH_JOB]!({}, { job: jobOf(dueAt), logger: logs.logger, now: dueAt, signal: new AbortController().signal });
     expect(await runsOf(paused!.id)).toEqual([]);
     // Its first run waits until the workspace has credits.
     expect(await runsOf(unpaid!.id)).toEqual([]);
@@ -1060,8 +1061,9 @@ describe('free sources', () => {
 
   it('runs Hacker News for every workspace on it, without credits, and records what it left unread', async () => {
     const saved = nextNow();
-    // One workspace has no credits and one is on the lifetime plan: neither matters to a free source.
+    // One workspace has a plan but no credits left and one is on the lifetime plan: neither matters to a free source.
     const [broke, lifetime] = [await newWorkspace(), await newWorkspace(saved)];
+    await givePlan(db, broke);
     await saveOwnKey(lifetime);
     const phrase = newPhrase();
     const brokeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, broke, search({ phrases: [phrase] }), saved);
@@ -1091,9 +1093,28 @@ describe('free sources', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run finished with part of what it found left out', runId: run!.id, unread: [expect.any(String)], unscored: 0, turnedDown: [] }));
   });
 
+  it('runs on the hosted service only for workspaces with a paid plan, credits or the lifetime plan, and on a self-hosted server for any', async () => {
+    const saved = nextNow();
+    const [nothing, unpaid, paid, credited, lifetime] = [await newWorkspace(), await newWorkspace(), await newWorkspace(), await newWorkspace(), await newWorkspace(saved)];
+    await givePlan(db, unpaid, 'past_due');
+    await givePlan(db, paid);
+    await grant(credited, 1);
+    for (const workspaceId of [nothing, unpaid, paid, credited, lifetime]) await saveOwnKey(workspaceId);
+    const phrase = newPhrase();
+    const ids = [];
+    for (const workspaceId of [nothing, unpaid, paid, credited, lifetime]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    const query = await freeQuery(ids[0]!, 'hackernews');
+    const logs = captureLogs();
+    const recipients = async (mode: KeySettings['mode']) => (await recipientsOf(db, logs.logger, keysOf(mode), query, null)).map(({ workspaceId }) => workspaceId);
+    expect(new Set(await recipients('hosted'))).toEqual(new Set([paid, credited, lifetime]));
+    expect(logs.lines().filter(line => line.msg === 'Run left out a workspace: it has no paid plan and no credits').map(line => line.workspaceId)).toEqual([nothing, unpaid]);
+    expect(await recipients('self-hosted')).toHaveLength(5);
+  });
+
   it('fails a free run when its source fails as a whole, leaving its span to the next run, and takes no credits', async () => {
     const saved = nextNow();
     const workspaceId = await newWorkspace();
+    await givePlan(db, workspaceId);
     const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [newPhrase()] }), saved);
     await db.update(searchQueries).set({ backfilledAt: saved }).where(eq(searchQueries.searchId, searchId));
     const query = await freeQuery(searchId, 'hackernews');
@@ -1117,6 +1138,7 @@ describe('free sources', () => {
   it('runs Mastodon on each instance, keeping what the others found when one fails', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
+    await givePlan(db, workspaceId);
     const phrase = newPhrase();
     const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase], lookBack: '1h' }), now);
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
@@ -1217,6 +1239,7 @@ describe('scoring in runs', () => {
     const saved = nextNow();
     const phrase = newPhrase();
     const [hosted, keyless, unreadable, refused] = [await newWorkspace(), await newWorkspace(saved), await newWorkspace(saved), await newWorkspace(saved)];
+    await givePlan(db, hosted);
     for (const workspaceId of [keyless, unreadable, refused]) await saveOwnKey(workspaceId);
     const ids = [];
     for (const workspaceId of [hosted, keyless, unreadable, refused]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));

@@ -1,0 +1,33 @@
+import { email, signInByLink } from './accounts.js';
+import { expect, test } from './fixtures.js';
+
+// Only the hosted service sells anything, so this runs against a second app, in that mode.
+const hosted = process.env.HOSTED_APP_URL;
+if (!hosted) throw new Error('Set HOSTED_APP_URL to an app running with DEPLOYMENT_MODE=hosted, for example http://localhost:4333');
+test.use({ baseURL: hosted });
+
+test('buy a credit pack and then the monthly plan at Stripe, and come back to the credits of both', async ({ page }) => {
+  await signInByLink(page, email('buyer'), 'new account');
+  await page.getByRole('link', { name: 'Plan and credits' }).click();
+  await expect(page).toHaveURL(/\/settings\/billing$/);
+  await expect(page.getByText('0 credits left')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
+  await page.waitForURL(url => url.pathname.startsWith('/stripe/pay/'));
+  await page.goBack();
+  await expect(page.getByText('0 credits left')).toBeVisible();
+  await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
+  await page.getByRole('button', { name: 'Pay', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Paid. Your credits are here.');
+  await expect(page.getByText('1,500 credits left')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Get the monthly plan for $13.99 a month' }).click();
+  await page.getByRole('button', { name: 'Pay', exact: true }).click();
+  await expect(page.getByText('3,500 credits left')).toBeVisible();
+  await expect(page.getByText(/^2,000 of them came with your plan and run out on /)).toBeVisible();
+  await expect(page.getByText(/ has the monthly plan: 2,000 credits each month for \$13\.99\. It renews on /)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Get the monthly plan/ })).toHaveCount(0);
+  // Coming back to the page a payment ended on adds nothing more.
+  await page.reload();
+  await expect(page.getByText('3,500 credits left')).toBeVisible();
+});

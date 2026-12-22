@@ -1,5 +1,7 @@
-/** Credits the monthly plan holds each month. */
+/** Credits the monthly plan holds each month. The terms state them and the price: change either and LEGAL_VERSION changes too. */
 export const PLAN_CREDITS = 2_000;
+/** What the monthly plan costs each month. */
+export const PLAN_CENTS = 1_399;
 
 export interface CreditPack {
   credits: number;

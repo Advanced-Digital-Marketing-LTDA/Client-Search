@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { failedEmails } from '#lib/server/alerts/email.js';
 import { pauseEmails } from '#lib/server/alerts/settings.js';
 import { appServices } from '#lib/server/app.js';
+import { waitForCredits } from '#lib/server/billing/accounts.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { deleteSearch, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
@@ -21,6 +22,7 @@ export const load: PageServerLoad = async event => {
     return { credits, perPost };
   };
   return {
+    wait: credits ? await waitForCredits(db, workspace.id) : ('none' as const),
     searches: saved.map(search => ({
       id: search.id,
       name: search.name,

@@ -1,6 +1,8 @@
 import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { waitForCredits } from '../billing/accounts.js';
+import { creditBalance } from '../billing/credits.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
@@ -119,15 +121,6 @@ async function claudeKeyOf(db: Queryable, logger: Logger, keys: KeySettings, que
   return null;
 }
 
-/** A workspace's credits: its grants less its charges. */
-export async function creditBalance(db: Queryable, workspaceId: string): Promise<number> {
-  // A sum without grouping always returns one row.
-  const { balance } = single(await db.select({ balance: sql<string>`coalesce(sum(${creditEntries.amount}), 0)` }).from(creditEntries).where(eq(creditEntries.workspaceId, workspaceId)));
-  const value = Number(balance);
-  if (!Number.isSafeInteger(value)) throw new Error(`Credit balance of workspace ${workspaceId} is not a whole number: ${balance}`);
-  return value;
-}
-
 /** A run whose fewest credits are set aside before it calls its provider, adding each hold's id to `ids`. */
 interface Hold {
   runId: string;
@@ -152,8 +145,9 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
 
 /**
  * The workspaces a run of the query is for: each with a search on it that is not paused, or only `searchId`'s for a
- * first run. A workspace with no Claude key to score finds with is left out. So is one whose run takes credits and that
- * holds fewer than the run's fewest, and one on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
+ * first run. A workspace with no Claude key to score finds with is left out. So is one of the hosted service with no paid
+ * plan and no credits, on a free source too, one whose run takes credits and that holds fewer than the run's fewest,
+ * and one on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
  * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
  * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
  */
@@ -182,6 +176,10 @@ export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySetti
     const source = isFreeSource(provider) ? null : keySourceFor(keys.mode, link.lifetimeAt !== null, provider);
     if (query.workspaceId === null && source === 'workspace') {
       logger.warn({ queryId: query.id, workspaceId: link.workspaceId, searchId: link.searchId }, 'Run left out a workspace: its plan uses its own key, so its search must be saved again to run on it');
+      continue;
+    }
+    if (source === null && keys.mode === 'hosted' && link.lifetimeAt === null && (await waitForCredits(db, link.workspaceId)) === 'every') {
+      logger.info({ queryId: query.id, workspaceId: link.workspaceId }, 'Run left out a workspace: it has no paid plan and no credits');
       continue;
     }
     const claude = await claudeKeyOf(db, logger, keys, query.id, link.workspaceId);

@@ -1,0 +1,144 @@
+import { and, eq, isNull, lte } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import { z } from 'zod';
+import type { Database } from '../db/client.js';
+import { single } from '../db/rows.js';
+import { checkouts } from '../db/schema.js';
+import { eachAlone } from '../jobs/each-alone.js';
+import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.js';
+import { grantPack } from './credits.js';
+import { settleInvoice } from './invoices.js';
+import { priceOf, PRODUCTS, type ProductId } from './products.js';
+import type { AskStripe } from './stripe.js';
+
+export type Checkout = typeof checkouts.$inferSelect;
+
+/** Where the user comes back to from Stripe's pages. */
+export const BILLING_PATH = '/settings/billing';
+/** The query setting that names the checkout the user comes back from. */
+export const CHECKOUT_PARAM = 'checkout';
+
+const MINUTE_MS = 60_000;
+/** How long a checkout stays open to pay. */
+const OPEN_MS = 60 * MINUTE_MS;
+/** How long after its start a checkout Stripe gave no id for was lost: past every request for one. */
+const LOST_MS = 5 * MINUTE_MS;
+
+const address = z.url().transform(url => new URL(url));
+const opened = z.object({ id: z.string().min(1), url: address });
+const session = z.object({
+  status: z.enum(['open', 'complete', 'expired']),
+  payment_status: z.string(),
+  url: address.nullable(),
+  subscription: z.string().nullable(),
+  invoice: z.string().nullable()
+});
+
+/** How a checkout stands: still open to pay, at its address in Stripe when it has one, or how it ended. */
+export type CheckoutState = { open: true; url: URL | null } | { open: false; outcome: NonNullable<Checkout['outcome']> };
+
+/** One of a workspace's checkouts, or null when it has none by that id. */
+export async function checkoutOf(db: Database, workspaceId: string, id: string): Promise<Checkout | null> {
+  return (await db.select().from(checkouts).where(and(eq(checkouts.id, id), eq(checkouts.workspaceId, workspaceId))))[0] ?? null;
+}
+
+/** Closes a checkout, unless it was closed meanwhile. */
+async function close(db: Pick<Database, 'update'>, logger: Logger, checkout: Checkout, outcome: NonNullable<Checkout['outcome']>, now: Date): Promise<CheckoutState> {
+  const closed = await db.update(checkouts).set({ outcome, closedAt: now }).where(and(eq(checkouts.id, checkout.id), isNull(checkouts.closedAt))).returning({ id: checkouts.id });
+  if (closed.length > 0) logger.info({ checkoutId: checkout.id, workspaceId: checkout.workspaceId, product: checkout.product, outcome }, 'Checkout closed');
+  return { open: false, outcome };
+}
+
+/**
+ * Looks up in Stripe how a checkout went and gives its workspace what it paid for. Stripe's message, the user coming
+ * back and the worker all call it, in any order and at once: what a payment bought is given once.
+ */
+export async function settleCheckout(db: Database, ask: AskStripe, logger: Logger, checkout: Checkout, now: Date): Promise<CheckoutState> {
+  const { id: checkoutId, workspaceId, sessionId, product } = checkout;
+  if (checkout.outcome !== null) return { open: false, outcome: checkout.outcome };
+  if (sessionId === null) {
+    if (now.getTime() - checkout.startedAt.getTime() < LOST_MS) return { open: true, url: null };
+    logger.warn({ checkoutId, workspaceId }, 'Checkout lost: its server stopped before Stripe opened it');
+    return close(db, logger, checkout, 'failed', now);
+  }
+  const { status, payment_status: payment, url, ...paid } = await ask(logger, 'read a checkout', session, stripe => stripe.checkout.sessions.retrieve(sessionId));
+  if (status === 'open') return { open: true, url };
+  if (status === 'expired') return close(db, logger, checkout, 'expired', now);
+  if (payment === 'unpaid') {
+    logger.error({ checkoutId, workspaceId, payment }, 'Checkout complete but not paid');
+    throw new Error(`Checkout ${checkoutId} is complete but not paid`);
+  }
+  if (PRODUCTS[product].monthly) {
+    if (paid.subscription === null || paid.invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
+    await syncSubscription(db, ask, logger, paid.subscription);
+    await settleInvoice(db, ask, logger, paid.invoice, now);
+    return close(db, logger, checkout, 'paid', now);
+  }
+  return db.transaction(async tx => {
+    await grantPack(tx, logger, { workspaceId, credits: PRODUCTS[product].credits, source: `checkout:${sessionId}` }, now);
+    return close(tx, logger, checkout, 'paid', now);
+  });
+}
+
+export type CheckoutStart = URL | 'subscribed' | 'opening';
+
+/**
+ * Opens Stripe's checkout for a product, or the one the workspace already has open for it, and returns its address.
+ * A workspace with a monthly plan cannot buy another. It is recorded before Stripe is asked for it. Throws, after
+ * logging, a StripeFailed or a PriceUnfit when Stripe does not open it.
+ */
+export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: ProductId, now: Date): Promise<CheckoutStart> {
+  const { workspaceId, email } = buyer;
+  const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
+  if (earlier) {
+    const state = await settleCheckout(db, ask, logger, earlier, now);
+    if (state.open) return state.url ?? 'opening';
+  }
+  const { monthly } = PRODUCTS[product];
+  if (monthly && subscribed(await accountOf(db, workspaceId))) {
+    logger.info({ workspaceId }, 'Checkout not opened: the workspace has the monthly plan');
+    return 'subscribed';
+  }
+  const price = await priceOf(ask, logger, product);
+  const customer = await customerOf(db, ask, logger, workspaceId, email);
+  const [checkout] = await db.insert(checkouts).values({ workspaceId, product, startedAt: now }).onConflictDoNothing().returning();
+  if (!checkout) {
+    logger.info({ workspaceId, product }, 'Checkout not opened: another one for the same product is opening');
+    return 'opening';
+  }
+  const back = new URL(BILLING_PATH, origin);
+  const paid = new URL(back);
+  paid.searchParams.set(CHECKOUT_PARAM, checkout.id);
+  try {
+    const { id: sessionId, url } = await ask(logger, 'open a checkout', opened, stripe =>
+      stripe.checkout.sessions.create(
+        {
+          mode: monthly ? 'subscription' : 'payment',
+          customer,
+          client_reference_id: checkout.id,
+          line_items: [{ price, quantity: 1 }],
+          // A card pays at once, so no checkout is complete before its money is there.
+          allowed_payment_method_types: ['card'],
+          success_url: paid.toString(),
+          cancel_url: back.toString(),
+          expires_at: Math.floor((now.getTime() + OPEN_MS) / 1000)
+        },
+        { idempotencyKey: checkout.id }
+      )
+    );
+    // With its account deleted meanwhile there is no row, and its address is given to no one.
+    single(await db.update(checkouts).set({ sessionId }).where(eq(checkouts.id, checkout.id)).returning({ id: checkouts.id }));
+    logger.info({ checkoutId: checkout.id, workspaceId, product }, 'Checkout opened');
+    return url;
+  } catch (err) {
+    // No one was given its address, so no one can pay it.
+    await close(db, logger, checkout, 'failed', now);
+    throw err;
+  }
+}
+
+/** Settles the checkouts that should be over by now but are still open here, such as one whose message from Stripe never came. */
+export async function settleOldCheckouts(db: Database, ask: AskStripe, logger: Logger, now: Date): Promise<void> {
+  const open = await db.select().from(checkouts).where(and(isNull(checkouts.closedAt), lte(checkouts.startedAt, new Date(now.getTime() - LOST_MS))));
+  await eachAlone(logger, 'settle a checkout', open, checkout => settleCheckout(db, ask, logger, checkout, now));
+}

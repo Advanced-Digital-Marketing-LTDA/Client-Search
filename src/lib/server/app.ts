@@ -4,6 +4,7 @@ import { CLAUDE_ENDPOINT } from './ai/claude.js';
 import { PUSH_SERVICES } from './alerts/devices.js';
 import { pushKeys } from './alerts/push.js';
 import { TELEGRAM_API } from './alerts/telegram-bot.js';
+import { STRIPE_API, stripeAt, type AskStripe } from './billing/stripe.js';
 import type { RequestContext } from './auth/audit.js';
 import type { AuthDeps } from './auth/flows.js';
 import { relyingPartyFor, type RelyingParty } from './auth/passkeys.js';
@@ -26,10 +27,12 @@ export interface Outside {
   pushServices: readonly string[];
   /** Where the bots that send Telegram alerts are called. */
   telegram: string;
+  /** Where Stripe is called. */
+  stripe: string;
   /** How long a preview may wait for Claude and the search providers, in milliseconds. */
   previewTimeoutMs: number;
 }
-const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES, telegram: TELEGRAM_API, previewTimeoutMs: 90_000 };
+const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES, telegram: TELEGRAM_API, stripe: STRIPE_API, previewTimeoutMs: 90_000 };
 
 /** What request handlers need beyond the database: settings, the mailer, the passkey site and the outside services. */
 export interface AppServices extends Outside {
@@ -40,6 +43,8 @@ export interface AppServices extends Outside {
   rp: RelyingParty;
   legal: LegalDetails;
   keys: KeySettings;
+  /** What selling plans and credits needs; null on a self-hosted server, which sells nothing. */
+  billing: { ask: AskStripe; webhookSecret: string } | null;
   /** The key browsers know the app by when they turn on notifications. */
   pushKey: string;
 }
@@ -52,8 +57,10 @@ export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetail
   const legal = legalDetailsOf(company);
   if (legal.missing.length > 0) logger.error({ missing: legal.missing }, 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts');
   const keys = keySettingsOf(env, logger);
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, ...outside };
-  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys) }, 'App services configured');
+  const { STRIPE_SECRET_KEY: stripeKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
+  const billing = stripeKey === undefined || webhookSecret === undefined ? null : { ask: stripeAt(outside.stripe, stripeKey), webhookSecret };
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, ...outside };
+  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null }, 'App services configured');
   return current;
 }
 

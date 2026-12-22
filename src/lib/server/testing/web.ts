@@ -13,6 +13,7 @@ import { captureLogs, type CapturedLogs } from './log-capture.js';
 import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
 import { localsFor } from './request-event.js';
 import { ORIGIN } from './auth.js';
+import { TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET } from './stripe.js';
 import type { User } from '../auth/users.js';
 import type { Connection } from '../db/client.js';
 
@@ -57,10 +58,11 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     DEPLOYMENT_MODE: 'hosted',
     PROVIDER_KEY_ENCRYPTION_KEY: TEST_PROVIDER_KEY_ENCRYPTION_KEY.toString('base64'),
     PERPLEXITY_API_KEY: TEST_APP_PERPLEXITY_KEY,
+    ...(overrides.DEPLOYMENT_MODE !== 'self-hosted' && { STRIPE_SECRET_KEY: TEST_STRIPE_KEY, STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET }),
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, pushServices: PUSH_SERVICES, telegram: NOWHERE, previewTimeoutMs: 10_000, ...outside });
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, pushServices: PUSH_SERVICES, telegram: NOWHERE, stripe: NOWHERE, previewTimeoutMs: 10_000, ...outside });
   return {
     connection,
     catcher,

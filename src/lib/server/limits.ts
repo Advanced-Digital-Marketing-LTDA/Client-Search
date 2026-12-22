@@ -31,6 +31,8 @@ export const LIMITS = {
   emailAlerts: { name: 'email_alerts', max: 30, windowMs: 15 * MINUTE },
   /** Links that connect a Telegram chat, and looks for the chat, that one user asks for. */
   telegram: { name: 'telegram', max: 30, windowMs: 15 * MINUTE },
+  /** Visits to Stripe's pages, and returns from its checkout, that one user makes. */
+  billing: { name: 'billing', max: 30, windowMs: 15 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 

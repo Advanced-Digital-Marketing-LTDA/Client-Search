@@ -6,9 +6,10 @@ import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/em
 import type { AuthDeps } from './auth/flows.js';
 import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
+import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, businessProfiles, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, businessProfiles, checkouts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -99,7 +100,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .innerJoin(finds, eq(finds.id, findRatings.findId))
     .where(inArray(findRatings.workspaceId, workspaceIds))
     .orderBy(asc(findRatings.ratedAt));
-  // Only its owner sees a workspace's business profile.
+  // Only its owner sees a workspace's business profile, plan and checkouts.
   const ownedIds = workspaceRows.filter(({ role }) => role === 'owner').map(({ id }) => id);
   const businessRows = await db
     .select({ workspaceId: businessProfiles.workspaceId, industry: businessProfiles.industry, services: businessProfiles.services, rates: businessProfiles.rates, area: businessProfiles.area, portfolio: businessProfiles.portfolio, updatedAt: businessProfiles.updatedAt })
@@ -117,10 +118,16 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
   const creditRows = await db
-    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, createdAt: creditEntries.createdAt })
+    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
     .where(inArray(creditEntries.workspaceId, workspaceIds))
     .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
+  const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
+  const checkoutRows = await db
+    .select({ workspaceId: checkouts.workspaceId, product: checkouts.product, sessionId: checkouts.sessionId, startedAt: checkouts.startedAt, outcome: checkouts.outcome, closedAt: checkouts.closedAt })
+    .from(checkouts)
+    .where(inArray(checkouts.workspaceId, ownedIds))
+    .orderBy(asc(checkouts.startedAt));
   const usageRows = await db
     .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
     .from(usageDays)
@@ -154,6 +161,8 @@ export async function accountExport(deps: AuthDeps, user: User) {
       searches: rowsOf(searchRows, workspace.id),
       finds: rowsOf(findRows, workspace.id),
       ratings: rowsOf(ratingRows, workspace.id),
+      billing: rowsOf(billingRows, workspace.id)[0] ?? null,
+      checkouts: rowsOf(checkoutRows, workspace.id),
       credits: rowsOf(creditRows, workspace.id),
       usage: rowsOf(usageRows, workspace.id)
     })),
@@ -286,6 +295,7 @@ export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ works
     // Locks the account before its links, the order opening a link takes, so the two cannot deadlock.
     await lockUser(tx, user.id);
     const ids = await ownedWorkspaces(tx, user.id);
+    await queueEndOfBilling(tx, deps.logger, ids, deps.now);
     await tx.delete(workspaces).where(inArray(workspaces.id, ids));
     await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
     const gone = await tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });

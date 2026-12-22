@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Database } from '../db/client.js';
-import { finds, workspaces } from '../db/schema.js';
+import { billingAccounts, finds, workspaces } from '../db/schema.js';
 
 /** A random value in the form of a URL hash. */
 export function randomHash(): string {
@@ -26,4 +26,9 @@ export async function newWorkspace(db: Database) {
   const [row] = await db.insert(workspaces).values({ name: `Workspace ${randomUUID()}` }).returning();
   if (!row) throw new Error('insert returned no workspace');
   return row;
+}
+
+/** Gives a workspace the monthly plan, paid unless told otherwise, with none of its credits. */
+export async function givePlan(db: Database, workspaceId: string, subscriptionStatus = 'active') {
+  await db.insert(billingAccounts).values({ workspaceId, customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus, renewsAt: new Date() });
 }

@@ -4,6 +4,7 @@ import { loadWebEnv } from './env.js';
 import { TEST_PUSH, TEST_PUSH_PRIVATE_KEY } from './testing/alerts.js';
 import { TEST_COMPANY, CHECKED_TEST_COMPANY } from './testing/company.js';
 import { captureLogs } from './testing/log-capture.js';
+import { TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET } from './testing/stripe.js';
 
 describe('app services', () => {
   it('refuses use before the server configures them, configures once, and refuses a second configuration', () => {
@@ -22,12 +23,15 @@ describe('app services', () => {
       PROVIDER_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
       PERPLEXITY_API_KEY: 'pplx-app',
       BRIGHT_DATA_API_KEY: 'bd-app',
-      BRIGHT_DATA_ZONE: 'serp'
+      BRIGHT_DATA_ZONE: 'serp',
+      STRIPE_SECRET_KEY: TEST_STRIPE_KEY,
+      STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET
     });
     const logs = captureLogs();
     const services = configureApp(env, logs.logger, { ...TEST_COMPANY, dpoName: null, hosting: null });
     expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], totpKey: Buffer.alloc(32, 7), pushKey: TEST_PUSH.publicKey, rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' }, legal: { details: { ...CHECKED_TEST_COMPANY, dpoName: null, hosting: null }, missing: ['dpoName', 'hosting'] } });
     expect(services.keys).toEqual({ mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, brightdata: { apiKey: 'bd-app', zone: 'serp' } }, sealKey: Buffer.alloc(32, 9) });
+    expect(services.billing).toEqual({ ask: expect.any(Function), webhookSecret: TEST_WEBHOOK_SECRET });
     expect(appServices()).toBe(services);
     expect(logs.lines()).toMatchObject([
       { level: 50, msg: 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts', missing: ['dpoName', 'hosting'] },

@@ -1,0 +1,40 @@
+import type { Logger } from 'pino';
+import { z } from 'zod';
+import { PACKS, PLAN_CENTS, PLAN_CREDITS } from '../../pricing.js';
+import type { AskStripe } from './stripe.js';
+
+export type ProductId = 'monthly' | `credits_${(typeof PACKS)[number]['credits']}`;
+
+export interface Product {
+  /** The lookup key of its price in Stripe. */
+  lookupKey: string;
+  cents: number;
+  credits: number;
+  /** Whether it is paid each month, rather than once. */
+  monthly: boolean;
+}
+
+/** Everything the hosted service sells, by the id its checkouts are recorded under. */
+export const PRODUCTS = {
+  monthly: { lookupKey: 'clientsearch_monthly', cents: PLAN_CENTS, credits: PLAN_CREDITS, monthly: true },
+  ...(Object.fromEntries(PACKS.map(({ credits, cents }) => [`credits_${credits}`, { lookupKey: `clientsearch_credits_${credits}`, cents, credits, monthly: false }])) as Record<Exclude<ProductId, 'monthly'>, Product>)
+} as const satisfies Record<ProductId, Product>;
+export const PRODUCT_IDS = Object.keys(PRODUCTS) as [ProductId, ...ProductId[]];
+
+const prices = z.object({
+  data: z.array(z.object({ id: z.string().min(1), currency: z.string(), unit_amount: z.int().nullable(), recurring: z.object({ interval: z.string(), interval_count: z.int() }).nullable() }))
+});
+
+/** Stripe has no price for a product that asks what ClientSearch says it costs. */
+export class PriceUnfit extends Error {}
+
+/** The id of a product's price in Stripe, found by its lookup key. Throws, after logging, unless it asks exactly what the app says the product costs. */
+export async function priceOf(ask: AskStripe, logger: Logger, id: ProductId): Promise<string> {
+  const { lookupKey, cents, monthly }: Product = PRODUCTS[id];
+  const { data } = await ask(logger, 'find a price', prices, stripe => stripe.prices.list({ lookup_keys: [lookupKey], active: true }));
+  const [price] = data;
+  const everyMonth = price?.recurring?.interval === 'month' && price.recurring.interval_count === 1;
+  if (price?.currency === 'usd' && price.unit_amount === cents && (monthly ? everyMonth : price.recurring === null)) return price.id;
+  logger.error({ lookupKey, wanted: { currency: 'usd', unitAmount: cents, monthly }, found: price ?? null }, 'Stripe’s price for a product is missing or is not what the app says it costs');
+  throw new PriceUnfit(`Stripe has no active price ${lookupKey} of ${cents} US cents ${monthly ? 'a month' : 'paid once'}`);
+}

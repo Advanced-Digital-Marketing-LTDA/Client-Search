@@ -8,7 +8,7 @@ import { appConnection, ownerConnection } from '../testing/database.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
-import { randomWord } from '../testing/finds.js';
+import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { BLUESKY_STREAM, listenToBluesky, type LiveSettings } from './live.js';
@@ -37,7 +37,12 @@ const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomWord()}`;
 const search = (phrase: string): NewSearch => ({ name: 'Deck leads', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
-const newWorkspace = async () => (await db.insert(workspaces).values({ name: 'Live test' }).returning({ id: workspaces.id }))[0]!.id;
+/** A workspace whose searches the free sources run for. */
+const newWorkspace = async () => {
+  const [{ id }] = (await db.insert(workspaces).values({ name: 'Live test' }).returning({ id: workspaces.id })) as [{ id: string }];
+  await givePlan(db, id);
+  return id;
+};
 const findsOf = (workspaceId: string) =>
   db
     .select({ url: finds.url, title: finds.title, site: finds.site, publishedAt: finds.publishedAt, searchId: workspaceFinds.searchId })

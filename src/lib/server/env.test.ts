@@ -16,8 +16,12 @@ const db = {
   ADDRESS_HEADER: 'X-Forwarded-For',
   DEPLOYMENT_MODE: 'hosted',
   PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY.toString('base64'),
-  PUSH_PRIVATE_KEY: PUSH_KEY.toString('base64')
+  PUSH_PRIVATE_KEY: PUSH_KEY.toString('base64'),
+  STRIPE_SECRET_KEY: 'sk_live_a1',
+  STRIPE_WEBHOOK_SECRET: 'whsec_a1'
 };
+/** What changes on a self-hosted server. */
+const selfHosted = { DEPLOYMENT_MODE: 'self-hosted', STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined };
 const parsedRest = {
   SMTP_URL: db.SMTP_URL,
   EMAIL_FROM: db.EMAIL_FROM,
@@ -26,7 +30,9 @@ const parsedRest = {
   ADDRESS_HEADER: 'X-Forwarded-For',
   DEPLOYMENT_MODE: 'hosted',
   PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY,
-  PUSH_PRIVATE_KEY: PUSH_KEY
+  PUSH_PRIVATE_KEY: PUSH_KEY,
+  STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY,
+  STRIPE_WEBHOOK_SECRET: db.STRIPE_WEBHOOK_SECRET
 };
 
 describe('loadWebEnv', () => {
@@ -123,7 +129,7 @@ describe('deployment mode and provider keys', () => {
   const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
 
   it('needs to know whether it is the hosted service or a self-hosted server', () => {
-    expect(web({ DEPLOYMENT_MODE: 'self-hosted' })().DEPLOYMENT_MODE).toBe('self-hosted');
+    expect(web({ ...selfHosted })().DEPLOYMENT_MODE).toBe('self-hosted');
     for (const value of [undefined, '', 'Hosted', 'selfhosted', 'lifetime']) expect(web({ DEPLOYMENT_MODE: value })).toThrow('Invalid environment: DEPLOYMENT_MODE: must be hosted or self-hosted');
   });
 
@@ -142,7 +148,7 @@ describe('deployment mode and provider keys', () => {
   });
 
   it('refuses app keys on a self-hosted server, naming each one', () => {
-    expect(web({ DEPLOYMENT_MODE: 'self-hosted', PERPLEXITY_API_KEY: 'pplx-app', TELEGRAM_BOT_TOKEN: '123:abc' })).toThrow(
+    expect(web({ ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app', TELEGRAM_BOT_TOKEN: '123:abc' })).toThrow(
       'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys; TELEGRAM_BOT_TOKEN: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
     );
   });
@@ -158,9 +164,34 @@ describe('deployment mode and provider keys', () => {
   });
 
   it('checks the app keys even when other settings are bad, so one error names every bad variable', () => {
-    expect(web({ DEPLOYMENT_MODE: 'self-hosted', LOG_LEVEL: 'loud', EXA_API_KEY: 'exa-app', DATAFORSEO_LOGIN: 'me@example.com' })).toThrow(
+    expect(web({ ...selfHosted, LOG_LEVEL: 'loud', EXA_API_KEY: 'exa-app', DATAFORSEO_LOGIN: 'me@example.com' })).toThrow(
       /LOG_LEVEL: .*DATAFORSEO_LOGIN: is read only on the hosted service.*EXA_API_KEY: is read only on the hosted service/
     );
+  });
+});
+
+describe('Stripe settings', () => {
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
+  const worker = (overrides: Record<string, string | undefined>) => () => loadWorkerEnv({ ...db, ORIGIN: 'http://localhost:3000', ...overrides });
+  const NEEDED = 'is needed on the hosted service, which sells plans and credits through Stripe';
+  const REFUSED = 'is read only on the hosted service; a self-hosted server sells nothing';
+
+  it('are needed on the hosted service, the webhook’s secret only by the web server', () => {
+    expect(web({ STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined })).toThrow(`Invalid environment: STRIPE_SECRET_KEY: ${NEEDED}; STRIPE_WEBHOOK_SECRET: ${NEEDED}`);
+    expect(worker({ STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined })).toThrow(new ConfigError([`STRIPE_SECRET_KEY: ${NEEDED}`]));
+    expect(worker({})()).not.toHaveProperty('STRIPE_WEBHOOK_SECRET');
+  });
+
+  it('are refused on a self-hosted server, also when another setting is bad', () => {
+    expect(web({ DEPLOYMENT_MODE: 'self-hosted', LOG_LEVEL: 'loud' })).toThrow(new RegExp(`LOG_LEVEL: .*STRIPE_SECRET_KEY: ${REFUSED}; STRIPE_WEBHOOK_SECRET: ${REFUSED}`));
+    expect(web(selfHosted)()).toMatchObject({ DEPLOYMENT_MODE: 'self-hosted' });
+    expect(worker({ ...selfHosted, STRIPE_SECRET_KEY: 'sk_live_a1' })).toThrow(`STRIPE_SECRET_KEY: ${REFUSED}`);
+  });
+
+  it('take a secret or restricted key and a signing secret, and nothing else, without repeating it', () => {
+    for (const key of ['sk_test_a1', 'rk_live_B2']) expect(web({ STRIPE_SECRET_KEY: key })().STRIPE_SECRET_KEY).toBe(key);
+    for (const key of ['pk_live_a1', 'sk_live_', 'sk_live_a1 ', 'xsk_live_a1', 'whsec_a1', '']) expect(web({ STRIPE_SECRET_KEY: key })).toThrow(new ConfigError(['STRIPE_SECRET_KEY: must be a secret or restricted key as Stripe shows it, such as sk_live_...']));
+    for (const secret of ['sk_live_a1', 'whsec_', 'whsec_a b', '']) expect(web({ STRIPE_WEBHOOK_SECRET: secret })).toThrow(new ConfigError(['STRIPE_WEBHOOK_SECRET: must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...']));
   });
 });
 
@@ -266,8 +297,8 @@ describe('database URLs', () => {
 
 describe('loadWorkerEnv', () => {
   const mail = { ORIGIN: 'https://app.clientsearch.example', SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM };
-  const providers = { ...mail, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
-  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
+  const providers = { ...mail, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
+  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
 
   it('reads the database, log level, health check address, mail and provider settings, listening where the image says by default', () => {
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, TOTP_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
@@ -287,7 +318,7 @@ describe('loadWorkerEnv', () => {
 
   it('checks the app keys as the web server does', () => {
     expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow('Invalid environment: BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY, or both left unset');
-    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, DEPLOYMENT_MODE: 'self-hosted', PERPLEXITY_API_KEY: 'pplx-app' })).toThrow(
+    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app' })).toThrow(
       'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
     );
     expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '0', ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow(/PORT: .*BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY/);

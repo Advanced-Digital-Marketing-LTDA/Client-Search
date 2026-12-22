@@ -3,14 +3,14 @@ import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
-import { memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
+import { creditEntries, memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
 import { SITE_IDS } from '#lib/search/sites.js';
 import type { Builder, SearchValues } from '#lib/server/search-builder.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '#lib/server/testing/claude-stand-in.js';
-import { randomWord } from '#lib/server/testing/finds.js';
+import { givePlan, randomWord } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -84,6 +84,20 @@ async function saved(user: User, values = fields()) {
   expect(await ask(newActions.save, user, { form: pairs(values) })).toEqual(TO_LIST);
   return (await storedSearches(user)).at(-1)!;
 }
+
+describe('what the list says about credits', () => {
+  it('is that every search waits without a plan or credits, that only paid ones wait on a plan with none left, and nothing otherwise', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    const waitOf = async (of: User) => ((await ask(loadList, of)) as { data: { wait: string } }).data.wait;
+    expect(await waitOf(user)).toBe('every');
+    await givePlan(db(), workspaceId);
+    expect(await waitOf(user)).toBe('paid');
+    await db().insert(creditEntries).values({ workspaceId, amount: 1, reason: 'test grant' });
+    expect(await waitOf(user)).toBe('none');
+    expect(await waitOf(await lifetimeUser())).toBe('none');
+  });
+});
 
 describe('building a new search', () => {
   it('starts on the first engine that is on, with the ones that are off marked, and counts the credits other running searches take', async () => {

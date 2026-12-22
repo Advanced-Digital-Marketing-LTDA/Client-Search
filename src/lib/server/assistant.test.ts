@@ -8,7 +8,7 @@ import { saveBusiness } from './business.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
-import { creditBalance } from './runner/runs.js';
+import { creditBalance } from './billing/credits.js';
 import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
@@ -420,7 +420,7 @@ describe('the lost-replies job', () => {
     const logs = captureLogs();
     const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin };
     const job = { id: randomUUID(), kind: 'lost-replies', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'assistant-test', lockedUntil: NOW };
-    await jobHandlers(db, runner, NO_EMAILS)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
+    await jobHandlers(db, runner, NO_EMAILS, null)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
     expect(await creditBalance(db, workspaceId)).toBe(3);
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await ideaOf(workspaceId, writing.findId)).toMatchObject({ text: null });

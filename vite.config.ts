@@ -20,7 +20,8 @@ const csp: Config['csp'] = {
     'connect-src': ['self'],
     'manifest-src': ['self'],
     'worker-src': ['self'],
-    'form-action': ['self'],
+    // A form that buys or manages a plan is answered with a redirect to Stripe's pages.
+    'form-action': ['self', 'https://checkout.stripe.com', 'https://billing.stripe.com'],
     'frame-ancestors': ['none'],
     'base-uri': ['none'],
     'object-src': ['none']

@@ -3,6 +3,11 @@ import { EMAIL_JOB, sendAlert } from '../alerts/email.js';
 import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { sendTelegram, TELEGRAM_JOB } from '../alerts/telegram.js';
 import { dropLostReplies } from '../assistant.js';
+import { expirePlanCredits } from '../billing/credits.js';
+import { settleOldCheckouts } from '../billing/checkouts.js';
+import { END_BILLING_JOB, endBilling } from '../billing/end.js';
+import { actOnEvent, STRIPE_EVENT_JOB } from '../billing/events.js';
+import type { AskStripe } from '../billing/stripe.js';
 import type { Database } from '../db/client.js';
 import { sweepRetention } from '../retention.js';
 import { dispatchRuns, RUN_JOB, runQuery, type RunnerSettings } from '../runner/runs.js';
@@ -19,9 +24,31 @@ const LOST_REPLIES_JOB = 'lost-replies';
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
 
-/** The work the worker knows how to do, by job kind. */
-export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertSettings): Record<string, JobHandler> {
+/** The jobs that take back the plan credits of months that are over, and that settle checkouts Stripe sent no word of. */
+const EXPIRY_JOB = 'plan-credit-expiry';
+const CHECKOUTS_JOB = 'open-checkouts';
+
+/** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
+function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
+  const ask = () => {
+    if (stripe === null) throw new Error('A job needs Stripe, which only the hosted service has: DEPLOYMENT_MODE differs between the web server and the worker');
+    return stripe;
+  };
   return {
+    [CHECKOUTS_JOB]: async (_payload, { logger, now }) => {
+      if (stripe === null) logger.debug('No checkouts to settle: this server sells nothing');
+      else await settleOldCheckouts(db, stripe, logger, now);
+    },
+    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent(db, ask(), logger, payload, now),
+    [END_BILLING_JOB]: async (payload, { logger }) => endBilling(ask(), logger, payload)
+  };
+}
+
+/** The work the worker knows how to do, by job kind. */
+export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertSettings, stripe: AskStripe | null): Record<string, JobHandler> {
+  return {
+    ...billingHandlers(db, stripe),
+    [EXPIRY_JOB]: (_payload, { logger, now }) => expirePlanCredits(db, logger, now),
     retention: async (_payload, { logger, now, signal }) => {
       await sweepRetention(db, logger, now, signal);
     },
@@ -46,5 +73,7 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: 'retention', kind: 'retention', payload: {}, everySeconds: DAY_SECONDS },
   { key: DISPATCH_JOB, kind: DISPATCH_JOB, payload: {}, everySeconds: 60 },
   { key: ALERTS_JOB, kind: ALERTS_JOB, payload: {}, everySeconds: 60 },
-  { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 }
+  { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
+  { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
+  { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 }
 ];

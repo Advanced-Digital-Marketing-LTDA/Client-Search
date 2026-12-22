@@ -8,7 +8,7 @@ import { saveBusiness } from '#lib/server/business.js';
 import { creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
-import { creditBalance } from '#lib/server/runner/runs.js';
+import { creditBalance } from '#lib/server/billing/credits.js';
 import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
@@ -102,6 +102,10 @@ const idsOf = async (user: User, query = '') => (await listOf(user, query)).inbo
 const press = (user: User | undefined, button: keyof typeof listActions, find: string, logs = captureLogs()) => ask(listActions[button], user, { form: { find }, logs });
 
 describe('the list of finds', () => {
+  it('links its owner to the plan and credits', async () => {
+    expect(await listOf(await newUser())).toMatchObject({ sells: true });
+  });
+
   it('says what its owner has yet to do: the business profile, then a search', async () => {
     const [user, other] = [await newUser(), await newUser()];
     await addSearch(other);
@@ -195,7 +199,7 @@ describe('the list of finds', () => {
     const owner = await newUser();
     await addFind(owner);
     const member = await memberOf(owner);
-    expect(await listOf(member)).toEqual({ email: member.email, inbox: null });
+    expect(await listOf(member)).toEqual({ email: member.email, sells: false, inbox: null });
     await expect(ask(loadList, undefined)).rejects.toThrow(SIGNED_OUT);
   });
 

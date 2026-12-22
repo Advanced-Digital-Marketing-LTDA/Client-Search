@@ -4,9 +4,10 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
+import type { ProductId } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -684,7 +685,7 @@ export const queryRuns = pgTable(
   ]
 );
 
-/** A change to a workspace's credits: a grant is positive, a charge for a run or a reply idea negative. The balance is their sum. */
+/** A change to a workspace's credits: a grant is positive, a charge for a run or a reply idea negative, and so is what a month's unused plan credits took along. The balance is their sum. */
 export const creditEntries = pgTable(
   'credit_entries',
   {
@@ -695,9 +696,68 @@ export const creditEntries = pgTable(
     amount: integer('amount').notNull(),
     reason: text('reason').notNull(),
     runId: uuid('run_id').references(() => queryRuns.id, { onDelete: 'set null' }),
+    /** What was paid for a grant, such as a Stripe invoice, so no payment grants credits twice; null for a charge. */
+    source: text('source').unique(),
+    /** When what is left of a grant runs out; null for one that never does, such as a pack's. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** When what was left of it was taken back. */
+    expiredAt: timestamp('expired_at', { withTimezone: true }),
+    /** What the workspace had been charged in all when a grant that runs out was added: what it is charged on top comes off that grant first. */
+    chargedBefore: integer('charged_before'),
     createdAt: createdAt()
   },
-  table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), index('credit_entries_run_id_idx').on(table.runId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
+  table => [
+    index('credit_entries_workspace_id_idx').on(table.workspaceId),
+    index('credit_entries_run_id_idx').on(table.runId),
+    index('credit_entries_expires_at_idx').on(table.expiresAt).where(sql`${table.expiredAt} is null and ${table.expiresAt} is not null`),
+    check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`),
+    check('credit_entries_only_grants_expire', sql`(${table.expiresAt} is null or ${table.amount} > 0) and (${table.expiredAt} is null or ${table.expiresAt} is not null) and (${table.expiresAt} is null) = (${table.chargedBefore} is null)`)
+  ]
+);
+
+/** A workspace that has been to Stripe's checkout: who it is to Stripe, which holds everything else on how it pays, and its monthly plan as Stripe last gave it. */
+export const billingAccounts = pgTable(
+  'billing_accounts',
+  {
+    workspaceId: uuid('workspace_id')
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    customerId: text('customer_id').notNull().unique(),
+    /** Its monthly plan's subscription; null until it first subscribes. */
+    subscriptionId: text('subscription_id').unique(),
+    /** Stripe's own word for how the subscription stands, such as active or past_due. */
+    subscriptionStatus: text('subscription_status'),
+    /** When the month paid for is over. */
+    renewsAt: timestamp('renews_at', { withTimezone: true }),
+    /** When the plan ends, once its user canceled it. */
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    createdAt: createdAt()
+  },
+  table => [check('billing_accounts_subscription_whole', sql`(${table.subscriptionId} is null) = (${table.subscriptionStatus} is null) and (${table.subscriptionId} is null) = (${table.renewsAt} is null)`)]
+);
+
+export const checkoutOutcome = pgEnum('checkout_outcome', ['paid', 'expired', 'failed']);
+
+/** A visit to Stripe's checkout to buy one product, recorded before Stripe is asked for it. A workspace has at most one open for each product. */
+export const checkouts = pgTable(
+  'checkouts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    product: text('product').$type<ProductId>().notNull(),
+    /** Stripe's id for it; null until Stripe gave one. */
+    sessionId: text('session_id').unique(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    outcome: checkoutOutcome('outcome'),
+    closedAt: timestamp('closed_at', { withTimezone: true })
+  },
+  table => [
+    index('checkouts_workspace_id_idx').on(table.workspaceId),
+    uniqueIndex('checkouts_one_open').on(table.workspaceId, table.product).where(sql`${table.closedAt} is null`),
+    check('checkouts_closed_with_outcome', sql`(${table.outcome} is null) = (${table.closedAt} is null)`)
+  ]
 );
 
 /**

@@ -118,6 +118,19 @@ function checkAppKeys(value: Record<string, unknown>, context: z.RefinementCtx):
   }
 }
 
+/** What selling plans and credits needs on the hosted service: Stripe's key, on the web server and the worker alike. */
+const stripeKey = { STRIPE_SECRET_KEY: z.string().regex(/^[rs]k_(?:live|test)_\w+$/, 'must be a secret or restricted key as Stripe shows it, such as sk_live_...').optional() };
+/** What checks that a message comes from Stripe, on the web server only. */
+const stripeWebhook = { STRIPE_WEBHOOK_SECRET: z.string().regex(/^whsec_[\w+/=]+$/, 'must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...').optional() };
+
+/** The hosted service needs each Stripe setting; a self-hosted server sells nothing, so it takes none. */
+const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stripeWebhook)[]) => (value: Record<string, unknown>, context: z.RefinementCtx) => {
+  for (const name of names) {
+    if (value.DEPLOYMENT_MODE === 'hosted' && value[name] === undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is needed on the hosted service, which sells plans and credits through Stripe' });
+    if (value.DEPLOYMENT_MODE === 'self-hosted' && value[name] !== undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is read only on the hosted service; a self-hosted server sells nothing' });
+  }
+};
+
 /** What reaching the providers needs, on the web server and the worker alike. */
 const providerSettings = {
   DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
@@ -135,10 +148,13 @@ const webSchema = coreSchema
     PUSH_PRIVATE_KEY: pushKey,
     ADDRESS_HEADER: addressHeader.optional(),
     XFF_DEPTH: forwardedDepth.optional(),
-    ...providerSettings
+    ...providerSettings,
+    ...stripeKey,
+    ...stripeWebhook
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
+  .superRefine(checkStripe(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']), { when: () => true })
   // Runs even when either key failed its own check, so it compares them only when both are keys.
   .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {
     path: ['PROVIDER_KEY_ENCRYPTION_KEY'],
@@ -166,10 +182,12 @@ const workerSchema = z
     SMTP_URL: smtpUrl,
     EMAIL_FROM: emailFrom,
     PUSH_PRIVATE_KEY: pushKey,
-    ...providerSettings
+    ...providerSettings,
+    ...stripeKey
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
-  .superRefine(checkAppKeys, { when: () => true });
+  .superRefine(checkAppKeys, { when: () => true })
+  .superRefine(checkStripe(['STRIPE_SECRET_KEY']), { when: () => true });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;

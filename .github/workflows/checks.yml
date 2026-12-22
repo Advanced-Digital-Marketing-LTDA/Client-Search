@@ -100,7 +100,7 @@ jobs:
       EMAIL_FROM: ClientSearch <signin@e2e.clientsearch.example>
       ADMIN_EMAILS: admin@e2e.clientsearch.example
       E2E_SMTP_PORT: 2525
-      # The suite's stand-in for Perplexity and Claude; the app finds it by preloading e2e/outside.mjs.
+      # The suite's stand-in for Perplexity, Claude, Telegram and Stripe; the app finds it by preloading e2e/outside.mjs.
       E2E_OUTSIDE_PORT: 2526
       # Passkeys refuse an IP address as the site, so the browser and the app both use localhost.
       ORIGIN: http://localhost:4330
@@ -141,6 +141,15 @@ jobs:
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
           docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
+      - name: Start the app as the hosted service too, for the tests that buy credits from the suite's stand-in for Stripe
+        env:
+          ORIGIN: http://localhost:4333
+          DEPLOYMENT_MODE: hosted
+          STRIPE_SECRET_KEY: sk_test_clientsearch
+          STRIPE_WEBHOOK_SECRET: whsec_clientsearch
+        run: |
+          docker run -d --name clientsearch-hosted --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e HOST=127.0.0.1 -e PORT=4333 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY -e STRIPE_SECRET_KEY -e STRIPE_WEBHOOK_SECRET clientsearch
+          curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4333/healthz
       - name: Log a refused cross-site form post
         run: |
           status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 -X POST -H 'Origin: https://cross-site.example' --data 'email=x' 'http://127.0.0.1:4330/signin?/password')
@@ -162,6 +171,7 @@ jobs:
       - name: End-to-end tests in Chromium
         env:
           APP_URL: http://localhost:4330
+          HOSTED_APP_URL: http://localhost:4333
           EXPECTED_COMMIT: ${{ github.sha }}
           E2E_ADMIN_EMAIL: admin@e2e.clientsearch.example
           E2E_DATABASE_URL: ${{ env.DATABASE_URL }}
@@ -207,7 +217,8 @@ jobs:
         if: always()
         run: |
           docker logs clientsearch || true
+          docker logs clientsearch-hosted || true
           docker logs clientsearch-worker || true
       - name: Stop containers
         if: always()
-        run: docker rm -f clientsearch clientsearch-worker || true
+        run: docker rm -f clientsearch clientsearch-hosted clientsearch-worker || true

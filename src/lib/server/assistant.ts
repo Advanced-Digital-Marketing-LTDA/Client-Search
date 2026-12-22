@@ -11,7 +11,7 @@ import { single } from './db/rows.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
-import { creditBalance } from './runner/runs.js';
+import { creditBalance } from './billing/credits.js';
 import { offer as searchOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */

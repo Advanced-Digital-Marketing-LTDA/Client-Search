@@ -1,6 +1,9 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
   import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
+  import { PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
+  const planCredits = PLAN_CREDITS.toLocaleString('pt-BR');
+  const planPrice = (PLAN_CENTS / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'USD' });
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -27,15 +30,22 @@
   <h2>4. Seus dados</h2>
   <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode baixar uma cópia ou excluir sua conta a qualquer momento nas <a href="/settings/privacy">configurações de privacidade</a>.</p>
 
-  <h2>5. Planos vitalícios</h2>
+  <h2>5. Planos e créditos</h2>
+  <p>No serviço hospedado, as ideias de resposta e as buscas nas nossas próprias contas de provedores usam créditos. O plano mensal custa {planPrice} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
+  <p>Cada mês começa com {planCredits} créditos do plano: os que você não usou no mês anterior expiram. Os créditos de um pacote nunca expiram. Os créditos do seu plano são usados antes deles.</p>
+  <p>Enquanto seu workspace não tem créditos, as buscas dele em serviços de busca pagos esperam. Se também não houver um plano pago, todas as buscas dele esperam.</p>
+  <p>O plano mensal é renovado a cada mês até você cancelar, o que pode ser feito a qualquer momento em <a href="/settings/billing">Plano e créditos</a>. Ele então vale até o fim do mês que você pagou. Quando você exclui sua conta, o plano termina na hora e os créditos que restam são perdidos.</p>
+  <p>O Stripe recebe seus pagamentos, nas próprias páginas. Nunca vemos seu cartão.</p>
+
+  <h2>6. Planos vitalícios</h2>
   <p>Um plano vitalício dá acesso ao ClientSearch hospedado enquanto {legal.name} o operar. Se {legal.name} encerrar suas atividades, os planos vitalícios deixam de ser honrados e, a partir de então, o ClientSearch é oferecido apenas como software que você hospeda por conta própria.</p>
 
-  <h2>6. Hospedagem própria</h2>
+  <h2>7. Hospedagem própria</h2>
   <p>O código-fonte do ClientSearch está disponível sob a PolyForm Shield License 1.0.0. Quando você opera sua própria cópia, você é o operador e o controlador dos dados nela, e estes termos não se aplicam a ela.</p>
 
-  <h2>7. Mudanças</h2>
+  <h2>8. Mudanças</h2>
   <p>Quando mudamos estes termos, a versão muda, e você vê e aceita a nova versão antes de continuar usando o ClientSearch. Se não aceitar, você pode excluir sua conta.</p>
 
-  <h2>8. Lei aplicável</h2>
+  <h2>9. Lei aplicável</h2>
   <p>Estes termos seguem as leis do Brasil. Dúvidas podem ser enviadas para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
 </LegalPage>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { WAITING } from '#lib/credits.js';
   import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   let { data, form } = $props();
@@ -26,6 +27,7 @@
     <a class="button primary" href="/app/searches/new">New search</a>
   </header>
   {#if form?.errors}<p class="error" role="alert">{form.errors.form ?? form.errors.search}</p>{/if}
+  {#if data.wait !== 'none' && data.searches.length > 0}<p class="card">{WAITING[data.wait]} <a href="/settings/billing">See your plan and credits</a></p>{/if}
   {#each data.searches as search (search.id)}
     <section class="card stack" aria-labelledby="search-{search.id}">
       <h2 id="search-{search.id}">{search.name}</h2>

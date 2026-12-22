@@ -1,5 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
+import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { businessOf } from '#lib/server/business.js';
 import { webDatabase } from '#lib/server/db/web.js';
@@ -23,14 +24,14 @@ export const load: PageServerLoad = async event => {
   const workspace = await ownedWorkspaceOf(db, log, user.id);
   // Only the owner can fill in the profile, build searches and work on finds.
   if (!workspace) {
-    if (await inWorkspace(db, user.id)) return { email: user.email, inbox: null };
+    if (await inWorkspace(db, user.id)) return { email: user.email, sells: false, inbox: null };
     log.error({ userId: user.id }, 'User belongs to no workspace');
     httpError(event.locals, 500, 'Your account has no workspace. Contact support with the reference on this page.');
   }
   const searches = await searchesOf(db, log, workspace.id);
   const toDo = (await businessOf(db, log, workspace.id)) === null ? ('business' as const) : searches.length === 0 ? ('search' as const) : null;
   const { finds, more, lower } = await findsOf(db, log, workspace.id, query.data);
-  return { email: user.email, inbox: { workspace: workspace.name, toDo, searches: searches.map(({ id, name }) => ({ id, name })), query: query.data, finds, more, lower, now: new Date() } };
+  return { email: user.email, sells: appServices().billing !== null, inbox: { workspace: workspace.name, toDo, searches: searches.map(({ id, name }) => ({ id, name })), query: query.data, finds, more, lower, now: new Date() } };
 };
 
 const listForm = z.object({ find: z.uuid('Pick a find from the list.') });

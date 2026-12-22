@@ -287,7 +287,7 @@ describe('sendPush', () => {
     service.answer(phone.path, { status: 201 });
     const [job] = await jobsOf(id);
     const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: {} as never, sources: {} as never, claude: '' };
-    await jobHandlers(db, runner, NO_EMAILS)[PUSH_JOB]!(job!.payload, { job: job as never, logger: quiet(), now, signal: new AbortController().signal });
+    await jobHandlers(db, runner, NO_EMAILS, null)[PUSH_JOB]!(job!.payload, { job: job as never, logger: quiet(), now, signal: new AbortController().signal });
     expect(phone.received()).toHaveLength(1);
   });
 });
