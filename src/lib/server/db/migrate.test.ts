@@ -19,7 +19,7 @@ describe('runMigrations', () => {
     const { pool } = ownerConnection();
     try {
       const { rows } = await pool.query<{ table_name: string }>("select table_name from information_schema.tables where table_schema = 'public' order by table_name");
-      expect(rows.map(row => row.table_name)).toEqual(['access_logs', 'business_profiles', 'credit_entries', 'email_tokens', 'expired_finds', 'find_ratings', 'find_scores', 'finds', 'job_schedules', 'jobs', 'memberships', 'passkeys', 'provider_keys', 'queries', 'query_runs', 'rate_limits', 'recovery_codes', 'reply_ideas', 'search_queries', 'searches', 'security_events', 'security_incidents', 'sessions', 'stream_cursors', 'totp_credentials', 'usage_days', 'users', 'webauthn_challenges', 'worker_heartbeats', 'workspace_finds', 'workspaces']);
+      expect(rows.map(row => row.table_name)).toEqual(['access_logs', 'business_profiles', 'credit_entries', 'email_tokens', 'expired_finds', 'find_ratings', 'find_scores', 'finds', 'job_schedules', 'jobs', 'memberships', 'notification_finds', 'notifications', 'passkeys', 'provider_keys', 'queries', 'query_runs', 'rate_limits', 'recovery_codes', 'reply_ideas', 'search_queries', 'searches', 'security_events', 'security_incidents', 'sessions', 'stream_cursors', 'totp_credentials', 'usage_days', 'users', 'webauthn_challenges', 'worker_heartbeats', 'workspace_finds', 'workspaces']);
     } finally {
       await pool.end();
     }

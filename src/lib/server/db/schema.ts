@@ -4,6 +4,7 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
+import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
@@ -449,6 +450,7 @@ export const providerKeys = pgTable(
 
 export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
+export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
 
 /** The lowest score a search shows until its user picks another. */
 export const DEFAULT_MIN_SCORE = 70;
@@ -478,9 +480,77 @@ export const searches = pgTable(
     createdAt: createdAt(),
     pausedAt: timestamp('paused_at', { withTimezone: true }),
     /** Finds of its previews that its user marked relevant or not, by title and summary, which its finds are scored by. */
-    examples: jsonb('examples').$type<RatedExample[]>()
+    examples: jsonb('examples').$type<RatedExample[]>(),
+    /** How often it emails its new finds; null when it emails none. */
+    emailFrequency: emailFrequency('email_frequency'),
+    /** The hour and time zone a daily or weekly email comes at, and the day of a weekly one, from 0 for Sunday. */
+    emailHour: integer('email_hour'),
+    emailWeekday: integer('email_weekday'),
+    emailTimeZone: text('email_time_zone'),
+    emailNextAt: timestamp('email_next_at', { withTimezone: true }),
+    /** When its emails were last turned on: it emails no find that came before. */
+    emailSince: timestamp('email_since', { withTimezone: true }),
+    emailPausedAt: timestamp('email_paused_at', { withTimezone: true }),
+    /** What the links in its emails that pause them or turn them off carry, so they work without signing in. */
+    emailKey: uuid('email_key').unique().defaultRandom()
   },
-  table => [index('searches_workspace_id_idx').on(table.workspaceId), unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId), check('searches_min_score', sql`${table.minScore} between 0 and 100`), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
+  table => [
+    index('searches_workspace_id_idx').on(table.workspaceId),
+    index('searches_email_next_at_idx').on(table.emailNextAt),
+    unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId),
+    check('searches_min_score', sql`${table.minScore} between 0 and 100`),
+    check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`),
+    check('searches_email_times', sql`(${table.emailFrequency} is null) = (${table.emailNextAt} is null) and (${table.emailFrequency} is null) = (${table.emailSince} is null) and (${table.emailFrequency} is not null or ${table.emailPausedAt} is null)`),
+    check('searches_email_hour', sql`coalesce(${table.emailFrequency} in ('1d', '7d'), false) = (${table.emailHour} is not null and ${table.emailTimeZone} is not null) and ${table.emailHour} between 0 and 23`),
+    check('searches_email_weekday', sql`coalesce(${table.emailFrequency} = '7d', false) = (${table.emailWeekday} is not null) and ${table.emailWeekday} between 0 and 6`)
+  ]
+);
+
+/** How a workspace is told of new finds. */
+export const alertChannel = pgEnum('alert_channel', ['email']);
+
+/**
+ * One message that tells a workspace of new finds, recorded with them before it is sent. `attempted_at` is set just
+ * before each try and cleared when the try is refused, so a message whose sender stopped midway is never sent twice.
+ * `failed_at` is set once no try is left.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
+    channel: alertChannel('channel').notNull(),
+    createdAt: createdAt(),
+    attemptedAt: timestamp('attempted_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true })
+  },
+  table => [
+    index('notifications_workspace_id_idx').on(table.workspaceId),
+    index('notifications_search_id_idx').on(table.searchId, table.createdAt),
+    check('notifications_sent_or_failed', sql`${table.sentAt} is null or (${table.attemptedAt} is not null and ${table.failedAt} is null)`)
+  ]
+);
+
+/** The finds a message tells of. Each find is told of once on each channel, whichever search it is for. */
+export const notificationFinds = pgTable(
+  'notification_finds',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    channel: alertChannel('channel').notNull(),
+    notificationId: uuid('notification_id')
+      .notNull()
+      .references(() => notifications.id, { onDelete: 'cascade' })
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId, table.channel] }),
+    index('notification_finds_notification_id_idx').on(table.notificationId),
+    foreignKey({ name: 'notification_finds_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade')
+  ]
 );
 
 /**

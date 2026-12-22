@@ -9,6 +9,7 @@ import type { ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { appConnection } from '../testing/database.js';
+import { NO_EMAILS } from '../testing/alerts.js';
 import { randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { earlierEachTime } from '../testing/jobs.js';
@@ -95,7 +96,7 @@ const story = (id: string, at: Date, title: string) => ({ objectID: id, created_
 const hackerNewsAnswer = (hits: unknown[]) => ({ body: { hits, nbHits: hits.length, page: 0, nbPages: 1, hitsPerPage: 1000 } });
 /** Makes the queued run of a query and returns it once it ended. */
 const runOnce = async (runner: RunnerSettings, runId: string, now: Date, logs = captureLogs()) => {
-  await jobHandlers(db, runner)[RUN_JOB]!({ runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
+  await jobHandlers(db, runner, NO_EMAILS)[RUN_JOB]!({ runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
   return (await db.select().from(queryRuns).where(eq(queryRuns.id, runId)))[0]!;
 };
 
@@ -401,7 +402,7 @@ describe('dispatchRuns', () => {
     const [unpaid] = await queriesOf(brokeSearch);
     const logs = captureLogs();
     const dueAt = unpaid!.nextRunAt;
-    await jobHandlers(db, runnerOf('hosted'))[DISPATCH_JOB]!({}, { job: jobOf(dueAt), logger: logs.logger, now: dueAt, signal: new AbortController().signal });
+    await jobHandlers(db, runnerOf('hosted'), NO_EMAILS)[DISPATCH_JOB]!({}, { job: jobOf(dueAt), logger: logs.logger, now: dueAt, signal: new AbortController().signal });
     expect(await runsOf(paused!.id)).toEqual([]);
     // Its first run waits until the workspace has credits.
     expect(await runsOf(unpaid!.id)).toEqual([]);

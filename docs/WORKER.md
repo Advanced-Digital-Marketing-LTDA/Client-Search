@@ -1,6 +1,6 @@
 # Worker
 
-The worker is a second process from the same Docker image as the web server. It runs background jobs from a queue in Postgres, so no other service is needed. It runs the saved searches ([SEARCH.md](SEARCH.md#runs)), scoring what they find ([SCORING.md](SCORING.md)), the daily retention sweep, and a check every 5 minutes for reply ideas lost with their server; later jobs (alerts) are added to the same queue.
+The worker is a second process from the same Docker image as the web server. It runs background jobs from a queue in Postgres, so no other service is needed. It runs the saved searches ([SEARCH.md](SEARCH.md#runs)), scoring what they find ([SCORING.md](SCORING.md)), the daily retention sweep, the emails of new finds ([ALERTS.md](ALERTS.md)), and a check every 5 minutes for reply ideas lost with their server.
 
 ## How it works
 
@@ -24,4 +24,4 @@ Run one worker. More can run side by side, since each job is leased to one of th
 
 ## On a developer machine
 
-`npm run build`, then `PORT=3001 npm run worker`, since the web server already listens on 3000. It reads `DATABASE_URL`, `LOG_LEVEL` and the provider settings from `.env`.
+`npm run build`, then `PORT=3001 npm run worker`, since the web server already listens on 3000. It reads `DATABASE_URL`, `LOG_LEVEL`, `ORIGIN`, the mail settings and the provider settings from `.env`.

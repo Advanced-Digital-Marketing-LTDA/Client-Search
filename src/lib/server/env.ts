@@ -147,6 +147,10 @@ const workerSchema = z
     // The worker answers its own health check here; the image sets both, as for the web server.
     HOST: z.string().min(1, 'must name the address to listen on, such as 0.0.0.0').default('0.0.0.0'),
     PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    // The emails of new finds link to the app at ORIGIN.
+    ORIGIN: origin,
+    SMTP_URL: smtpUrl,
+    EMAIL_FROM: emailFrom,
     ...providerSettings
   })
   // Checked even when other settings are bad, so one error still names every bad variable.

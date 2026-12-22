@@ -53,6 +53,7 @@ main.narrow { max-width: 32rem; }
 main.medium { max-width: 44rem; }
 .stack { display: grid; gap: .85rem; }
 .stack > h2 { margin: 0; }
+.stack[hidden] { display: none; }
 .bar { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; }
 .bar nav { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 section.card, form.card { margin-bottom: 1rem; }

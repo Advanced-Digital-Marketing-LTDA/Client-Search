@@ -45,10 +45,16 @@ describe('createMailer', () => {
     expect(capture.raw()).not.toContain(mail.to);
   });
 
+  it('tells mail apps where the reader unsubscribes, for an email that says so', async () => {
+    const unsubscribe = 'https://app.clientsearch.example/email-alerts?token=a&do=stop';
+    await createMailer(catcher.url, 'alerts@clientsearch.example', captureLogs().logger).send({ ...mail, subject: 'Finds', unsubscribe }, 'test');
+    expect(await catcher.waitFor(mail.to, 'Finds')).toMatchObject({ text: 'Plain body', unsubscribe });
+  });
+
   it('fails loudly when the server refuses the recipient, logging the purpose and server but not the recipient', async () => {
     const logs = captureLogs();
     const sent = createMailer(catcher.url, 'alerts@clientsearch.example', logs.logger).send({ ...mail, to: 'nobody@clientsearch.example' }, 'test');
-    await expect(sent).rejects.toMatchObject({ name: 'MailNotSent', purpose: 'test', code: 'EENVELOPE', responseCode: 550, message: expect.stringMatching(/^The test email was not sent: .*550/) });
+    await expect(sent).rejects.toMatchObject({ name: 'MailNotSent', purpose: 'test', code: 'EENVELOPE', responseCode: 550, mayHaveArrived: false, message: expect.stringMatching(/^The test email was not sent: .*550/) });
     expect(JSON.stringify(await sent.catch((err: unknown) => ({ ...(err as object), message: (err as Error).message })))).not.toContain('nobody@clientsearch.example');
     const failed = logs.lines().filter(line => line.msg === 'Email not sent');
     expect(failed).toMatchObject([{ level: 40, purpose: 'test', host: '127.0.0.1', port: catcher.port, err: { message: expect.stringMatching(/550/) } }]);
@@ -56,7 +62,22 @@ describe('createMailer', () => {
   });
 
   it('fails loudly when no mail server answers', async () => {
-    await expect(createMailer('smtp://127.0.0.1:1', 'alerts@clientsearch.example', captureLogs().logger).send(mail, 'test')).rejects.toThrow(/ECONNREFUSED/);
+    await expect(createMailer('smtp://127.0.0.1:1', 'alerts@clientsearch.example', captureLogs().logger).send(mail, 'test')).rejects.toMatchObject({ mayHaveArrived: false, message: expect.stringMatching(/ECONNREFUSED/) });
+  });
+
+  it.each([
+    ['cut the connection after it had the message, so it may have taken it', 'cut', true, undefined],
+    ['refused the message itself, so it did not take it', 'refuse', false, 451]
+  ] as const)('says when the server %s', async (_what, onceSent, mayHaveArrived, responseCode) => {
+    const server = await startMailCatcher({ onceSent });
+    const logs = captureLogs();
+    try {
+      await expect(createMailer(server.url, 'alerts@clientsearch.example', logs.logger).send(mail, 'test')).rejects.toMatchObject({ name: 'MailNotSent', mayHaveArrived, responseCode });
+      expect(server.messages()).toHaveLength(1);
+      expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Email not sent', mayHaveArrived });
+    } finally {
+      await server.close();
+    }
   });
 
   it('refuses to send in plain text to another machine', async () => {

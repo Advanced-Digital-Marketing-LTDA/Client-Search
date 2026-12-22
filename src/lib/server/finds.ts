@@ -30,7 +30,7 @@ export type FindQuery = z.infer<typeof findQuery>;
  * Whether a find scores high enough for the search that brought it. A find its user saved or acted on stays in its
  * lists whatever it scored, and one whose search was deleted needs the score a new search starts with.
  */
-const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
+export const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
 
 /** The finds of a list, whatever they score. */
 function listed({ show }: FindQuery): SQL {
@@ -57,7 +57,8 @@ const shown = {
 };
 
 const isOf = (workspaceId: string, findId: string) => and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId));
-const ofScore = and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId));
+/** Ties a workspace's find to its score. */
+export const ofScore = and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId));
 
 /** One page of a workspace's finds, the newest posts first, or for the saved list the last saved first. */
 export async function findsOf(db: Queryable, logger: Logger, workspaceId: string, query: FindQuery) {

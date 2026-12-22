@@ -4,6 +4,7 @@ import { loadWorkerEnv } from '#lib/server/env.js';
 import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
 import { runWorkerProcess } from '#lib/server/jobs/process.js';
 import { createLogger, installProcessHandlers } from '#lib/server/log.js';
+import { createMailer } from '#lib/server/mail/mailer.js';
 import { keySettingsOf } from '#lib/server/providers/keys.js';
 import { listenToBluesky, LIVE_SETTINGS } from '#lib/server/runner/live.js';
 import { SEARCH_ENDPOINTS } from '#lib/server/search/adapter.js';
@@ -22,12 +23,13 @@ await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
   const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
+  const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN };
   const clock = () => new Date();
   return runWorkerProcess(
     env,
     logger,
     stop.signal,
-    { handlers: db => jobHandlers(db, runner), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
+    { handlers: db => jobHandlers(db, runner, alerts), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
     clock
   );
 });

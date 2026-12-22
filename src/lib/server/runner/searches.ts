@@ -1,7 +1,9 @@
-import { and, asc, eq, notInArray } from 'drizzle-orm';
+import { and, asc, eq, notInArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { EXAMPLES_LIMIT, ratedExample } from '../ai/score.js';
+import { emailSchedule } from '../alerts/schedule.js';
+import { emailFields } from '../alerts/settings.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { DEFAULT_MIN_SCORE, queries, searches, searchQueries, workspaces } from '../db/schema.js';
@@ -43,7 +45,9 @@ export const newSearch = z
     lookBack: z.enum(LOOK_BACKS),
     frequency: z.enum(FREQUENCIES),
     minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE),
-    examples: z.array(ratedExample).max(EXAMPLES_LIMIT).default([])
+    examples: z.array(ratedExample).max(EXAMPLES_LIMIT).default([]),
+    /** When it emails its new finds, or null for never. */
+    email: emailSchedule.nullable().default(null)
   })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
@@ -137,7 +141,8 @@ export async function saveSearch(db: Database, logger: Logger, keys: KeySettings
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
-    const { id } = single(await tx.insert(searches).values({ workspaceId, ...search }).returning({ id: searches.id }));
+    const { email, ...fields } = search;
+    const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now) }).returning({ id: searches.id }));
     const asked = await linkQueries(tx, keys, workspaceId, lifetime, id, search, now);
     logger.debug({ workspaceId, searchId: id, phrases: search.phrases.length, providers: search.routes.length, queries: asked }, 'Search saved');
     return id;
@@ -152,11 +157,16 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
   return found;
 }
 
-/** Replaces a workspace's search with another, keeping what it found, its queries that stay the same and whether it is paused. Returns false when the workspace has no such search. Throws as `saveSearch` does. */
+/** Replaces a workspace's search with another, keeping what it found, its queries that stay the same and whether it or its emails are paused. Returns false when the workspace has no such search. Throws as `saveSearch` does. */
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
-    const updated = await tx.update(searches).set(search).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
+    const { email, ...fields } = search;
+    // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
+    const { emailNextAt, ...emails } = emailFields(email, now);
+    if (email !== null) Object.assign(emails, { emailSince: sql`coalesce(${searches.emailSince}, ${now})`, emailNextAt: sql`case when ${searches.emailNextAt} <= ${now} then ${searches.emailNextAt} else ${emailNextAt} end` });
+    else Object.assign(emails, { emailNextAt });
+    const updated = await tx.update(searches).set({ ...fields, ...emails }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys, workspaceId, await checkKeys(tx, logger, keys, workspaceId, search), searchId, search, now);
     return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
   });

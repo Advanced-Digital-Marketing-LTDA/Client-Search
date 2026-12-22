@@ -1,3 +1,4 @@
+import { dispatchAlerts, EMAIL_JOB, sendAlert, type AlertSettings } from '../alerts/email.js';
 import { dropLostReplies } from '../assistant.js';
 import type { Database } from '../db/client.js';
 import { sweepRetention } from '../retention.js';
@@ -12,8 +13,11 @@ export const DISPATCH_JOB = 'search-dispatch';
 /** The job that gives back the credits of reply ideas whose server stopped while it wrote them. */
 const LOST_REPLIES_JOB = 'lost-replies';
 
+/** The job that queues the emails of new finds that are due. */
+export const ALERTS_JOB = 'alert-dispatch';
+
 /** The work the worker knows how to do, by job kind. */
-export function jobHandlers(db: Database, runner: RunnerSettings): Record<string, JobHandler> {
+export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertSettings): Record<string, JobHandler> {
   return {
     retention: async (_payload, { logger, now, signal }) => {
       await sweepRetention(db, logger, now, signal);
@@ -24,7 +28,11 @@ export function jobHandlers(db: Database, runner: RunnerSettings): Record<string
     [LOST_REPLIES_JOB]: async (_payload, { logger, now }) => {
       await dropLostReplies(db, logger, now);
     },
-    [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context)
+    [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
+    [ALERTS_JOB]: async (_payload, { logger, now }) => {
+      await dispatchAlerts(db, logger, now);
+    },
+    [EMAIL_JOB]: (payload, context) => sendAlert(db, alerts, payload, context)
   };
 }
 
@@ -32,5 +40,6 @@ export function jobHandlers(db: Database, runner: RunnerSettings): Record<string
 export const builtInSchedules: readonly Schedule[] = [
   { key: 'retention', kind: 'retention', payload: {}, everySeconds: DAY_SECONDS },
   { key: DISPATCH_JOB, kind: DISPATCH_JOB, payload: {}, everySeconds: 60 },
+  { key: ALERTS_JOB, kind: ALERTS_JOB, payload: {}, everySeconds: 60 },
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 }
 ];

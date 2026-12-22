@@ -162,6 +162,13 @@
       "when": 1797958544500,
       "tag": "0022_keep_status_of_hidden_finds",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797961336447,
+      "tag": "0023_email_new_finds",
+      "breakpoints": true
     }
   ]
 }

@@ -14,7 +14,7 @@ describe('unlessMailFails', () => {
 
   it('turns a refused email into the failure and logs it at error with its context', async () => {
     const logs = captureLogs();
-    const refused = new MailNotSent('change_email', 'Mailbox unavailable', 'EENVELOPE', 550);
+    const refused = new MailNotSent('change_email', 'Mailbox unavailable', 'EENVELOPE', 550, false);
     expect(
       await unlessMailFails(logs.logger, 'Email change not started: the email was not sent', { userId: 'u1' }, failure, async () => {
         throw refused;

@@ -24,7 +24,7 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 ## Worker
 
-The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches, so it needs the same provider settings as the web server.
+The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches and emails what they find, so it needs the same provider and mail settings as the web server.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
@@ -32,6 +32,8 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `LOG_LEVEL` | No | As for the web server. Unset means `debug`. |
 | `HOST` | No | Where the worker answers its health check. The image sets `0.0.0.0`. |
 | `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
+| `ORIGIN` | Yes | The same value as the web server's. The emails of new finds link to it. |
+| `SMTP_URL`, `EMAIL_FROM` | Yes | The same values as the web server's ([Sign-in and email](#sign-in-and-email)), for the emails of new finds ([ALERTS.md](ALERTS.md)). |
 | `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
 | The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |

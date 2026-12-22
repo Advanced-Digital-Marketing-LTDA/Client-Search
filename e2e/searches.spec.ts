@@ -109,3 +109,39 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await search.getByRole('button', { name: 'Yes, delete Pools' }).click();
   await expect(page.getByText('No searches yet.')).toBeVisible();
 });
+
+test.describe('in São Paulo', () => {
+  test.use({ timezoneId: 'America/Sao_Paulo' });
+
+  test('have a search email its finds each week at a time on the user’s clocks, then pause and resume its emails', async ({ page }) => {
+    await signInByLink(page, email('searches-emails'), 'new account');
+    await page.goto('/settings/keys');
+    await saveKey(page, 'Perplexity');
+    await saveKey(page, 'Anthropic (Claude)');
+    await page.goto('/app/searches/new');
+    await page.getByLabel('Search name').fill('Pools');
+    await page.getByLabel('What you sell, to whom and where').fill('Custom pools');
+    await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+    const [day, hour, zone] = [page.getByRole('combobox', { name: 'Day' }), page.getByRole('combobox', { name: 'Hour' }), page.getByRole('combobox', { name: 'Time zone' })];
+    await page.getByLabel('Email me new finds').selectOption('Every hour');
+    await expect(hour).toBeHidden();
+    await page.getByLabel('Email me new finds').selectOption('Every day');
+    await expect(hour).toBeVisible();
+    await expect(day).toBeHidden();
+    await expect(zone).toHaveValue('America/Sao_Paulo');
+    await page.getByLabel('Email me new finds').selectOption('Every week');
+    await day.selectOption('Friday');
+    await hour.selectOption('5:00 PM');
+    await page.getByRole('button', { name: 'Save search' }).click();
+
+    const search = page.getByRole('region', { name: 'Pools' });
+    await expect(search).toContainText('Emails new finds every Friday at 5:00 PM (America/Sao Paulo).');
+    await search.getByRole('button', { name: 'Pause emails of Pools' }).click();
+    await expect(search).toContainText('Emails paused. They came every Friday at 5:00 PM (America/Sao Paulo).');
+    await search.getByRole('button', { name: 'Resume emails of Pools' }).click();
+    await expect(search).toContainText('Emails new finds every Friday');
+    await search.getByRole('link', { name: 'Edit Pools' }).click();
+    await expect(day).toHaveValue('5');
+    await expect(hour).toHaveValue('17');
+  });
+});

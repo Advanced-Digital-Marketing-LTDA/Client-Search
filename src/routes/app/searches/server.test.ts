@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
-import { memberships, searches, workspaces } from '#lib/server/db/schema.js';
+import { memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
 import { SITE_IDS } from '#lib/search/sites.js';
@@ -58,7 +58,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', examples: '[]', ...overrides });
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
 
@@ -91,7 +91,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in one call each, once an hour, for the one search that is not paused.
@@ -312,9 +312,10 @@ describe('the list of searches', () => {
     const first = await saved(user);
     const second = await saved(user, fields({ name: 'Spas', phrases: `hot tub ${randomWord()}`, frequency: '1d' }));
     await ask(listActions.pause, user, { form: { search: second.id } });
+    const noEmails = { emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, estimate: { credits: 1_440, perPost: 0 } },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, estimate: { credits: 30, perPost: 0 } }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, estimate: { credits: 1_440, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, estimate: { credits: 30, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);
@@ -337,12 +338,63 @@ describe('the list of searches', () => {
   it('changes no search of another workspace, and says when one is not there', async () => {
     const [owner, stranger] = [await newUser(), await newUser()];
     const row = await saved(owner);
-    for (const action of [listActions.pause, listActions.resume, listActions.delete]) {
-      expect(await ask(action, stranger, { form: { search: row.id } })).toMatchObject({ failure: { status: 404, data: { errors: { form: 'That search is not there any more.' } } } });
+    const gone = 'That search is not there any more.';
+    const noEmails = 'That search does not email its finds any more.';
+    for (const [action, form] of [[listActions.pause, gone], [listActions.resume, gone], [listActions.delete, gone], [listActions.pauseEmails, noEmails], [listActions.resumeEmails, noEmails]] as const) {
+      expect(await ask(action, stranger, { form: { search: row.id } })).toMatchObject({ failure: { status: 404, data: { errors: { form } } } });
       expect(await ask(action, stranger, { form: { search: 'x' } })).toMatchObject({ failure: { status: 400, data: { errors: { search: 'Pick a search from the list.' } } } });
       expect(await ask(action, stranger, { form: {} })).toMatchObject({ failure: { status: 400 } });
     }
     expect(await storedSearches(owner)).toEqual([row]);
+  });
+});
+
+describe('emails of new finds', () => {
+  const DAILY = { emailFrequency: '1d', emailHour: '9', emailTimeZone: 'America/Sao_Paulo' };
+  const start = new Date('2450-01-01T00:00:00.000Z');
+  afterEach(() => vi.setSystemTime(start));
+
+  it('are saved with a search and shown again, and stay on from when they were turned on through an edit', async () => {
+    const user = await newUser();
+    const row = await saved(user, fields(DAILY));
+    const on = { emailFrequency: '1d', emailHour: 9, emailWeekday: null, emailTimeZone: 'America/Sao_Paulo', emailSince: start, emailPausedAt: null };
+    expect(row).toMatchObject({ ...on, emailNextAt: new Date('2450-01-01T12:00:00.000Z') });
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ ...DAILY, emailWeekday: '1' });
+    expect(await listOf(user)).toMatchObject([{ emails: 'every day at 9:00 AM (America/Sao Paulo)', emailsPaused: false }]);
+    const later = new Date('2450-01-05T00:00:00.000Z');
+    vi.setSystemTime(later);
+    const change = (values: Partial<SearchValues>) => ask(editActions.save, user, { id: row.id, form: pairs(fields(values)) });
+    // An email that is due when its search is edited still comes; the new schedule counts after it.
+    await change({ emailFrequency: 'immediate' });
+    const edited = (await storedSearches(user))[0]!;
+    expect(edited).toMatchObject({ ...on, emailFrequency: 'immediate', emailHour: null, emailTimeZone: null, emailNextAt: new Date('2450-01-01T12:00:00.000Z') });
+    // Turned off and on again, they start over.
+    await change({});
+    expect((await storedSearches(user))[0]).toMatchObject({ emailFrequency: null, emailNextAt: null, emailSince: null });
+    expect(await listOf(user)).toMatchObject([{ emails: null }]);
+    await change({ emailFrequency: '7d', emailHour: '9', emailWeekday: '0', emailTimeZone: 'UTC' });
+    expect((await storedSearches(user))[0]).toMatchObject({ emailFrequency: '7d', emailWeekday: 0, emailSince: later, emailNextAt: new Date('2450-01-09T09:00:00.000Z') });
+    await change({ emailFrequency: '1d', emailHour: '9', emailTimeZone: 'UTC' });
+    expect((await storedSearches(user))[0]!.emailNextAt).toEqual(new Date('2450-01-05T09:00:00.000Z'));
+    await change({ emailFrequency: '7d', emailHour: '9', emailWeekday: '0', emailTimeZone: 'UTC' });
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ emailFrequency: '7d', emailHour: '9', emailWeekday: '0', emailTimeZone: 'UTC' });
+  });
+
+  it('pause and resume on the list, stay paused through an edit, and the list says when the last one failed', async () => {
+    const user = await newUser();
+    const row = await saved(user, fields(DAILY));
+    const done = { data: { changed: true } };
+    const form = { search: row.id };
+    expect(await ask(listActions.pauseEmails, user, { form })).toEqual(done);
+    await ask(editActions.save, user, { id: row.id, form: pairs(fields(DAILY)) });
+    expect((await storedSearches(user))[0]!.emailPausedAt).toEqual(start);
+    expect(await listOf(user)).toMatchObject([{ paused: false, emailsPaused: true, emailFailedAt: null }]);
+    const later = new Date('2450-01-05T00:00:00.000Z');
+    vi.setSystemTime(later);
+    expect(await ask(listActions.resumeEmails, user, { form })).toEqual(done);
+    expect((await storedSearches(user))[0]).toMatchObject({ emailPausedAt: null, emailSince: later });
+    await db().insert(notifications).values({ workspaceId: await workspaceIdOf(user), searchId: row.id, channel: 'email', attemptedAt: start, failedAt: later });
+    expect(await listOf(user)).toMatchObject([{ emailsPaused: false, emailFailedAt: later }]);
   });
 });
 
@@ -353,6 +405,8 @@ describe('who may see and change searches', () => {
     [loadEdit, { id }],
     [listActions.pause, { form: { search: id } }],
     [listActions.resume, { form: { search: id } }],
+    [listActions.pauseEmails, { form: { search: id } }],
+    [listActions.resumeEmails, { form: { search: id } }],
     [listActions.delete, { form: { search: id } }],
     [newActions.draft, { form: pairs(fields()) }],
     [newActions.preview, { form: pairs(fields()) }],

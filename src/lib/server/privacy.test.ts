@@ -8,7 +8,7 @@ import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -80,7 +80,8 @@ describe('accountExport', () => {
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
     const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }] }, now);
     // Paused, so the runner's tests, which dispatch every search due by their own dates, leave it alone.
-    await db.update(searches).set({ pausedAt: now }).where(eq(searches.id, searchId));
+    const emails = { emailFrequency: '7d', emailHour: 9, emailWeekday: 1, emailTimeZone: 'UTC', emailSince: now, emailPausedAt: now } as const;
+    await db.update(searches).set({ pausedAt: now, ...emails, emailNextAt: now }).where(eq(searches.id, searchId));
     const [saved] = await db.select({ createdAt: searches.createdAt }).from(searches).where(eq(searches.id, searchId));
     const unscored = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: unscored.id });
@@ -98,6 +99,13 @@ describe('accountExport', () => {
       await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
+    const emailed = new Date(now.getTime() - 1_000);
+    const emailTo = async (to: string, sentAt: Date | null) => {
+      const [notification] = await db.insert(notifications).values({ workspaceId: to, channel: 'email', attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
+      await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel: 'email', notificationId: notification!.id });
+    };
+    await emailTo(workspaceId, emailed);
+    await emailTo(elsewhere, now);
     const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };
     await saveBusiness(db, captureLogs().logger, workspaceId, business, now);
     await saveBusiness(db, captureLogs().logger, elsewhere, { ...business, industry: 'Theirs' }, now);
@@ -132,8 +140,8 @@ describe('accountExport', () => {
           previewedAt: null,
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now }, expect.objectContaining({ url: unscored.url, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails }],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed }, expect.objectContaining({ url: unscored.url, emailedAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', createdAt: granted },

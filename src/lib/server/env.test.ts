@@ -262,11 +262,12 @@ describe('database URLs', () => {
 });
 
 describe('loadWorkerEnv', () => {
-  const providers = { DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
-  const parsedProviders = { DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
+  const mail = { ORIGIN: 'https://app.clientsearch.example', SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM };
+  const providers = { ...mail, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
+  const parsedProviders = { ...mail, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
 
-  it('reads the database, log level, health check address and provider settings, listening where the image says by default', () => {
-    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, SMTP_URL: db.SMTP_URL, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
+  it('reads the database, log level, health check address, mail and provider settings, listening where the image says by default', () => {
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, TOTP_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: '4331', ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: 4331, ...parsedProviders });
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '65535', ...providers }).PORT).toBe(65_535);
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '1', ...providers }).PORT).toBe(1);
@@ -278,7 +279,7 @@ describe('loadWorkerEnv', () => {
       /^Invalid environment: DATABASE_URL: .*; LOG_LEVEL: .*; HOST: must name the address to listen on, such as 0\.0\.0\.0; PORT: /
     );
     for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port, ...providers })).toThrow(/^Invalid environment: PORT: /);
-    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
+    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; ORIGIN: .*; SMTP_URL: .*; EMAIL_FROM: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
   });
 
   it('checks the app keys as the web server does', () => {

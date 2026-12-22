@@ -2,12 +2,13 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { SITE_IDS, SITES } from '../search/sites.js';
 import { PROVIDERS } from './providers/registry.js';
+import type { EmailFrequency } from './alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
 import { newSearch, OFFER_LIMIT } from './runner/searches.js';
-import { creditsOf, searchIn, valuesIn, withDraft, type SearchValues } from './search-builder.js';
+import { creditsOf, emailText, searchIn, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
 
-const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' };
+const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', examples: '[]' };
 const providerIds = Object.keys(ADAPTERS);
 
 /** The errors the fields get, or undefined when they describe a search. */
@@ -21,7 +22,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled)).toEqual({
       ok: true,
-      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [] }
+      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' })).toMatchObject({
       ok: true,
@@ -60,6 +61,22 @@ describe('searchIn', () => {
     for (const examples of ['', 'null', '[', '{}', marks(21), JSON.stringify([{ ...mark, relevant: 'yes' }]), JSON.stringify([{ ...mark, summary: '' }])]) {
       expect(errorsOf({ examples })).toEqual({ status: 400, errors: { examples: 'Your marks could not be read, so they were cleared. Mark the finds again.' }, kept: { ...filled, examples: '[]' } });
     }
+  });
+
+  it('reads when to email new finds, with the hour, day and time zone only where they count', () => {
+    const emailOf = (changes: Partial<SearchValues>) => {
+      const read = searchIn({ ...filled, ...changes });
+      return read.ok ? read.search.email : read.failure.data.errors;
+    };
+    const at = { emailHour: '17', emailWeekday: '0', emailTimeZone: 'America/Sao_Paulo' };
+    expect(emailOf({ ...at, emailFrequency: '' })).toBeNull();
+    expect(emailOf({ ...at, emailFrequency: 'immediate' })).toEqual({ frequency: 'immediate' });
+    expect(emailOf({ emailFrequency: '15m', emailHour: 'x', emailWeekday: '', emailTimeZone: '' })).toEqual({ frequency: '15m' });
+    expect(emailOf({ ...at, emailFrequency: '1d', emailWeekday: '' })).toEqual({ frequency: '1d', hour: 17, timeZone: 'America/Sao_Paulo' });
+    expect(emailOf({ ...at, emailFrequency: '7d' })).toEqual({ frequency: '7d', hour: 17, weekday: 0, timeZone: 'America/Sao_Paulo' });
+    refusal({ emailFrequency: '2h' }, { emailFrequency: 'Pick how often to email you.' });
+    refusal({ emailFrequency: '7d', emailHour: '', emailWeekday: '7', emailTimeZone: '' }, { emailHour: 'Pick an hour.', emailWeekday: 'Pick a day.', emailTimeZone: 'Pick your time zone.' });
+    for (const emailHour of ['24', '-1', '1.5', ' ', '1e1']) refusal({ emailFrequency: '1d', emailHour, emailTimeZone: 'UTC' }, { emailHour: 'Pick an hour.' });
   });
 
   it('refuses an engine left with no platform, saying which to pick or clear', () => {
@@ -101,7 +118,18 @@ describe('valuesIn', () => {
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', examples: '[]' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', examples: '[]' });
+  });
+});
+
+describe('emailText', () => {
+  it('says when a search emails its finds, and nothing for one that does not', () => {
+    const text = (emailFrequency: EmailFrequency | null, emailHour: number | null = null, emailWeekday: number | null = null, emailTimeZone: string | null = null) => emailText({ emailFrequency, emailHour, emailWeekday, emailTimeZone });
+    expect(text(null)).toBeNull();
+    expect(text('immediate')).toBe('immediately');
+    expect(text('30m')).toBe('every 30 minutes');
+    expect(text('1d', 0, null, 'America/Sao_Paulo')).toBe('every day at 12:00 AM (America/Sao Paulo)');
+    expect(text('7d', 17, 6, 'UTC')).toBe('every Saturday at 5:00 PM (UTC)');
   });
 });
 

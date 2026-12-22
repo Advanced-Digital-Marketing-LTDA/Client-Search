@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { browser } from '$app/env';
   import BrokenForm from './BrokenForm.svelte';
   import EstimateCard from '#lib/components/EstimateCard.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
@@ -24,6 +25,12 @@
   let lookBack = $derived(start.lookBack);
   let frequency = $derived(start.frequency);
   let minScore = $derived(start.minScore);
+  let emailFrequency = $derived(start.emailFrequency);
+  let emailHour = $derived(start.emailHour);
+  let emailWeekday = $derived(start.emailWeekday);
+  let emailTimeZone = $derived(start.emailTimeZone || (browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
+  // A browser may name its time zone by an older name than the server lists.
+  const timeZones = $derived(emailTimeZone === '' || builder.timeZones.includes(emailTimeZone) ? builder.timeZones : [emailTimeZone, ...builder.timeZones]);
   /** Every find marked in a preview, the latest first. */
   let marks = $derived(JSON.parse(start.examples) as RatedExample[]);
 
@@ -154,6 +161,31 @@
       <div><button type="button" onclick={() => (marks = [])}>Clear your marks</button></div>
     {/if}
     {@render errorOf('examples')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>6. Get new finds by email</legend>
+    <label>Email me new finds
+      <select name="emailFrequency" bind:value={emailFrequency} aria-describedby={describedBy('emailFrequency', 'emailFrequency-hint')}><option value="">Never</option>{#each builder.emailFrequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    <p class="muted" id="emailFrequency-hint">Only finds at or above your lowest score, each one once. Emails cost no credits.</p>
+    {@render errorOf('emailFrequency')}
+    <div class="stack" hidden={emailFrequency !== '7d'}>
+      <label>Day
+        <select name="emailWeekday" bind:value={emailWeekday} aria-describedby={describedBy('emailWeekday')}>{#each builder.weekdays as day, at (day)}<option value={String(at)}>{day}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailWeekday')}
+    </div>
+    <div class="stack" hidden={emailFrequency !== '1d' && emailFrequency !== '7d'}>
+      <label>Hour
+        <select name="emailHour" bind:value={emailHour} aria-describedby={describedBy('emailHour')}>{#each builder.hours as hour, at (hour)}<option value={String(at)}>{hour}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailHour')}
+      <label>Time zone
+        <select name="emailTimeZone" bind:value={emailTimeZone} aria-describedby={describedBy('emailTimeZone')}>{#each timeZones as zone (zone)}<option value={zone}>{zone.replaceAll('_', ' ')}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailTimeZone')}
+    </div>
   </fieldset>
 
   {#if builder.saved}<p class="muted">Phrases, platforms or a schedule you change start with a first search over the look-back again.</p>{/if}

@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { alertLink, EMAILED_FINDS, findsMessage, type EmailedFind } from './finds.js';
+
+const NOW = new Date('2026-12-22T12:00:00Z');
+const ORIGIN = 'https://app.clientsearch.example';
+const TO = 'owner@clientsearch.example';
+const SEARCH = { id: 'search-1', name: 'Pools & spas', emailKey: 'key-1' };
+const find = (id: number, overrides: Partial<EmailedFind> = {}): EmailedFind => ({ id: `find-${id}`, url: `https://example.com/${id}?a=1&b=2`, site: 'example.com', title: `Need pool ${id}`, publishedAt: new Date('2026-12-22T09:00:00Z'), foundAt: new Date('2026-12-22T11:58:00Z'), kind: 'request', score: 91, summary: 'Wants a pool built.', ...overrides });
+
+describe('findsMessage', () => {
+  it('shows a find with its score, kind, site, age and summary, and links to it, its post, and to pause or unsubscribe', () => {
+    const mail = findsMessage(TO, ORIGIN, SEARCH, [find(1)], NOW);
+    expect(mail).toMatchObject({ to: TO, subject: 'New find: Need pool 1', unsubscribe: 'https://app.clientsearch.example/email-alerts?token=key-1&do=stop' });
+    expect(mail.text).toBe(
+      `Your search “Pools & spas” has a new find.
+
+Need pool 1
+Score 91 · Request for work · example.com · posted 3 hours ago
+Wants a pool built.
+In ClientSearch: https://app.clientsearch.example/app/finds/find-1
+The post: https://example.com/1?a=1&b=2
+
+See all its finds in ClientSearch: https://app.clientsearch.example/app?search=search-1
+
+Pause emails from this search: https://app.clientsearch.example/email-alerts?token=key-1&do=pause
+Unsubscribe from all email alerts: https://app.clientsearch.example/email-alerts?token=key-1&do=stop
+`
+    );
+    expect(mail.html).toBe(
+      '<p>Your search “Pools &amp; spas” has a new find.</p>' +
+        '<p><strong><a href="https://app.clientsearch.example/app/finds/find-1">Need pool 1</a></strong><br>Score 91 · Request for work · example.com · posted 3 hours ago<br>Wants a pool built.<br><a href="https://example.com/1?a=1&amp;b=2">Open the post</a></p>' +
+        '<p><a href="https://app.clientsearch.example/app?search=search-1">See all its finds in ClientSearch</a></p>' +
+        '<p><a href="https://app.clientsearch.example/email-alerts?token=key-1&amp;do=pause">Pause emails from this search</a> · <a href="https://app.clientsearch.example/email-alerts?token=key-1&amp;do=stop">Unsubscribe from all email alerts</a></p>'
+    );
+  });
+
+  it('heads a post without a title with its summary, once, and gives when it was found if it has no date', () => {
+    const mail = findsMessage(TO, ORIGIN, SEARCH, [find(1, { title: null, publishedAt: null })], NOW);
+    expect(mail.subject).toBe('New find: Wants a pool built.');
+    for (const body of [mail.text, mail.html]) {
+      expect(body.split('Wants a pool built.')).toHaveLength(2);
+      expect(body).toContain('example.com · found 2 minutes ago');
+    }
+  });
+
+  it('keeps a post’s words from passing for markup or for lines of the email', () => {
+    const mail = findsMessage(TO, ORIGIN, SEARCH, [find(1, { title: 'Pool\r\nUnsubscribe:  <b>here</b>', summary: '<img src=x>', site: '"><i>' })], NOW);
+    expect(mail.subject).toBe('New find: Pool Unsubscribe: <b>here</b>');
+    expect(mail.text).toContain('\nPool Unsubscribe: <b>here</b>\n');
+    expect(mail.html).toContain('Pool Unsubscribe: &lt;b&gt;here&lt;/b&gt;');
+    expect(mail.html).not.toMatch(/<b>|<img|<i>/);
+  });
+
+  it('lists the first finds of many, and says how many more are in the inbox', () => {
+    const many = (count: number) => findsMessage(TO, ORIGIN, SEARCH, Array.from({ length: count }, (_, at) => find(at + 1)), NOW);
+    const full = many(EMAILED_FINDS);
+    expect(full.subject).toBe('25 new finds: Pools & spas');
+    expect(full.text).toContain(`Need pool ${EMAILED_FINDS}\n`);
+    expect(full.text).toContain('See all its finds in ClientSearch: ');
+    const more = many(EMAILED_FINDS + 2);
+    expect(more.subject).toBe('27 new finds: Pools & spas');
+    expect(more.text).toMatch(/^Your search “Pools & spas” has 27 new finds\./);
+    for (const body of [more.text, more.html]) {
+      expect(body).toContain('See the other 2 in ClientSearch');
+      expect(body.match(/Need pool \d+/g)).toEqual(Array.from({ length: EMAILED_FINDS }, (_, at) => `Need pool ${at + 1}`));
+    }
+  });
+
+  it('cuts a long title short in the subject alone', () => {
+    const subjectOf = (title: string) => findsMessage(TO, ORIGIN, SEARCH, [find(1, { title })], NOW).subject;
+    expect(subjectOf('a'.repeat(80))).toBe(`New find: ${'a'.repeat(80)}`);
+    expect(subjectOf('a'.repeat(81))).toBe(`New find: ${'a'.repeat(79)}…`);
+    expect(subjectOf(`${'a'.repeat(78)} bcd`)).toBe(`New find: ${'a'.repeat(78)}…`);
+  });
+
+  it('refuses an email of nothing', () => {
+    expect(() => findsMessage(TO, ORIGIN, SEARCH, [], NOW)).toThrow('needs at least one');
+  });
+});
+
+describe('alertLink', () => {
+  it('carries the search’s key and what it does', () => {
+    expect(alertLink(ORIGIN, 'a b', 'pause')).toBe('https://app.clientsearch.example/email-alerts?token=a+b&do=pause');
+  });
+});

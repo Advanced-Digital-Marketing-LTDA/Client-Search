@@ -1,0 +1,74 @@
+import { randomUUID } from 'node:crypto';
+import { asc, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { EmailSchedule } from '#lib/server/alerts/schedule.js';
+import { emailFields } from '#lib/server/alerts/settings.js';
+import { searches } from '#lib/server/db/schema.js';
+import { newWorkspace } from '#lib/server/testing/finds.js';
+import { outcomeOf, startWebApp, webEvent, type WebApp } from '#lib/server/testing/web.js';
+import { actions, load } from './+page.server.js';
+
+let app: WebApp;
+beforeAll(async () => {
+  app = await startWebApp();
+});
+afterAll(() => app.close());
+
+const NO_SUCH_LINK = 'This link does not work. Open the newest email, or sign in and change your emails under Searches.';
+// Due after every search the alert tests dispatch.
+const FAR = new Date('2460-01-01T00:00:00.000Z');
+const HOURLY: EmailSchedule = { frequency: '1h' };
+
+const newSearch = async (workspaceId: string, schedule: EmailSchedule | null = HOURLY) =>
+  (await app.connection.db.insert(searches).values({ workspaceId, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...emailFields(schedule, FAR) }).returning())[0]!;
+const emailsOf = async (workspaceId: string) => app.connection.db.select({ frequency: searches.emailFrequency, pausedAt: searches.emailPausedAt }).from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.createdAt), asc(searches.id));
+/** Opens the page, signed out, as a link in an email does. */
+const open = async (query: Record<string, string>) => {
+  const event = await webEvent(app.connection, `/email-alerts?${new URLSearchParams(query)}`);
+  return outcomeOf(() => (load as (event: never) => unknown)(event as never));
+};
+const click = async (action: 'pause' | 'stop', form: Record<string, string>) => {
+  const event = await webEvent(app.connection, `/email-alerts?/${action}`, { method: 'POST', form });
+  return outcomeOf(() => (actions[action] as (event: never) => unknown)(event as never));
+};
+
+describe('the links in emails of new finds', () => {
+  it('show whose emails they change without signing in, and change nothing when opened', async () => {
+    const { id } = await newWorkspace(app.connection.db);
+    const token = (await newSearch(id)).emailKey!;
+    const shown = { token, search: { name: 'Pools', on: true, paused: false }, noSuchLink: NO_SUCH_LINK };
+    expect(await open({ token, do: 'pause' })).toEqual({ data: { ...shown, stop: false } });
+    expect(await open({ token, do: 'stop' })).toEqual({ data: { ...shown, stop: true } });
+    expect(await emailsOf(id)).toEqual([{ frequency: '1h', pausedAt: null }]);
+  });
+
+  it('pause the emails of their search alone, once their button is pressed', async () => {
+    const { id } = await newWorkspace(app.connection.db);
+    const token = (await newSearch(id)).emailKey!;
+    await newSearch(id);
+    expect(await click('pause', { token })).toEqual({ data: { paused: true } });
+    const [first, second] = await emailsOf(id);
+    expect([first!.pausedAt, second!.pausedAt].filter(at => at === null)).toHaveLength(1);
+    expect(await open({ token, do: 'pause' })).toMatchObject({ data: { search: { on: true, paused: true } } });
+  });
+
+  it('turn off every email of their workspace and of no other', async () => {
+    const [mine, other] = [await newWorkspace(app.connection.db), await newWorkspace(app.connection.db)];
+    const token = (await newSearch(mine.id)).emailKey!;
+    await newSearch(mine.id);
+    await newSearch(other.id);
+    expect(await click('stop', { token })).toEqual({ data: { stopped: true } });
+    expect(await emailsOf(mine.id)).toEqual([{ frequency: null, pausedAt: null }, { frequency: null, pausedAt: null }]);
+    expect(await emailsOf(other.id)).toEqual([{ frequency: '1h', pausedAt: null }]);
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { search: { on: false } } });
+  });
+
+  it('do nothing with a key no search has or that is not one', async () => {
+    for (const token of [randomUUID(), 'x', '']) expect(await open({ token })).toEqual({ data: { token, stop: false, search: null, noSuchLink: NO_SUCH_LINK } });
+    for (const action of ['pause', 'stop'] as const) {
+      expect(await click(action, { token: randomUUID() })).toEqual({ failure: { status: 404, data: { errors: { form: NO_SUCH_LINK }, values: {} } } });
+      expect(await click(action, { token: 'x' })).toEqual({ failure: { status: 400, data: { errors: { token: NO_SUCH_LINK }, values: { token: 'x' } } } });
+      expect(await click(action, {})).toMatchObject({ failure: { status: 400 } });
+    }
+  });
+});

@@ -15,6 +15,7 @@ import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
 import { connectionCutAfter } from './testing/cut-connection.js';
 import { appConnection } from './testing/database.js';
+import { NO_EMAILS } from './testing/alerts.js';
 import { newFind, newWorkspace } from './testing/finds.js';
 import { sessionsWaitingForLock } from './testing/locks.js';
 import { captureLogs, type CapturedLogs } from './testing/log-capture.js';
@@ -419,7 +420,7 @@ describe('the lost-replies job', () => {
     const logs = captureLogs();
     const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin };
     const job = { id: randomUUID(), kind: 'lost-replies', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'assistant-test', lockedUntil: NOW };
-    await jobHandlers(db, runner)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
+    await jobHandlers(db, runner, NO_EMAILS)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
     expect(await creditBalance(db, workspaceId)).toBe(3);
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await ideaOf(workspaceId, writing.findId)).toMatchObject({ text: null });

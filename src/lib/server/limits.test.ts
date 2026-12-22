@@ -38,8 +38,8 @@ describe('refusal', () => {
     expect(await refusal(event, [[tight, 'a'], [loose, 'b']], app.connection.db, at(0))).toBeUndefined();
     expect(await refusal(event, [[tight, 'a'], [loose, 'b']], app.connection.db, at(0))).toBe(60);
     expect(await refusal(event, [[tight, 'a'], [loose, 'b']], app.connection.db, at(0))).toBe(60);
-    expect(await refusal(event, [[loose, 'b']], app.connection.db, at(0))).toBeUndefined();
-    expect(await refusal(event, [[loose, 'b']], app.connection.db, at(0))).toBe(60);
+    expect(await refusal(event, [[loose, 'b']], app.connection.db, at(1))).toBeUndefined();
+    expect(await refusal(event, [[loose, 'b']], app.connection.db, at(1))).toBe(60);
     expect((await auditFor(ip)).map(row => row.details)).toEqual([{ limit: tight.name }, { limit: loose.name }]);
   });
 

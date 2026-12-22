@@ -3,10 +3,11 @@
   let { data, form } = $props();
   let busy = $state(false);
   let deleting = $state('');
+  const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
   const credits = (value: number) => Math.round(value).toLocaleString('en');
 </script>
 
-{#snippet act(action: 'pause' | 'resume' | 'delete', label: string, search: string, danger = false)}
+{#snippet act(action: 'pause' | 'resume' | 'pauseEmails' | 'resumeEmails' | 'delete', label: string, search: string, danger = false)}
   <form method="POST" action="?/{action}" {@attach submitting(on => (busy = on))}>
     <input type="hidden" name="search" value={search} />
     <button class={{ danger }} disabled={busy}>{label}</button>
@@ -30,9 +31,12 @@
         {search.paused ? 'Paused.' : `${search.frequency}.`}
         {search.phrases} {search.phrases === 1 ? 'phrase' : 'phrases'}{#if search.estimate}, about {credits(search.estimate.credits)} credits a month{search.estimate.perPost > 0 ? `, plus ${search.estimate.perPost} for each X post read` : ''}{search.paused ? ', when it runs' : ''}{/if}.
       </p>
+      {#if search.emails}<p class="muted">{search.emailsPaused ? `Emails paused. They came ${search.emails}.` : `Emails new finds ${search.emails}.`}</p>{/if}
+      {#if search.emailFailedAt}<p class="error">An email of finds may not have reached you on {day(search.emailFailedAt)}. <a href="/app?search={search.id}">See the finds of {search.name}</a>.</p>{/if}
       <div class="bar actions">
         <a class="button" href="/app/searches/{search.id}">Edit {search.name}</a>
         {#if search.paused}{@render act('resume', `Resume ${search.name}`, search.id)}{:else}{@render act('pause', `Pause ${search.name}`, search.id)}{/if}
+        {#if search.emails}{#if search.emailsPaused}{@render act('resumeEmails', `Resume emails of ${search.name}`, search.id)}{:else}{@render act('pauseEmails', `Pause emails of ${search.name}`, search.id)}{/if}{/if}
         {#if deleting === search.id}
           <p>Delete it? Its finds stay.</p>
           {@render act('delete', `Yes, delete ${search.name}`, search.id, true)}
