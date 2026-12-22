@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
 import { configureApp, type Outside } from '../app.js';
-import { SEARCH_ENDPOINTS } from '../search/adapter.js';
+import { SEARCH_ENDPOINTS, type SearchEndpoints } from '../search/adapter.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
 import { TEST_COMPANY } from './company.js';
@@ -57,7 +57,7 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, ...outside });
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, previewTimeoutMs: 10_000, ...outside });
   return {
     connection,
     catcher,

@@ -82,6 +82,10 @@ describe('forClaude', () => {
     );
   });
 
+  it('lets no phone number through that ends like the year of a date beside it', () => {
+    expect(forClaude('Call +1 512-555-2026 before 3 May 2026.')).toBe('Call [phone] before 3 May 2026.');
+  });
+
   it('lets no name through after words that introduce one', () => {
     const name = fc.stringMatching(/^[A-Z][b-df-hj-np-tv-z]{2,8}$/);
     const cue = fc.constantFrom('my name is', 'My name is', 'Regards,', 'ask for', 'Posted by', 'Meu nome é', 'Me chamo', 'Mrs.', 'Dr');

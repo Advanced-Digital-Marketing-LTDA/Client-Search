@@ -35,9 +35,9 @@ export interface SearchStandIn {
 
 /**
  * A real HTTP server on this machine that answers each request with what a test queued for its path and keeps what it
- * received: the local stand-in for the search providers, and for Claude, in tests.
+ * received: the local stand-in for the search providers, and for Claude, in tests. It listens on any free port unless given one.
  */
-export async function startSearchStandIn(): Promise<SearchStandIn> {
+export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
   const queued = new Map<string, Answer[]>();
   const responders = new Map<string, (request: Received) => Answer>();
   const received: Received[] = [];
@@ -65,7 +65,7 @@ export async function startSearchStandIn(): Promise<SearchStandIn> {
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(port, '127.0.0.1', resolve);
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const at = (path: string) => `${origin}${path}`;

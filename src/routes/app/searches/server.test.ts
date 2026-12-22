@@ -237,6 +237,9 @@ describe('previewing a search', () => {
     expect(await preview(user, values)).toEqual(refusedPreview(503, 'Perplexity could not run the search. Try again in a minute. A preview that fails does not use up your free one.', values));
     providers.answer(PERPLEXITY, { status: 401, body: 'secret words' });
     expect(await preview(own, values)).toEqual(refusedPreview(503, 'Perplexity could not run the search. Check your Perplexity key in Provider keys, or try again in a minute.', values));
+    // Nothing is wrong with the key when the engine is down.
+    providers.answer(PERPLEXITY, { status: 500 });
+    expect(await preview(own, values)).toEqual(refusedPreview(503, 'Perplexity could not run the search. Try again in a minute.', values));
     claudeFails(529, 'overloaded_error');
     expect(await preview(user, values)).toEqual(refusedPreview(503, 'Claude is busy or down. Try the preview again in a minute.', values));
     claudeFails(401, 'authentication_error');
@@ -268,7 +271,7 @@ describe('previewing a search', () => {
       return claudeRequest(claude.received().at(-1)!).context;
     };
     expect(await contextOf(values)).toEqual({ offer: null, phrases: [values.phrases], examples: marks });
-    expect(await contextOf({ ...values, name: '', examples: '[]' })).toBeNull();
+    for (const name of ['', values.name]) expect(await contextOf({ ...values, name, examples: '[]' })).toBeNull();
     const before = claude.received().length;
     const unnamed = { ...values, name: '' };
     expect(await draft(user, unnamed)).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.' }, values: unnamed } } });
