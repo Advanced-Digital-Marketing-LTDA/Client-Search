@@ -7,7 +7,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -68,11 +68,14 @@ export async function accountExport(deps: AuthDeps, user: User) {
           summary: findScores.summary,
           location: findScores.location,
           budget: findScores.budget,
-          scoredAt: findScores.scoredAt
+          scoredAt: findScores.scoredAt,
+          replyIdea: replyIdeas.text,
+          replyIdeaWrittenAt: replyIdeas.writtenAt
         })
         .from(workspaceFinds)
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
         .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
+        .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
         .where(inArray(workspaceFinds.workspaceId, workspaceIds))
         .orderBy(asc(finds.firstSeenAt));
   const ratingRows = await db

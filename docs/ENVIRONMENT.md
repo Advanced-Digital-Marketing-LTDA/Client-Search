@@ -77,7 +77,7 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `BRAVE_API_KEY` | Brave | Second index |
 | `TAVILY_API_KEY` | Tavily | Second index |
 | `EXA_API_KEY` | Exa | Industry forums by path |
-| `ANTHROPIC_API_KEY` | Anthropic | Scoring and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
+| `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
 | `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts |
 
 A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.

@@ -23,14 +23,17 @@ const route = z
 
 /** The longest offer a search may give, in characters. */
 export const OFFER_LIMIT = 500;
+/** The most buyer phrases a search may have. */
+export const MOST_PHRASES = 20;
+// The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
+export const buyerPhrase = queryFields.text.refine(holdsWord, { message: 'must hold a word' });
 
 /** A search as a workspace saves it: what it is for, at least one buyer phrase, and at least one provider with the sites it searches there. */
 export const newSearch = z
   .object({
     name: z.string().trim().min(1).max(100),
     offer: z.string().trim().min(1).max(OFFER_LIMIT),
-    // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
-    phrases: z.array(queryFields.text.refine(holdsWord, { message: 'must hold a word' })).min(1).max(10),
+    phrases: z.array(buyerPhrase).min(1).max(MOST_PHRASES),
     exclusions: queryFields.exclusions,
     routes: z.array(route).min(1).max(10),
     lookBack: z.enum(LOOK_BACKS),

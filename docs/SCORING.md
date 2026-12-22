@@ -1,4 +1,4 @@
-# Scoring
+# Scoring, drafts and reply ideas
 
 Claude reads each new find once, on the worker, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
 
@@ -30,6 +30,19 @@ The calls use Claude Haiku 5.5 with structured output, checked again against the
 | A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
 
 A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` with the workspaces.
+
+## Drafting a search
+
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit before `saveSearch()`. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again.
+
+## Reply ideas
+
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget and the search's offer; the post's text is not there to send. It is written on the first ask and kept in `reply_ideas`, deleted with the workspace's find.
+
+- **Credits.** On the app's keys it takes 1 credit. The charge and the row are recorded in one transaction, with the workspace locked, before Claude is called; when Claude writes none, both are deleted. Later asks take nothing.
+- **Two asks at once.** The second is told the reply is being written.
+- **A reply lost with its server** (a row with no text, 2 minutes old) is written again on the next ask, on the same charge, logged at `warn`.
+- **Failures.** When Claude is busy, down or turns down the key, `Reply idea not written` is logged at `warn` and the call throws. When it refuses the find or gives no usable answer, the call returns `declined`.
 
 ## Tests
 
