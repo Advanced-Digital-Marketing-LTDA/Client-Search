@@ -3,7 +3,7 @@ import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEve
 import { inject } from 'vitest';
 import { PUSH_SERVICES } from '../alerts/devices.js';
 import { configureApp, type Outside } from '../app.js';
-import { SEARCH_ENDPOINTS } from '../search/adapter.js';
+import { SEARCH_ENDPOINTS, type SearchEndpoints } from '../search/adapter.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
 import { TEST_PUSH_PRIVATE_KEY } from './alerts.js';
@@ -60,7 +60,7 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, pushServices: PUSH_SERVICES, ...outside });
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, pushServices: PUSH_SERVICES, previewTimeoutMs: 10_000, ...outside });
   return {
     connection,
     catcher,

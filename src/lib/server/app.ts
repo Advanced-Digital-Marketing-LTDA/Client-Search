@@ -23,8 +23,10 @@ export interface Outside {
   search: SearchEndpoints;
   /** Where browsers may have their notifications sent. */
   pushServices: readonly string[];
+  /** How long a preview may wait for Claude and the search providers, in milliseconds. */
+  previewTimeoutMs: number;
 }
-const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES };
+const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES, previewTimeoutMs: 90_000 };
 
 /** What request handlers need beyond the database: settings, the mailer, the passkey site and the outside services. */
 export interface AppServices extends Outside {

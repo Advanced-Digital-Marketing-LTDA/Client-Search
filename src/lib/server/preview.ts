@@ -20,8 +20,6 @@ import { DAY_MS } from './search/window.js';
 export const PREVIEW_FINDS = 20;
 /** How many searches a preview makes at once. */
 const SEARCHES_AT_ONCE = 8;
-/** How long a preview may take. */
-export const PREVIEW_TIMEOUT_MS = 90_000;
 
 /** The preview's searches took longer than it may. */
 export class PreviewTooLate extends Error {}

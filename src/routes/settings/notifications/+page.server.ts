@@ -4,7 +4,7 @@ import { devicesOf, onPushService, pushSubscription, removeDevice, saveDevice, t
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { webDatabase } from '#lib/server/db/web.js';
-import { formError, readForm } from '#lib/server/forms.js';
+import { formError, readForm, whyUnread } from '#lib/server/forms.js';
 import { searchesOf } from '#lib/server/runner/searches.js';
 import { ownWorkspace } from '#lib/server/workspaces.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -31,8 +31,7 @@ async function subscriptionIn(event: RequestEvent): Promise<PushSubscription | n
   try {
     return pushSubscription.parse(JSON.parse(String((await event.request.formData()).get('subscription'))));
   } catch (err) {
-    // The error of text that is not JSON quotes it, address and all.
-    refused(event, { reason: err instanceof z.ZodError ? err.issues.map(({ path, code }) => `${path.join('.')}: ${code}`) : 'not JSON' });
+    refused(event, { reason: whyUnread(err) });
     return null;
   }
 }

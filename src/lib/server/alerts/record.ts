@@ -35,6 +35,10 @@ export async function waitingFinds(tx: Queryable, searchId: string, channel: Ale
   return waiting.map(({ findId }) => findId);
 }
 
+/** Which finds a recorded message still tells of: its own, without those from before its search was last set to tell of them, such as after it was turned off and on again. */
+export const toldBy = (notificationId: string, channel: AlertChannel): SQL =>
+  sql`${notificationFinds.notificationId} = ${notificationId} and ${workspaceFinds.createdAt} >= (select ${SINCE[channel]} from ${searches} inner join ${notifications} on ${notifications.searchId} = ${searches.id} where ${notifications.id} = ${notificationId})`;
+
 /** Records a message that tells a workspace of these finds, before it is sent, and returns its id. */
 export async function recordMessage(tx: Queryable, search: { id: string; workspaceId: string }, channel: AlertChannel, findIds: readonly string[], now: Date): Promise<string> {
   const { workspaceId } = search;

@@ -10,7 +10,7 @@ import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { NOTHING, type Queued } from './email.js';
-import { recordMessage, waitingFinds } from './record.js';
+import { recordMessage, toldBy, waitingFinds } from './record.js';
 
 /** The job that sends one notification to one device. */
 export const PUSH_JOB = 'alert-push';
@@ -156,12 +156,12 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
-    .where(and(eq(notificationFinds.notificationId, notificationId), eq(workspaceFinds.status, 'new'), isNull(workspaceFinds.savedAt)))
+    .where(and(toldBy(notificationId, 'push'), eq(workspaceFinds.status, 'new'), isNull(workspaceFinds.savedAt)))
     .orderBy(desc(findScores.intent), asc(finds.id));
   const { device, search } = row ?? {};
   if (!search) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
   if (!device || !search || told.length === 0) {
-    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen');
+    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen or came before it was turned on');
     return;
   }
   const isDevice = eq(pushDevices.id, deviceId);

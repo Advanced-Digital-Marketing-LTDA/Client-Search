@@ -175,12 +175,14 @@ describe('sendPush', () => {
     expect((await stored()).sentAt).toEqual(after(now, 1_000));
   });
 
-  it('drops one whose finds were all seen or saved, whose search is paused or notifies no more, or whose device was turned off or ended', async () => {
+  it('drops one whose finds were all seen or saved, whose search is paused, notifies no more or only of later finds, or whose device was turned off or ended', async () => {
     const changes: ((made: Awaited<ReturnType<typeof queued>>) => Promise<unknown>)[] = [
       ({ owner, now }) => db.update(workspaceFinds).set({ savedAt: now }).where(eq(workspaceFinds.workspaceId, owner.workspaceId)),
       ({ owner }) => db.update(workspaceFinds).set({ status: 'opened' }).where(eq(workspaceFinds.workspaceId, owner.workspaceId)),
       ({ search, now }) => db.update(searches).set({ pausedAt: now }).where(eq(searches.id, search.id)),
       ({ search }) => db.update(searches).set({ notifySince: null }).where(eq(searches.id, search.id)),
+      // Turned off and on again meanwhile.
+      ({ search, now }) => db.update(searches).set({ notifySince: after(now, 1) }).where(eq(searches.id, search.id)),
       ({ search }) => db.delete(searches).where(eq(searches.id, search.id)),
       ({ phone }) => db.delete(pushDevices).where(eq(pushDevices.id, phone.id)),
       ({ phone, now }) => db.update(pushDevices).set({ endedAt: now }).where(eq(pushDevices.id, phone.id))
@@ -191,7 +193,7 @@ describe('sendPush', () => {
       const logs = captureLogs();
       await made.send(logs);
       expect(made.phone.received()).toEqual([]);
-      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen', notificationId: made.id })]);
+      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen or came before it was turned on', notificationId: made.id })]);
       expect(await made.stored()).toBeOneOf([undefined, expect.objectContaining({ sentAt: null })]);
     }
   });
