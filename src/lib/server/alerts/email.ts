@@ -131,16 +131,15 @@ export async function dispatchAlerts(db: Database, logger: Logger, now: Date): P
 
 const emailPayload = z.object({ notificationId: z.uuid() });
 
-/** The confirmed address of the user who owns a workspace. */
-async function ownersEmail(db: Queryable, workspaceId: string): Promise<string> {
-  const { email } = single(
-    await db
-      .select({ email: users.email })
-      .from(memberships)
-      .innerJoin(users, eq(users.id, memberships.userId))
-      .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.role, 'owner'), isNotNull(users.emailVerifiedAt)))
-  );
-  return email;
+/** The confirmed address of the user who owns a notification's workspace. */
+async function ownersEmail(db: Queryable, { id, workspaceId }: typeof notifications.$inferSelect): Promise<string> {
+  const [owner] = await db
+    .select({ email: users.email })
+    .from(memberships)
+    .innerJoin(users, eq(users.id, memberships.userId))
+    .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.role, 'owner'), isNotNull(users.emailVerifiedAt)));
+  if (!owner) throw new Error(`Workspace ${workspaceId} has no owner with a confirmed address, so notification ${id} cannot be sent`);
+  return owner.email;
 }
 
 /**
@@ -186,16 +185,16 @@ export async function sendAlert(db: Database, { mailer, origin }: AlertSettings,
     return;
   }
   const { id: searchId, name, emailKey } = search;
-  if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails`);
-  const mail = findsMessage(await ownersEmail(db, workspaceId), origin, { id: searchId, name, emailKey }, told, now);
+  if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails, so notification ${notificationId} cannot be sent`);
+  const mail = findsMessage(await ownersEmail(db, notification), origin, { id: searchId, name, emailKey }, told, now);
   await db.update(notifications).set({ attemptedAt: now }).where(isThis);
   try {
     await mailer.send(mail, 'new finds');
   } catch (err) {
-    if (!(err instanceof MailNotSent)) throw err;
-    if (err.mayHaveArrived) {
+    // Only the mailer can tell that nothing went out.
+    if (!(err instanceof MailNotSent) || err.mayHaveArrived) {
       await db.update(notifications).set({ failedAt: now }).where(isThis);
-      logger.error({ err, notificationId, workspaceId }, 'Email alert given up: the connection failed after the mail server had it, so it may have arrived and is not sent again');
+      logger.error({ err, notificationId, workspaceId }, 'Email alert given up: it may have arrived, so it is not sent again');
       return;
     }
     await db.update(notifications).set({ attemptedAt: null }).where(isThis);

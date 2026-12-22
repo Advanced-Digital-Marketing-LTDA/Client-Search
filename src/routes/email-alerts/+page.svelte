@@ -25,17 +25,19 @@
   {/if}
   {#if data.search}
     {#if !data.search.on}
-      <p class="success" role="status">“{data.search.name}” sends you no emails. {form?.stopped ? 'All your email alerts are off.' : ''}</p>
-    {:else if data.stop}
+      <p class="success" role="status">“{data.search.name}” sends you no emails.{data.search.anyOn ? '' : ' All your email alerts are off.'}</p>
+    {:else if data.search.paused && !data.stop}
+      <p class="success" role="status">Emails from “{data.search.name}” are paused.</p>
+    {/if}
+    {#if data.stop && data.search.anyOn}
       <p>ClientSearch will email you no more finds, from any of your searches. Your searches keep running.</p>
       {@render act('stop', 'Turn off all email alerts')}
-      {#if !data.search.paused}<p><a href="/email-alerts?{choice('pause')}">Pause only the emails from “{data.search.name}”</a></p>{/if}
-    {:else if data.search.paused}
-      <p class="success" role="status">Emails from “{data.search.name}” are paused.</p>
-      <p><a href="/email-alerts?{choice('stop')}">Unsubscribe from all email alerts</a></p>
-    {:else}
-      <p>Your search “{data.search.name}” will stop emailing you its finds until you resume its emails. It keeps running.</p>
-      {@render act('pause', `Pause emails from “${data.search.name}”`)}
+      {#if data.search.on && !data.search.paused}<p><a href="/email-alerts?{choice('pause')}">Pause only the emails from “{data.search.name}”</a></p>{/if}
+    {:else if data.search.anyOn}
+      {#if data.search.on && !data.search.paused}
+        <p>Your search “{data.search.name}” will stop emailing you its finds until you resume its emails. It keeps running.</p>
+        {@render act('pause', `Pause emails from “${data.search.name}”`)}
+      {/if}
       <p><a href="/email-alerts?{choice('stop')}">Unsubscribe from all email alerts</a></p>
     {/if}
   {/if}

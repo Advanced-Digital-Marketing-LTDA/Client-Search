@@ -29,7 +29,7 @@ export function alertLink(origin: string, key: string, what: 'pause' | 'stop'): 
   return url.href;
 }
 
-/** Text on one line, so a post's title cannot pass for lines of the email. */
+/** Text on one line, so no title, summary or name can pass for lines of the email. */
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** A title cut short for a subject. */
@@ -43,6 +43,7 @@ const facts = (find: EmailedFind, now: Date) => [`Score ${find.score}`, KIND_NAM
 
 /** The email of a search's new finds, best first: all of them up to `EMAILED_FINDS`, then how many more are in the inbox. */
 export function findsMessage(to: string, origin: string, search: { id: string; name: string; emailKey: string }, finds: readonly EmailedFind[], now: Date): Mail {
+  const name = oneLine(search.name);
   const [first, ...others] = finds;
   if (!first) throw new Error('An email of new finds needs at least one');
   const listed = finds.slice(0, EMAILED_FINDS);
@@ -51,16 +52,16 @@ export function findsMessage(to: string, origin: string, search: { id: string; n
   inbox.searchParams.set('search', search.id);
   const page = (find: EmailedFind) => new URL(`/app/finds/${find.id}`, origin).href;
   const [pause, stop] = [alertLink(origin, search.emailKey, 'pause'), alertLink(origin, search.emailKey, 'stop')];
-  const lead = others.length === 0 ? `Your search “${search.name}” has a new find.` : `Your search “${search.name}” has ${finds.length} new finds.`;
+  const lead = others.length === 0 ? `Your search “${name}” has a new find.` : `Your search “${name}” has ${finds.length} new finds.`;
   const rest = more === 0 ? 'See all its finds in ClientSearch' : `See the other ${more} in ClientSearch`;
-  const texts = listed.map(find => [heading(find), facts(find, now), ...(find.title === null ? [] : [find.summary]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
+  const texts = listed.map(find => [heading(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
   const items = listed.map(
     find =>
       `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(heading(find))}</a></strong><br>${escapeHtml(facts(find, now))}${find.title === null ? '' : `<br>${escapeHtml(find.summary)}`}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`
   );
   return {
     to,
-    subject: others.length === 0 ? `New find: ${short(heading(first))}` : `${finds.length} new finds: ${short(search.name)}`,
+    subject: others.length === 0 ? `New find: ${short(heading(first))}` : `${finds.length} new finds: ${short(name)}`,
     text: `${[lead, ...texts, `${rest}: ${inbox.href}`, `Pause emails from this search: ${pause}\nUnsubscribe from all email alerts: ${stop}`].join('\n\n')}\n`,
     html: `<p>${escapeHtml(lead)}</p>${items.join('')}<p><a href="${escapeHtml(inbox.href)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">Pause emails from this search</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
     unsubscribe: stop

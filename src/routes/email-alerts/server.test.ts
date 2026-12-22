@@ -36,7 +36,7 @@ describe('the links in emails of new finds', () => {
   it('show whose emails they change without signing in, and change nothing when opened', async () => {
     const { id } = await newWorkspace(app.connection.db);
     const token = (await newSearch(id)).emailKey!;
-    const shown = { token, search: { name: 'Pools', on: true, paused: false }, noSuchLink: NO_SUCH_LINK };
+    const shown = { token, search: { name: 'Pools', on: true, paused: false, anyOn: true }, noSuchLink: NO_SUCH_LINK };
     expect(await open({ token, do: 'pause' })).toEqual({ data: { ...shown, stop: false } });
     expect(await open({ token, do: 'stop' })).toEqual({ data: { ...shown, stop: true } });
     expect(await emailsOf(id)).toEqual([{ frequency: '1h', pausedAt: null }]);
@@ -60,7 +60,24 @@ describe('the links in emails of new finds', () => {
     expect(await click('stop', { token })).toEqual({ data: { stopped: true } });
     expect(await emailsOf(mine.id)).toEqual([{ frequency: null, pausedAt: null }, { frequency: null, pausedAt: null }]);
     expect(await emailsOf(other.id)).toEqual([{ frequency: '1h', pausedAt: null }]);
-    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { search: { on: false } } });
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { search: { on: false, anyOn: false } } });
+  });
+
+  it('still turn off the emails of the other searches once their own search emails nothing', async () => {
+    const { id } = await newWorkspace(app.connection.db);
+    const token = (await newSearch(id, null)).emailKey!;
+    await newSearch(id);
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { search: { on: false, anyOn: true } } });
+    expect(await click('stop', { token })).toEqual({ data: { stopped: true } });
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { search: { on: false, anyOn: false } } });
+    expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }, { frequency: null, pausedAt: null }]);
+  });
+
+  it('say that nothing was paused when their search emails nothing any more', async () => {
+    const { id } = await newWorkspace(app.connection.db);
+    const token = (await newSearch(id, null)).emailKey!;
+    expect(await click('pause', { token })).toEqual({ data: { paused: false } });
+    expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
   });
 
   it('do nothing with a key no search has or that is not one', async () => {
