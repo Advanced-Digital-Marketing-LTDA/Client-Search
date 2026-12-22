@@ -107,7 +107,13 @@ async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: 
       logger.error({ err, notificationId, workspaceId }, `${label} given up: it may have arrived, so it is not sent again`);
       return false;
     }
-    await db.update(notifications).set({ attemptedAt: null }).where(isThis);
+    const waiting = await db.update(notifications).set({ attemptedAt: null }).where(and(isThis, isNull(notifications.failedAt))).returning({ id: notifications.id });
+    if (waiting.length === 0) {
+      // Another worker gave it up meanwhile, so no job is left to try it again.
+      await db.delete(notifications).where(isThis);
+      logger.error({ err, notificationId, workspaceId }, `${label} dropped: ${taker} refused it after it was given up, so its finds can go in another`);
+      return false;
+    }
     logger.error({ err, notificationId, workspaceId, attempt: job.attempt }, `${label} not sent: ${taker} refused it`);
     throw err;
   }

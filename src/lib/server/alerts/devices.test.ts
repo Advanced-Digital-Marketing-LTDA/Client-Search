@@ -33,7 +33,7 @@ describe('onPushService', () => {
       fc.property(fc.webUrl({ withQueryParameters: true, withFragments: true }), endpoint => {
         const { hostname } = new URL(endpoint);
         const theirs = hostname === 'fcm.googleapis.com' || ['.push.services.mozilla.com', '.notify.windows.com', '.push.apple.com'].some(end => hostname.endsWith(end));
-        return onPushService(endpoint, PUSH_SERVICES) === (theirs && endpoint.startsWith('https:') && new URL(endpoint).port === '');
+        expect(onPushService(endpoint, PUSH_SERVICES)).toBe(theirs && endpoint.startsWith('https:') && new URL(endpoint).port === '');
       })
     );
   });
