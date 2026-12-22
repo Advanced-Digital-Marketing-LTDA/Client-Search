@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { securityEvents } from './db/schema.js';
 import { emailLimits, LIMITS, limitForm, limitRequest, refusal, secondFactorLimits, signInLimits, waitMessage } from './limits.js';
@@ -12,7 +12,7 @@ afterAll(() => app.close());
 
 const limit = (max: number) => ({ name: `test_${Math.random().toString(36).slice(2)}`, max, windowMs: 60_000 });
 const at = (ms: number) => new Date(Date.UTC(2026, 11, 19) + ms);
-const auditFor = (ip: string) => app.connection.db.select().from(securityEvents).where(and(eq(securityEvents.ip, ip), eq(securityEvents.event, 'rate_limited')));
+const auditFor = (ip: string) => app.connection.db.select().from(securityEvents).where(and(eq(securityEvents.ip, ip), eq(securityEvents.event, 'rate_limited'))).orderBy(asc(securityEvents.createdAt));
 
 describe('refusal', () => {
   it('allows up to the limit, then refuses with the wait, sets Retry-After and audits only the first refusal', async () => {
