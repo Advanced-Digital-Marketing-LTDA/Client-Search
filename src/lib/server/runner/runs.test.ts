@@ -488,8 +488,10 @@ describe('shared queries', () => {
     const [run] = await runsOf(query!.id);
     standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 300 });
     const logs = captureLogs();
+    const before = standIn.received().length;
     const running = runOnce(runnerOf('hosted'), run!.id, now, logs);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // The run ends once its call has reached the provider, which answers only after its delay.
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
     await db.update(queryRuns).set({ status: 'failed', error: 'test', finishedAt: now }).where(eq(queryRuns.id, run!.id));
     expect(await running).toMatchObject({ status: 'failed', error: 'test' });
     expect(await creditBalance(db, workspaceId)).toBe(10);
