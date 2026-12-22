@@ -35,6 +35,14 @@ const registrationOf = (browser: CDPSession) =>
     void browser.send('ServiceWorker.enable');
   });
 
+/** Starts to wait for the browser to show a notification. Asking for those that show any earlier makes it drop the one it is about to show. */
+async function nextNotification(browser: CDPSession): Promise<() => Promise<void>> {
+  const displayed = new Promise<void>(resolve => browser.on('BackgroundService.backgroundServiceEventReceived', ({ backgroundServiceEvent }) => backgroundServiceEvent.eventName === 'Notification displayed' && resolve()));
+  await browser.send('BackgroundService.setRecording', { service: 'notifications', shouldRecord: true });
+  await browser.send('BackgroundService.startObserving', { service: 'notifications' });
+  return () => displayed;
+}
+
 const shown = (page: Page) =>
   page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map(({ title, body, tag, data }) => ({ title, body, tag, path: data as string })));
 
@@ -74,8 +82,10 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   const path = new URL((await link.getAttribute('href'))!, origin).pathname;
   const message = pushMessage('tag-1', { id: 'search', name: 'Pools' }, [{ id: path.split('/').at(-1)!, title: 'Need a pool in Austin', summary: 'Wants a pool built.', site: 'reddit.com', score: 90 }]);
   const browser = await context.newCDPSession(page);
+  const displayed = await nextNotification(browser);
   await browser.send('ServiceWorker.deliverPushMessage', { origin, registrationId: await registrationOf(browser), data: JSON.stringify(message) });
-  await expect.poll(() => shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · reddit.com · Pools', tag: 'tag-1', path }]);
+  await displayed();
+  expect(await shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · reddit.com · Pools', tag: 'tag-1', path }]);
   expect(await pressed(context.serviceWorkers()[0]!)).toEqual([path]);
   await expect.poll(() => shown(page)).toEqual([]);
   await page.goto(path);
