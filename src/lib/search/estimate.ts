@@ -47,19 +47,20 @@ export function expectedFinds({ found, days, scores }: { found: number; days: nu
   return Math.round(((found * scores.filter(score => score >= minScore).length) / scores.length / days) * MONTH_DAYS);
 }
 
-/** What a search asks its engines for, as the builder's fields hold it. */
+/** What a search asks its engines for and what its finds are scored against, as the builder's fields hold it. */
 interface Asked {
+  offer: string;
   phrases: string;
   exclusions: string;
   sites: readonly string[];
   providers: readonly string[];
 }
 
-/** Whether two searches ask their engines for the same posts, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+/** Whether two searches ask their engines for the same posts and score them against the same offer, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
   const lists = (search: Asked) => [...[search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
-  return lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
+  return one.offer.trim() === other.offer.trim() && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */

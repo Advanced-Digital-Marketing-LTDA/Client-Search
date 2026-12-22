@@ -27,6 +27,10 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await page.getByRole('button', { name: 'Preview this search' }).click();
   await expect(page.getByText('Found 2 posts.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
+  // Its scores tell what to expect only of the offer they were given for.
+  await expect(figure(page, 'Finds a month, about')).toBeVisible();
+  await page.getByLabel('What you sell, to whom and where').fill('Pool repairs');
+  await expect(figure(page, 'Finds a month, about')).toHaveCount(0);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('Relevant: find 1').click();
   await button('Relevant: find 2').click();
