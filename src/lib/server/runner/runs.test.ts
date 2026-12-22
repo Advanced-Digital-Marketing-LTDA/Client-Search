@@ -531,12 +531,12 @@ describe('runQuery', () => {
     // its workspace after, so no later test's dispatch reaches its query.
     const saved = new Date('2026-12-21T12:00:00.000Z');
     const workspaceId = await newWorkspace();
-    let queryId: string | undefined;
+    let queryIds: string[] = [];
     try {
       await grant(workspaceId, 50);
       const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'xai', sites: ['x'] }] }), saved);
       const [query] = await queriesOf(searchId);
-      queryId = query!.id;
+      queryIds = [query!, ...(await freeQueriesOf(searchId))].map(each => each.id);
       await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved);
       const [backfill] = await runsOf(query!.id);
       const post = `https://x.com/i/status/${(BigInt(saved.getTime() - HOUR_MS) - 1_288_834_974_657n) << 22n}`;
@@ -563,11 +563,12 @@ describe('runQuery', () => {
     } finally {
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
     }
-    // Its query, on the app's keys, outlives the workspace until the next dispatch finds no search on it.
-    const logs = captureLogs();
-    // With its three free-source queries.
-    expect(await dispatchRuns(db, logs.logger, keysOf('hosted'), saved)).toMatchObject({ unused: 4 });
-    expect(await db.select().from(queries).where(eq(queries.id, queryId!))).toEqual([]);
+    // Its queries, on the app's keys, outlive the workspace until the next dispatch finds no search on them. Other test
+    // files leave unused queries behind too, so the count may be higher.
+    expect(queryIds).toHaveLength(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(4);
+    expect((await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved)).unused).toBeGreaterThanOrEqual(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(0);
   });
 
   it('runs a lifetime workspace’s query on its own key and a self-hosted one’s on the saved key, charging neither', async () => {
