@@ -26,10 +26,10 @@ const task: ClaudeTask<z.infer<typeof answer>> = {
 /** The client waits between tries as the answer's own header says, so tests need not. */
 const busy = (status: number, type = 'overloaded_error') => ({ status, headers: { 'retry-after-ms': '1' }, body: { type: 'error', error: { type, message: 'Overloaded' } } });
 
-function ask(signal = new AbortController().signal, endpoint = standIn.origin) {
+function ask(signal = new AbortController().signal, endpoint = standIn.origin, key = 'sk-ant-1') {
   const logs = captureLogs();
   const before = standIn.received().length;
-  return { logs, sent: () => standIn.received().slice(before), done: askClaude(claudeClient(logs.logger, endpoint, 'sk-ant-1'), logs.logger, signal, task) };
+  return { logs, sent: () => standIn.received().slice(before), done: askClaude(claudeClient(logs.logger, endpoint, key), logs.logger, signal, task) };
 }
 
 describe('askClaude', () => {
@@ -135,6 +135,14 @@ describe('askClaude', () => {
     const failure = await done.catch((err: unknown) => err);
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(ClaudeUnavailable);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Claude call stopped', stopped: true }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Claude call stopped' }));
+  });
+
+  it('logs a call that broke before it was sent as an error, not as one that was stopped', async () => {
+    const { done, sent, logs } = ask(undefined, undefined, 'sk-ant-\u2603');
+    await expect(done).rejects.toThrow(TypeError);
+    expect(sent()).toEqual([]);
+    const lines = logs.lines().filter(line => Number(line.level) >= 40);
+    expect(lines).toEqual([expect.objectContaining({ level: 50, msg: 'Claude call broke', task: 'mood reading' })]);
   });
 });

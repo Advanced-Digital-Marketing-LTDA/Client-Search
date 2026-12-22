@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { connect as connectSocket, createServer, type Socket } from 'node:net';
+import { sql } from 'drizzle-orm';
 import { describe, expect, inject, it } from 'vitest';
 import { urlFor } from '../testing/global-setup.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -36,6 +37,26 @@ describe('connect', () => {
     const { pool } = connect(inject('databaseUrl'), captureLogs().logger, { applicationName: 'clientsearch-client-test' });
     expect(pool.options.max).toBe(10);
     await pool.end();
+  });
+
+  it('logs a connection the server kills while it is in use at error, fails its work, and keeps working', async () => {
+    const capture = captureLogs();
+    const { db, pool } = connect(inject('databaseUrl'), capture.logger, { applicationName: 'clientsearch-client-test' });
+    const failed = () => capture.lines().filter(line => line.msg === 'Database connection failed while in use');
+    try {
+      const work = db.transaction(async tx => {
+        const { rows } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+        await withClient(inject('setupDatabaseUrl'), quiet, admin => admin.query('select pg_terminate_backend($1)', [rows[0]!.pid]));
+        // Nothing runs on the connection when it dies.
+        await expect.poll(failed).toHaveLength(1);
+        await tx.execute(sql`select 1`);
+      });
+      await expect(work).rejects.toThrow();
+      expect(failed()[0]).toMatchObject({ level: 50, applicationName: 'clientsearch-client-test', err: expect.anything() });
+      expect((await pool.query('select 1 as one')).rows).toEqual([{ one: 1 }]);
+    } finally {
+      await pool.end();
+    }
   });
 
   it('logs an idle connection the server kills at error, and keeps working', async () => {

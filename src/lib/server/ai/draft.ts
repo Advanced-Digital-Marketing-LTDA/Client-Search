@@ -14,6 +14,7 @@ const unique = (list: readonly string[]) => new Set(list.map(normalPhrase)).size
 /** `[name]` and its like stand for what was taken out of the offer, so a phrase that holds one finds nothing. */
 const unmarked = (text: string) => !/[[\]]/.test(text);
 
+/** What a draft must be to be used. The prompt asks for at least 5 exclusions, but one with fewer still serves. */
 const draft = z.object({
   phrases: z.array(buyerPhrase.refine(unmarked, { message: 'holds a mark' })).min(FEWEST_DRAFTED).max(MOST_PHRASES).refine(unique, { message: 'repeats a phrase' }),
   exclusions: queryFields.exclusions.min(1).refine(list => list.every(unmarked), { message: 'holds a mark' }).refine(unique, { message: 'repeats an exclusion' })

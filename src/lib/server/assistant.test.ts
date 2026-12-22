@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ANSWER_TRIES, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
+import { ANSWER_TRIES, ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { REPLY_LIMIT } from './ai/reply.js';
 import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
-import { creditEntries, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
+import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
 import { creditBalance } from './runner/runs.js';
@@ -12,6 +12,7 @@ import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
+import { connectionCutAfter } from './testing/cut-connection.js';
 import { appConnection } from './testing/database.js';
 import { newFind, newWorkspace } from './testing/finds.js';
 import { sessionsWaitingForLock } from './testing/locks.js';
@@ -31,7 +32,7 @@ afterAll(async () => {
 const NOW = new Date('2026-12-22T15:00:00.000Z');
 const sealKey = randomBytes(32);
 const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings => ({ mode, appKeys: mode === 'hosted' ? { anthropic: { apiKey } } : {}, sealKey });
-const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, now: NOW, ...overrides });
+const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
@@ -70,7 +71,9 @@ describe('replyIdea', () => {
     answerReply();
     const before = claude.received().length;
     const logs = captureLogs();
-    expect(await replyIdea(contextOf({}, logs), workspaceId, findId)).toEqual({ text: REPLY });
+    const writtenAt = new Date(NOW.getTime() + 4_000);
+    const clock = vi.fn(() => writtenAt).mockReturnValueOnce(NOW);
+    expect(await replyIdea(contextOf({ clock }, logs), workspaceId, findId)).toEqual({ text: REPLY });
     const [call] = claude.received().slice(before);
     expect(call!.headers.authorization).toBe('Bearer claude-app');
     expect(claudeRequest(call!)).toMatchObject({
@@ -79,13 +82,30 @@ describe('replyIdea', () => {
       context: { offer: 'Custom pools by [name]' },
       input: { title: 'Need a pool builder', summary: 'Wants a pool, call [phone].', type: 'request', location: 'Austin, Texas', budget: '$50,000' }
     });
-    expect(await replyIdea(contextOf({ now: new Date(NOW.getTime() + 1) }), workspaceId, findId)).toEqual({ text: REPLY });
+    expect(await replyIdea(contextOf({ clock: () => new Date(NOW.getTime() + 1) }), workspaceId, findId)).toEqual({ text: REPLY });
     expect(claude.received()).toHaveLength(before + 1);
     expect(await creditBalance(db, workspaceId)).toBe(4);
     const [charge] = await db.select({ id: creditEntries.id, amount: creditEntries.amount, createdAt: creditEntries.createdAt }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, 'reply idea')));
     expect(charge).toMatchObject({ amount: -1, createdAt: NOW });
-    expect(await ideaOf(workspaceId, findId)).toEqual({ workspaceId, findId, text: REPLY, startedAt: NOW, writtenAt: NOW, chargeId: charge!.id });
+    expect(await ideaOf(workspaceId, findId)).toEqual({ workspaceId, findId, text: REPLY, startedAt: NOW, writtenAt, chargeId: charge!.id });
     expect(logs.raw()).not.toMatch(/permit|Wants a pool/);
+  });
+
+  it('takes contact details and names out of the title, place and budget too', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    await db.update(finds).set({ title: 'Need a pool, ask for Maria Silva' }).where(eq(finds.id, findId));
+    await db.update(findScores).set({ location: 'Austin, Texas, call 512-555-0147', budget: '$50,000, quotes to maria@pools.com' }).where(eq(findScores.findId, findId));
+    answerReply();
+    await replyIdea(contextOf(), workspaceId, findId);
+    expect(claudeRequest(claude.received().at(-1)!).input).toMatchObject({ title: 'Need a pool, ask for [name]', location: 'Austin, Texas, call [phone]', budget: '$50,000, quotes to [email]' });
+  });
+
+  it('refuses to wait for Claude for as long as a reply counts as lost', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    const before = claude.received().length;
+    await expect(replyIdea(contextOf({ timeoutMs: REPLY_LOST_MS }), workspaceId, findId)).rejects.toThrow(RangeError);
+    expect(claude.received()).toHaveLength(before);
+    await expectNothingTaken(workspaceId, findId, 5);
   });
 
   it('takes no credits on a workspace’s own key, on the lifetime plan and on a self-hosted server', async () => {
@@ -167,7 +187,7 @@ describe('replyIdea', () => {
     const { workspaceId, findId } = await scoredFind();
     const before = claude.received().length;
     const first = await askedSlowly({}, workspaceId, findId);
-    expect(await replyIdea(contextOf({ now: new Date(NOW.getTime() + REPLY_LOST_MS - 1) }), workspaceId, findId)).toBe('writing');
+    expect(await replyIdea(contextOf({ clock: () => new Date(NOW.getTime() + REPLY_LOST_MS - 1) }), workspaceId, findId)).toBe('writing');
     expect(await first.answer).toEqual({ text: REPLY });
     expect(claude.received()).toHaveLength(before + 1);
     expect(await creditBalance(db, workspaceId)).toBe(4);
@@ -176,11 +196,22 @@ describe('replyIdea', () => {
   it('never spends one credit on two finds asked for at once', async () => {
     const { workspaceId, findId } = await scoredFind(1);
     const second = await scoredFind(0, { workspaceId });
-    claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
-    const answers = await Promise.all([findId, second.findId].map(each => replyIdea(contextOf(), workspaceId, each)));
-    expect(answers).toContainEqual({ text: REPLY });
-    expect(answers).toContain('no-credits');
-    expect(await creditBalance(db, workspaceId)).toBe(0);
+    answerReply();
+    const own = appConnection('assistant-race');
+    try {
+      let asked!: Promise<ReplyIdea[]>;
+      await db.transaction(async tx => {
+        await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+        asked = Promise.all([findId, second.findId].map(each => replyIdea(contextOf({ db: own.db }), workspaceId, each)));
+        await expect.poll(() => sessionsWaitingForLock(db, 'assistant-race', workspaces), { timeout: 5_000 }).toBe(2);
+      });
+      const answers = await asked;
+      expect(answers).toContainEqual({ text: REPLY });
+      expect(answers).toContain('no-credits');
+      expect(await creditBalance(db, workspaceId)).toBe(0);
+    } finally {
+      await own.pool.end();
+    }
   });
 
   it('starts a lost reply again on the credit it gives back, which a late failure of the first never touches', async () => {
@@ -189,7 +220,7 @@ describe('replyIdea', () => {
     const first = await askedSlowly({ signal: caller.signal }, workspaceId, findId, 5_000);
     const later = new Date(NOW.getTime() + REPLY_LOST_MS);
     const logs = captureLogs();
-    const second = await askedSlowly({ now: later }, workspaceId, findId, 1_000, logs);
+    const second = await askedSlowly({ clock: () => later }, workspaceId, findId, 1_000, logs);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Reply idea was lost while it was written; it is written again', findId }));
     caller.abort(new Error('the user left'));
     await expect(first.answer).rejects.toThrow();
@@ -240,11 +271,44 @@ describe('replyIdea', () => {
     const logs = captureLogs();
     const asked = await askedSlowly({ db: own.db }, workspaceId, findId, 500, logs, claudeAnswer('', { stop_reason: 'refusal' }));
     await own.pool.end();
-    await expect(asked.answer).rejects.toThrow();
+    const failure: unknown = await asked.answer.catch((err: unknown) => err);
+    expect(failure).toMatchObject({ constructor: AggregateError, message: 'The reply idea was not written and its credit was not given back', errors: [expect.any(ClaudeDeclined), expect.any(Error)] });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, findId, chargeId: expect.any(String), err: expect.anything() }));
     expect(await creditBalance(db, workspaceId)).toBe(4);
     await dropLostReplies(db, captureLogs().logger, new Date(NOW.getTime() + REPLY_LOST_MS));
     await expectNothingTaken(workspaceId, findId, 5);
+  });
+
+  it('has the worker give the credit back when the find goes after its server stopped, and never one for a reply that was written', async () => {
+    const lost = await scoredFind();
+    const own = appConnection('assistant-lost-server');
+    const asked = await askedSlowly({ db: own.db }, lost.workspaceId, lost.findId, 500);
+    await own.pool.end();
+    await expect(asked.answer).rejects.toThrow();
+    const written = await scoredFind();
+    answerReply();
+    await replyIdea(contextOf(), written.workspaceId, written.findId);
+    for (const { workspaceId } of [lost, written]) await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
+    const logs = captureLogs();
+    await dropLostReplies(db, logs.logger, new Date(NOW.getTime() + REPLY_LOST_MS - 1));
+    expect(await creditBalance(db, lost.workspaceId)).toBe(4);
+    await dropLostReplies(db, logs.logger, new Date(NOW.getTime() + REPLY_LOST_MS));
+    expect(await creditBalance(db, lost.workspaceId)).toBe(5);
+    expect(await creditBalance(db, written.workspaceId)).toBe(4);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, workspaceIds: [lost.workspaceId] }));
+  });
+
+  it('keeps the charge of a reply that was stored though the connection broke before the server heard of it', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    const cut = await connectionCutAfter('update "reply_ideas"');
+    try {
+      answerReply();
+      await expect(replyIdea(contextOf({ db: cut.db }), workspaceId, findId)).rejects.toThrow();
+    } finally {
+      await cut.close();
+    }
+    expect(await ideaOf(workspaceId, findId)).toMatchObject({ text: REPLY });
+    expect(await creditBalance(db, workspaceId)).toBe(4);
   });
 
   it.each(['a'.repeat(REPLY_LIMIT + 1), ' ', ...['email', 'phone', 'username', 'link', 'name'].map(mark => `Hi [${mark}], ask about permits.`)])('never keeps %j, and takes nothing for it', async reply => {
@@ -278,12 +342,12 @@ describe('the lost-replies job', () => {
     const { workspaceId, findId } = await scoredFind();
     const writing = await scoredFind(0, { workspaceId });
     const kept = await scoredFind(0, { workspaceId });
-    const charge = async () => (await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: 'reply idea' }).returning({ id: creditEntries.id }))[0]!.id;
+    const charge = async (createdAt: Date, reason = 'reply idea hold') => (await db.insert(creditEntries).values({ workspaceId, amount: -1, reason, createdAt }).returning({ id: creditEntries.id }))[0]!.id;
     const longAgo = new Date(NOW.getTime() - REPLY_LOST_MS);
     await db.insert(replyIdeas).values([
-      { workspaceId, findId, startedAt: longAgo, chargeId: await charge() },
-      { workspaceId, findId: writing.findId, startedAt: new Date(longAgo.getTime() + 1), chargeId: await charge() },
-      { workspaceId, findId: kept.findId, startedAt: longAgo, text: REPLY, writtenAt: longAgo, chargeId: await charge() }
+      { workspaceId, findId, startedAt: longAgo, chargeId: await charge(longAgo) },
+      { workspaceId, findId: writing.findId, startedAt: new Date(longAgo.getTime() + 1), chargeId: await charge(new Date(longAgo.getTime() + 1)) },
+      { workspaceId, findId: kept.findId, startedAt: longAgo, text: REPLY, writtenAt: longAgo, chargeId: await charge(longAgo, 'reply idea') }
     ]);
     const logs = captureLogs();
     const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin };
@@ -293,7 +357,7 @@ describe('the lost-replies job', () => {
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await ideaOf(workspaceId, writing.findId)).toMatchObject({ text: null });
     expect(await ideaOf(workspaceId, kept.findId)).toMatchObject({ text: REPLY });
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, findIds: [findId] }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, findIds: [findId], workspaceIds: [workspaceId] }));
   });
 });
 
