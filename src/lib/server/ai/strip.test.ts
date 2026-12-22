@@ -73,9 +73,10 @@ describe('forClaude', () => {
   });
 
   it('lets no phone number through, however it is set out', () => {
+    // None ends in the year of the dates around it, which stay.
     const digits = (length: number) => fc.stringMatching(new RegExp(`^[2-9]\\d{${length - 1}}$`));
     fc.assert(
-      fc.property(around, around, digits(3), digits(3), digits(4), fc.constantFrom('-', '.', ' '), fc.constantFrom('', '+1 ', '1-'), (before, after, area, exchange, line, gap, country) => {
+      fc.property(around, around, digits(3), digits(3), digits(4).filter(line => line !== '2026'), fc.constantFrom('-', '.', ' '), fc.constantFrom('', '+1 ', '1-'), (before, after, area, exchange, line, gap, country) => {
         for (const phone of [`${country}${area}${gap}${exchange}${gap}${line}`, `${country}(${area}) ${exchange}${gap}${line}`, `${area}${exchange}${line}`]) {
           const text = forClaude(`${before} ${phone} ${after}`);
           expect(text).not.toContain(line);
