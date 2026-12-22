@@ -153,3 +153,18 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await search.getByRole('button', { name: 'Yes, delete Pools' }).click();
   await expect(page.getByText('No searches yet.')).toBeVisible();
 });
+
+test('says to pick again when a platform on the page is no longer one, and keeps what was typed', async ({ page }) => {
+  await signInByLink(page, email('unknown-platform'), 'new account');
+  await page.goto('/settings/keys');
+  await saveKey(page, 'Perplexity');
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools for homeowners in Austin, Texas');
+  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder');
+  await page.getByRole('checkbox', { name: 'Reddit' }).evaluate(box => box.setAttribute('value', 'a-platform-of-before'));
+  await page.getByRole('button', { name: 'Save search' }).click();
+  await expect(page.getByText('Pick from the list.')).toBeVisible();
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
+  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).toBeChecked();
+});

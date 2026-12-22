@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { finds, findScores, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
-import type { KeySettings } from '../providers/keys.js';
+import { saveProviderKey, type KeySettings } from '../providers/keys.js';
 import { MAX_PENDING, MAX_UNREADABLE } from '../sources/jetstream.js';
 import { appConnection, ownerConnection } from '../testing/database.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
@@ -37,7 +37,13 @@ const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomWord()}`;
 const search = (phrase: string): NewSearch => ({ name: 'Deck leads', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
-const newWorkspace = async () => (await db.insert(workspaces).values({ name: 'Live test' }).returning({ id: workspaces.id }))[0]!.id;
+const newWorkspace = async (lifetimeAt: Date | null = null) => (await db.insert(workspaces).values({ name: 'Live test', lifetimeAt }).returning({ id: workspaces.id }))[0]!.id;
+/** Saves a workspace on the lifetime plan the keys its searches run on. */
+const saveOwnKeys = async (workspaceId: string) => {
+  for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, keys.sealKey, workspaceId, provider, { apiKey: `own-${workspaceId}` }, new Date());
+};
+/** Has Claude take no more calls on the workspace's own key for now, and answer on every other. */
+const limitKeyOf = (workspaceId: string) => claude.respond(MESSAGES_PATH, request => (request.headers.authorization === `Bearer own-${workspaceId}` ? { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } } : claudeAnswer(PLAIN_SCORE)));
 const findsOf = (workspaceId: string) =>
   db
     .select({ url: finds.url, title: finds.title, site: finds.site, publishedAt: finds.publishedAt, searchId: workspaceFinds.searchId })
@@ -275,6 +281,49 @@ describe('listenToBluesky', () => {
     listening.stop.abort();
     await listening.done;
     expect(await savedCursor()).toBe(seq + 1);
+  });
+
+  it('gives a post to the rest at once while Claude limits one workspace’s own key, and to that one once it may', async () => {
+    const [rest, limited] = [await newWorkspace(), await newWorkspace(SAVED_AT)];
+    const [phrase, other] = [newPhrase(), newPhrase()];
+    await saveOwnKeys(limited);
+    for (const workspaceId of [rest, limited]) await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    await saveSearch(db, captureLogs().logger, keys, rest, search(other), SAVED_AT);
+    const seq = 9_400_000 + Math.floor(Math.random() * 1_000_000);
+    limitKeyOf(limited);
+    const listening = listen(settingsOf({ giveUpAfter: 1_000 }));
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq, {}, phrase));
+    connection.send(jetstreamPost(seq + 1, {}, other));
+    await expect.poll(async () => (await findsOf(rest)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([postUrl(seq), postUrl(seq + 1)]);
+    // Its place stays at the post one workspace still waits for.
+    await expect.poll(savedCursor, { timeout: 5_000 }).toBe(seq);
+    expect(await findsOf(limited)).toEqual([]);
+    answerScores(claude);
+    await expect.poll(async () => (await findsOf(limited)).map(find => find.url), { timeout: 5_000 }).toEqual([postUrl(seq)]);
+    listening.stop.abort();
+    await listening.done;
+    expect(await savedCursor()).toBe(seq + 1);
+  });
+
+  it('leaves a post out, logged, for a workspace whose own key Claude limits again and again', async () => {
+    const [rest, limited] = [await newWorkspace(), await newWorkspace(SAVED_AT)];
+    const phrase = newPhrase();
+    await saveOwnKeys(limited);
+    for (const workspaceId of [rest, limited]) await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 9_500_000 + Math.floor(Math.random() * 1_000_000);
+    limitKeyOf(limited);
+    const listening = listen(settingsOf({ giveUpAfter: 3 }));
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq, {}, phrase));
+    const leftOut = () => listening.logs.lines().filter(line => line.msg === 'Bluesky posts left out for the workspaces whose own key Claude limits');
+    await expect.poll(leftOut, { timeout: 5_000 }).toHaveLength(1);
+    expect(leftOut()[0]).toMatchObject({ level: 50, limited: [limited], uris: [expect.stringMatching(new RegExp(`/3msx${seq}$`))], tries: 3 });
+    listening.stop.abort();
+    await listening.done;
+    answerScores(claude);
+    expect([await findsOf(rest), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
+    expect(await savedCursor()).toBe(seq);
   });
 
   it('reads on while Claude takes its time, however many posts come', async () => {

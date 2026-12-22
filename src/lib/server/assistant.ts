@@ -137,6 +137,12 @@ async function findAsked(db: Queryable, ask: Ask) {
   return find ?? null;
 }
 
+/** The find's reply idea when it was written before, or null. */
+async function writtenReply(db: Queryable, ask: Ask): Promise<{ text: string } | null> {
+  const [idea] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
+  return idea?.text ? { text: idea.text } : null;
+}
+
 function missing(logger: Logger, ask: Ask): 'missing' {
   logger.debug(ask, 'No reply idea: the workspace has no such find');
   return 'missing';
@@ -208,6 +214,20 @@ async function dropReply({ db, logger }: AssistantContext, ask: Ask, begun: Begu
   }
 }
 
+/** Has Claude write a reply idea that was begun, and keeps it. When Claude writes none, it is dropped and its credit given back. */
+async function writeBegun(context: AssistantContext, ask: Ask, begun: Begun, write: (signal: AbortSignal) => Promise<string>): Promise<{ text: string } | 'declined'> {
+  try {
+    const text = await inTime(context, write);
+    await keepReply(context, ask, begun, text);
+    return { text };
+  } catch (err) {
+    context.logger.warn({ ...ask, err }, 'Reply idea not written');
+    await dropReply(context, ask, begun, err);
+    if (err instanceof ClaudeDeclined) return 'declined';
+    throw err;
+  }
+}
+
 /**
  * The reply idea of a workspace's find, written on the first ask and kept, so later asks cost nothing. On the app's
  * keys it takes one credit, held in the transaction that records it, before Claude is called, charged with the text,
@@ -220,21 +240,12 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   const ask: Ask = { workspaceId, findId };
   const find = await findAsked(db, ask);
   if (find === null) return missing(logger, ask);
-  const [written] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
-  if (written?.text) return { text: written.text };
+  const written = await writtenReply(db, ask);
+  if (written !== null) return written;
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
   const business = await businessOf(db, logger, workspaceId);
   const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  try {
-    const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
-    await keepReply(context, ask, begun, text);
-    return { text };
-  } catch (err) {
-    logger.warn({ ...ask, err }, 'Reply idea not written');
-    await dropReply(context, ask, begun, err);
-    if (err instanceof ClaudeDeclined) return 'declined';
-    throw err;
-  }
+  return writeBegun(context, ask, begun, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
 }

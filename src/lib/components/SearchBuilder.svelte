@@ -6,7 +6,6 @@
   import { submitting } from '#lib/forms.js';
   import { asksTheSame, expectedFinds, monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
-  import type { SiteId } from '#lib/search/sites.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
   import type { Preview } from '#lib/server/preview.js';
   import type { Builder, SearchValues } from '#lib/server/search-builder.js';
@@ -41,11 +40,13 @@
   const errors = $derived(form?.errors ?? {});
   const phraseList = $derived(phrasesIn(phrases));
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
+  /** The picked platforms the page knows: the form may send back one that is gone since, whose field then shows its error. */
+  const knownSites = $derived(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).filter(id => sites.includes(id)));
   /** The search as an estimate counts it, on these engines. */
   const searchOn = (picked: readonly string[]) => ({
     everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
     providers: builder.providers.filter(provider => picked.includes(provider.id)),
-    sites: sites as SiteId[]
+    sites: knownSites
   });
   const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phraseList.length });
   const estimate = $derived(estimateOf(providers));
