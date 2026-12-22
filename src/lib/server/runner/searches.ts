@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, notExists, notInArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { EXAMPLES_LIMIT, ratedExample } from '../ai/score.js';
@@ -6,7 +6,7 @@ import { emailSchedule } from '../alerts/schedule.js';
 import { emailFields } from '../alerts/settings.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { DEFAULT_MIN_SCORE, queries, searches, searchQueries, workspaces } from '../db/schema.js';
+import { DEFAULT_MIN_SCORE, queries, queryRuns, searches, searchQueries, workspaces } from '../db/schema.js';
 import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../providers/keys.js';
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
@@ -99,10 +99,12 @@ export async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings
   return workspace.lifetimeAt !== null;
 }
 
-/** Where the queries a search runs now left off, by what they ask where, and whether they looked back already: one whose first run was not made yet is still where the query it replaced left off. */
+/** Where the queries a search runs now left off, by what they ask where, and whether they looked back already: one whose first run is not done yet, also when it is queued, is still where the query it replaced left off. */
 async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPlan) => { coveredUntil: Date; lookedBack: boolean } | undefined> {
-  const coveredUntil = sql`case when ${searchQueries.backfilledAt} is null then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
-  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil, lookedBack: sql<boolean>`${searchQueries.backfilledAt} is not null or coalesce(${searchQueries.resumes}, false)` }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
+  const onItsWay = and(eq(queryRuns.queryId, searchQueries.queryId), eq(queryRuns.searchId, searchQueries.searchId), eq(queryRuns.status, 'started'));
+  const lookedBack = and(isNotNull(searchQueries.backfilledAt), notExists(tx.select().from(queryRuns).where(onItsWay)))!;
+  const coveredUntil = sql`case when not (${lookedBack}) then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
+  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil, lookedBack: sql<boolean>`(${lookedBack}) or coalesce(${searchQueries.resumes}, false)` }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
   return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text);
 }
 
@@ -195,7 +197,8 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
-    // First, for a change of plan locks the workspace and then its searches.
+    if ((await tx.$count(searches, searchOf(workspaceId, searchId))) === 0) return changed(logger, workspaceId, searchId, 'replaced', false);
+    // Before the search is locked, for a change of plan locks the workspace and then its searches.
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.

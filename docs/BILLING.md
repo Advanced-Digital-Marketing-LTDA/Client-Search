@@ -13,7 +13,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 | Pack | $57.99 once | 10,000 | `clientsearch_credits_10000` |
 
 - **Plan credits expire.** Each paid month starts at 2,000: what is left of the month before is taken back when the next month is paid, or a day after the month is over. That day keeps searches going while the payment is on its way. Credits a run holds when its month ends still go to that run.
-- **Pack credits never expire**, and stay when the plan ends. Plan credits are spent first.
+- **Pack credits never expire**, and stay when the plan ends. Plan credits are spent first, then the oldest pack's.
 - **The lifetime plan** moves the workspace's searches to its own provider keys, and each waits until the keys it needs are saved. It uses no credits, and those left stay unused. The monthly plan ends at once.
 - **1,000 lifetime places** (`lifetime_places`). A checkout for the plan holds one while it is open, so no one pays for a place that is not there. The place is free again when the checkout runs out, the payment is refunded or the account is deleted.
 - **With no credits left**, a workspace's searches on paid providers wait. Those on the free sources go on while its plan is paid, and wait too when it has neither a paid plan nor credits.
@@ -38,7 +38,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 
 ## Refunds
 
-Refund a payment in full in Stripe, and the app takes back what it bought, once: what is left of the pack's or the month's credits, or the lifetime plan, whose searches go back to the app's keys and to credits. To end the monthly plan too, cancel its subscription in Stripe. A refund in part takes nothing back. While a run or reply idea holds some of the workspace's credits, the refund waits and is tried again. A payment the buyer's bank returns counts as refunded once its dispute is lost.
+Refund a payment in full in Stripe, and the app takes back what it bought, once: what is left of the pack's or the month's credits (packs are used oldest first, and one never makes up for another), or the lifetime plan, whose searches go back to the app's keys and to credits. To end the monthly plan too, cancel its subscription in Stripe. A refund in part takes nothing back. While a run or reply idea holds some of the workspace's credits, the refund waits and is tried again. A payment the buyer's bank returns counts as refunded once its dispute is lost.
 
 ## Deleted accounts
 

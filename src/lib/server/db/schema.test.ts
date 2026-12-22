@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
+import { LIFETIME_PLACES } from '../../pricing.js';
 import { appConnection } from '../testing/database.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
 import { uniqueKind } from '../testing/jobs.js';
-import { accessLogs, expiredFinds, finds, jobs, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
+import { accessLogs, expiredFinds, finds, jobs, lifetimePlaces, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -87,6 +88,12 @@ describe('workspace finds', () => {
     const [find, workspace] = [await newFind(), await newWorkspace()];
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: randomUUID(), findId: find.id }))).toBe('23503');
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: randomUUID() }))).toBe('23503');
+  });
+});
+
+describe('lifetime places', () => {
+  it('refuses one that is not for sale', async () => {
+    for (const number of [0, LIFETIME_PLACES + 1]) expect(await pgCode(db.insert(lifetimePlaces).values({ number, workspaceId: (await newWorkspace()).id }))).toBe('23514');
   });
 });
 

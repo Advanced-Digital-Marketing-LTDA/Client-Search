@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
@@ -138,10 +139,32 @@ export async function expirePlanCredits(db: Database, logger: Logger, now: Date,
   );
 }
 
+/** What the entry that takes back a pack names as its source. */
+const REFUND_OF = 'refund:';
+
+/** How many credits are left of a pack, none once it was taken back. What the plan's credits did not pay for came off the packs, oldest first. */
+async function leftOfPack(tx: Queryable, workspaceId: string, packId: string): Promise<number> {
+  const refund = alias(creditEntries, 'refund');
+  const takenBack = tx.select().from(refund).where(eq(refund.source, sql`${REFUND_OF} || ${creditEntries.source}`));
+  const packs = await tx
+    .select({ id: creditEntries.id, amount: creditEntries.amount })
+    .from(creditEntries)
+    .where(and(eq(creditEntries.workspaceId, workspaceId), gt(creditEntries.amount, 0), isNull(creditEntries.expiresAt), notExists(takenBack)))
+    .orderBy(desc(creditEntries.createdAt), desc(creditEntries.id));
+  const { total, plan } = await creditsLeft(tx, workspaceId);
+  let there = Math.max(0, total - plan);
+  for (const { id, amount } of packs) {
+    const left = Math.min(amount, there);
+    if (id === packId) return left;
+    there -= left;
+  }
+  return 0;
+}
+
 /**
- * Takes back what is left of what a refunded payment, named by its source, gave: of a pack no more than there is beside
- * the plan's credits, and of a month its own. The caller calls it once for a pack. Throws while credits are held, for
- * how many are left is known only once the run or reply idea that holds them is done; the worker then tries again.
+ * Takes back what is left of what a refunded payment, named by its source, gave, once however often it is told of.
+ * Throws while credits are held, for how many are left is known only once the run or reply idea that holds them is
+ * done; the worker then tries again.
  */
 export async function takeBack(tx: Queryable, logger: Logger, source: string, now: Date): Promise<void> {
   const { id, workspaceId, amount, expiresAt } = single(await tx.select().from(creditEntries).where(eq(creditEntries.source, source)));
@@ -152,9 +175,8 @@ export async function takeBack(tx: Queryable, logger: Logger, source: string, no
     throw new Error(`Credits of ${source} cannot be taken back while ${held} of its workspace are held`);
   }
   if (expiresAt !== null) return expire(tx, logger, workspaceId, now, month => month.id === id, REFUND_REASON);
-  const { total, plan } = await creditsLeft(tx, workspaceId);
-  const taken = Math.min(amount, Math.max(0, total - plan));
-  if (taken > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -taken, reason: REFUND_REASON, createdAt: now });
+  const taken = await leftOfPack(tx, workspaceId, id);
+  if (taken > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -taken, reason: REFUND_REASON, source: `${REFUND_OF}${source}`, createdAt: now });
   logger.info({ workspaceId, source, credits: amount, taken }, 'Credits of a refunded pack taken back');
 }
 

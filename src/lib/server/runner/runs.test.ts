@@ -295,7 +295,8 @@ describe('updateSearch', () => {
     const logs = captureLogs();
     expect(await update(stranger, searchId, search(), updatedAt, logs)).toBe(false);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Search changed', workspaceId: stranger, searchId, found: false }));
-    expect(await update(workspaceId, randomUUID(), search(), updatedAt)).toBe(false);
+    // Also in a workspace that has no key for what it asks.
+    for (const owner of [workspaceId, await newWorkspace(updatedAt)]) expect(await update(owner, randomUUID(), search(), updatedAt)).toBe(false);
     await expect(update(workspaceId, searchId, search({ phrases: [] }), updatedAt)).rejects.toThrow(/phrases/);
     const refused = await update(workspaceId, searchId, search({ routes: [{ provider: 'tavily', sites: ['reddit'] }] }), updatedAt).catch((err: unknown) => err);
     expect(refused).toBeInstanceOf(NoProviderKey);
@@ -327,14 +328,17 @@ describe('moveSearches', () => {
     const now = nextNow();
     const cases = [
       { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 2 },
+      // Its look-back was queued and not made yet.
+      { savedDaysAgo: 2, lookedBack: true, queued: true, moves: [0], since: 7 },
       { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 2 },
       { savedDaysAgo: 45, lookedBack: true, moves: [0], since: 30 },
       { savedDaysAgo: 2, lookedBack: false, moves: [1, 0], since: 7 }
     ];
-    for (const { savedDaysAgo, lookedBack, moves, since } of cases) {
+    for (const { savedDaysAgo, lookedBack, queued, moves, since } of cases) {
       const savedAt = daysBefore(now, savedDaysAgo);
       const { workspaceId, searchId } = await paidFor(search({ lookBack: '7d', frequency: '7d' }), savedAt);
       if (lookedBack) await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
+      if (queued) await db.insert(queryRuns).values({ queryId: (await queriesOf(searchId))[0]!.id, searchId, since: daysBefore(savedAt, 7), until: savedAt, startedAt: savedAt });
       for (const [step, daysAgo] of moves.entries()) await move(db, workspaceId, step % 2 === 0 ? savedAt : null, daysBefore(now, daysAgo));
       expect(await firstRunOf(searchId, now)).toMatchObject([{ searchId, since: daysBefore(now, since), until: now }]);
     }

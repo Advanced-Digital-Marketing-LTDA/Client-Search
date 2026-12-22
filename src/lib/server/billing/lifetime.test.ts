@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
+import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { Database, Queryable } from '../db/client.js';
@@ -16,11 +17,11 @@ import type { ProductId } from './products.js';
 import type { TestStripe } from '../testing/stripe.js';
 import { syncSubscription } from './accounts.js';
 import { settleCheckout, startCheckout } from './checkouts.js';
-import { creditBalance, creditsLeft, grantPack } from './credits.js';
+import { creditBalance, creditsLeft, grantPack, grantsOf } from './credits.js';
 import { END_BILLING_JOB, queueEnd } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
 import { settleInvoice } from './invoices.js';
-import { placesFor, startLifetime } from './lifetime.js';
+import { freePlace, holdPlace, placesFor, startLifetime } from './lifetime.js';
 import { StripeFailed, type AskStripe } from './stripe.js';
 
 const bench = billingBench();
@@ -193,6 +194,59 @@ describe('the lifetime plan', () => {
     expect(places).not.toContain(undefined);
   });
 
+  it('has a checkout wait for the place another one is taking, and then take the next', async () => {
+    const [first, second] = [await newWorkspace(db), await newWorkspace(db)];
+    const name = `place-${randomUUID()}`;
+    const [own, observer] = [appConnection(name), appConnection()];
+    try {
+      let taking!: Promise<boolean>;
+      await db.transaction(async tx => {
+        expect(await holdPlace(tx, quiet(), first.id)).toBe(true);
+        taking = own.db.transaction(on => holdPlace(on, quiet(), second.id));
+        await expect.poll(() => sessionsWaitingForLock(observer.db, name, lifetimePlaces), { timeout: 5_000 }).toBe(1);
+      });
+      expect(await taking).toBe(true);
+      expect(await placeOf(second.id)).toBeGreaterThan((await placeOf(first.id))!);
+    } finally {
+      await Promise.all([own.pool.end(), observer.pool.end()]);
+    }
+  });
+
+  it('gives out the lowest free place, also one that was freed', async () => {
+    const step = fc.record({ buyer: fc.nat({ max: 4 }), refunded: fc.boolean() });
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { maxLength: 15 }), steps =>
+        unseen(db, async tx => {
+          // Locked, so no other test takes a place meanwhile.
+          await tx.execute(sql`lock table ${lifetimePlaces} in share row exclusive mode`);
+          const buyers = await tx.insert(workspaces).values(Array.from({ length: 5 }, () => ({ name: 'Buyer' }))).returning({ id: workspaces.id });
+          const taken = new Set((await tx.select({ number: lifetimePlaces.number }).from(lifetimePlaces)).map(({ number }) => number));
+          const has = new Map<string, number>();
+          for (const { buyer, refunded } of steps) {
+            const { id } = buyers[buyer]!;
+            const place = has.get(id);
+            if (place !== undefined) {
+              // A place that is paid for stays taken until the payment is refunded.
+              await tx.update(workspaces).set({ lifetimeAt: refunded ? null : LATER }).where(eq(workspaces.id, id));
+              await freePlace(tx, quiet(), id);
+              if (refunded) has.delete(id);
+              if (refunded) taken.delete(place);
+            } else {
+              let lowest = 1;
+              while (taken.has(lowest)) lowest += 1;
+              expect(await holdPlace(tx, quiet(), id)).toBe(true);
+              has.set(id, lowest);
+              taken.add(lowest);
+            }
+            expect(await placeOf(id, tx)).toBe(has.get(id));
+            expect((await placesFor(tx, id)).places).toBe(LIFETIME_PLACES - taken.size);
+          }
+        })
+      ),
+      { numRuns: 25 }
+    );
+  });
+
   it('sells no more places than there are, and sells one again once a checkout for it ran out', async () => {
     // Unseen, because no other test could buy the plan while its places are taken.
     await unseen(db, async tx => {
@@ -233,6 +287,17 @@ describe('a refund', () => {
     await refunded(charge);
     expect(await creditsLeft(db, workspaceId)).toEqual({ total: 5_000, plan: 0 });
     expect((await checkoutsOf(workspaceId)).map(({ product, outcome }) => [product, outcome])).toEqual([['monthly', 'paid'], ['credits_1500', 'refunded']]);
+  });
+
+  it('of a pack that is used up leaves the pack bought after it, and of that one takes the rest', async () => {
+    const { workspaceId, paid: first } = await bought('credits_1500');
+    const { paid: second } = await bought('credits_5000', workspaceId);
+    await db.insert(creditEntries).values({ workspaceId, amount: -1_600, reason: 'test run' });
+    await refunded(stripe.refund(first));
+    expect(await creditBalance(db, workspaceId)).toBe(4_900);
+    await refunded(stripe.refund(second));
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+    expect((await grantsOf(db, workspaceId)).map(({ credits }) => credits)).toEqual([-4_900, 5_000, 1_500]);
   });
 
   it('takes back what is left of a month and leaves the packs', async () => {

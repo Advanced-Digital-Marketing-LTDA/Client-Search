@@ -50,18 +50,17 @@ describe('credits', () => {
           const { id } = await newWorkspace(tx);
           // What the workspace should hold: each month that is not over, soonest to end first, its packs, and what is held.
           let months: { end: number; left: number }[] = [];
-          let pack = 0;
-          let sold: ReturnType<typeof bought>[] = [];
+          let packs: (ReturnType<typeof bought> & { left: number })[] = [];
           let holds: { id: string; credits: number }[] = [];
           const held = () => holds.reduce((sum, hold) => sum + hold.credits, 0);
-          const plan = () => months.reduce((sum, month) => sum + month.left, 0);
+          const leftIn = (lots: { left: number }[]) => lots.reduce((sum, lot) => sum + lot.left, 0);
           const take = (wanted: number) => {
-            for (const month of months) {
-              const taken = Math.min(month.left, wanted);
-              month.left -= taken;
+            for (const lot of [...months, ...packs]) {
+              const taken = Math.min(lot.left, wanted);
+              lot.left -= taken;
               wanted -= taken;
             }
-            pack -= wanted;
+            expect(wanted).toBe(0);
           };
           for (const [day, each] of steps.entries()) {
             const now = at(day);
@@ -74,19 +73,18 @@ describe('credits', () => {
             } else if (each.kind === 'pack') {
               const paid = bought(id, each.credits);
               await tx.transaction(inner => grantPack(inner, quiet(), paid, now));
-              sold = [...sold, paid];
-              pack += each.credits;
+              packs = [...packs, { ...paid, left: each.credits }];
             } else if (each.kind === 'refund') {
-              const paid = sold[each.of];
+              const paid = packs[each.of % packs.length];
               if (!paid) continue;
               // How many are left is known only once nothing is held, so the refund is tried again then.
               if (holds.length > 0) {
                 await expect(tx.transaction(inner => takeBack(inner, quiet(), paid.source, now))).rejects.toThrow('are held');
                 continue;
               }
-              sold = sold.filter(other => other !== paid);
-              await takeBack(tx, quiet(), paid.source, now);
-              pack -= Math.min(paid.credits, Math.max(0, pack));
+              // What was used of it stays used, and no other pack makes up for it. Told of again, it takes nothing more.
+              packs = packs.filter(other => other !== paid);
+              for (let time = 0; time < 2; time += 1) await takeBack(tx, quiet(), paid.source, now);
             } else if (each.kind === 'over') {
               const [soonest] = months;
               if (soonest) await tx.update(creditEntries).set({ expiresAt: now }).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.expiresAt, at(soonest.end)), isNull(creditEntries.expiredAt)));
@@ -103,7 +101,7 @@ describe('credits', () => {
                 await spend(id, hold.credits, now, tx);
                 take(hold.credits);
               }
-            } else if (each.credits <= plan() + pack - held()) {
+            } else if (each.credits <= leftIn(months) + leftIn(packs) - held()) {
               if (each.kind === 'hold') {
                 const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -each.credits, reason: 'search run hold', createdAt: now }).returning({ id: creditEntries.id });
                 holds = [...holds, { id: hold!.id, credits: each.credits }];
@@ -113,8 +111,8 @@ describe('credits', () => {
                 take(each.credits);
               }
             }
-            const total = plan() + pack - held();
-            expect(await creditsLeft(tx, id)).toEqual({ total, plan: Math.min(total, plan()) });
+            const total = leftIn(months) + leftIn(packs) - held();
+            expect(await creditsLeft(tx, id)).toEqual({ total, plan: Math.min(total, leftIn(months)) });
           }
         })
       ),
