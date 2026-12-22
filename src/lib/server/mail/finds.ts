@@ -55,14 +55,15 @@ export function findsMessage(to: string, origin: string, search: { id: string; n
   const lead = others.length === 0 ? `Your search “${name}” has a new find.` : `Your search “${name}” has ${finds.length} new finds.`;
   const rest = more === 0 ? 'See all its finds in ClientSearch' : `See the other ${more} in ClientSearch`;
   const texts = listed.map(find => [heading(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
-  const items = listed.map(
-    find =>
-      `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(heading(find))}</a></strong><br>${escapeHtml(facts(find, now))}${find.title === null ? '' : `<br>${escapeHtml(find.summary)}`}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`
-  );
+  const items = listed.map(find => {
+    const summary = find.title === null ? '' : `<br>${escapeHtml(find.summary)}`;
+    return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(heading(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`;
+  });
+  const paragraphs = [lead, ...texts, `${rest}: ${inbox.href}`, `Pause emails from this search: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
   return {
     to,
     subject: others.length === 0 ? `New find: ${short(heading(first))}` : `${finds.length} new finds: ${short(name)}`,
-    text: `${[lead, ...texts, `${rest}: ${inbox.href}`, `Pause emails from this search: ${pause}\nUnsubscribe from all email alerts: ${stop}`].join('\n\n')}\n`,
+    text: paragraphs.join('\n\n') + '\n',
     html: `<p>${escapeHtml(lead)}</p>${items.join('')}<p><a href="${escapeHtml(inbox.href)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">Pause emails from this search</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
     unsubscribe: stop
   };

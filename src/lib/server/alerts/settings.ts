@@ -28,7 +28,7 @@ export function emailScheduleOf(search: Pick<EmailFields, 'emailFrequency' | 'em
 }
 
 /** Pauses the emails of a workspace's search, or resumes them for the finds that come from `now` on; the inbox keeps the earlier ones. Returns false when the workspace has no such search or it emails no finds. */
-export async function pauseEmails(db: Database, logger: Logger, workspaceId: string, searchId: string, pause: boolean, now: Date): Promise<boolean> {
+export function pauseEmails(db: Database, logger: Logger, workspaceId: string, searchId: string, pause: boolean, now: Date): Promise<boolean> {
   return db.transaction(async tx => {
     const [search] = await tx
       .select()
