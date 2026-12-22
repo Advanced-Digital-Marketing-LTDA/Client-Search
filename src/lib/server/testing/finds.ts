@@ -7,9 +7,9 @@ export function randomHash(): string {
   return randomBytes(32).toString('hex');
 }
 
-/** A random word of lower-case letters, so no part of it reads as a phone number. */
+/** A random word of consonants, so no part of it reads as a phone number, or as a surname such as those that end in "ov" or "ez". */
 export function randomWord(): string {
-  return Array.from(randomBytes(10), byte => String.fromCharCode(97 + (byte % 26))).join('');
+  return Array.from(randomBytes(12), byte => 'bcdfghjklmnpqrst'.charAt(byte % 16)).join('');
 }
 
 /** A find with a unique link, first seen now unless a time is given. */
