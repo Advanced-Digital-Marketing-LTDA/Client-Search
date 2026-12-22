@@ -530,7 +530,7 @@ export const queryRuns = pgTable(
   ]
 );
 
-/** A change to a workspace's credits: a grant is positive, a charge for a run negative. The balance is their sum. */
+/** A change to a workspace's credits: a grant is positive, a charge for a run or a reply idea negative. The balance is their sum. */
 export const creditEntries = pgTable(
   'credit_entries',
   {
@@ -564,6 +564,8 @@ export const replyIdeas = pgTable(
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     foreignKey({ name: 'reply_ideas_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade'),
+    // Deleting a charge looks for the reply ideas that name it.
+    index('reply_ideas_charge_id_idx').on(table.chargeId),
     check('reply_ideas_written_with_text', sql`(${table.text} is null) = (${table.writtenAt} is null)`)
   ]
 );

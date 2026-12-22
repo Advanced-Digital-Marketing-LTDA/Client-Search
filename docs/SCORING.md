@@ -33,7 +33,7 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit before `saveSearch()`. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit before `saveSearch()`. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 
@@ -41,8 +41,9 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 - **Credits.** On the app's keys it takes 1 credit. The charge and the row are recorded in one transaction, with the workspace locked, before Claude is called; when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.
-- **A reply lost with its server** (a row with no text, 2 minutes old) is written again on the next ask, on the same charge, logged at `warn`.
-- **Failures.** When Claude is busy, down or turns down the key, `Reply idea not written` is logged at `warn` and the call throws. When it refuses the find or gives no usable answer, the call returns `declined`.
+- **A reply lost with its server** (a row with no text, 2 minutes old) is dropped and its credit given back, logged at `warn`: by the next ask, which starts a new one, or by the worker's `lost-replies` job, every 5 minutes.
+- **Its find deleted meanwhile.** The user still gets the text; when Claude writes none, the credit is given back all the same.
+- **Failures.** When Claude is busy, down, takes more than a minute or turns down the key, `Reply idea not written` is logged at `warn` and the call throws. When it refuses the find or gives no usable answer, the call returns `declined`.
 
 ## Tests
 

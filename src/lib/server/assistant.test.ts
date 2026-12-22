@@ -1,15 +1,20 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ClaudeUnavailable } from './ai/claude.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ANSWER_TRIES, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { REPLY_LIMIT } from './ai/reply.js';
-import { draftFor, REPLY_LOST_MS, replyIdea, type AssistantContext } from './assistant.js';
+import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
 import { creditEntries, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
+import { jobHandlers } from './jobs/kinds.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
 import { creditBalance } from './runner/runs.js';
+import { OFFER_LIMIT } from './runner/searches.js';
+import { SEARCH_ENDPOINTS } from './search/adapter.js';
+import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
 import { appConnection } from './testing/database.js';
 import { newFind, newWorkspace } from './testing/finds.js';
+import { sessionsWaitingForLock } from './testing/locks.js';
 import { captureLogs, type CapturedLogs } from './testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from './testing/search-stand-in.js';
 
@@ -26,22 +31,38 @@ afterAll(async () => {
 const NOW = new Date('2026-12-22T15:00:00.000Z');
 const sealKey = randomBytes(32);
 const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings => ({ mode, appKeys: mode === 'hosted' ? { anthropic: { apiKey } } : {}, sealKey });
-const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, signal: new AbortController().signal, now: NOW, ...overrides });
+const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, now: NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */
-async function scoredFind(credits = 5) {
-  const { id: workspaceId } = await newWorkspace(db);
+async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string } = {}) {
+  const workspaceId = given.workspaceId ?? (await newWorkspace(db)).id;
   if (credits > 0) await db.insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools by John Smith', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
-  const find = await newFind(db);
-  await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, searchId: search!.id });
-  await db.insert(findScores).values({ workspaceId, findId: find.id, type: 'request', intent: 90, summary: 'Wants a pool, call 512-555-0147.', location: 'Austin, Texas', budget: '$50,000', scoredAt: NOW });
-  return { workspaceId, findId: find.id, searchId: search!.id };
+  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
+  const findId = given.findId ?? (await newFind(db)).id;
+  await db.insert(workspaceFinds).values({ workspaceId, findId, searchId: search!.id });
+  await db.insert(findScores).values({ workspaceId, findId, type: 'request', intent: 90, summary: 'Wants a pool, call 512-555-0147.', location: 'Austin, Texas', budget: '$50,000', scoredAt: NOW });
+  return { workspaceId, findId, searchId: search!.id };
 }
 const ideaOf = async (workspaceId: string, findId: string) => (await db.select().from(replyIdeas).where(and(eq(replyIdeas.workspaceId, workspaceId), eq(replyIdeas.findId, findId))))[0];
+
+/** Asks for a reply that Claude takes a while to give, and waits until Claude has the call. */
+async function askedSlowly(overrides: Partial<AssistantContext>, workspaceId: string, findId: string, delayMs = 500, logs = captureLogs(), answer = claudeAnswer({ reply: REPLY })) {
+  const before = claude.received().length;
+  claude.answer(MESSAGES_PATH, { ...answer, delayMs });
+  const asked = replyIdea(contextOf(overrides, logs), workspaceId, findId);
+  // It is awaited by the test, which may do so only after it has failed.
+  asked.catch(() => undefined);
+  await vi.waitFor(() => expect(claude.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+  return { answer: asked };
+}
+
+async function expectNothingTaken(workspaceId: string, findId: string, balance: number) {
+  expect(await creditBalance(db, workspaceId)).toBe(balance);
+  expect(await ideaOf(workspaceId, findId)).toBeUndefined();
+}
 
 describe('replyIdea', () => {
   it('writes a reply from the find as it is stored for one credit, and gives the same one again for none', async () => {
@@ -54,6 +75,7 @@ describe('replyIdea', () => {
     expect(call!.headers.authorization).toBe('Bearer claude-app');
     expect(claudeRequest(call!)).toMatchObject({
       model: 'claude-sonnet-5-6',
+      output_config: { effort: 'low' },
       context: { offer: 'Custom pools by [name]' },
       input: { title: 'Need a pool builder', summary: 'Wants a pool, call [phone].', type: 'request', location: 'Austin, Texas', budget: '$50,000' }
     });
@@ -93,50 +115,149 @@ describe('replyIdea', () => {
     expect(await creditBalance(db, mine.workspaceId)).toBe(5);
   });
 
-  it('gives the credit back when Claude writes none, and writes one on a later ask', async () => {
+  it('gives a reply it kept to a workspace that has no credits or key left', async () => {
     const { workspaceId, findId } = await scoredFind(1);
-    claude.answer(MESSAGES_PATH, down);
+    answerReply();
+    await replyIdea(contextOf(), workspaceId, findId);
+    expect(await replyIdea(contextOf({ keys: { ...keysOf('hosted'), appKeys: {} } }), workspaceId, findId)).toEqual({ text: REPLY });
+  });
+
+  it('keeps apart the replies, offers and credits of two workspaces with the same find', async () => {
+    const mine = await scoredFind();
+    const other = await scoredFind(5, { findId: mine.findId, offer: 'Pool cleaning' });
+    answerReply('Mine.');
+    answerReply('Theirs.');
+    for (const [{ workspaceId, findId }, text, offer] of [[mine, 'Mine.', 'Custom pools by [name]'], [other, 'Theirs.', 'Pool cleaning']] as const) {
+      expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text });
+      expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer });
+      expect(await creditBalance(db, workspaceId)).toBe(4);
+    }
+    expect(await ideaOf(mine.workspaceId, mine.findId)).toMatchObject({ text: 'Mine.' });
+  });
+
+  it.each([
+    ['is down', down, ClaudeUnavailable],
+    ['turns down the key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }, ClaudeKeyRefused]
+  ])('gives the credit back when Claude %s, and writes one on a later ask', async (_what, answer, failure) => {
+    const { workspaceId, findId } = await scoredFind(1);
+    claude.answer(MESSAGES_PATH, answer);
     const logs = captureLogs();
-    await expect(replyIdea(contextOf({}, logs), workspaceId, findId)).rejects.toBeInstanceOf(ClaudeUnavailable);
+    await expect(replyIdea(contextOf({}, logs), workspaceId, findId)).rejects.toBeInstanceOf(failure);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Reply idea not written', workspaceId, findId, err: expect.anything() }));
-    expect(await creditBalance(db, workspaceId)).toBe(1);
-    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
-    expect(await replyIdea(contextOf(), workspaceId, findId)).toBe('declined');
-    expect(await creditBalance(db, workspaceId)).toBe(1);
-    expect(await ideaOf(workspaceId, findId)).toBeUndefined();
+    await expectNothingTaken(workspaceId, findId, 1);
     answerReply();
     expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text: REPLY });
     expect(await creditBalance(db, workspaceId)).toBe(0);
   });
 
-  it('writes one reply on one credit when it is asked twice at once', async () => {
+  it('gives the credit back when the caller stops it, and when Claude takes too long', async () => {
+    for (const stopped of [true, false]) {
+      const { workspaceId, findId } = await scoredFind();
+      const caller = new AbortController();
+      const asked = await askedSlowly({ signal: caller.signal, timeoutMs: stopped ? 60_000 : 300 }, workspaceId, findId, 5_000);
+      if (stopped) caller.abort(new Error('the user left'));
+      const failure = await asked.answer.then(() => null, (err: unknown) => err);
+      expect(failure instanceof ClaudeUnavailable).toBe(!stopped);
+      expect(failure).toBeInstanceOf(Error);
+      await expectNothingTaken(workspaceId, findId, 5);
+    }
+  });
+
+  it('writes one reply on one credit when it is asked again while it is written', async () => {
     const { workspaceId, findId } = await scoredFind();
-    claude.respond(MESSAGES_PATH, () => ({ ...claudeAnswer({ reply: REPLY }), delayMs: 200 }));
     const before = claude.received().length;
-    const answers = await Promise.all([1, 2, 3].map(() => replyIdea(contextOf(), workspaceId, findId)));
-    expect(answers.filter(answer => answer === 'writing')).toHaveLength(2);
-    expect(answers).toContainEqual({ text: REPLY });
+    const first = await askedSlowly({}, workspaceId, findId);
+    expect(await replyIdea(contextOf({ now: new Date(NOW.getTime() + REPLY_LOST_MS - 1) }), workspaceId, findId)).toBe('writing');
+    expect(await first.answer).toEqual({ text: REPLY });
     expect(claude.received()).toHaveLength(before + 1);
     expect(await creditBalance(db, workspaceId)).toBe(4);
   });
 
-  it('writes again, on the charge it has, a reply lost while it was written, and not before', async () => {
-    const { workspaceId, findId } = await scoredFind();
-    const [charge] = await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: 'reply idea' }).returning({ id: creditEntries.id });
-    await db.insert(replyIdeas).values({ workspaceId, findId, startedAt: NOW, chargeId: charge!.id });
-    expect(await replyIdea(contextOf({ now: new Date(NOW.getTime() + REPLY_LOST_MS - 1) }), workspaceId, findId)).toBe('writing');
+  it('never spends one credit on two finds asked for at once', async () => {
+    const { workspaceId, findId } = await scoredFind(1);
+    const second = await scoredFind(0, { workspaceId });
     claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
-    const logs = captureLogs();
-    expect(await replyIdea(contextOf({ now: new Date(NOW.getTime() + REPLY_LOST_MS) }, logs), workspaceId, findId)).toEqual({ text: REPLY });
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Reply idea was lost while it was written; it is written again', findId }));
-    expect(await creditBalance(db, workspaceId)).toBe(4);
-    expect(await ideaOf(workspaceId, findId)).toMatchObject({ text: REPLY, chargeId: charge!.id });
+    const answers = await Promise.all([findId, second.findId].map(each => replyIdea(contextOf(), workspaceId, each)));
+    expect(answers).toContainEqual({ text: REPLY });
+    expect(answers).toContain('no-credits');
+    expect(await creditBalance(db, workspaceId)).toBe(0);
   });
 
-  it('never keeps a reply that is too long or repeats a mark', async () => {
+  it('starts a lost reply again on the credit it gives back, which a late failure of the first never touches', async () => {
+    const { workspaceId, findId } = await scoredFind(1);
+    const caller = new AbortController();
+    const first = await askedSlowly({ signal: caller.signal }, workspaceId, findId, 5_000);
+    const later = new Date(NOW.getTime() + REPLY_LOST_MS);
+    const logs = captureLogs();
+    const second = await askedSlowly({ now: later }, workspaceId, findId, 1_000, logs);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Reply idea was lost while it was written; it is written again', findId }));
+    caller.abort(new Error('the user left'));
+    await expect(first.answer).rejects.toThrow();
+    expect(await second.answer).toEqual({ text: REPLY });
+    expect(await ideaOf(workspaceId, findId)).toMatchObject({ text: REPLY, startedAt: later });
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+  });
+
+  it('gives a reply whose find was deleted meanwhile, without keeping it, and gives the credit back when there is none', async () => {
+    for (const written of [true, false]) {
+      const { workspaceId, findId } = await scoredFind();
+      const logs = captureLogs();
+      const asked = await askedSlowly({}, workspaceId, findId, 500, logs, written ? claudeAnswer({ reply: REPLY }) : claudeAnswer('', { stop_reason: 'refusal' }));
+      await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
+      expect(await asked.answer).toEqual(written ? { text: REPLY } : 'declined');
+      expect(await ideaOf(workspaceId, findId)).toBeUndefined();
+      expect(await creditBalance(db, workspaceId)).toBe(written ? 4 : 5);
+      expect(logs.lines().some(line => String(line.msg).startsWith('Reply idea not kept'))).toBe(written);
+    }
+  });
+
+  it('asks Claude for nothing when, while it waits for its turn, its find is deleted or its reply is written', async () => {
+    const own = appConnection('assistant-turns');
+    try {
+      for (const deleted of [true, false]) {
+        const { workspaceId, findId } = await scoredFind();
+        const before = claude.received().length;
+        let asked!: Promise<ReplyIdea>;
+        await db.transaction(async tx => {
+          await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+          asked = replyIdea(contextOf({ db: own.db }), workspaceId, findId);
+          await expect.poll(() => sessionsWaitingForLock(db, 'assistant-turns', workspaces), { timeout: 5_000 }).toBe(1);
+          if (deleted) await tx.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
+          else await tx.insert(replyIdeas).values({ workspaceId, findId, text: REPLY, startedAt: NOW, writtenAt: NOW });
+        });
+        expect(await asked).toEqual(deleted ? 'missing' : { text: REPLY });
+        expect(claude.received()).toHaveLength(before);
+        expect(await creditBalance(db, workspaceId)).toBe(5);
+      }
+    } finally {
+      await own.pool.end();
+    }
+  });
+
+  it('fails, logged at error, when the credit cannot be given back, which the worker then gives back', async () => {
     const { workspaceId, findId } = await scoredFind();
-    for (const reply of ['a'.repeat(REPLY_LIMIT + 1), 'Hi [name], ask about permits.', ' ']) answerReply(reply);
+    const own = appConnection('assistant-lost-database');
+    const logs = captureLogs();
+    const asked = await askedSlowly({ db: own.db }, workspaceId, findId, 500, logs, claudeAnswer('', { stop_reason: 'refusal' }));
+    await own.pool.end();
+    await expect(asked.answer).rejects.toThrow();
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, findId, chargeId: expect.any(String), err: expect.anything() }));
+    expect(await creditBalance(db, workspaceId)).toBe(4);
+    await dropLostReplies(db, captureLogs().logger, new Date(NOW.getTime() + REPLY_LOST_MS));
+    await expectNothingTaken(workspaceId, findId, 5);
+  });
+
+  it.each(['a'.repeat(REPLY_LIMIT + 1), ' ', ...['email', 'phone', 'username', 'link', 'name'].map(mark => `Hi [${mark}], ask about permits.`)])('never keeps %j, and takes nothing for it', async reply => {
+    const { workspaceId, findId } = await scoredFind();
+    for (let tries = 0; tries < ANSWER_TRIES; tries += 1) answerReply(reply);
     expect(await replyIdea(contextOf(), workspaceId, findId)).toBe('declined');
+    await expectNothingTaken(workspaceId, findId, 5);
+  });
+
+  it('takes the longest reply', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    answerReply('a'.repeat(REPLY_LIMIT));
+    expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text: 'a'.repeat(REPLY_LIMIT) });
   });
 
   it('goes with its workspace’s find, and the charge stays', async () => {
@@ -152,14 +273,52 @@ describe('replyIdea', () => {
   });
 });
 
+describe('the lost-replies job', () => {
+  it('gives back the credit of a reply lost with its server, and leaves the others', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    const writing = await scoredFind(0, { workspaceId });
+    const kept = await scoredFind(0, { workspaceId });
+    const charge = async () => (await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: 'reply idea' }).returning({ id: creditEntries.id }))[0]!.id;
+    const longAgo = new Date(NOW.getTime() - REPLY_LOST_MS);
+    await db.insert(replyIdeas).values([
+      { workspaceId, findId, startedAt: longAgo, chargeId: await charge() },
+      { workspaceId, findId: writing.findId, startedAt: new Date(longAgo.getTime() + 1), chargeId: await charge() },
+      { workspaceId, findId: kept.findId, startedAt: longAgo, text: REPLY, writtenAt: longAgo, chargeId: await charge() }
+    ]);
+    const logs = captureLogs();
+    const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin };
+    const job = { id: randomUUID(), kind: 'lost-replies', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'assistant-test', lockedUntil: NOW };
+    await jobHandlers(db, runner)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
+    expect(await creditBalance(db, workspaceId)).toBe(3);
+    expect(await ideaOf(workspaceId, findId)).toBeUndefined();
+    expect(await ideaOf(workspaceId, writing.findId)).toMatchObject({ text: null });
+    expect(await ideaOf(workspaceId, kept.findId)).toMatchObject({ text: REPLY });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, findIds: [findId] }));
+  });
+});
+
 describe('draftFor', () => {
   const drafted = { phrases: Array.from({ length: 10 }, (_, n) => `need a pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] };
 
   it('drafts a search on the workspace’s key, for no credits', async () => {
     const { workspaceId } = await scoredFind(0);
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    expect(await draftFor(contextOf(), workspaceId, 'Custom pools')).toEqual(drafted);
+    expect(await draftFor(contextOf(), workspaceId, ' Custom pools ')).toEqual(drafted);
+    const call = claude.received().at(-1)!;
+    expect(call.headers.authorization).toBe('Bearer claude-app');
+    expect(claudeRequest(call).input).toEqual({ offer: 'Custom pools' });
     expect(await creditBalance(db, workspaceId)).toBe(0);
+  });
+
+  it('refuses, logged, an offer no search may have, without asking Claude', async () => {
+    const { workspaceId } = await scoredFind();
+    const before = claude.received().length;
+    for (const offer of [' ', 'a'.repeat(OFFER_LIMIT + 1)]) {
+      const logs = captureLogs();
+      await expect(draftFor(contextOf({}, logs), workspaceId, offer)).rejects.toThrow('refused');
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not drafted: its offer is not valid', workspaceId }));
+    }
+    expect(claude.received()).toHaveLength(before);
   });
 
   it('says why there is no draft, and fails, logged, when Claude is down', async () => {

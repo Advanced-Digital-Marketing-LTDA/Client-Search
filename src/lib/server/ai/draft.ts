@@ -8,7 +8,7 @@ import { askClaude } from './claude.js';
 import { forClaude } from './strip.js';
 
 /** The fewest buyer phrases a draft holds. */
-export const FEWEST_DRAFTED = 10;
+const FEWEST_DRAFTED = 10;
 
 const unique = (list: readonly string[]) => new Set(list.map(normalPhrase)).size === list.length;
 /** `[name]` and its like stand for what was taken out of the offer, so a phrase that holds one finds nothing. */

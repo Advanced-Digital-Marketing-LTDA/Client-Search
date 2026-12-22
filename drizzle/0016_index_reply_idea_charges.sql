@@ -1,0 +1,1 @@
+CREATE INDEX "reply_ideas_charge_id_idx" ON "reply_ideas" USING btree ("charge_id");
