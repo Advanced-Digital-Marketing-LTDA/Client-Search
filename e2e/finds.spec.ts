@@ -43,8 +43,13 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await page.getByLabel('Lowest score').selectOption('');
   await page.getByRole('button', { name: 'Show finds' }).click();
   const deck = page.getByRole('link', { name: 'Deck builder wanted', exact: true });
+  const asked: string[] = [];
+  page.on('request', request => asked.push(request.url()));
+  // Past the wait after which SvelteKit loads a link the pointer rests on.
+  await page.clock.install();
   await deck.hover();
-  await page.waitForTimeout(300);
+  await page.clock.runFor(1_000);
+  expect(asked.filter(url => new URL(url).pathname.startsWith('/app/'))).toEqual([]);
   await page.reload();
   await expect(titles(page)).toHaveText(['Pool builder wanted', 'Deck builder wanted', 'Fence builder wanted']);
   await deck.click();

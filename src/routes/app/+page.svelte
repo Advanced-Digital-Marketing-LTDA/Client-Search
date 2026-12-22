@@ -65,7 +65,7 @@
 
     <nav aria-label="Lists of finds" class="lists">
       {#each Object.entries(LISTS) as [show, name] (show)}
-        <a href={listed({ show: show as FindQuery['show'], page: 1 })} aria-current={inbox.query.show === show ? 'page' : undefined}>{name}</a>
+        <a class="button" href={listed({ show: show as FindQuery['show'], page: 1 })} aria-current={inbox.query.show === show ? 'page' : undefined}>{name}</a>
       {/each}
     </nav>
 
@@ -90,6 +90,7 @@
         Search
         <select name="search" value={inbox.query.search}>
           <option value="">Every search</option>
+          {#if inbox.query.search !== '' && !inbox.searches.some(search => search.id === inbox.query.search)}<option value={inbox.query.search}>A search you no longer have</option>{/if}
           {#each inbox.searches as search (search.id)}<option value={search.id}>{search.name}</option>{/each}
         </select>
       </label>
@@ -100,32 +101,34 @@
     {#if form?.did}<p class="success" role="status">{DONE[form.did]}</p>{/if}
     {#if navigating.to}<p class="muted" role="status">Loading…</p>{/if}
 
-    <ol class="finds" aria-busy={navigating.to !== null}>
-      {#each inbox.finds as find (find.id)}
-        <li class="card">
-          <!-- Opening a find marks it as opened, so its page is not loaded before it is asked for. -->
-          <h2><a href={resolve('/app/finds/[id]', { id: find.id })} data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
-          <FindFacts {find} now={inbox.now} />
-          <div class="actions">
-            <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>
-            {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
-            {#if find.status === 'hidden'}{@render press('unhide', 'Unhide', find)}{:else}{@render press('hide', 'Hide', find)}{/if}
-          </div>
-        </li>
-      {:else}
-        <li class="card">
-          {#if inbox.lower > 0}
-            <p>Nothing here scores high enough. <a href={listed({ score: '0' })}>Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
-          {:else if inbox.query.page > 1}
-            <p>No more finds. <a href={listed({ page: 1 })}>Go to the newest</a></p>
-          {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== ''}
-            <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '' })}>Show every find in this list</a></p>
-          {:else}
-            <p>{EMPTY[inbox.query.show]}</p>
-          {/if}
-        </li>
-      {/each}
-    </ol>
+    {#if inbox.finds.length > 0}
+      <ol class="finds" aria-busy={navigating.to !== null}>
+        {#each inbox.finds as find (find.id)}
+          <li class="card">
+            <!-- Opening a find marks it as opened, so its page is not loaded before it is asked for. -->
+            <h2><a href={resolve('/app/finds/[id]', { id: find.id })} data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
+            <FindFacts {find} now={inbox.now} />
+            <div class="actions">
+              <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post on {find.site}: {nameOf(find)}">Open post on {find.site}</a>
+              {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
+              {#if find.status === 'hidden'}{@render press('unhide', 'Unhide', find)}{:else}{@render press('hide', 'Hide', find)}{/if}
+            </div>
+          </li>
+        {/each}
+      </ol>
+    {:else}
+      <div class="card empty" aria-busy={navigating.to !== null}>
+        {#if inbox.lower > 0}
+          <p>Nothing here scores high enough. <a href={listed({ score: '0' })}>Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
+        {:else if inbox.query.page > 1}
+          <p>No more finds. <a href={listed({ page: 1 })}>Go to the newest</a></p>
+        {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== ''}
+          <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '' })}>Show every find in this list</a></p>
+        {:else}
+          <p>{EMPTY[inbox.query.show]}</p>
+        {/if}
+      </div>
+    {/if}
     {#if inbox.finds.length > 0 && (inbox.query.page > 1 || inbox.more)}
       <nav aria-label="Pages of finds" class="actions">
         {#if inbox.query.page > 1}<a class="button" href={listed({ page: inbox.query.page - 1 })}>Newer finds</a>{/if}
@@ -141,11 +144,11 @@
   section.stack p { margin: 0; }
   .lists, .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   .lists { margin: 1rem 0; }
-  .lists a { padding: .4rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); text-decoration: none; }
   .lists a[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .85rem; align-items: end; margin-bottom: 1rem; }
   .finds { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
   .finds li { display: grid; gap: .5rem; min-width: 0; }
-  .finds p, .finds h2 { margin: 0; overflow-wrap: anywhere; }
-  .finds h2 { font-size: 1.1rem; }
+  .empty { margin-bottom: 1rem; }
+  .empty p { margin: 0; }
+  .finds h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
 </style>

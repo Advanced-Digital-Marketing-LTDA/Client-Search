@@ -11,9 +11,8 @@ import { searchesOf } from '#lib/server/runner/searches.js';
 import { inWorkspace, ownedWorkspaceOf } from '#lib/server/workspaces.js';
 import type { Actions, PageServerLoad } from './$types';
 
-/** What someone has to do before finds come in. Only the owner can fill in the profile and build searches. */
-function nextStep(owner: boolean, hasBusiness: boolean, hasSearches: boolean): 'business' | 'search' | null {
-  if (!owner) return null;
+/** What is left to do before finds come in. */
+function nextStep(hasBusiness: boolean, hasSearches: boolean): 'business' | 'search' | null {
   if (!hasBusiness) return 'business';
   return hasSearches ? null : 'search';
 }
@@ -35,7 +34,7 @@ export const load: PageServerLoad = async event => {
     httpError(event.locals, 500, 'Your account has no workspace. Contact support with the reference on this page.');
   }
   const searches = await searchesOf(db, log, workspace.id);
-  const toDo = (await businessOf(db, log, workspace.id)) === null ? ('business' as const) : searches.length === 0 ? ('search' as const) : null;
+  const toDo = nextStep((await businessOf(db, log, workspace.id)) !== null, searches.length > 0);
   const { finds, more, lower } = await findsOf(db, log, workspace.id, query.data);
   return { email: user.email, inbox: { workspace: workspace.name, toDo, searches: searches.map(({ id, name }) => ({ id, name })), query: query.data, finds, more, lower, now: new Date() } };
 };
