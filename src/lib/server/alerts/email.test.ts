@@ -19,8 +19,9 @@ import { found as foundIn, newOwner as newOwnerIn, NO_EMAILS, type FoundFields, 
 import { newPushBrowser } from '../testing/push-browser.js';
 import { saveDevice } from './devices.js';
 import { dispatchAlerts } from './dispatch.js';
-import { EMAIL_ATTEMPTS, EMAIL_JOB, failedEmails, MOST_AT_ONCE, sendAlert, type EmailSettings } from './email.js';
+import { EMAIL_JOB, failedEmails, MOST_AT_ONCE, sendAlert, type EmailSettings } from './email.js';
 import type { EmailSchedule } from './schedule.js';
+import { SEND_ATTEMPTS } from './send.js';
 import { emailFields, emailScheduleOf, pauseEmails, searchOfEmailKey, stopEmails } from './settings.js';
 
 const { db, pool } = appConnection();
@@ -71,7 +72,7 @@ const toldIn = async (notificationId: string) => (await db.select({ findId: noti
 const told = async (workspaceId: string) => Promise.all((await notificationsOf(workspaceId)).map(async ({ id }) => (await toldIn(id)).sort()));
 const nextAt = async (searchId: string) => (await db.select({ at: searches.emailNextAt }).from(searches).where(eq(searches.id, searchId)))[0]!.at;
 const mailsTo = (email: string) => catcher.messages().filter(mail => mail.to.includes(email));
-const jobOf = (attempt: number): ClaimedJob => ({ id: randomUUID(), kind: EMAIL_JOB, payload: {}, attempt, maxAttempts: EMAIL_ATTEMPTS, lockedBy: 'alerts-test', lockedUntil: new Date() });
+const jobOf = (attempt: number): ClaimedJob => ({ id: randomUUID(), kind: EMAIL_JOB, payload: {}, attempt, maxAttempts: SEND_ATTEMPTS, lockedBy: 'alerts-test', lockedUntil: new Date() });
 const send = (notificationId: string, now: Date, { settings = alerts, attempt = 1, logs = captureLogs() }: { settings?: EmailSettings; attempt?: number; logs?: ReturnType<typeof captureLogs> } = {}) =>
   sendAlert(db, settings, { notificationId }, { job: jobOf(attempt), logger: logs.logger, now });
 
@@ -382,10 +383,10 @@ describe('emails whose job failed', () => {
 
   it('are recorded as failed by the next dispatch, whatever failed them, and show on the searches page for a week whatever came after', async () => {
     const { now, owner, search, failing, stopping, fine } = await threeQueued();
-    const locked = { status: 'running' as const, attempts: EMAIL_ATTEMPTS, lockedBy: 'alerts-test', lockedUntil: now };
+    const locked = { status: 'running' as const, attempts: SEND_ATTEMPTS, lockedBy: 'alerts-test', lockedUntil: now };
     const [held] = await db.update(jobs).set(locked).where(jobFor(failing.id)).returning();
     await db.update(jobs).set(locked).where(jobFor(stopping.id));
-    await failJob(db, quiet(), { ...jobOf(EMAIL_ATTEMPTS), id: held!.id }, new Error('no owner'), now);
+    await failJob(db, quiet(), { ...jobOf(SEND_ATTEMPTS), id: held!.id }, new Error('no owner'), now);
     await send(fine.id, now);
     await dispatchAlerts(db, quiet(), now);
     const states = async () => Object.fromEntries((await notificationsOf(owner.workspaceId)).map(each => [each.id, each.failedAt]));

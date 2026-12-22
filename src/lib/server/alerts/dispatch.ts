@@ -1,8 +1,9 @@
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
-import { emailsDue, queueEmails, recordFailedEmails, type EmailSettings, type Queued } from './email.js';
+import { EMAILS, emailsDue, queueEmails, type EmailSettings, type Queued } from './email.js';
 import { pushesDue, queuePush, type PushSettings } from './push.js';
 import type { AlertChannel } from './record.js';
+import { recordFailed } from './send.js';
 
 /** What the worker needs to send alerts on every channel. */
 export interface AlertSettings extends EmailSettings {
@@ -33,7 +34,7 @@ async function queueEach(db: Database, logger: Logger, now: Date, channel: Alert
 
 /** Queues the emails of every search whose email is due, after recording those queued before that failed for good. */
 async function dispatchEmails(db: Database, logger: Logger, now: Date): Promise<Dispatched> {
-  await recordFailedEmails(db, logger, now);
+  await recordFailed(db, logger, EMAILS, now);
   return queueEach(db, logger, now, 'email', await emailsDue(db, now), queueEmails);
 }
 
