@@ -1,6 +1,6 @@
 # Scoring
 
-Claude reads each new find once, on the worker, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
+Claude reads each new find on the worker, for each workspace whose search it matches, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
 
 ## What a find gets
 

@@ -118,9 +118,15 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
   };
   let queued: number | null = null;
   let reading: number | null = null;
+  /** The post being read, which may still wait for room once the connection that brought it has failed. */
+  let taking: { seq: number; done: Promise<void> } | null = null;
+  // A new connection sends again every post from its cursor on, and none of them may wait twice.
   const onPost = async (post: BlueskyPost) => {
-    // Jetstream sends the event at the cursor again, which must not wait twice.
-    if (post.seq === queued) return;
+    if (queued !== null && post.seq <= queued) return;
+    if (taking?.seq !== post.seq) taking = { seq: post.seq, done: take(post).finally(() => (taking = null)) };
+    await taking.done;
+  };
+  const take = async (post: BlueskyPost) => {
     reading = post.seq;
     for (const query of await matching()) {
       const find = blueskyFind(post, query);
@@ -164,10 +170,15 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
   /** Scores and gives out posts of one query. */
   const give = async (matches: readonly Match[]) => {
     const { query } = matches[0]!;
+    const uris = matches.map(match => match.post.uri);
     const recipients = await recipientsOf(db, logger, settings.keys, query, null);
+    if (recipients.length === 0) {
+      logger.warn({ queryId: query.id, uris }, 'Bluesky posts dropped: no search on their query can take them');
+      return;
+    }
     const scored = await scoreFound(db, { logger, signal: stop, claude: settings.claude }, matches.map(match => match.found), recipients);
     const { stored, given, expired } = await db.transaction(tx => deliver(tx, scored.finds, clock()));
-    logger.debug({ queryId: query.id, uris: matches.map(match => match.post.uri), recipients: recipients.length, stored, given, expired: expired + scored.expired }, 'Bluesky posts given out');
+    logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired: expired + scored.expired }, 'Bluesky posts given out');
   };
   const leaveOut = async (match: Match, err: unknown, failures: number) => {
     const { seq, uri } = match.post;

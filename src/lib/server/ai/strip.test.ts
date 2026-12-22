@@ -80,4 +80,17 @@ describe('forClaude', () => {
       })
     );
   });
+
+  it('lets no name through after words that introduce one', () => {
+    const name = fc.stringMatching(/^[A-Z][b-df-hj-np-tv-z]{2,8}$/);
+    const cue = fc.constantFrom('my name is', 'My name is', 'Regards,', 'ask for', 'Posted by', 'Meu nome é', 'Me chamo', 'Mrs.', 'Dr');
+    fc.assert(
+      fc.property(around, around, cue, name, fc.option(name, { nil: undefined }), (before, after, cue, first, last) => {
+        const text = forClaude(`${before} ${cue} ${last === undefined ? first : `${first} ${last}`}, ${after}`);
+        expect(text).not.toContain(first);
+        if (last !== undefined) expect(text).not.toContain(last);
+        expect(text).toContain('[name]');
+      })
+    );
+  });
 });
