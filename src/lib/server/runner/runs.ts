@@ -8,8 +8,8 @@ import { single } from '../db/rows.js';
 import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
-import { resolveProviderKey, UnreadableKey, type KeySettings } from '../providers/keys.js';
-import { keySourceFor } from '../providers/registry.js';
+import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
+import { keySourceFor, type ProviderId } from '../providers/registry.js';
 import type { SearchEndpoints } from '../search/adapter.js';
 import { siteGroups } from '../../search/sites.js';
 import { ADAPTERS, searchProvider } from '../search/run.js';
@@ -105,17 +105,17 @@ export interface Recipient {
   ownClaudeKey: boolean;
 }
 
-/** The key a workspace's finds are scored on, or null, after logging, when it has none that can be read. */
-async function claudeKeyOf(db: Queryable, logger: Logger, keys: KeySettings, queryId: string, workspaceId: string): Promise<Pick<Recipient, 'claudeKey' | 'ownClaudeKey'> | null> {
+/** The key a workspace's run uses for a provider, or null, after logging, when it has none that can be read. */
+async function keyFor(db: Queryable, logger: Logger, keys: KeySettings, queryId: string, workspaceId: string, provider: ProviderId): Promise<ResolvedKey | null> {
   try {
-    const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
-    if (key?.credentials.apiKey !== undefined) return { claudeKey: key.credentials.apiKey, ownClaudeKey: key.source === 'workspace' };
-    logger.warn({ queryId, workspaceId }, 'Run left out a workspace: it has no Claude key to score finds with');
+    const key = await resolveProviderKey(db, logger, keys, workspaceId, provider);
+    if (key === null) logger.warn({ queryId, workspaceId, provider }, 'Run left out a workspace: it has no key for a provider the run needs');
+    return key;
   } catch (err) {
     if (!(err instanceof UnreadableKey)) throw err;
-    logger.error({ queryId, workspaceId, err }, 'Run left out a workspace: its Claude key cannot be read');
+    logger.error({ queryId, workspaceId, provider, err }, 'Run left out a workspace: its key for a provider the run needs cannot be read');
+    return null;
   }
-  return null;
 }
 
 /** A run whose fewest credits are set aside before it calls its provider, adding each hold's id to `ids`. */
@@ -142,7 +142,7 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
 
 /**
  * The workspaces a run of the query is for: each with a search on it that is not paused, or only `searchId`'s for a
- * first run. A workspace with no Claude key to score finds with is left out. So is one of the hosted service with no paid
+ * first run. A workspace with no key of its own for the provider, or no Claude key to score finds with, is left out. So is one of the hosted service with no paid
  * plan and no credits, on a free source too, one whose run takes credits and that holds fewer than the run's fewest,
  * and one on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
  * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
@@ -179,11 +179,12 @@ export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySetti
       logger.info({ queryId: query.id, workspaceId: link.workspaceId }, 'Run left out a workspace: it has no paid plan and no credits');
       continue;
     }
-    const claude = await claudeKeyOf(db, logger, keys, query.id, link.workspaceId);
+    if (source === 'workspace' && (await keyFor(db, logger, keys, query.id, link.workspaceId, provider as ProviderId)) === null) continue;
+    const claude = await keyFor(db, logger, keys, query.id, link.workspaceId, 'anthropic');
     if (claude === null) continue;
     const charged = keys.mode === 'hosted' && source === 'app';
     if (charged && !(await setAside(db, logger, query.id, link.workspaceId, least, hold))) continue;
-    recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, asks: link.asks, charged, ...claude });
+    recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, asks: link.asks, charged, claudeKey: claude.credentials.apiKey!, ownClaudeKey: claude.source === 'workspace' });
   }
   return recipients;
 }

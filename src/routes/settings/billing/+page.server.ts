@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { accountOf, subscribed, waitForCredits } from '#lib/server/billing/accounts.js';
-import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout } from '#lib/server/billing/checkouts.js';
+import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
 import { creditsLeft, grantsOf } from '#lib/server/billing/credits.js';
+import { placesFor } from '#lib/server/billing/lifetime.js';
 import { openPortal } from '#lib/server/billing/portal.js';
 import { PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
 import { StripeFailed } from '#lib/server/billing/stripe.js';
@@ -18,7 +19,7 @@ import type { Actions, PageServerLoad } from './$types';
 type Billing = NonNullable<ReturnType<typeof appServices>['billing']>;
 
 /** How the checkout the user comes back from went, after giving the workspace what it paid for. Null when the page was opened without one. */
-async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'paid' | 'expired' | 'failed' | 'unknown' | null> {
+async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | NonNullable<Checkout['outcome']> | null> {
   const { log } = event.locals;
   const id = event.url.searchParams.get(CHECKOUT_PARAM);
   if (id === null) return null;
@@ -43,10 +44,11 @@ export const load: PageServerLoad = async event => {
   if (billing === null) return { billing: null };
   const { log } = event.locals;
   const { db } = webDatabase();
+  const checkout = await cameBack(event, billing, await ownWorkspace(event, 'plan and credits'));
+  // Read once the checkout is settled, which can have given it the lifetime plan.
   const workspace = await ownWorkspace(event, 'plan and credits');
-  const checkout = await cameBack(event, billing, workspace);
   const account = await accountOf(db, workspace.id);
-  const plan = account && subscribed(account) ? { status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt } : null;
+  const plan = !workspace.lifetime && account && subscribed(account) ? { status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt } : null;
   const [credits, grants] = [await creditsLeft(db, workspace.id), await grantsOf(db, workspace.id)];
   log.debug({ workspaceId: workspace.id, plan: plan?.status ?? null, credits: credits.total, checkout }, 'Plan and credits read');
   return {
@@ -59,12 +61,21 @@ export const load: PageServerLoad = async event => {
       credits,
       wait: await waitForCredits(db, workspace.id),
       grants,
-      products: PRODUCT_IDS.map(id => ({ id, credits: PRODUCTS[id].credits, cents: PRODUCTS[id].cents, monthly: PRODUCTS[id].monthly }))
+      ...(await placesFor(db, workspace.id)),
+      products: PRODUCT_IDS.map(id => ({ id, credits: PRODUCTS[id].credits, cents: PRODUCTS[id].cents, kind: PRODUCTS[id].kind }))
     }
   };
 };
 
-const buyForm = z.object({ product: z.enum(PRODUCT_IDS, 'Pick the plan or a pack.') });
+const buyForm = z.object({ product: z.enum(PRODUCT_IDS, 'Pick a plan or a pack.') });
+
+/** Why a checkout was not opened. */
+const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
+  subscribed: 'You already have the monthly plan.',
+  lifetime: 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.',
+  'sold-out': 'Every lifetime place is taken.',
+  opening: 'A checkout for this is opening already. Try again in five minutes.'
+};
 
 /** Runs a step that sends the workspace's owner to one of Stripe's pages, or says why it could not. */
 async function toStripe(event: RequestEvent, step: (billing: Billing, workspace: OwnedWorkspace) => Promise<URL | ReturnType<typeof formError>>) {
@@ -97,15 +108,9 @@ export const actions: Actions = {
         event.locals.log.warn({ workspaceId: workspace.id }, 'Checkout not opened: no such product');
         return formError(400, form.failure.data.errors.product!);
       }
-      if (workspace.lifetime) {
-        event.locals.log.warn({ workspaceId: workspace.id }, 'Checkout not opened: the workspace has the lifetime plan');
-        return formError(409, 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.');
-      }
       const { email } = signedIn(event).user;
       const started = await startCheckout(webDatabase().db, ask, event.locals.log, appServices().origin, { workspaceId: workspace.id, email }, form.data.product, new Date());
-      if (started === 'subscribed') return formError(409, 'You already have the monthly plan.');
-      if (started === 'opening') return formError(409, 'A checkout for this is opening already. Try again in five minutes.');
-      return started;
+      return started instanceof URL ? started : formError(409, NOT_OPENED[started]);
     }),
   manage: event =>
     toStripe(event, async ({ ask }, workspace) => {

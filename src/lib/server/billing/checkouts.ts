@@ -1,13 +1,15 @@
 import { and, eq, isNull, lte } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import type { Database } from '../db/client.js';
+import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { checkouts } from '../db/schema.js';
 import { eachAlone } from '../jobs/each-alone.js';
+import { isLifetime } from '../providers/keys.js';
 import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.js';
-import { grantPack } from './credits.js';
+import { grantPack, lockCredits, SOURCES } from './credits.js';
 import { settleInvoice } from './invoices.js';
+import { freePlace, holdPlace, startLifetime } from './lifetime.js';
 import { priceOf, PRODUCTS, type ProductId } from './products.js';
 import { StripeFailed, type AskStripe } from './stripe.js';
 
@@ -42,10 +44,17 @@ export async function checkoutOf(db: Database, workspaceId: string, id: string):
   return (await db.select().from(checkouts).where(and(eq(checkouts.id, id), eq(checkouts.workspaceId, workspaceId))))[0] ?? null;
 }
 
-/** Closes a checkout, unless it was closed meanwhile. */
-async function close(db: Pick<Database, 'update'>, logger: Logger, checkout: Checkout, outcome: NonNullable<Checkout['outcome']>, now: Date): Promise<CheckoutState> {
-  const closed = await db.update(checkouts).set({ outcome, closedAt: now }).where(and(eq(checkouts.id, checkout.id), isNull(checkouts.closedAt))).returning({ id: checkouts.id });
-  if (closed.length > 0) logger.info({ checkoutId: checkout.id, workspaceId: checkout.workspaceId, product: checkout.product, outcome }, 'Checkout closed');
+/** Closes a checkout and then runs `give`, unless it was closed meanwhile. One for the lifetime plan that was not paid frees its place. */
+async function close(db: Database, logger: Logger, checkout: Checkout, outcome: NonNullable<Checkout['outcome']>, now: Date, give: (tx: Queryable) => Promise<void> = async () => {}): Promise<CheckoutState> {
+  const { id: checkoutId, workspaceId, product } = checkout;
+  await db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    const closed = await tx.update(checkouts).set({ outcome, closedAt: now }).where(and(eq(checkouts.id, checkoutId), isNull(checkouts.closedAt))).returning({ id: checkouts.id });
+    if (closed.length === 0) return;
+    if (product === 'lifetime' && outcome !== 'paid') await freePlace(tx, logger, workspaceId);
+    await give(tx);
+    logger.info({ checkoutId, workspaceId, product, outcome }, 'Checkout closed');
+  });
   return { open: false, outcome };
 }
 
@@ -68,26 +77,27 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
     logger.error({ checkoutId, workspaceId, payment }, 'Checkout complete but not paid');
     throw new StripeFailed(`Checkout ${checkoutId} is complete but not paid`, undefined);
   }
-  if (PRODUCTS[product].monthly) {
+  const { kind, credits } = PRODUCTS[product];
+  if (kind === 'lifetime') return close(db, logger, checkout, 'paid', now, tx => startLifetime(tx, logger, workspaceId, now));
+  if (await isLifetime(db, logger, workspaceId)) logger.error({ checkoutId, workspaceId, product }, 'A workspace on the lifetime plan paid for something it has no use for: refund it in Stripe');
+  if (kind === 'monthly') {
     if (paid.subscription === null || paid.invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
-    await syncSubscription(db, ask, logger, paid.subscription);
-    if (!(await settleInvoice(db, ask, logger, paid.invoice, now))) {
+    await syncSubscription(db, ask, logger, paid.subscription, now);
+    if ((await settleInvoice(db, ask, logger, paid.invoice, now)) === null) {
       logger.error({ checkoutId, workspaceId, invoiceId: paid.invoice }, 'Checkout complete but its invoice paid for no month');
       throw new StripeFailed(`Checkout ${checkoutId} is complete but its invoice paid for no month`, undefined);
     }
     return close(db, logger, checkout, 'paid', now);
   }
-  return db.transaction(async tx => {
-    await grantPack(tx, logger, { workspaceId, credits: PRODUCTS[product].credits, source: `checkout:${sessionId}` }, now);
-    return close(tx, logger, checkout, 'paid', now);
-  });
+  return close(db, logger, checkout, 'paid', now, tx => grantPack(tx, logger, { workspaceId, credits, source: SOURCES.checkout(sessionId) }, now));
 }
 
-export type CheckoutStart = URL | 'subscribed' | 'opening';
+export type CheckoutStart = URL | 'subscribed' | 'lifetime' | 'sold-out' | 'opening';
 
 /**
  * Opens Stripe's checkout for a product, or the one the workspace already has open for it, and returns its address.
- * A workspace with a monthly plan cannot buy another. It is recorded before Stripe is asked for it. Throws, after
+ * A workspace with a monthly plan cannot buy another, and one with the lifetime plan nothing at all. A checkout for the
+ * lifetime plan holds a place while it is open. It is recorded before Stripe is asked for it. Throws, after
  * logging, a StripeFailed or a PriceUnfit when Stripe does not open it.
  */
 export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: ProductId, now: Date): Promise<CheckoutStart> {
@@ -97,24 +107,32 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
     const state = await settleCheckout(db, ask, logger, earlier, now);
     if (state.open) return state.url ?? 'opening';
   }
-  const { monthly } = PRODUCTS[product];
-  const hasPlan = async () => {
-    const has = monthly && subscribed(await accountOf(db, workspaceId));
-    if (has) logger.info({ workspaceId }, 'Checkout not opened: the workspace has the monthly plan');
-    return has;
+  const monthly = PRODUCTS[product].kind === 'monthly';
+  const refusal = async () => {
+    const plan = (await isLifetime(db, logger, workspaceId)) ? 'lifetime' : monthly && subscribed(await accountOf(db, workspaceId)) ? 'subscribed' : null;
+    if (plan) logger.info({ workspaceId, product, plan }, 'Checkout not opened: the workspace has a plan');
+    return plan;
   };
-  if (await hasPlan()) return 'subscribed';
+  const before = await refusal();
+  if (before) return before;
   const price = await priceOf(ask, logger, product);
   const customer = await customerOf(db, ask, logger, workspaceId, email, now);
-  const [checkout] = await db.insert(checkouts).values({ workspaceId, product, startedAt: now }).onConflictDoNothing().returning();
-  if (!checkout) {
-    logger.info({ workspaceId, product }, 'Checkout not opened: another one for the same product is opening');
-    return 'opening';
-  }
+  const checkout = await db.transaction(async tx => {
+    const [inserted] = await tx.insert(checkouts).values({ workspaceId, product, startedAt: now }).onConflictDoNothing().returning();
+    if (!inserted) {
+      logger.info({ workspaceId, product }, 'Checkout not opened: another one for the same product is opening');
+      return 'opening';
+    }
+    if (product !== 'lifetime' || (await holdPlace(tx, logger, workspaceId))) return inserted;
+    await tx.delete(checkouts).where(eq(checkouts.id, inserted.id));
+    return 'sold-out';
+  });
+  if (typeof checkout === 'string') return checkout;
   // Another checkout can have been paid and closed since the plan was looked for; from here on this one is the only one open.
-  if (await hasPlan()) {
+  const meanwhile = await refusal();
+  if (meanwhile) {
     await close(db, logger, checkout, 'failed', now);
-    return 'subscribed';
+    return meanwhile;
   }
   const back = new URL(BILLING_PATH, origin);
   const paid = new URL(back);

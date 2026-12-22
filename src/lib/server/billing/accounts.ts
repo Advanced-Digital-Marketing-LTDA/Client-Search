@@ -4,8 +4,9 @@ import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { billingAccounts, workspaces } from '../db/schema.js';
+import { isLifetime } from '../providers/keys.js';
 import { creditBalance } from './credits.js';
-import { queueRemoval } from './end.js';
+import { queueEnd } from './end.js';
 import type { AskStripe } from './stripe.js';
 
 export type BillingAccount = typeof billingAccounts.$inferSelect;
@@ -39,7 +40,7 @@ export async function customerOf(db: Database, ask: AskStripe, logger: Logger, w
     // Its deletion waits for this, or was first and found no customer to remove.
     const [workspace] = await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
     if (workspace) await tx.insert(billingAccounts).values({ workspaceId, customerId: id }).onConflictDoNothing();
-    else await queueRemoval(tx, logger, [id], [], now);
+    else await queueEnd(tx, logger, { customerIds: [id] }, now);
     return workspace !== undefined;
   });
   if (!kept) {
@@ -64,9 +65,9 @@ const subscription = z.object({
 /**
  * Brings what is kept of a subscription up to date with Stripe, whichever of its events came first. A subscription of
  * a customer that is no workspace's, such as one of a deleted account, is left alone. Returns its latest invoice, or
- * null when it has none or is not the workspace's plan.
+ * null when it has none or is not the workspace's plan. One of a workspace on the lifetime plan is ended.
  */
-export async function syncSubscription(db: Database, ask: AskStripe, logger: Logger, subscriptionId: string): Promise<string | null> {
+export async function syncSubscription(db: Database, ask: AskStripe, logger: Logger, subscriptionId: string, now: Date): Promise<string | null> {
   const { customer: customerId } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
   return db.transaction(async tx => {
     // Read again once the row is locked, so of two reads made at once the later is the one kept.
@@ -84,6 +85,10 @@ export async function syncSubscription(db: Database, ask: AskStripe, logger: Log
     }
     await tx.update(billingAccounts).set({ subscriptionId, subscriptionStatus: status, renewsAt: items.data[0]!.current_period_end, endsAt }).where(eq(billingAccounts.workspaceId, workspaceId));
     logger.info({ workspaceId, subscriptionId, status, endsAt }, 'Subscription brought up to date');
+    if (!OVER.has(status) && (await isLifetime(tx, logger, workspaceId))) {
+      logger.warn({ workspaceId, subscriptionId }, 'Monthly plan is ended: its workspace is on the lifetime plan');
+      await queueEnd(tx, logger, { subscriptionIds: [subscriptionId] }, now);
+    }
     return invoiceId;
   });
 }

@@ -9,6 +9,7 @@ import { whyUnread } from '../unread.js';
 import { syncSubscription } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
 import { settleInvoice } from './invoices.js';
+import { chargeRefunded, disputeClosed } from './refunds.js';
 import type { AskStripe } from './stripe.js';
 
 /** The job that acts on one event Stripe sent. */
@@ -23,7 +24,7 @@ const checkoutChanged: Act = async (db, ask, logger, sessionId, now) => {
   if (checkout) await settleCheckout(db, ask, logger, checkout, now);
   else logger.info({ sessionId }, 'Stripe event left alone: its checkout is no workspace’s');
 };
-const subscriptionChanged: Act = (db, ask, logger, id) => syncSubscription(db, ask, logger, id);
+const subscriptionChanged: Act = (db, ask, logger, id, now) => syncSubscription(db, ask, logger, id, now);
 
 /** The events ClientSearch acts on. Each only says what to look up, since events come late, twice and in any order. */
 const ACTS = {
@@ -31,7 +32,9 @@ const ACTS = {
   'checkout.session.expired': checkoutChanged,
   'invoice.paid': settleInvoice,
   'customer.subscription.updated': subscriptionChanged,
-  'customer.subscription.deleted': subscriptionChanged
+  'customer.subscription.deleted': subscriptionChanged,
+  'charge.refunded': chargeRefunded,
+  'charge.dispute.closed': disputeClosed
 } satisfies Record<string, Act>;
 type EventType = keyof typeof ACTS;
 export const EVENT_TYPES = Object.keys(ACTS) as [EventType, ...EventType[]];

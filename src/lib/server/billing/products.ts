@@ -1,23 +1,24 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { PACKS, PLAN_CENTS, PLAN_CREDITS } from '../../pricing.js';
+import { LIFETIME_CENTS, PACKS, PLAN_CENTS, PLAN_CREDITS } from '../../pricing.js';
 import type { AskStripe } from './stripe.js';
 
-export type ProductId = 'monthly' | `credits_${(typeof PACKS)[number]['credits']}`;
+export type ProductId = 'monthly' | 'lifetime' | `credits_${(typeof PACKS)[number]['credits']}`;
 
 export interface Product {
   /** The lookup key of its price in Stripe. */
   lookupKey: string;
   cents: number;
   credits: number;
-  /** Whether it is paid each month, rather than once. */
-  monthly: boolean;
+  /** The monthly plan is paid each month; the lifetime plan, which uses no credits, and a pack once. */
+  kind: 'monthly' | 'lifetime' | 'pack';
 }
 
 /** Everything the hosted service sells, by the id its checkouts are recorded under. */
 export const PRODUCTS = {
-  monthly: { lookupKey: 'clientsearch_monthly', cents: PLAN_CENTS, credits: PLAN_CREDITS, monthly: true },
-  ...(Object.fromEntries(PACKS.map(({ credits, cents }) => [`credits_${credits}`, { lookupKey: `clientsearch_credits_${credits}`, cents, credits, monthly: false }])) as Record<Exclude<ProductId, 'monthly'>, Product>)
+  monthly: { lookupKey: 'clientsearch_monthly', cents: PLAN_CENTS, credits: PLAN_CREDITS, kind: 'monthly' },
+  lifetime: { lookupKey: 'clientsearch_lifetime', cents: LIFETIME_CENTS, credits: 0, kind: 'lifetime' },
+  ...(Object.fromEntries(PACKS.map(({ credits, cents }) => [`credits_${credits}`, { lookupKey: `clientsearch_credits_${credits}`, cents, credits, kind: 'pack' }])) as Record<Exclude<ProductId, 'monthly' | 'lifetime'>, Product>)
 } as const satisfies Record<ProductId, Product>;
 export const PRODUCT_IDS = Object.keys(PRODUCTS) as [ProductId, ...ProductId[]];
 
@@ -30,7 +31,8 @@ export class PriceUnfit extends Error {}
 
 /** The id of a product's price in Stripe, found by its lookup key. Throws, after logging, unless it asks exactly what the app says the product costs. */
 export async function priceOf(ask: AskStripe, logger: Logger, id: ProductId): Promise<string> {
-  const { lookupKey, cents, monthly }: Product = PRODUCTS[id];
+  const { lookupKey, cents, kind }: Product = PRODUCTS[id];
+  const monthly = kind === 'monthly';
   const { data } = await ask(logger, 'find a price', prices, stripe => stripe.prices.list({ lookup_keys: [lookupKey], active: true }));
   const [price] = data;
   const everyMonth = price?.recurring?.interval === 'month' && price.recurring.interval_count === 1;

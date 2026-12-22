@@ -7,8 +7,8 @@ import { emailFields } from '../alerts/settings.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { DEFAULT_MIN_SCORE, queries, searches, searchQueries, workspaces } from '../db/schema.js';
-import { providerKeyStatus, type KeySettings } from '../providers/keys.js';
-import { keySourceFor, PROVIDERS, type ProviderId } from '../providers/registry.js';
+import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../providers/keys.js';
+import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
@@ -75,16 +75,23 @@ export function validSearch(logger: Logger, workspaceId: string, input: NewSearc
   throw new Error(`Search for workspace ${workspaceId} refused: ${reason}`);
 }
 
-/** Checks that every provider a search uses, and Claude, which scores its finds, has a key its workspace can use. Returns whether the workspace is on the lifetime plan. */
+/** The providers of these routes, and Claude, which scores what they find, that have no key the workspace can use, by name. */
+export function keylessOf(status: readonly ProviderKeyStatus[], routes: readonly { provider: ProviderId }[]): string[] {
+  const needed: ProviderId[] = [...routes.map(each => each.provider), 'anthropic'];
+  return needed.filter(provider => !status.find(key => key.provider === provider)?.on).map(provider => PROVIDERS[provider].name);
+}
+
+/**
+ * Checks that every provider a search uses, and Claude, which scores its finds, has a key its workspace can use. Returns
+ * whether the workspace is on the lifetime plan, which stays so until the transaction ends.
+ */
 export async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings, workspaceId: string, search: ValidSearch): Promise<boolean> {
-  const [workspace] = await tx.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
+  const [workspace] = await tx.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('share');
   if (!workspace) {
     logger.warn({ workspaceId }, 'Search refused: no such workspace');
     throw new Error(`Search refused: workspace ${workspaceId} does not exist`);
   }
-  const status = await providerKeyStatus(tx, logger, keys, workspaceId);
-  const needed: ProviderId[] = [...search.routes.map(each => each.provider), 'anthropic'];
-  const keyless = needed.filter(provider => !status.find(key => key.provider === provider)?.on).map(provider => PROVIDERS[provider].name);
+  const keyless = keylessOf(await providerKeyStatus(tx, logger, keys, workspaceId), search.routes);
   if (keyless.length > 0) {
     logger.warn({ workspaceId, keyless }, 'Search refused: a provider has no key');
     throw new NoProviderKey(workspaceId, keyless);
@@ -99,24 +106,35 @@ async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPla
   return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text)?.coveredUntil;
 }
 
+/** What of a search its queries are made from. */
+type Asking = Pick<ValidSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'> & { id: string };
+
 /**
- * Links a search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
+ * Links each search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
  * query another search on the app's keys, or any search on a free source, already runs, and unlinks the queries it no
  * longer asks. A new link's first run looks back over the search's look-back, and from where the query it takes the
  * place of left off when that is earlier; one it already had goes on as it was. Bluesky is read live, so its links
- * have no first run. Returns how many queries it asks.
+ * have no first run. Returns how many queries they ask.
  */
-async function linkQueries(tx: Queryable, keys: KeySettings, workspaceId: string, lifetime: boolean, searchId: string, search: ValidSearch, now: Date): Promise<number> {
-  const asked = new Map<string, { plan: QueryPlan; owner: string | null }>();
-  const ask = (plan: QueryPlan, owner: string | null) => asked.set(queryHash(plan, owner), { plan, owner });
-  for (const phrase of search.phrases) {
-    for (const each of search.routes) ask(queryPlan(phrase, search.exclusions, each, search.frequency), keySourceFor(keys.mode, lifetime, each.provider) === 'app' ? null : workspaceId);
-    for (const source of FREE_SOURCES) ask(freeQueryPlan(phrase, search.exclusions, source), null);
+async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date): Promise<number> {
+  const asked = new Map<string, { plan: QueryPlan; owner: string | null; searchIds: Set<string> }>();
+  const queryIds = new Map<string, string[]>();
+  const leftOffAt = new Map<string, Awaited<ReturnType<typeof leftOff>>>();
+  for (const { id, phrases, exclusions, routes, frequency } of saved) {
+    const ask = (plan: QueryPlan, owner: string | null) => {
+      const hash = queryHash(plan, owner);
+      const { searchIds } = asked.get(hash) ?? { searchIds: new Set<string>() };
+      asked.set(hash, { plan, owner, searchIds: searchIds.add(id) });
+    };
+    for (const phrase of phrases) {
+      for (const each of routes) ask(queryPlan(phrase, exclusions, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId);
+      for (const source of FREE_SOURCES) ask(freeQueryPlan(phrase, exclusions, source), null);
+    }
+    queryIds.set(id, []);
+    leftOffAt.set(id, await leftOff(tx, id));
   }
-  const leftOffAt = await leftOff(tx, searchId);
-  const queryIds: string[] = [];
-  // In one order, so two searches saved at once wait for each other rather than deadlock.
-  for (const [hash, { plan, owner }] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  // In one order, so two saves at once wait for each other rather than deadlock.
+  for (const [hash, { plan, owner, searchIds }] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
     // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
     const query = single(
       await tx
@@ -125,14 +143,26 @@ async function linkQueries(tx: Queryable, keys: KeySettings, workspaceId: string
         .onConflictDoUpdate({ target: queries.hash, set: { hash } })
         .returning({ id: queries.id })
     );
-    queryIds.push(query.id);
-    await tx
-      .insert(searchQueries)
-      .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: leftOffAt(plan) })
-      .onConflictDoNothing();
+    for (const searchId of searchIds) {
+      queryIds.get(searchId)!.push(query.id);
+      await tx
+        .insert(searchQueries)
+        .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: leftOffAt.get(searchId)!(plan) })
+        .onConflictDoNothing();
+    }
   }
-  await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, queryIds)));
-  return queryIds.length;
+  for (const [searchId, ids] of queryIds) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, ids)));
+  return asked.size;
+}
+
+/**
+ * Moves all of a hosted workspace's searches to its own keys as it gets the lifetime plan, or back to the app's as it
+ * loses it. One whose provider has no key waits for it. The caller has locked the workspace.
+ */
+export async function moveSearches(tx: Queryable, logger: Logger, workspaceId: string, lifetime: boolean, now: Date): Promise<void> {
+  const saved = await tx.select().from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.id)).for('no key update');
+  const asked = await linkQueries(tx, 'hosted', workspaceId, lifetime, saved, now);
+  logger.info({ workspaceId, lifetime, searches: saved.length, queries: asked }, lifetime ? 'Searches moved to the workspace’s own keys' : 'Searches moved to the app’s keys');
 }
 
 /**
@@ -146,7 +176,7 @@ export async function saveSearch(db: Database, logger: Logger, keys: KeySettings
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now), notifySince: notify ? now : null }).returning({ id: searches.id }));
-    const asked = await linkQueries(tx, keys, workspaceId, lifetime, id, search, now);
+    const asked = await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id, ...search }], now);
     logger.debug({ workspaceId, searchId: id, phrases: search.phrases.length, providers: search.routes.length, queries: asked }, 'Search saved');
     return id;
   });
@@ -164,6 +194,8 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
   return db.transaction(async tx => {
+    // First, for a change of plan locks the workspace and then its searches.
+    const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
     const { emailNextAt, ...emails } = emailFields(email, now);
@@ -171,7 +203,7 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     else Object.assign(emails, { emailNextAt });
     const notifySince = notify ? sql`coalesce(${searches.notifySince}, ${now})` : null;
     const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
-    if (updated.length > 0) await linkQueries(tx, keys, workspaceId, await checkKeys(tx, logger, keys, workspaceId, search), searchId, search, now);
+    if (updated.length > 0) await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id: searchId, ...search }], now);
     return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
   });
 }

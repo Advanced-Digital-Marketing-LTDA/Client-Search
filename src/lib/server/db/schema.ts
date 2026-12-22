@@ -4,6 +4,7 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
+import { LIFETIME_PLACES } from '../../pricing.js';
 import type { ProductId } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
@@ -736,7 +737,7 @@ export const billingAccounts = pgTable(
   table => [check('billing_accounts_subscription_whole', sql`(${table.subscriptionId} is null) = (${table.subscriptionStatus} is null) and (${table.subscriptionId} is null) = (${table.renewsAt} is null)`)]
 );
 
-export const checkoutOutcome = pgEnum('checkout_outcome', ['paid', 'expired', 'failed']);
+export const checkoutOutcome = pgEnum('checkout_outcome', ['paid', 'expired', 'failed', 'refunded']);
 
 /** A visit to Stripe's checkout to buy one product, recorded before Stripe is asked for it. A workspace has at most one open for each product. */
 export const checkouts = pgTable(
@@ -758,6 +759,20 @@ export const checkouts = pgTable(
     uniqueIndex('checkouts_one_open').on(table.workspaceId, table.product).where(sql`${table.closedAt} is null`),
     check('checkouts_closed_with_outcome', sql`(${table.outcome} is null) = (${table.closedAt} is null)`)
   ]
+);
+
+/** The places of the lifetime plan: one for each workspace that has it, or that holds it while its checkout is open. */
+export const lifetimePlaces = pgTable(
+  'lifetime_places',
+  {
+    number: integer('number').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .unique()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdAt: createdAt()
+  },
+  table => [check('lifetime_places_number', sql`${table.number} between 1 and ${sql.raw(String(LIFETIME_PLACES))}`)]
 );
 
 /**

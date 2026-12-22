@@ -592,6 +592,22 @@ describe('runQuery', () => {
     }
   });
 
+  it('has the searches of a workspace on its own keys wait for the key of their provider', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace(now);
+    await saveOwnKey(workspaceId);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now);
+    const [query] = await queriesOf(searchId);
+    await removeProviderKey(db, captureLogs().logger, workspaceId, 'perplexity');
+    const logs = captureLogs();
+    await dispatchRuns(db, logs.logger, keysOf('hosted'), now);
+    expect(await runsOf(query!.id)).toEqual([]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, workspaceId, provider: 'perplexity', queryId: query!.id }));
+    await saveOwnKey(workspaceId);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    expect(await runsOf(query!.id)).toMatchObject([{ searchId, status: 'started' }]);
+  });
+
   it('gives nothing to a workspace that ran out of credits, and skips a run no workspace can take', async () => {
     const saved = nextNow();
     const [paying, broke] = [await newWorkspace(), await newWorkspace()];
@@ -1060,7 +1076,9 @@ describe('free sources', () => {
   });
 
   it('runs Hacker News for every workspace on it, without credits, and records what it left unread', async () => {
-    const saved = nextNow();
+    // Late enough in its month for the month's freelancer thread to be up.
+    let saved = nextNow();
+    while (saved.getUTCDate() < 10) saved = nextNow();
     // One workspace has a plan but no credits left and one is on the lifetime plan: neither matters to a free source.
     const [broke, lifetime] = [await newWorkspace(), await newWorkspace(saved)];
     await givePlan(db, broke);
@@ -1260,8 +1278,8 @@ describe('scoring in runs', () => {
     expect(ran).toMatchObject({ status: 'done', finds: 1, error: expect.stringMatching(new RegExp(`; Claude turned down the key of: ${refused}$`)) });
     expect(await findsOf(hosted)).toHaveLength(1);
     for (const workspaceId of [keyless, unreadable, refused]) expect(await findsOf(workspaceId)).toEqual([]);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run left out a workspace: it has no Claude key to score finds with', queryId: query.id, workspaceId: keyless }));
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Run left out a workspace: its Claude key cannot be read', queryId: query.id, workspaceId: unreadable }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run left out a workspace: it has no key for a provider the run needs', provider: 'anthropic', queryId: query.id, workspaceId: keyless }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Run left out a workspace: its key for a provider the run needs cannot be read', provider: 'anthropic', queryId: query.id, workspaceId: unreadable }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude turned down its own key', workspaceId: refused }));
   });
 

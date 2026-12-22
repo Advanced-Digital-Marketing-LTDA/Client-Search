@@ -2,23 +2,26 @@
   import { dollars } from '#lib/finds.js';
   import { WAITING } from '#lib/credits.js';
   import { submitting } from '#lib/forms.js';
+  import { LIFETIME_PLACES } from '#lib/pricing.js';
   let { data, form } = $props();
   let busy = $state('');
   const billing = $derived(data.billing);
   const plan = $derived(billing?.plan ?? null);
   const products = $derived(billing?.products ?? []);
-  const monthly = $derived(products.find(product => product.monthly));
-  const packs = $derived(products.filter(product => !product.monthly));
+  const monthly = $derived(products.find(product => product.kind === 'monthly'));
+  const lifetime = $derived(products.find(product => product.kind === 'lifetime'));
+  const packs = $derived(products.filter(product => product.kind === 'pack'));
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
   const count = (credits: number) => credits.toLocaleString('en');
   /** When the plan credits left run out: with the last month that was added. */
   const planCreditsEnd = $derived(billing?.grants.find(grant => grant.expiresAt)?.expiresAt ?? null);
   const CAME_BACK = {
-    paid: 'Paid. Your credits are here.',
+    paid: 'Paid. What you bought is here.',
     open: 'That checkout is not paid yet.',
     expired: 'That checkout ran out before it was paid. Nothing was charged.',
     failed: 'That checkout did not open. Nothing was charged.',
-    unknown: 'Stripe did not say yet whether that checkout is paid. Your credits arrive as soon as it does.'
+    unknown: 'Stripe did not say yet whether that checkout is paid. What you bought arrives as soon as it does.',
+    refunded: 'That checkout was refunded.'
   };
 </script>
 
@@ -69,6 +72,16 @@
     </section>
 
     {#if !billing.lifetime}
+      <section class="card stack" aria-labelledby="lifetime">
+        <h2 id="lifetime">Lifetime plan</h2>
+        <p>Pay {dollars(lifetime!.cents)} once and ClientSearch is hosted for life. Your searches and their AI run on your own provider keys, so they use no credits.</p>
+        <p>
+          When you buy it, your searches wait until you save your keys.{plan ? ' Your monthly plan ends at once.' : ''}{billing.credits.total > 0 ? ' The credits you have left are not used on it.' : ''}
+        </p>
+        <p class="muted">{billing.places > 0 ? `${count(billing.places)} of ${count(LIFETIME_PLACES)} places left.` : `All ${count(LIFETIME_PLACES)} places are taken.`}</p>
+        {#if billing.places > 0 || billing.holdsPlace}{@render buy(lifetime!, `Get the lifetime plan for ${dollars(lifetime!.cents)}`, false)}{/if}
+      </section>
+
       <section class="card stack" aria-labelledby="credits">
         <h2 id="credits">Credits</h2>
         <p class="total">{count(billing.credits.total)} {billing.credits.total === 1 ? 'credit' : 'credits'} left</p>
@@ -82,13 +95,13 @@
       </section>
 
       <section class="card stack" aria-labelledby="added">
-        <h2 id="added">Credits added</h2>
+        <h2 id="added">Credits added and refunded</h2>
         {#if billing.grants.length > 0}
           <table>
-            <thead><tr><th scope="col">Added on</th><th scope="col">Credits</th><th scope="col">From</th><th scope="col">Run out</th></tr></thead>
+            <thead><tr><th scope="col">Date</th><th scope="col">Credits</th><th scope="col">From</th><th scope="col">Run out</th></tr></thead>
             <tbody>
               {#each billing.grants as grant (grant.id)}
-                <tr><td>{day(grant.addedAt)}</td><td>{count(grant.credits)}</td><td>{grant.reason}</td><td>{grant.expiresAt ? day(grant.expiresAt) : 'Never'}</td></tr>
+                <tr><td>{day(grant.addedAt)}</td><td>{count(grant.credits)}</td><td>{grant.reason}</td><td>{grant.expiresAt ? day(grant.expiresAt) : grant.credits > 0 ? 'Never' : ''}</td></tr>
               {/each}
             </tbody>
           </table>

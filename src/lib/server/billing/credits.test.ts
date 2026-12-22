@@ -10,7 +10,7 @@ import { newWorkspace } from '../testing/finds.js';
 import { unseen } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
-import { creditBalance, creditsLeft, expirePlanCredits, grantMonth, grantPack, grantsOf } from './credits.js';
+import { creditBalance, creditsLeft, expirePlanCredits, grantMonth, grantPack, grantsOf, takeBack } from './credits.js';
 
 const connection = appConnection('clientsearch-credits-test');
 const { db, pool } = connection;
@@ -37,6 +37,7 @@ describe('credits', () => {
       // The invoice of a month that ends sooner than the newest, told of late.
       fc.record({ kind: fc.constant('late' as const), credits }),
       fc.record({ kind: fc.constant('pack' as const), credits }),
+      fc.record({ kind: fc.constant('refund' as const), of: fc.nat({ max: 9 }) }),
       fc.record({ kind: fc.constant('spend' as const), credits, startedDaysAgo: fc.integer({ min: 0, max: 3 }) }),
       fc.record({ kind: fc.constant('hold' as const), credits }),
       fc.record({ kind: fc.constant('settle' as const), charged: fc.boolean() }),
@@ -50,6 +51,7 @@ describe('credits', () => {
           // What the workspace should hold: each month that is not over, soonest to end first, its packs, and what is held.
           let months: { end: number; left: number }[] = [];
           let pack = 0;
+          let sold: ReturnType<typeof bought>[] = [];
           let holds: { id: string; credits: number }[] = [];
           const held = () => holds.reduce((sum, hold) => sum + hold.credits, 0);
           const plan = () => months.reduce((sum, month) => sum + month.left, 0);
@@ -70,8 +72,16 @@ describe('credits', () => {
             const before = months.filter(month => month.end < end).map(month => ({ ...month, end: Math.min(month.end, day) }));
             months = [...(holds.length > 0 ? before : []), ...months.filter(month => month.end >= end), { end, left: each.credits }].sort((one, other) => one.end - other.end);
             } else if (each.kind === 'pack') {
-              await tx.transaction(inner => grantPack(inner, quiet(), bought(id, each.credits), now));
+              const paid = bought(id, each.credits);
+              await tx.transaction(inner => grantPack(inner, quiet(), paid, now));
+              sold = [...sold, paid];
               pack += each.credits;
+            } else if (each.kind === 'refund') {
+              const paid = sold[each.of];
+              if (!paid) continue;
+              sold = sold.filter(other => other !== paid);
+              await takeBack(tx, quiet(), paid.source, now);
+              pack -= Math.min(paid.credits, Math.max(0, pack - held()));
             } else if (each.kind === 'over') {
               const [soonest] = months;
               if (soonest) await tx.update(creditEntries).set({ expiresAt: now }).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.expiresAt, at(soonest.end)), isNull(creditEntries.expiredAt)));
@@ -199,7 +209,7 @@ describe('credits', () => {
     expect(await amountsOf(id)).toContainEqual([-400, 'unused plan credits expired']);
   });
 
-  it('lists a workspace’s own grants, latest first, and not what it spent', async () => {
+  it('lists a workspace’s own grants, latest first, and what a refund took back, but not what it spent', async () => {
     const [mine, other] = [await newWorkspace(db), await newWorkspace(db)];
     await db.transaction(tx => grantPack(tx, quiet(), bought(mine.id, 1_500), at(1)));
     await spend(mine.id, 10, at(2));
@@ -209,5 +219,8 @@ describe('credits', () => {
       [2_000, at(33), at(3)],
       [1_500, null, at(1)]
     ]);
+    const [{ source }] = await db.select({ source: creditEntries.source }).from(creditEntries).where(and(eq(creditEntries.workspaceId, mine.id), eq(creditEntries.amount, 1_500))) as [{ source: string }];
+    await db.transaction(tx => takeBack(tx, quiet(), source, at(5)));
+    expect((await grantsOf(db, mine.id))[0]).toMatchObject({ credits: -1_490, reason: 'refund', expiresAt: null, addedAt: at(5) });
   });
 });

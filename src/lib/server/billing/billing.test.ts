@@ -1,70 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, checkouts, creditEntries, jobs, workspaces } from '../db/schema.js';
-import { jobHandlers } from '../jobs/kinds.js';
-import type { ClaimedJob } from '../jobs/queue.js';
-import { NO_EMAILS } from '../testing/alerts.js';
 import { ORIGIN } from '../testing/auth.js';
-import { appConnection } from '../testing/database.js';
+import { billingBench, errorsIn, quiet } from '../testing/billing.js';
 import { givePlan, newWorkspace } from '../testing/finds.js';
-import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
-import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { answerAsStripe, signedEvent, TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
+import { captureLogs } from '../testing/log-capture.js';
+import type { SearchStandIn } from '../testing/search-stand-in.js';
+import { signedEvent, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
 import { accountOf, syncSubscription, waitForCredits } from './accounts.js';
-import { checkoutOf, settleCheckout, startCheckout, type Checkout } from './checkouts.js';
+import { checkoutOf, startCheckout } from './checkouts.js';
 import { creditBalance, creditsLeft, grantPack } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { receiveEvent, STRIPE_EVENT_JOB } from './events.js';
 import { settleInvoice } from './invoices.js';
-import type { ProductId } from './products.js';
-import { stripeAt, StripeFailed, type AskStripe } from './stripe.js';
+import { StripeFailed, type AskStripe } from './stripe.js';
 
-const { db, pool } = appConnection();
-let service: SearchStandIn;
+const bench = billingBench();
+const { db, work, start, checkoutsOf, opened, settle, subscriber, settingsOf } = bench;
 let stripe: TestStripe;
 let ask: AskStripe;
-beforeAll(async () => {
-  service = await startSearchStandIn();
-  stripe = answerAsStripe(service);
-  ask = stripeAt(service.origin, TEST_STRIPE_KEY);
-});
-afterAll(async () => {
-  await service.close();
-  await pool.end();
+let service: SearchStandIn;
+beforeAll(() => {
+  ({ stripe, ask, service } = bench);
 });
 
 const MINUTE_MS = 60_000;
-const quiet = () => captureLogs().logger;
-const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32, 6) }, endpoints: {} as never, sources: {} as never, claude: '' };
-/** Runs a job as the worker does. */
-const work = (kind: string, payload: unknown, now = new Date(), logs = captureLogs(), as: AskStripe | null = ask) =>
-  jobHandlers(db, runner, NO_EMAILS, as)[kind]!(payload, { job: { id: randomUUID(), kind } as ClaimedJob, logger: logs.logger, now, signal: new AbortController().signal });
-
-const start = (workspaceId: string, product: ProductId, now = new Date(), logs = captureLogs()) => startCheckout(db, ask, logs.logger, ORIGIN, { workspaceId, email: 'buyer@clientsearch.example' }, product, now);
-const checkoutsOf = (workspaceId: string) => db.select().from(checkouts).where(eq(checkouts.workspaceId, workspaceId)).orderBy(checkouts.startedAt);
-/** Opens a checkout for a workspace, a new one unless told otherwise. */
-async function opened(product: ProductId, workspaceId?: string, now = new Date()) {
-  const id = workspaceId ?? (await newWorkspace(db)).id;
-  const url = await start(id, product, now);
-  expect(url).toBeInstanceOf(URL);
-  const checkout = (await checkoutsOf(id)).find(each => each.product === product && each.closedAt === null)!;
-  return { workspaceId: id, url: url as URL, checkout, sessionId: checkout.sessionId! };
-}
-const settle = (checkout: Checkout, now = new Date(), logs = captureLogs()) => settleCheckout(db, ask, logs.logger, checkout, now);
-/** A workspace with the monthly plan, bought at the checkout. */
-async function subscriber() {
-  const { workspaceId, checkout, sessionId } = await opened('monthly');
-  const paid = stripe.pay(sessionId);
-  await settle(checkout);
-  return { workspaceId, subscriptionId: paid.subscription!, invoiceId: paid.invoice!, customer: paid.customer };
-}
-const settingsOf = async (workspaceId: string) => {
-  const account = (await accountOf(db, workspaceId))!;
-  return { id: account.subscriptionId, status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt };
-};
-const errorsIn = (logs: CapturedLogs) => logs.lines().filter(line => Number(line.level) >= 50);
 
 describe('startCheckout', () => {
   it('opens Stripe’s checkout for a pack, with its price, the buyer’s customer and the way back', async () => {
@@ -161,7 +123,7 @@ describe('startCheckout', () => {
     await expect(startCheckout(db, deleting, logs.logger, ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, 'credits_1500', new Date())).rejects.toThrow(`Workspace ${id} was deleted`);
     const [failure] = errorsIn(logs) as { customerId: string }[];
     expect(stripe.customers.get(failure!.customerId)?.deleted).toBeUndefined();
-    const queued = (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(failure!.customerId))!;
+    const queued = (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds?: string[] }).customerIds?.includes(failure!.customerId))!;
     await work(END_BILLING_JOB, queued.payload);
     expect(stripe.customers.get(failure!.customerId)?.deleted).toBe(true);
   });
@@ -351,7 +313,7 @@ describe('syncSubscription', () => {
       [{ status: 'canceled' }, 'canceled', new Date(end * 1000)]
     ] as const) {
       Object.assign(kept, change);
-      await syncSubscription(db, ask, quiet(), subscriptionId);
+      await syncSubscription(db, ask, quiet(), subscriptionId, new Date());
       expect(await settingsOf(workspaceId)).toMatchObject({ status, endsAt });
     }
   });
@@ -364,30 +326,30 @@ describe('syncSubscription', () => {
       if ((reads += 1) === 1) stripe.subscriptions.get(subscriptionId)!.status = 'canceled';
       return answered;
     };
-    await syncSubscription(db, canceledMeanwhile, quiet(), subscriptionId);
+    await syncSubscription(db, canceledMeanwhile, quiet(), subscriptionId, new Date());
     expect((await settingsOf(workspaceId)).status).toBe('canceled');
   });
 
   it('takes a new plan in place of one that is over, and never an old one in place of the new', async () => {
     const { workspaceId, subscriptionId: first, customer } = await subscriber();
     stripe.subscriptions.get(first)!.status = 'canceled';
-    await syncSubscription(db, ask, quiet(), first);
+    await syncSubscription(db, ask, quiet(), first, new Date());
     const { id: second } = stripe.subscribe(customer).subscription;
-    await syncSubscription(db, ask, quiet(), second);
+    await syncSubscription(db, ask, quiet(), second, new Date());
     const logs = captureLogs();
-    await syncSubscription(db, ask, logs.logger, first);
+    await syncSubscription(db, ask, logs.logger, first, new Date());
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second, status: 'active' });
     expect(errorsIn(logs)).toEqual([]);
     // Two plans that both go on is money taken twice, which only a person can put right.
     const { id: third } = stripe.subscribe(customer).subscription;
-    await syncSubscription(db, ask, logs.logger, third);
+    await syncSubscription(db, ask, logs.logger, third, new Date());
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second });
     expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, subscriptionId: third, kept: second })]);
   });
 
   it('leaves alone a subscription of a customer it does not know', async () => {
     const before = await db.$count(billingAccounts);
-    await syncSubscription(db, ask, quiet(), stripe.subscribe('cus_unknown').subscription.id);
+    await syncSubscription(db, ask, quiet(), stripe.subscribe('cus_unknown').subscription.id, new Date());
     expect(await db.$count(billingAccounts)).toBe(before);
   });
 });
@@ -489,7 +451,7 @@ describe('the end of a workspace’s billing', () => {
     const customerId = (await accountOf(db, workspaceId))?.customerId;
     await queueEndOfBilling(db, quiet(), [workspaceId], new Date());
     const queued = await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB));
-    return queued.find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(customerId ?? 'none'));
+    return queued.find(({ payload }) => (payload as { customerIds?: string[] }).customerIds?.includes(customerId ?? 'none'));
   };
 
   it('closes its open checkouts and deletes its customer, which ends its plan, and does no harm when done twice', async () => {
@@ -508,7 +470,7 @@ describe('the end of a workspace’s billing', () => {
     stripe.pay(sessionId);
     const logs = captureLogs();
     await work(END_BILLING_JOB, { customerIds: [], sessionIds: [sessionId] }, new Date(), logs);
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ sessionId, msg: 'A deleted workspace paid for a checkout it got nothing for: refund it in Stripe' })]);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ sessionId, msg: 'A checkout was paid before it could be closed: refund it in Stripe' })]);
   });
 
   it('deletes the customer though a checkout could not be closed, and fails so that it is tried again', async () => {

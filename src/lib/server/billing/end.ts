@@ -7,12 +7,13 @@ import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { AskStripe } from './stripe.js';
 
-/** The job that removes deleted workspaces from Stripe, so it charges nothing more for them. */
+/** The job that ends what Stripe would still charge for: all of a deleted workspace, or what a lifetime plan takes the place of. */
 export const END_BILLING_JOB = 'end-billing';
-/** How many times it is tried: over about two days, for until it is done a deleted workspace may be charged. */
+/** How many times it is tried: over about two days, for until it is done someone may be charged for nothing. */
 const END_ATTEMPTS = 50;
 
-const payload = z.object({ customerIds: z.array(z.string().min(1)), sessionIds: z.array(z.string().min(1)) });
+const ids = z.array(z.string().min(1)).default([]);
+const payload = z.object({ sessionIds: ids, subscriptionIds: ids, customerIds: ids });
 
 /** Queues the removal from Stripe of workspaces about to be deleted, in the transaction that deletes them. */
 export async function queueEndOfBilling(tx: Queryable, logger: Logger, workspaceIds: readonly string[], now: Date): Promise<void> {
@@ -20,12 +21,12 @@ export async function queueEndOfBilling(tx: Queryable, logger: Logger, workspace
   // One that never went to the checkout is not known to Stripe.
   if (accounts.length === 0) return;
   const open = await tx.select({ sessionId: checkouts.sessionId }).from(checkouts).where(and(inArray(checkouts.workspaceId, [...workspaceIds]), isNull(checkouts.closedAt), isNotNull(checkouts.sessionId)));
-  await queueRemoval(tx, logger, accounts.map(({ customerId }) => customerId), open.map(({ sessionId }) => sessionId!), now);
+  await queueEnd(tx, logger, { customerIds: accounts.map(({ customerId }) => customerId), sessionIds: open.map(({ sessionId }) => sessionId!) }, now);
 }
 
-/** Queues the removal of customers from Stripe, once their checkouts are closed. */
-export async function queueRemoval(db: Queryable, logger: Logger, customerIds: string[], sessionIds: string[], now: Date): Promise<void> {
-  await enqueueJob(db, logger, { kind: END_BILLING_JOB, payload: { customerIds, sessionIds } satisfies z.input<typeof payload>, runAt: now, maxAttempts: END_ATTEMPTS });
+/** Queues the end in Stripe of open checkouts, subscriptions and customers. */
+export async function queueEnd(db: Queryable, logger: Logger, ending: z.input<typeof payload>, now: Date): Promise<void> {
+  await enqueueJob(db, logger, { kind: END_BILLING_JOB, payload: ending, runAt: now, maxAttempts: END_ATTEMPTS });
 }
 
 /** Closes a checkout, so it can't be paid any more. */
@@ -33,8 +34,16 @@ async function expireCheckout(ask: AskStripe, logger: Logger, sessionId: string)
   const session = z.object({ status: z.string() });
   const { status } = await ask(logger, 'read a checkout', session, stripe => stripe.checkout.sessions.retrieve(sessionId));
   if (status === 'open') await ask(logger, 'close a checkout', session, stripe => stripe.checkout.sessions.expire(sessionId));
-  if (status === 'complete') logger.error({ sessionId }, 'A deleted workspace paid for a checkout it got nothing for: refund it in Stripe');
-  else logger.info({ sessionId, was: status }, 'Checkout of a deleted workspace closed');
+  if (status === 'complete') logger.error({ sessionId }, 'A checkout was paid before it could be closed: refund it in Stripe');
+  else logger.info({ sessionId, was: status }, 'Checkout ended');
+}
+
+/** Cancels a subscription at once, so it is never charged again. */
+async function cancelSubscription(ask: AskStripe, logger: Logger, subscriptionId: string): Promise<void> {
+  const subscription = z.object({ status: z.string() });
+  const { status } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
+  if (status !== 'canceled') await ask(logger, 'cancel a subscription', subscription, stripe => stripe.subscriptions.cancel(subscriptionId));
+  logger.info({ subscriptionId, was: status }, 'Subscription ended');
 }
 
 /** Deletes a customer, with their email address and cards. Stripe then cancels their plan at once and keeps the invoices. */
@@ -44,9 +53,9 @@ async function deleteCustomer(ask: AskStripe, logger: Logger, customerId: string
   logger.info({ customerId, before: deleted === true }, 'Customer of a deleted workspace deleted');
 }
 
-/** Removes deleted workspaces from Stripe: their open checkouts first, so a plan bought in one meanwhile ends with its customer. */
+/** Ends what a job names in Stripe: open checkouts first, so a plan bought in one meanwhile ends with its customer. */
 export async function endBilling(ask: AskStripe, logger: Logger, job: unknown, signal: AbortSignal): Promise<void> {
-  const { customerIds, sessionIds } = payload.parse(job);
-  const steps = [...sessionIds.map(id => ({ id, step: 'checkout' })), ...customerIds.map(id => ({ id, step: 'customer' }))];
-  await eachAlone(logger, 'end the billing of a deleted workspace', steps, signal, ({ id, step }) => (step === 'checkout' ? expireCheckout(ask, logger, id) : deleteCustomer(ask, logger, id)));
+  const { sessionIds, subscriptionIds, customerIds } = payload.parse(job);
+  const steps = [...sessionIds.map(id => ({ id, end: expireCheckout })), ...subscriptionIds.map(id => ({ id, end: cancelSubscription })), ...customerIds.map(id => ({ id, end: deleteCustomer }))];
+  await eachAlone(logger, 'end the billing of a workspace', steps, signal, ({ id, end }) => end(ask, logger, id));
 }

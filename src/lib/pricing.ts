@@ -3,6 +3,10 @@ export const PLAN_CREDITS = 2_000;
 /** What the monthly plan costs each month. */
 export const PLAN_CENTS = 1_399;
 
+/** What the lifetime plan costs, once, and how many workspaces can have it. The terms state them too. */
+export const LIFETIME_CENTS = 7_299;
+export const LIFETIME_PLACES = 1_000;
+
 export interface CreditPack {
   credits: number;
   cents: number;

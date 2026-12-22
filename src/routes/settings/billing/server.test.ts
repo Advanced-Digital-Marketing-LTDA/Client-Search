@@ -62,10 +62,11 @@ describe('the plan and credits page', () => {
       wait: 'every',
       grants: [],
       products: [
-        { id: 'monthly', credits: 2_000, cents: 1_399, monthly: true },
-        { id: 'credits_1500', credits: 1_500, cents: 999, monthly: false },
-        { id: 'credits_5000', credits: 5_000, cents: 3_199, monthly: false },
-        { id: 'credits_10000', credits: 10_000, cents: 5_799, monthly: false }
+        { id: 'monthly', credits: 2_000, cents: 1_399, kind: 'monthly' },
+        { id: 'lifetime', credits: 0, cents: 7_299, kind: 'lifetime' },
+        { id: 'credits_1500', credits: 1_500, cents: 999, kind: 'pack' },
+        { id: 'credits_5000', credits: 5_000, cents: 3_199, kind: 'pack' },
+        { id: 'credits_10000', credits: 10_000, cents: 5_799, kind: 'pack' }
       ]
     });
   });
@@ -79,6 +80,16 @@ describe('the plan and credits page', () => {
     // A plan that is over is no plan.
     await app.connection.db.update(billingAccounts).set({ subscriptionStatus: 'canceled' }).where(eq(billingAccounts.workspaceId, user.workspaceId));
     expect(await page(user)).toMatchObject({ checkout: null, plan: null, customer: true });
+  });
+
+  it('has the lifetime plan there when the user comes back from paying, in place of the monthly one', async () => {
+    const user = await newOwner(app.connection.db);
+    await page(user, await buy(user, 'monthly'));
+    const { places } = await page(user) as { places: number };
+    expect(places).toBeGreaterThan(0);
+    const back = await buy(user, 'lifetime');
+    expect(await page(user)).toMatchObject({ lifetime: false, holdsPlace: true });
+    expect(await page(user, back)).toMatchObject({ checkout: 'paid', lifetime: true, plan: null, holdsPlace: true });
   });
 
   it('says so when a checkout is not paid, or Stripe cannot tell', async () => {
@@ -113,7 +124,7 @@ describe('the plan and credits page', () => {
 describe('buying', () => {
   it('refuses what is not sold, a second monthly plan, and credits for the lifetime plan', async () => {
     const user = await newOwner(app.connection.db);
-    for (const form of [{}, { product: '' }, { product: 'credits_1' }, { product: 'toString' }] as Record<string, string>[]) expect(await press('buy', user, form)).toEqual(refused(400, 'Pick the plan or a pack.'));
+    for (const form of [{}, { product: '' }, { product: 'credits_1' }, { product: 'toString' }] as Record<string, string>[]) expect(await press('buy', user, form)).toEqual(refused(400, 'Pick a plan or a pack.'));
     await page(user, await buy(user, 'monthly'));
     expect(await press('buy', user, { product: 'monthly' })).toEqual(refused(409, 'You already have the monthly plan.'));
     const lifetime = await newOwner(app.connection.db);

@@ -99,6 +99,22 @@ describe('what the list says about credits', () => {
   });
 });
 
+describe('what the list says about keys', () => {
+  it('names the keys each search of a workspace on its own keys waits for, and none on the app’s', async () => {
+    const own = await lifetimeUser('brave');
+    const hosted = await newUser();
+    const keyless = async (user: User) => ((await ask(loadList, user)) as { data: { searches: { keyless: string[] }[] } }).data.searches.map(search => search.keyless);
+    for (const user of [own, hosted]) {
+      const saved = { workspaceId: await workspaceIdOf(user), name: 'Pools', phrases: ['pool'], exclusions: [], lookBack: '24h' as const, frequency: '1d' as const, pausedAt: new Date() };
+      await db().insert(searches).values([{ ...saved, routes: [{ provider: 'brave', sites: ['reddit' as const] }] }, { ...saved, routes: [{ provider: 'perplexity', sites: ['reddit' as const] }] }]);
+    }
+    expect((await keyless(own)).sort()).toEqual([['Anthropic (Claude)'], ['Perplexity', 'Anthropic (Claude)']]);
+    await saveKey(own, 'anthropic');
+    expect((await keyless(own)).sort()).toEqual([[], ['Perplexity']]);
+    expect(await keyless(hosted)).toEqual([[], []]);
+  });
+});
+
 describe('building a new search', () => {
   it('starts on the first engine that is on, with the ones that are off marked, and counts the credits other running searches take', async () => {
     const user = await newUser();
@@ -362,8 +378,8 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, estimate: { credits: 1_440, perPost: 0 }, ...noEmails },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, estimate: { credits: 30, perPost: 0 }, ...noEmails }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 1_440, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 30, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);

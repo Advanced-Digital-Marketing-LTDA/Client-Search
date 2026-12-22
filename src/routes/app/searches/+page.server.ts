@@ -6,7 +6,8 @@ import { appServices } from '#lib/server/app.js';
 import { waitForCredits } from '#lib/server/billing/accounts.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
-import { deleteSearch, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
+import { providerKeyStatus } from '#lib/server/providers/keys.js';
+import { deleteSearch, keylessOf, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
 import { searchWorkspace } from '#lib/server/search-actions.js';
 import { creditsOf, emailText, FREQUENCY_LABELS, takesCredits } from '#lib/server/search-builder.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -16,6 +17,8 @@ export const load: PageServerLoad = async event => {
   const credits = takesCredits(appServices().keys, workspace);
   const { db } = webDatabase();
   const saved = await searchesOf(db, event.locals.log, workspace.id);
+  // On a hosted plan the keys are the app's, which its user can do nothing about.
+  const keys = credits ? null : await providerKeyStatus(db, event.locals.log, appServices().keys, workspace.id);
   const failed = await failedEmails(db, event.locals.log, workspace.id, new Date());
   const estimateOf = (search: SavedSearch) => {
     const { credits, perPost } = creditsOf([search]);
@@ -30,6 +33,7 @@ export const load: PageServerLoad = async event => {
       phrases: search.phrases.length,
       frequency: FREQUENCY_LABELS[search.frequency],
       paused: search.pausedAt !== null,
+      keyless: keys ? keylessOf(keys, search.routes) : [],
       estimate: credits ? estimateOf(search) : null,
       notifies: search.notifySince !== null,
       emails: emailText(search),

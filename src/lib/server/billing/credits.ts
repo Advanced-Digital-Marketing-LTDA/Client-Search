@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
@@ -9,6 +9,8 @@ import { eachAlone } from '../jobs/each-alone.js';
 const PLAN_REASON = 'monthly plan';
 const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
+/** The reason of the credits a refunded payment takes back. */
+const REFUND_REASON = 'refund';
 /** The reasons of the credits set aside for a run and for a reply idea until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
@@ -22,8 +24,8 @@ export async function creditBalance(db: Queryable, workspaceId: string): Promise
   return value;
 }
 
-/** Makes every other change to a workspace's credits wait until this transaction ends, as runs and reply ideas do. */
-const lockCredits = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
+/** Makes every other change to a workspace's plan and credits wait until this transaction ends, as runs and reply ideas do. */
+export const lockCredits = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
 
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
@@ -32,7 +34,7 @@ async function charges(db: Queryable, workspaceId: string): Promise<{ charged: n
     await db
       .select({ charged: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where not ${isHold}), 0)`, held: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where ${isHold}), 0)` })
       .from(creditEntries)
-      .where(and(eq(creditEntries.workspaceId, workspaceId), lt(creditEntries.amount, 0), ne(creditEntries.reason, EXPIRED_REASON)))
+      .where(and(eq(creditEntries.workspaceId, workspaceId), lt(creditEntries.amount, 0), notInArray(creditEntries.reason, [EXPIRED_REASON, REFUND_REASON])))
   );
   return { charged: Number(charged), held: Number(held) };
 }
@@ -61,32 +63,35 @@ async function monthsOf(db: Queryable, workspaceId: string) {
 }
 
 /**
- * Takes back what is left of a workspace's plan credits of the months that are `over`. While it holds credits those
+ * Takes back what is left of a workspace's plan credits of the months that are `over`, for the given reason. While it holds credits those
  * months only run out now: the worker takes them back once it is known what the run or reply idea that holds them took.
  * The caller has locked its credits.
  */
-async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: Date, over: (expiresAt: Date) => boolean): Promise<void> {
+async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: Date, over: (month: { id: string; expiresAt: Date }) => boolean, reason = EXPIRED_REASON): Promise<void> {
   const { months, held } = await monthsOf(tx, workspaceId);
-  const ended = months.filter(month => over(month.expiresAt));
+  const ended = months.filter(over);
   if (held > 0 && ended.length > 0) {
     await tx.update(creditEntries).set({ expiresAt: sql`least(${creditEntries.expiresAt}, ${now})` }).where(inArray(creditEntries.id, ended.map(({ id }) => id)));
     logger.info({ workspaceId, held }, 'Plan credits not taken back yet: some are held');
     return;
   }
   for (const { id, used, left } of ended) {
-    if (left > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -left, reason: EXPIRED_REASON, createdAt: now });
+    if (left > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -left, reason, createdAt: now });
     await tx.update(creditEntries).set({ expiredAt: now }).where(eq(creditEntries.id, id));
     // What this month paid for is not taken off the others too.
     if (used > 0) await tx.update(creditEntries).set({ chargedBefore: sql`${creditEntries.chargedBefore} + ${used}` }).where(expiring(eq(creditEntries.workspaceId, workspaceId)));
-    logger.info({ workspaceId, grantId: id, expired: left }, 'Plan credits of a month that is over taken back');
+    logger.info({ workspaceId, grantId: id, reason, expired: left }, 'Plan credits of a month that is over taken back');
   }
 }
+
+/** How a payment is named where what it bought is kept. */
+export const SOURCES = { checkout: (sessionId: string) => `checkout:${sessionId}`, invoice: (invoiceId: string) => `invoice:${invoiceId}` };
 
 /** What a payment bought. */
 interface Bought {
   workspaceId: string;
   credits: number;
-  /** The payment, as Stripe names it. */
+  /** The payment, as one of `SOURCES`. */
   source: string;
 }
 
@@ -107,7 +112,7 @@ export const grantPack = (tx: Queryable, logger: Logger, pack: Bought, now: Date
 
 /** Starts a paid month of the monthly plan: takes back what is left of the months before it and adds its credits, which run out at `expiresAt`. */
 export const grantMonth = (db: Database, logger: Logger, month: Bought, expiresAt: Date, now: Date): Promise<void> =>
-  db.transaction(tx => grant(tx, logger, month, PLAN_REASON, expiresAt, now, () => expire(tx, logger, month.workspaceId, now, end => end < expiresAt)));
+  db.transaction(tx => grant(tx, logger, month, PLAN_REASON, expiresAt, now, () => expire(tx, logger, month.workspaceId, now, month => month.expiresAt < expiresAt)));
 
 /** Takes back what is left of every month's plan credits that ran out by now. One workspace that fails does not stop the others. */
 export async function expirePlanCredits(db: Database, logger: Logger, now: Date, signal: AbortSignal): Promise<void> {
@@ -115,9 +120,23 @@ export async function expirePlanCredits(db: Database, logger: Logger, now: Date,
   await eachAlone(logger, 'expire plan credits', due, signal, ({ workspaceId }) =>
     db.transaction(async tx => {
       await lockCredits(tx, workspaceId);
-      await expire(tx, logger, workspaceId, now, end => end <= now);
+      await expire(tx, logger, workspaceId, now, month => month.expiresAt <= now);
     })
   );
+}
+
+/**
+ * Takes back what is left of what a refunded payment, named by its source, gave: of a pack no more than there is beside
+ * the plan's credits, and of a month its own. The caller calls it once for a pack.
+ */
+export async function takeBack(tx: Queryable, logger: Logger, source: string, now: Date): Promise<void> {
+  const { id, workspaceId, amount, expiresAt } = single(await tx.select().from(creditEntries).where(eq(creditEntries.source, source)));
+  await lockCredits(tx, workspaceId);
+  if (expiresAt !== null) return expire(tx, logger, workspaceId, now, month => month.id === id, REFUND_REASON);
+  const { total, plan } = await creditsLeft(tx, workspaceId);
+  const taken = Math.min(amount, Math.max(0, total - plan));
+  if (taken > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -taken, reason: REFUND_REASON, createdAt: now });
+  logger.info({ workspaceId, source, credits: amount, taken }, 'Credits of a refunded pack taken back');
 }
 
 export interface CreditsLeft {
@@ -133,14 +152,14 @@ export async function creditsLeft(db: Queryable, workspaceId: string): Promise<C
   return { total, plan: Math.max(0, Math.min(total, months.reduce((sum, { left }) => sum + left, 0))) };
 }
 
-/** How many of a workspace's latest grants are listed. */
+/** How many of a workspace's latest grants and refunds are listed. */
 const GRANTS_SHOWN = 24;
 
-/** The credits a workspace was given, latest first, and when each lot runs out. */
+/** The credits a workspace was given, with when each lot runs out, and those a refund took back, latest first. */
 export const grantsOf = (db: Queryable, workspaceId: string) =>
   db
     .select({ id: creditEntries.id, credits: creditEntries.amount, reason: creditEntries.reason, addedAt: creditEntries.createdAt, expiresAt: creditEntries.expiresAt })
     .from(creditEntries)
-    .where(and(eq(creditEntries.workspaceId, workspaceId), gt(creditEntries.amount, 0)))
+    .where(and(eq(creditEntries.workspaceId, workspaceId), or(gt(creditEntries.amount, 0), eq(creditEntries.reason, REFUND_REASON))))
     .orderBy(desc(creditEntries.createdAt))
     .limit(GRANTS_SHOWN);

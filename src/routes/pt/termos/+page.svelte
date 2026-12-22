@@ -1,9 +1,9 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
   import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
-  import { PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
+  import { LIFETIME_CENTS, LIFETIME_PLACES, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
   const planCredits = PLAN_CREDITS.toLocaleString('pt-BR');
-  const planPrice = (PLAN_CENTS / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'USD' });
+  const price = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'USD' });
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -31,13 +31,15 @@
   <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode baixar uma cópia ou excluir sua conta a qualquer momento nas <a href="/settings/privacy">configurações de privacidade</a>.</p>
 
   <h2>5. Planos e créditos</h2>
-  <p>No serviço hospedado, as ideias de resposta e as buscas nas nossas próprias contas de provedores usam créditos. O plano mensal custa {planPrice} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
+  <p>No serviço hospedado, as ideias de resposta e as buscas nas nossas próprias contas de provedores usam créditos. O plano mensal custa {price(PLAN_CENTS)} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
   <p>Cada mês começa com {planCredits} créditos do plano: os que você não usou no mês anterior expiram. Os créditos de um pacote nunca expiram. Os créditos do seu plano são usados antes deles.</p>
   <p>Enquanto seu workspace não tem créditos, as buscas dele em serviços de busca pagos esperam. Se também não houver um plano pago, todas as buscas dele esperam.</p>
   <p>O plano mensal é renovado a cada mês até você cancelar, o que pode ser feito a qualquer momento em <a href="/settings/billing">Plano e créditos</a>. Ele então vale até o fim do mês que você pagou. Quando você exclui sua conta, o plano termina na hora e os créditos que restam são perdidos.</p>
+  <p>Quando reembolsamos um pagamento por inteiro, o que ele comprou termina: o que restar dos créditos dele ou o plano vitalício.</p>
   <p>O Stripe recebe seus pagamentos, nas próprias páginas. Nunca vemos seu cartão.</p>
 
   <h2>6. Planos vitalícios</h2>
+  <p>Um plano vitalício custa {price(LIFETIME_CENTS)}, pagos uma única vez. Há {LIFETIME_PLACES.toLocaleString('pt-BR')} vagas. Suas buscas e a IA delas usam as chaves de provedores que você salva e, por isso, não consomem créditos, e os créditos que você ainda tiver não são usados nele. Se você tiver o plano mensal, ele termina imediatamente quando você compra um plano vitalício.</p>
   <p>Um plano vitalício dá acesso ao ClientSearch hospedado enquanto {legal.name} o operar. Se {legal.name} encerrar suas atividades, os planos vitalícios deixam de ser honrados e, a partir de então, o ClientSearch é oferecido apenas como software que você hospeda por conta própria.</p>
 
   <h2>7. Hospedagem própria</h2>

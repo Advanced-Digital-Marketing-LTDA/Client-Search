@@ -20,6 +20,7 @@ interface Session {
   mode: string;
   customer: string;
   status: 'open' | 'complete' | 'expired';
+  payment_intent: string | null;
   payment_status: 'paid' | 'unpaid';
   url: string | null;
   subscription: string | null;
@@ -41,6 +42,14 @@ interface Invoice {
   status: string;
   billing_reason: string;
   lines: { data: { period: { end: number } }[] };
+  /** Not on Stripe's own invoices, which name their payments in a list of their own. */
+  payment_intent: string;
+}
+
+interface Charge {
+  id: string;
+  payment_intent: string;
+  refunded: boolean;
 }
 
 export interface TestStripe {
@@ -56,6 +65,10 @@ export interface TestStripe {
   subscribe: (customer: string, start?: number) => { subscription: Subscription; invoice: Invoice };
   /** Adds the invoice of a subscription's next month and moves the subscription on to it. */
   renew: (subscriptionId: string) => Invoice;
+  /** Refunds what a checkout or an invoice was paid with, in full or in part, and returns the id of its charge. */
+  refund: (paid: Session | Invoice, inFull?: boolean) => string;
+  /** Ends a dispute over what a checkout or an invoice was paid with, and returns the dispute's id. */
+  dispute: (paid: Session | Invoice, status: 'won' | 'lost') => string;
   /** The requests of one method to one path, latest last, with their form fields. */
   asked: (method: string, path: string) => { fields: URLSearchParams; request: Received }[];
 }
@@ -74,7 +87,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
   const subscriptions: TestStripe['subscriptions'] = new Map();
   const invoices: TestStripe['invoices'] = new Map();
   const prices: TestStripe['prices'] = new Map(
-    Object.entries(PRODUCTS).map(([id, { lookupKey, cents, monthly }]) => [lookupKey, { id: priceIdOf(id as ProductId), currency: 'usd', unit_amount: cents, recurring: monthly ? { interval: 'month', interval_count: 1 } : null }])
+    Object.entries(PRODUCTS).map(([id, { lookupKey, cents, kind }]) => [lookupKey, { id: priceIdOf(id as ProductId), currency: 'usd', unit_amount: cents, recurring: kind === 'monthly' ? { interval: 'month', interval_count: 1 } : null }])
   );
   const answered = new Map<string, Answer>();
   const at = (name: string) => `${path}/v1/${name}`;
@@ -90,12 +103,19 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
 
   const keepSubscription = (subscription: Subscription) => {
     subscriptions.set(subscription.id, subscription);
-    respond(`subscriptions/${subscription.id}`, { GET: () => ({ body: subscription }) });
+    respond(`subscriptions/${subscription.id}`, {
+      GET: () => ({ body: subscription }),
+      DELETE: () => {
+        if (subscription.status === 'canceled') return failure(404, 'resource_missing', `No such subscription: ${subscription.id}`);
+        subscription.status = 'canceled';
+        return { body: subscription };
+      }
+    });
   };
   const keepInvoice = (customer: string, reason: string, end: number): Invoice => {
-    const invoice = { id: idOf('in'), customer, status: 'paid', billing_reason: reason, lines: { data: [{ period: { end } }] } };
+    const invoice = { id: idOf('in'), customer, status: 'paid', billing_reason: reason, lines: { data: [{ period: { end } }] }, payment_intent: idOf('pi') };
     invoices.set(invoice.id, invoice);
-    respond(`invoices/${invoice.id}`, { GET: () => ({ body: invoice }) });
+    respond(`invoices/${invoice.id}`, { GET: () => ({ body: { ...invoice, payment_intent: undefined } }) });
     return invoice;
   };
   const subscribe: TestStripe['subscribe'] = (customer, start = Math.floor(Date.now() / 1000)) => {
@@ -112,14 +132,20 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
     if (session.mode === 'subscription') {
       const { subscription, invoice } = subscribe(session.customer);
       Object.assign(session, { subscription: subscription.id, invoice: invoice.id });
-    }
+    } else session.payment_intent = idOf('pi');
     return session;
   };
+  const chargeOf = (paid: Session | Invoice, refunded: boolean): Charge => {
+    const charge = { id: idOf('ch'), payment_intent: paid.payment_intent!, refunded };
+    respond(`charges/${charge.id}`, { GET: () => ({ body: charge }) });
+    return charge;
+  };
+  const list = (data: unknown[]): Answer => ({ body: { object: 'list', data } });
 
   respond('prices', {
     GET: fields => {
       const price = prices.get(fields.get('lookup_keys[0]') ?? '');
-      return { body: { object: 'list', data: price ? [price] : [] } };
+      return list(price ? [price] : []);
     }
   });
   respond('customers', {
@@ -139,7 +165,11 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
     }
   });
   respond('billing_portal/sessions', { POST: fields => ({ body: { id: idOf('bps'), url: `${service.origin}${path}/portal/${fields.get('customer')}` } }) });
+  respond('invoice_payments', {
+    GET: fields => list([...invoices.values()].filter(invoice => invoice.payment_intent === fields.get('payment[payment_intent]')).map(invoice => ({ invoice: invoice.id })))
+  });
   respond('checkout/sessions', {
+    GET: fields => list([...sessions.values()].filter(session => session.payment_intent === fields.get('payment_intent'))),
     POST: fields => {
       const id = idOf('cs');
       const session: Session = {
@@ -148,6 +178,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
         customer: fields.get('customer')!,
         status: 'open',
         payment_status: 'unpaid',
+        payment_intent: null,
         url: `${service.origin}${path}/pay/${id}`,
         subscription: null,
         invoice: null,
@@ -186,6 +217,12 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       const invoice = keepInvoice(subscription.customer, 'subscription_cycle', item!.current_period_end);
       subscription.latest_invoice = invoice.id;
       return invoice;
+    },
+    refund: (paid, inFull = true) => chargeOf(paid, inFull).id,
+    dispute: (paid, status) => {
+      const dispute = { id: idOf('du'), status, charge: chargeOf(paid, false).id };
+      respond(`disputes/${dispute.id}`, { GET: () => ({ body: dispute }) });
+      return dispute.id;
     },
     asked: (method, name) =>
       service

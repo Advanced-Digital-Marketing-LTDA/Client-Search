@@ -6,7 +6,7 @@ const hosted = process.env.HOSTED_APP_URL;
 if (!hosted) throw new Error('Set HOSTED_APP_URL to an app running with DEPLOYMENT_MODE=hosted, for example http://localhost:4333');
 test.use({ baseURL: hosted });
 
-test('buy a credit pack and then the monthly plan at Stripe, and come back to the credits of both', async ({ page }) => {
+test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, and come back to each', async ({ page }) => {
   await signInByLink(page, email('buyer'), 'new account');
   await page.getByRole('link', { name: 'Plan and credits' }).click();
   await expect(page).toHaveURL(/\/settings\/billing$/);
@@ -18,7 +18,7 @@ test('buy a credit pack and then the monthly plan at Stripe, and come back to th
   await expect(page.getByText('0 credits left')).toBeVisible();
   await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
   await page.getByRole('button', { name: 'Pay', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('Paid. Your credits are here.');
+  await expect(page.getByRole('status')).toHaveText('Paid. What you bought is here.');
   await expect(page.getByText('1,500 credits left')).toBeVisible();
 
   await page.getByRole('button', { name: 'Get the monthly plan for $13.99 a month' }).click();
@@ -30,4 +30,11 @@ test('buy a credit pack and then the monthly plan at Stripe, and come back to th
   // Coming back to the page a payment ended on adds nothing more.
   await page.reload();
   await expect(page.getByText('3,500 credits left')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Get the lifetime plan for $72.99' }).click();
+  await page.getByRole('button', { name: 'Pay', exact: true }).click();
+  await expect(page.getByText(/ has the lifetime plan\. Its searches run on your own provider keys/)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Get|Buy) / })).toHaveCount(0);
+  await page.getByRole('link', { name: 'See your provider keys' }).click();
+  await expect(page.getByText('Your lifetime plan runs searches and AI on the keys you save here.')).toBeVisible();
 });
