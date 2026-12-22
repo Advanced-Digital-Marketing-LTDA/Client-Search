@@ -7,6 +7,7 @@ import { saveProviderKey, type KeySettings } from '../providers/keys.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { appConnection } from '../testing/database.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
@@ -554,6 +555,41 @@ describe('shared queries', () => {
     expect(await running).toMatchObject({ status: 'done', finds: 1 });
     expect(await creditBalance(db, workspaceId)).toBe(0);
     expect(await db.select({ amount: creditEntries.amount, reason: creditEntries.reason }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, oneRun!.id)))).toEqual([{ amount: -1, reason: 'search run' }]);
+  });
+
+  it('leaves a first run as it ended when another attempt finished it while this one was starting', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 1);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now);
+    const [query] = await queriesOf(searchId);
+    await dispatchRuns(db, captureLogs().logger, 'hosted', now);
+    const [run] = await runsOf(query!.id);
+    // The other attempt's charge took the last credit.
+    await grant(workspaceId, -1);
+    const name = `runner-race-${randomUUID().slice(0, 8)}`;
+    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    try {
+      let finish!: () => void;
+      const finishing = new Promise<void>(resolve => (finish = resolve));
+      const other = holder.db.transaction(async tx => {
+        await tx.select().from(queryRuns).where(eq(queryRuns.id, run!.id)).for('update');
+        await finishing;
+        await tx.update(queryRuns).set({ status: 'done', finishedAt: now }).where(eq(queryRuns.id, run!.id));
+      });
+      const logs = captureLogs();
+      const attempt = runQuery(own.db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now, 2), logger: logs.logger, now, signal: new AbortController().signal });
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name, queryRuns), { timeout: 5_000 }).toBe(1);
+      finish();
+      await other;
+      await attempt;
+      expect((await runsOf(query!.id))[0]).toMatchObject({ status: 'done' });
+      expect((await db.select().from(searchQueries).where(eq(searchQueries.searchId, searchId)))[0]!.backfilledAt).toEqual(now);
+      expect(await db.select().from(creditEntries).where(eq(creditEntries.runId, run!.id))).toEqual([]);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Run not made again: it already ended', status: 'done' }));
+    } finally {
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+    }
   });
 
   it('queues the other runs when one query cannot be dispatched, then fails loudly', async () => {

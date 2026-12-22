@@ -303,21 +303,24 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     return;
   }
   const { run, query } = row;
-  if (run.status !== 'started') {
-    logger.debug({ runId, status: run.status }, 'Run not made again: it already ended');
-    return;
-  }
   const recipients = await db.transaction(async tx => {
+    // Another attempt, such as one whose lease ran out, may have ended the run since it was read.
+    const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, runId)).for('update');
+    if (locked?.status !== 'started') {
+      logger.debug({ runId, status: locked?.status }, 'Run not made again: it already ended');
+      return null;
+    }
     // Set aside by an earlier attempt of this run that never finished.
     const released = await releaseHolds(tx, runId);
     if (released > 0) logger.info({ runId, released }, 'Run gave back the credits an earlier attempt set aside');
     const taking = await recipientsOf(tx, logger, settings.keys.mode, query, run.searchId, { runId, now });
     if (taking.length === 0) {
-      await tx.update(queryRuns).set({ status: 'skipped', finishedAt: now }).where(and(eq(queryRuns.id, runId), eq(queryRuns.status, 'started')));
+      await tx.update(queryRuns).set({ status: 'skipped', finishedAt: now }).where(eq(queryRuns.id, runId));
       if (run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
     }
     return taking;
   });
+  if (recipients === null) return;
   const [first] = recipients;
   if (!first) {
     logger.info({ runId, queryId: query.id, searchId: run.searchId }, 'Run skipped: no search on the query can take it');
