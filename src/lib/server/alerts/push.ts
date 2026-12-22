@@ -9,6 +9,7 @@ import { finds, findScores, memberships, notificationFinds, notifications, pushD
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
+import { logRefusal } from '../search/http.js';
 import { NOTHING, type Queued } from './email.js';
 import { recordMessage, toldBy, waitingFinds } from './record.js';
 
@@ -118,19 +119,17 @@ async function post(logger: Logger, settings: PushSettings, device: typeof pushD
     urgency: 'high'
   });
   logger.debug({ deviceId: device.id, service }, 'Notification sent to the push service');
-  let status: number;
-  let answer: string;
+  let response: Response;
   try {
-    const response = await fetch(endpoint, { method: 'POST', headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, String(value)])), body: new Uint8Array(body!), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(PUSH_TIMEOUT_MS)]) });
-    // Taken, whatever becomes of the rest of the answer.
-    if (response.ok) return true;
-    status = response.status;
-    answer = await response.text();
+    response = await fetch(endpoint, { method: 'POST', headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, String(value)])), body: new Uint8Array(body!), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(PUSH_TIMEOUT_MS)]) });
   } catch (err) {
     logger.warn({ deviceId: device.id, service, err }, 'Push service could not be reached');
     throw new Error(`The push service ${service} could not be reached`, { cause: err });
   }
-  logger.warn({ deviceId: device.id, service, status, body: forLogs(answer) }, 'Push service refused a notification');
+  // Taken or not, whatever becomes of the rest of the answer.
+  if (response.ok) return true;
+  const { status } = response;
+  await logRefusal(logger, response, { deviceId: device.id, service }, 'Push service refused a notification', forLogs);
   if (GONE.has(status)) return false;
   throw new Error(`The push service ${service} answered ${status}`);
 }
@@ -170,7 +169,8 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
     taken = await post(logger, settings, device, pushMessage(notificationId, search, told), signal);
   } catch (err) {
     logger.error({ err, notificationId, deviceId }, 'Notification not sent');
-    await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
+    // A worker that was told to stop cut it off itself, so nothing is wrong with the device.
+    if (!signal.aborted) await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
     throw err;
   }
   if (!taken) {

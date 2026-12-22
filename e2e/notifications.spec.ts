@@ -1,10 +1,10 @@
 import { createECDH } from 'node:crypto';
 import type { CDPSession, Page, Worker } from '@playwright/test';
-import { pushMessage } from '../src/lib/server/alerts/push.js';
 import type { PushSubscription } from '../src/lib/server/alerts/devices.js';
 import { newPushBrowser } from '../src/lib/server/testing/push-browser.js';
+import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { email, signInByLink } from './accounts.js';
-import { endDevices, giveFinds } from './finds.js';
+import { endDevices, giveFinds, moveDevices, sendAlerts } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 /** Stands in for the push service of the browser under test, which has none, by signing it up at an address there. Like a browser, it takes a new key only once an earlier sign-up is over. */
@@ -61,10 +61,10 @@ const pressed = (worker: Worker) =>
 test('turn on notifications, get one of a new find that leads to it, then turn them off', async ({ page, context }) => {
   const user = email('notifications');
   const { origin } = new URL(process.env.APP_URL!);
+  const pushed = newPushBrowser('https://fcm.googleapis.com');
   await context.grantPermissions(['notifications'], { origin });
-  await signsUpAt(page, newPushBrowser('https://fcm.googleapis.com').subscription);
+  await signsUpAt(page, pushed.subscription);
   await signInByLink(page, user, 'new account');
-  await giveFinds(user, ['Need a pool in Austin']);
   await page.goto('/app');
   await page.getByRole('link', { name: 'Notifications' }).click();
   const here = page.getByRole('region', { name: 'This device' });
@@ -77,18 +77,26 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   await page.reload();
   await expect(here.getByRole('status')).toHaveText('On.');
 
-  await page.goto('/app');
-  const link = page.getByRole('link', { name: 'Need a pool in Austin' });
-  const path = new URL((await link.getAttribute('href'))!, origin).pathname;
-  const message = pushMessage('tag-1', { id: 'search', name: 'Pools' }, [{ id: path.split('/').at(-1)!, title: 'Need a pool in Austin', summary: 'Wants a pool built.', site: 'reddit.com', score: 90 }]);
+  // The browser's push service, at an address on this machine: the worker's side sends to it, and it passes that on to the browser.
+  const service = await startSearchStandIn();
+  try {
+    service.respond(pushed.path, () => ({ status: 201 }));
+    await moveDevices(user, `${service.origin}${pushed.path}`);
+    await giveFinds(user, ['Need a pool in Austin'], { notified: true });
+    await sendAlerts(user);
+    await expect.poll(service.received).toHaveLength(1);
+  } finally {
+    await service.close();
+  }
+  const message = pushed.read(service.received()[0]!);
   const browser = await context.newCDPSession(page);
   const displayed = await nextNotification(browser);
   await browser.send('ServiceWorker.deliverPushMessage', { origin, registrationId: await registrationOf(browser), data: JSON.stringify(message) });
   await displayed();
-  expect(await shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · reddit.com · Pools', tag: 'tag-1', path }]);
-  expect(await pressed(context.serviceWorkers()[0]!)).toEqual([path]);
+  expect(await shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · example.com · Pools', tag: message.tag, path: message.path }]);
+  expect(await pressed(context.serviceWorkers()[0]!)).toEqual([message.path]);
   await expect.poll(() => shown(page)).toEqual([]);
-  await page.goto(path);
+  await page.goto(message.path);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Need a pool in Austin');
 
   await page.goto('/settings/notifications');

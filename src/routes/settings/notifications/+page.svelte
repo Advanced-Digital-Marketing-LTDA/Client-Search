@@ -78,7 +78,7 @@
   <section class="card stack" aria-labelledby="searches-heading">
     <h2 id="searches-heading">Searches that notify you</h2>
     {#if data.notifying.length > 0}
-      <ul>{#each data.notifying as name, at (at)}<li>{name}</li>{/each}</ul>
+      <ul>{#each data.notifying as { name, paused }, at (at)}<li>{name}{#if paused} <span class="muted">paused, so it finds nothing new</span>{/if}</li>{/each}</ul>
     {:else}
       <p>{data.searches === 0 ? 'You have no searches yet.' : 'None of your searches notifies you.'}</p>
     {/if}

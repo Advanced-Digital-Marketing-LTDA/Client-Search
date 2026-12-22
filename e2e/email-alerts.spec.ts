@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { email, signInByLink } from './accounts.js';
-import { emailNewFinds, giveFinds } from './finds.js';
+import { sendAlerts, giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { linkPath, waitForMail } from './mail.js';
 
@@ -9,7 +9,7 @@ test('a new find arrives by email, and the email’s links pause its search’s 
   const title = `Need a pool ${randomUUID()}`;
   await signInByLink(page, user, 'new account');
   await giveFinds(user, [title], { emailed: true });
-  await emailNewFinds(user);
+  await sendAlerts(user);
   const mail = await waitForMail(user, `New find: ${title}`);
   const findPage = mail.text.match(/In ClientSearch: (\S+)/)![1]!;
   await page.goto(new URL(findPage).pathname);
