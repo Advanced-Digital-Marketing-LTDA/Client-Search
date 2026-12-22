@@ -6,7 +6,6 @@ import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { finds, findScores, memberships, searches, workspaceFinds } from '#lib/server/db/schema.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
-import { sweepRetention } from '#lib/server/retention.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newFind } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -21,7 +20,6 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const DAY = 86_400_000;
 const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
 const GONE = { failure: { status: 404, data: { errors: { form: 'That find is not there any more.' }, values: {} } } };
 const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its finds.' } };
@@ -258,22 +256,6 @@ it('refuses to store a hidden find without where it stood, or where another stoo
   const refused: Partial<typeof workspaceFinds.$inferInsert>[] = [{ status: 'hidden' }, { status: 'hidden', statusBeforeHidden: 'hidden' }, { statusBeforeHidden: 'opened' }];
   for (const change of refused) await expect(db().update(workspaceFinds).set(change).where(eq(workspaceFinds.findId, id))).rejects.toMatchObject({ cause: { constraint: 'workspace_finds_before_hidden' } });
   expect(await stored(user, id)).toMatchObject({ status: 'new', statusBeforeHidden: null });
-});
-
-describe('the 90-day cleanup', () => {
-  it('keeps a find saved here until it is unsaved', async () => {
-    // Long before the rows of any other test, since the cleanup deletes whatever is due in the whole database.
-    const now = new Date('1990-06-01T00:00:00.000Z');
-    const user = await newUser();
-    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'hidden' })];
-    await press(user, 'save', kept);
-    await sweepRetention(db(), quiet(), now);
-    expect(await idsOf(user)).toEqual([kept]);
-    expect(await stored(user, dropped)).toBeUndefined();
-    await press(user, 'unsave', kept);
-    await sweepRetention(db(), quiet(), now);
-    expect(await idsOf(user)).toEqual([]);
-  });
 });
 
 describe('a find’s page', () => {

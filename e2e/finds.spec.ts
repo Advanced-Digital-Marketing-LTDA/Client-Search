@@ -66,6 +66,25 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(page.getByLabel('Value won')).toHaveValue('$12,500');
 });
 
+test('a list opened while a find is still being saved stays open and shows it', async ({ page }) => {
+  const address = email('finds-moved');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted', 'Deck builder wanted']);
+  await page.reload();
+  let answer!: () => void;
+  const held = new Promise<void>(resolve => (answer = resolve));
+  await page.route(url => url.searchParams.has('/save'), async route => {
+    await held;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Save Pool builder wanted' }).click();
+  await lists(page, 'Saved').click();
+  await expect(page.getByText('None saved yet.')).toBeVisible();
+  answer();
+  await expect(titles(page)).toHaveText(['Pool builder wanted']);
+  await expect(page).toHaveURL(/show=saved$/);
+});
+
 test.describe('a refused change', () => {
   // A value that is not an amount answers 400.
   test.use({ allowedStatuses: [400] });

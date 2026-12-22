@@ -6,6 +6,7 @@ import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import { accessLogs, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, rateLimits, searches, securityEvents, securityIncidents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
 import { enqueueDueSchedules, saveSchedule } from './jobs/schedules.js';
@@ -244,6 +245,20 @@ describe('sweepRetention', () => {
     await db.insert(expiredFinds).values({ urlHash: find.urlHash, expiredAt: firstExpiry });
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ finds: 1 });
     expect(await db.select().from(expiredFinds).where(eq(expiredFinds.urlHash, find.urlHash))).toEqual([{ urlHash: find.urlHash, expiredAt: firstExpiry }]);
+  });
+
+  it('keeps a find its workspace saved until it is unsaved, and none for having been hidden', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const [kept, hidden] = [await newFind(db, { firstSeenAt: daysBefore(400) }), await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) })];
+    await db.insert(workspaceFinds).values([{ workspaceId, findId: kept.id }, { workspaceId, findId: hidden.id, status: 'hidden', statusBeforeHidden: 'new' }]);
+    const left = async () => {
+      await sweepRetention(db, quiet(), NOW);
+      return db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
+    };
+    await keepFind(db, quiet(), workspaceId, kept.id, true, NOW);
+    expect(await left()).toEqual([{ findId: kept.id }]);
+    await keepFind(db, quiet(), workspaceId, kept.id, false, NOW);
+    expect(await left()).toEqual([]);
   });
 
   it('never deletes a saved find or its find, and deletes an unsaved one exactly when it is over 90 days old', async () => {
