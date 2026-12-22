@@ -8,6 +8,16 @@ export interface CallOptions {
   timeoutMs: number;
 }
 
+/** A provider answered a call with a status that is not OK. The message names only the status. */
+export class CallRefused extends Error {
+  constructor(
+    name: string,
+    readonly status: number
+  ) {
+    super(`${name} answered ${status}`);
+  }
+}
+
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -36,7 +46,7 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     } catch (err) {
       logger.warn({ ...refused, body: null, err }, 'Search call refused');
     }
-    throw new Error(`${name} answered ${response.status}`);
+    throw new CallRefused(name, response.status);
   }
   let text: string;
   try {

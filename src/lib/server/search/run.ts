@@ -4,7 +4,7 @@ import type { Queryable } from '../db/client.js';
 import { resolveProviderKey, type KeySettings } from '../providers/keys.js';
 import { PROVIDERS } from '../providers/registry.js';
 import { type Found, type ProviderCall, type SearchAdapter, type SearchEndpoints, type SearchProviderId } from './adapter.js';
-import { callProvider, resolveRedirect, type CallOptions } from './http.js';
+import { callProvider, CallRefused, resolveRedirect, type CallOptions } from './http.js';
 import { brave } from './providers/brave.js';
 import { brightdata } from './providers/brightdata.js';
 import { dataforseo } from './providers/dataforseo.js';
@@ -62,14 +62,20 @@ export interface SearchOutcome {
   postsFetched: number;
 }
 
+/** What providers answer a key or an account they do not take. Some answer 400 to a bad key. */
+const KEY_REFUSED = new Set([400, 401, 402, 403]);
+
 /** A call of a search failed: its provider refused it, could not be reached or gave an answer that cannot be used. */
 export class SearchStopped extends Error {
+  /** Whether the provider's answer points to the key or its account, rather than to the provider. */
+  readonly keyRefused: boolean;
   constructor(
     /** The provider's name. */
     readonly provider: string,
     cause: unknown
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.keyRefused = cause instanceof CallRefused && KEY_REFUSED.has(cause.status);
   }
 }
 
