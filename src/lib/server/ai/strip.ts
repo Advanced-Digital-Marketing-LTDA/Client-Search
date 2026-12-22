@@ -75,6 +75,9 @@ function isTown(terms: readonly Term[], after: string): boolean {
   return (next !== undefined && STATE_CODES.has(next)) || (last.places().found as boolean);
 }
 
+/** Whether what reads as a name ends a town called Santa and a first name, such as Santa Monica. The text goes up to the end of the name. */
+const isSantaTown = (terms: readonly Term[], upTo: string): boolean => terms.length <= 2 && /\bSanta \p{L}+$/u.test(upTo) && nlp(terms.at(-1)!.text).has('#FirstName');
+
 /** Takes out the names of people the text's grammar shows. A town such as Santa Monica stays. */
 function withoutNames(text: string): string {
   const people = nlp(text).people().json({ offset: true }) as { terms: Term[] }[];
@@ -83,8 +86,7 @@ function withoutNames(text: string): string {
   for (const { terms } of people) {
     const [first, last] = [terms[0]!, terms.at(-1)!];
     const end = last.offset.start + last.text.length;
-    if (/\bSanta \p{L}+$/u.test(text.slice(0, end)) && terms.length <= 2 && nlp(last.text).has('#FirstName')) continue;
-    if (isTown(terms, text.slice(end))) continue;
+    if (isSantaTown(terms, text.slice(0, end)) || isTown(terms, text.slice(end))) continue;
     kept += `${text.slice(from, first.offset.start)}[name]`;
     from = end;
   }
