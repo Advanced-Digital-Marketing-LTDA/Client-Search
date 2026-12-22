@@ -1,6 +1,7 @@
 <script lang="ts">
   import BrokenForm from './BrokenForm.svelte';
   import EstimateCard from '#lib/components/EstimateCard.svelte';
+  import RefusedFields from '#lib/components/RefusedFields.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
   import { asksTheSame, expectedFinds, monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
@@ -67,11 +68,19 @@
     if (!builder.takesCredits) return searches;
     return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
   };
+  const REFUSED = { draft: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
   const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
 </script>
 
 {#snippet errorOf(field: string)}
-  {#if errors[field]}<p class="error" id="{field}-error" role="alert">{errors[field]}</p>{/if}
+  {#if errors[field]}<p class="error" id="{field}-error">{errors[field]}</p>{/if}
+{/snippet}
+{#snippet alertOf(field: string)}
+  {#if errors[field]}<p class="error" role="alert">{errors[field]}</p>{/if}
+{/snippet}
+<!-- Beside the button that was pressed, where its user still looks. -->
+{#snippet brokenAfter(button: typeof sent)}
+  {#if sent === button}<BrokenForm error={broken} />{/if}
 {/snippet}
 
 <form
@@ -98,7 +107,8 @@
       <p class="muted">Claude can draft them from your offer. Its draft replaces both lists.</p>
       <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases from the offer'}</button></div>
     {/if}
-    {@render errorOf('draft')}
+    {@render alertOf('draft')}
+    {@render brokenAfter('draft')}
     {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
     <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
@@ -111,7 +121,7 @@
     <legend>3. Pick platforms</legend>
     {#each builder.siteGroups as group (group.name)}
       <div role="group" aria-label={group.name} class="choices">
-        <span class="muted">{group.name}</span>
+        <span class="muted" aria-hidden="true">{group.name}</span>
         {#each group.sites as site (site.id)}
           <label class="choice"><input type="checkbox" name="sites" value={site.id} bind:group={sites} /> {site.name}</label>
         {/each}
@@ -119,7 +129,7 @@
     {/each}
     {@render errorOf('sites')}
     <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers')} class="choices">
-      <span class="muted">Search engines</span>
+      <span class="muted" aria-hidden="true">Search engines</span>
       {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
         <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. <span class="muted">{costOf(provider)}</span></span></label>
       {:else}
@@ -153,7 +163,8 @@
     {:else if !shown}
       <p class="muted">Your workspace has had its free preview.</p>
     {/if}
-    {@render errorOf('preview')}
+    {@render alertOf('preview')}
+    {@render brokenAfter('preview')}
     {#if shown}<SearchPreview preview={shown.preview} bind:marks mostMarks={builder.mostMarks} />{/if}
     {#if marks.length > 0}
       <p role="status">Claude scores this search’s finds by {marks.length} {marks.length === 1 ? 'find' : 'finds'} you marked.</p>
@@ -166,8 +177,9 @@
 
   <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
-  {@render errorOf('form')}
-  <BrokenForm error={broken} />
+  <RefusedFields {errors} besides={['draft', 'preview', 'form']} refused={REFUSED[sent]} />
+  {@render alertOf('form')}
+  {@render brokenAfter('save')}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
 </form>
 
