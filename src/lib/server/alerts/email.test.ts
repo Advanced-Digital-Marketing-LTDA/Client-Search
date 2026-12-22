@@ -322,6 +322,18 @@ describe('sendAlert', () => {
     }
   });
 
+  it('sends an email once when a second worker takes its job over before the first has begun to send it', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const { owner, now, id } = await queued();
+      const logs = captureLogs();
+      await Promise.all([send(id, now, { logs }), send(id, now, { logs })]);
+      await catcher.waitFor(owner.email);
+      expect(mailsTo(owner.email)).toHaveLength(1);
+      expect(logs.lines().filter(line => line.msg === 'Email alert sent')).toHaveLength(1);
+      expect(await one(owner)).toMatchObject({ sentAt: now, failedAt: null });
+    }
+  });
+
   it('drops an email that waited to be sent while its search’s emails were paused and resumed, as only later finds are emailed', async () => {
     const { owner, search, now, id } = await queued();
     for (const pause of [true, false]) await pauseEmails(db, quiet(), owner.workspaceId, search.id, pause, after(now, 1));
