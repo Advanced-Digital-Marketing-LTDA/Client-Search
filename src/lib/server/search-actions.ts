@@ -1,14 +1,16 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
-import { ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { appServices } from './app.js';
 import { ASSISTANT_TIMEOUT_MS, draftFor } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { webDatabase } from './db/web.js';
 import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
+import { PREVIEW_TIMEOUT_MS, previewSearch, PreviewTooLate } from './preview.js';
 import { UnreadableKey } from './providers/keys.js';
 import { NoProviderKey, saveSearch, updateSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
+import { SearchStopped } from './search/run.js';
 import { ownedWorkspaceOf, type OwnedWorkspace } from './workspaces.js';
 
 type Event = Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>;
@@ -40,39 +42,77 @@ export async function draftAction(event: Event) {
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
   const checked = searchIn(values);
-  const offerError = checked.ok ? undefined : checked.failure.data.errors.offer;
-  if (offerError !== undefined) return builderError(400, 'offer', offerError, values);
+  const marked = values.examples !== '[]';
+  if (!checked.ok) {
+    const { errors, values: kept } = checked.failure.data;
+    if (errors.offer !== undefined) return builderError(400, 'offer', errors.offer, kept);
+    // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
+    if (marked) return checked.failure;
+  }
   const wait = await refusal(event, [[LIMITS.drafts, user.id]]);
   if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
   const { keys, claude } = appServices();
   const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: event.request.signal, now: new Date() };
+  const tried = marked && checked.ok ? { phrases: checked.search.phrases, examples: checked.search.examples ?? [] } : null;
   try {
-    const draft = await draftFor(context, workspace.id, values.offer);
+    const draft = await draftFor(context, workspace.id, values.offer, tried);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
     if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it, or write the phrases yourself.', values);
     return { drafted: true, values: withDraft(values, draft) };
   } catch (err) {
-    return draftFailure(err, workspace, values);
+    return claudeFailure(err, workspace, values, 'draft', 'Try again in a minute, or write the phrases yourself.');
   }
 }
 
-/** What the user can do about a draft that failed, whose error `draftFor` has logged; any error they can do nothing about is thrown on. */
-function draftFailure(err: unknown, workspace: OwnedWorkspace, values: SearchValues): BuilderFailure {
-  if (err instanceof ClaudeUnavailable) return builderError(503, 'draft', 'Claude is busy or down. Try again in a minute, or write the phrases yourself.', values);
+/** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
+function claudeFailure(err: unknown, workspace: OwnedWorkspace, values: SearchValues, field: string, whenDown: string): BuilderFailure {
+  if (err instanceof ClaudeUnavailable) return builderError(503, field, `Claude is busy or down. ${whenDown}`, values);
   const badKey = err instanceof ClaudeKeyRefused || err instanceof UnreadableKey;
-  if (badKey && !takesCredits(appServices().keys, workspace)) return builderError(409, 'draft', 'Your Claude key does not work. Save it again in Provider keys.', values);
+  if (badKey && !takesCredits(appServices().keys, workspace)) return builderError(409, field, 'Your Claude key does not work. Save it again in Provider keys.', values);
   throw err;
+}
+
+/** The search the form describes and what was typed, or the failure that names each bad field, logged. */
+function readSearch(event: Event, workspace: OwnedWorkspace, form: FormData, action: string, searchId: string | null) {
+  const values = valuesIn(form);
+  const read = searchIn(values);
+  if (read.ok) return { ok: true as const, values, search: read.search };
+  event.locals.log.info({ workspaceId: workspace.id, action, searchId, fields: Object.keys(read.failure.data.errors) }, 'Search refused: some fields are not valid');
+  return read;
+}
+
+/** Runs the search once, as it is filled in, and shows what it finds. Saves nothing. */
+export async function previewAction(event: Event) {
+  const { user } = signedIn(event);
+  const workspace = await searchWorkspace(event);
+  const read = readSearch(event, workspace, await event.request.formData(), 'preview', null);
+  if (!read.ok) return read.failure;
+  const { values } = read;
+  const wait = await refusal(event, [[LIMITS.previews, user.id]]);
+  if (wait !== undefined) return builderError(429, 'preview', waitMessage(wait), values);
+  const { keys, claude, search } = appServices();
+  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, search, timeoutMs: PREVIEW_TIMEOUT_MS, signal: event.request.signal, now: new Date() };
+  try {
+    const preview = await previewSearch(context, workspace.id, read.search);
+    if (preview === 'used') return builderError(409, 'preview', 'Your workspace has had its free preview. Save the search to run it.', values);
+    return { preview, values };
+  } catch (err) {
+    if (err instanceof NoProviderKey) return builderError(409, 'preview', missingKeys(workspace, err.providers), values);
+    if (err instanceof ClaudeDeclined) return builderError(422, 'preview', 'Claude could not score what this search found. Reword the offer, or try other phrases.', values);
+    if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases or search engines.', values);
+    if (err instanceof SearchStopped) {
+      const next = takesCredits(keys, workspace) ? 'Try again in a minute. A preview that fails does not use up your free one.' : `Check your ${err.provider} key in Provider keys, or try again in a minute.`;
+      return builderError(503, 'preview', `${err.provider} could not run the search. ${next}`, values);
+    }
+    return claudeFailure(err, workspace, values, 'preview', 'Try the preview again in a minute.');
+  }
 }
 
 /** Saves the builder's search, new or in place of the one `searchId` names, and goes to the list of searches. */
 export async function saveAction(event: Event, searchId: string | null) {
   const workspace = await searchWorkspace(event);
-  const values = valuesIn(await event.request.formData());
-  const read = searchIn(values);
-  if (!read.ok) {
-    event.locals.log.info({ workspaceId: workspace.id, searchId, fields: Object.keys(read.failure.data.errors) }, 'Search not saved: some fields are not valid');
-    return read.failure;
-  }
+  const read = readSearch(event, workspace, await event.request.formData(), 'save', searchId);
+  if (!read.ok) return read.failure;
   const { keys } = appServices();
   const { db } = webDatabase();
   try {
@@ -80,7 +120,7 @@ export async function saveAction(event: Event, searchId: string | null) {
     else if (!(await updateSearch(db, event.locals.log, keys, workspace.id, searchId, read.search, new Date()))) httpError(event.locals, 404, 'Not Found');
   } catch (err) {
     // `saveSearch` has logged which providers have no key.
-    if (err instanceof NoProviderKey) return builderError(409, 'form', missingKeys(workspace, err.providers), values);
+    if (err instanceof NoProviderKey) return builderError(409, 'form', missingKeys(workspace, err.providers), read.values);
     throw err;
   }
   redirect(303, '/app/searches');

@@ -3,7 +3,7 @@ import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-st
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
-import { draftSearch } from './draft.js';
+import { draftSearch, type Tried } from './draft.js';
 
 let standIn: SearchStandIn;
 beforeAll(async () => {
@@ -13,17 +13,22 @@ afterAll(() => standIn.close());
 
 const phrases = (count: number) => Array.from({ length: count }, (_, n) => `looking for builder ${String.fromCharCode(97 + n)}`);
 const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
-const draft = (output: unknown, offer = 'Custom pools') => {
+const draft = (output: unknown, offer = 'Custom pools', tried: Tried | null = null) => {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
   const { logger } = captureLogs();
-  return draftSearch(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, offer);
+  return draftSearch(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, offer, tried);
 };
 
 describe('draftSearch', () => {
   it('sends the offer with contact details taken out, and returns the phrases and exclusions', async () => {
     expect(await draft(good, 'Custom pools in Austin, call 512-555-0147')).toEqual(good);
     const asked = claudeRequest(standIn.received().at(-1)!);
-    expect(asked).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low' }, input: { offer: 'Custom pools in Austin, call [phone]' } });
+    expect(asked).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low' }, input: { offer: 'Custom pools in Austin, call [phone]' }, context: null });
+  });
+
+  it('sends the phrases a preview was made with and the finds marked in it, with contact details taken out', async () => {
+    await draft(good, 'Custom pools', { phrases: ['need a pool'], examples: [{ title: 'Pool wanted, call 512-555-0147', summary: 'Wants a pool.', relevant: true }, { title: null, summary: 'Sells pumps.', relevant: false }] });
+    expect(claudeRequest(standIn.received().at(-1)!)).toMatchObject({ input: { offer: 'Custom pools' }, context: { offer: null, phrases: ['need a pool'], examples: [{ title: 'Pool wanted, call [phone]', summary: 'Wants a pool.', relevant: true }, { title: null, summary: 'Sells pumps.', relevant: false }] } });
   });
 
   it.each([[9, false], [10, true], [20, true], [21, false]])('of a draft of %i phrases, takes it: %s', async (count, taken) => {

@@ -7,7 +7,7 @@ import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { SearchAdapter, SearchProviderId } from './adapter.js';
-import { ADAPTERS, planCalls, searchProvider, type SearchContext, type SearchQuery } from './run.js';
+import { ADAPTERS, planCalls, searchProvider, SearchStopped, type SearchContext, type SearchQuery } from './run.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from './window.js';
 
@@ -137,7 +137,7 @@ describe('searchProvider', () => {
     standIn.answer(pathOf('brave'), { status: 500, body: 'boom' });
     const before = standIn.received().length;
     const logs = captureLogs();
-    await expect(searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }))).rejects.toThrow(/^Brave answered 500$/);
+    await expect(searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }))).rejects.toMatchObject({ constructor: SearchStopped, provider: 'Brave', message: 'Brave answered 500', cause: expect.any(Error) });
     expect(requestsTo('brave', before)).toHaveLength(2);
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'brave', callsStarted: 2, calls: 3, err: { message: 'Brave answered 500' } });
   });

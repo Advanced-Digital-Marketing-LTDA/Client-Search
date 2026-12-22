@@ -15,14 +15,16 @@ const newUser = () => createUser(db, captureLogs().logger, { email: uniqueEmail(
 const ownedBy = async (userId: string) => (await db.select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, userId)))[0]!.id;
 
 describe('ownedWorkspaceOf', () => {
-  it('gives the workspace a user owns, with whether it bought the lifetime plan', async () => {
+  it('gives the workspace a user owns, with whether it had its free preview and bought the lifetime plan', async () => {
     const user = await newUser();
     const id = await ownedBy(user.id);
     const logs = captureLogs();
-    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, lifetime: false });
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, lifetime: false, previewed: false });
     expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Owned workspace read', userId: user.id, workspaceId: id }]);
-    await db.update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, id));
-    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, lifetime: true });
+    await db.update(workspaces).set({ previewedAt: new Date() }).where(eq(workspaces.id, id));
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, lifetime: false, previewed: true });
+    await db.update(workspaces).set({ previewedAt: null, lifetimeAt: new Date() }).where(eq(workspaces.id, id));
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, lifetime: true, previewed: false });
   });
 
   it('gives null for a user who only belongs to another’s workspace', async () => {

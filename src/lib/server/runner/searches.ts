@@ -1,6 +1,7 @@
 import { and, asc, eq, notInArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { EXAMPLES_LIMIT, ratedExample } from '../ai/score.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { DEFAULT_MIN_SCORE, queries, searches, searchQueries, workspaces } from '../db/schema.js';
@@ -41,7 +42,8 @@ export const newSearch = z
     routes: z.array(route).min(1).max(10),
     lookBack: z.enum(LOOK_BACKS),
     frequency: z.enum(FREQUENCIES),
-    minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE)
+    minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE),
+    examples: z.array(ratedExample).max(EXAMPLES_LIMIT).default([])
   })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
@@ -57,9 +59,9 @@ export class NoProviderKey extends Error {
   }
 }
 
-type ValidSearch = z.output<typeof newSearch>;
+export type ValidSearch = z.output<typeof newSearch>;
 
-function validSearch(logger: Logger, workspaceId: string, input: NewSearch): ValidSearch {
+export function validSearch(logger: Logger, workspaceId: string, input: NewSearch): ValidSearch {
   const parsed = newSearch.safeParse(input);
   if (parsed.success) return parsed.data;
   const reason = z.prettifyError(parsed.error);
@@ -68,7 +70,7 @@ function validSearch(logger: Logger, workspaceId: string, input: NewSearch): Val
 }
 
 /** Checks that every provider a search uses, and Claude, which scores its finds, has a key its workspace can use. Returns whether the workspace is on the lifetime plan. */
-async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings, workspaceId: string, search: ValidSearch): Promise<boolean> {
+export async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings, workspaceId: string, search: ValidSearch): Promise<boolean> {
   const [workspace] = await tx.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
   if (!workspace) {
     logger.warn({ workspaceId }, 'Search refused: no such workspace');

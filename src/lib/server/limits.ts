@@ -23,6 +23,8 @@ export const LIMITS = {
   emailsFrom: { name: 'email_ip', max: 20, windowMs: 15 * MINUTE },
   /** Drafts of a search one user asks Claude for. */
   drafts: { name: 'drafts', max: 20, windowMs: 60 * MINUTE },
+  /** Previews of a search one user asks for. */
+  previews: { name: 'previews', max: 10, windowMs: 60 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 

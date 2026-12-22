@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { monthlyEstimate, routesFor, type EstimatedProvider } from './estimate.js';
+import { asksTheSame, expectedFinds, MONTH_DAYS, monthlyEstimate, routesFor, type EstimatedProvider } from './estimate.js';
 import { SITE_IDS, type SiteId } from './sites.js';
 
 const MINUTE = 60_000;
@@ -82,5 +82,35 @@ describe('monthlyEstimate', () => {
         expect(base.providers.reduce((sum, each) => sum + each.searches, 0)).toBeCloseTo(base.searches, 6);
       })
     );
+  });
+});
+
+describe('expectedFinds', () => {
+  const anyPreview = fc.record({ found: fc.integer({ min: 0, max: 5_000 }), days: fc.integer({ min: 1, max: 30 }), scores: fc.array(fc.integer({ min: 0, max: 100 }), { minLength: 1, maxLength: 20 }) });
+  const anyScore = fc.integer({ min: 0, max: 100 });
+
+  it('spreads the finds of a preview that reach the lowest score over a month', () => {
+    // 40 posts in 3 days, of which half of those scored reach 70: 20 in 3 days.
+    expect(expectedFinds({ found: 40, days: 3, scores: [70, 69, 100, 0] }, 70)).toBe(200);
+    expect(expectedFinds({ found: 1, days: 7, scores: [90] }, 70)).toBe(4);
+    expect(expectedFinds({ found: 0, days: 7, scores: [] }, 0)).toBeNull();
+  });
+
+  it('counts every find at a lowest score of zero, and never more at a higher one', () => {
+    fc.assert(
+      fc.property(anyPreview, anyScore, anyScore, (preview, one, other) => {
+        expect(expectedFinds(preview, 0)).toBe(Math.round((preview.found / preview.days) * MONTH_DAYS));
+        expect(expectedFinds(preview, Math.max(one, other))).toBeLessThanOrEqual(expectedFinds(preview, Math.min(one, other))!);
+      })
+    );
+  });
+});
+
+describe('asksTheSame', () => {
+  const search = { phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+
+  it('is so however the lists are ordered, spaced or repeated, and not once anything asked for changes', () => {
+    expect(asksTheSame(search, { phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
   });
 });

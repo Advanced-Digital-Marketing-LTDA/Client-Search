@@ -7,6 +7,8 @@ export interface OwnedWorkspace {
   id: string;
   /** Whether it bought the lifetime plan. */
   lifetime: boolean;
+  /** Whether it had its free preview of a search. */
+  previewed: boolean;
 }
 
 /**
@@ -15,7 +17,7 @@ export interface OwnedWorkspace {
  */
 export async function ownedWorkspaceOf(db: Queryable, logger: Logger, userId: string): Promise<OwnedWorkspace | null> {
   const rows = await db
-    .select({ id: workspaces.id, lifetimeAt: workspaces.lifetimeAt })
+    .select({ id: workspaces.id, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(and(eq(memberships.userId, userId), eq(memberships.role, 'owner')));
@@ -25,5 +27,5 @@ export async function ownedWorkspaceOf(db: Queryable, logger: Logger, userId: st
   }
   const [row] = rows;
   logger.debug({ userId, workspaceId: row?.id ?? null }, 'Owned workspace read');
-  return row ? { id: row.id, lifetime: row.lifetimeAt !== null } : null;
+  return row ? { id: row.id, lifetime: row.lifetimeAt !== null, previewed: row.previewedAt !== null } : null;
 }

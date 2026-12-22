@@ -6,6 +6,7 @@ import { phrasesIn } from '../search/phrases.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
 import type { Queryable } from './db/client.js';
 import { DEFAULT_MIN_SCORE } from './db/schema.js';
+import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
 import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
@@ -39,6 +40,8 @@ export interface SearchValues {
   lookBack: string;
   frequency: string;
   minScore: string;
+  /** The finds of its previews the user marked relevant or not, as JSON. */
+  examples: string;
 }
 
 const lines = (values: readonly string[]) => values.join('\n');
@@ -53,7 +56,8 @@ const blankSearch = (providers: readonly { id: string; on: boolean }[]): SearchV
   providers: providers.filter(provider => provider.on).slice(0, 1).map(provider => provider.id),
   lookBack: '7d',
   frequency: '1d',
-  minScore: String(DEFAULT_MIN_SCORE)
+  minScore: String(DEFAULT_MIN_SCORE),
+  examples: '[]'
 });
 
 /** A saved search as the builder's fields. */
@@ -66,7 +70,8 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   providers: search.routes.map(route => route.provider),
   lookBack: search.lookBack,
   frequency: search.frequency,
-  minScore: String(search.minScore ?? DEFAULT_MIN_SCORE)
+  minScore: String(search.minScore ?? DEFAULT_MIN_SCORE),
+  examples: JSON.stringify(search.examples ?? [])
 });
 
 const estimated = (id: SearchProviderId): EstimatedProvider => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
@@ -107,14 +112,29 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     mostPhrases: MOST_PHRASES,
     offerLimit: OFFER_LIMIT,
     takesCredits: credits,
+    /** Whether the workspace can still preview: always on its own keys, and once on the app's. */
+    canPreview: !credits || !workspace.previewed,
+    mostMarks: EXAMPLES_LIMIT,
     /** What the workspace's other searches that are not paused are estimated to take. */
     others: creditsOf(credits ? others : [])
   };
 }
 export type Builder = NonNullable<Awaited<ReturnType<typeof builderFor>>>;
 
+const BAD_MARKS = 'Your marks could not be read, so they were cleared. Mark the finds again.';
+
 const atMost = (max: number, what: string) => ({ error: `Use at most ${max} ${what}.` });
 const picked = <const Id extends string>(ids: readonly [Id, ...Id[]], none: string) => z.array(z.enum(ids, 'Pick from the list.')).min(1, none);
+
+/** Marked finds as the page sends them. No one types them, so what does not fit is not theirs to put right. */
+const markedFinds = z.string().transform((text, context) => {
+  try {
+    return z.array(ratedExample).max(EXAMPLES_LIMIT).parse(JSON.parse(text));
+  } catch {
+    context.addIssue({ code: 'custom', message: BAD_MARKS });
+    return z.NEVER;
+  }
+});
 
 const searchForm = z
   .object({
@@ -136,7 +156,8 @@ const searchForm = z
     providers: picked(PROVIDER_IDS, 'Pick at least one search engine.'),
     lookBack: z.enum(LOOK_BACKS, 'Pick how far back to look.'),
     frequency: z.enum(FREQUENCIES, 'Pick how often to search.'),
-    minScore: z.string().trim().regex(/^(?:\d{1,2}|100)$/, 'Use a whole number from 0 to 100.')
+    minScore: z.string().trim().regex(/^(?:\d{1,2}|100)$/, 'Use a whole number from 0 to 100.'),
+    examples: markedFinds
   })
   .transform(({ sites, providers, minScore, ...rest }, context): NewSearch => {
     const routes = routesFor(providers.map(estimated), sites).map(({ provider, sites: searched }) => ({ provider: provider.id as SearchProviderId, sites: searched }));
@@ -158,7 +179,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore') };
+  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;
@@ -172,7 +193,8 @@ export function searchIn(values: SearchValues): { ok: true; search: NewSearch } 
   if (parsed.success) return { ok: true, search: parsed.data };
   const errors: FieldErrors = {};
   for (const issue of parsed.error.issues) errors[String(issue.path[0])] ??= issue.message;
-  return { ok: false, failure: fail(400, { errors, values }) };
+  // Marks that cannot be read are of no use to the page either.
+  return { ok: false, failure: fail(400, { errors, values: errors.examples === undefined ? values : { ...values, examples: '[]' } }) };
 }
 
 /** Puts drafted phrases in the fields in place of what was there. */

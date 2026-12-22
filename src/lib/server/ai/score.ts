@@ -17,12 +17,12 @@ export const score = z.object({
 });
 export type Score = z.infer<typeof score>;
 
+/** The most rated examples a search's posts are scored by: the latest ones. */
+export const EXAMPLES_LIMIT = 20;
+
 /** A post a search's user marked relevant or not, by what ClientSearch keeps of it. */
-export interface RatedExample {
-  title: string | null;
-  summary: string;
-  relevant: boolean;
-}
+export const ratedExample = z.object({ title: z.string().max(5_000).nullable(), summary: line(400), relevant: z.boolean() });
+export type RatedExample = z.infer<typeof ratedExample>;
 
 /** What a search is after: the offer it is for, its buyer phrases and its rated examples. */
 export interface ScoringBrief {

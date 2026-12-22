@@ -16,6 +16,29 @@ async function saveKey(page: Page, provider: string) {
 const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
 // The suite's app runs as a self-hosted server, so every workspace saves its own keys.
+test('an error while a search is built keeps what was typed, with a reference', async ({ page, browserProblems }) => {
+  await signInByLink(page, email('searches-error'), 'new account');
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools');
+  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  await page.getByRole('checkbox', { name: 'LinkedIn posts' }).uncheck();
+  // The connection drops while the form is on its way.
+  await page.route('**/app/searches/new?/preview', route => route.abort());
+  const preview = page.getByRole('button', { name: 'Preview this search' });
+  await preview.click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toHaveText(/^Something went wrong\. Nothing you typed was lost, so try again\. Reference: [0-9a-f-]{36}$/);
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
+  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).not.toBeChecked();
+  browserProblems.length = 0;
+  // With the connection back, the next answer takes the error's place.
+  await page.unroute('**/app/searches/new?/preview');
+  await preview.click();
+  await expect(alert.filter({ hasText: 'Something went wrong' })).toHaveCount(0);
+  await expect(alert.first()).toBeVisible();
+});
+
 test('build a search, watch its estimate, then edit, pause, resume and delete it', async ({ page }) => {
   await signInByLink(page, email('searches'), 'new account');
   await page.getByRole('link', { name: 'Searches', exact: true }).click();
@@ -41,6 +64,11 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await page.getByRole('checkbox', { name: /^Brave/ }).check();
   await expect(figure(page, 'On your Brave key')).toHaveText('2,880');
   await expect(figure(page, 'Paid searches a month')).toHaveText('4,320');
+
+  // A preview needs Claude's key too, and says so where it is asked for.
+  await page.getByRole('button', { name: 'Preview this search' }).click();
+  await expect(page.getByRole('group', { name: '5. Preview and rate' }).getByRole('alert')).toHaveText('Save your Anthropic (Claude) key in Provider keys first.');
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
 
   // Claude scores every find, so the search is kept back, as typed, until its key is there.
   await page.getByRole('button', { name: 'Save search' }).click();

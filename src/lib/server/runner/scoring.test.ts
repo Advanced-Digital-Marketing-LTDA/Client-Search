@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
-import type { Score } from '../ai/score.js';
+import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { appConnection } from '../testing/database.js';
@@ -12,7 +12,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink } from './plan.js';
 import { deliver, type Recipient } from './runs.js';
-import { EXAMPLES_LIMIT, rateFind, scoreFound, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
+import { rateFind, scoreFound, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
 
 const { db, pool } = appConnection();
 let claude: SearchStandIn;
@@ -198,6 +198,21 @@ describe('rateFind', () => {
     await run([newPost()], [recipient]).done;
     const { examples } = claudeRequest(claude.received().at(-1)!).context;
     expect(examples).toEqual(Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: `Post ${count - 1 - n}`, summary: `Summary ${count - 1 - n}`, relevant: n === 0 })));
+  });
+
+  it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
+    const recipient = await newRecipient();
+    const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
+    await db.update(searches).set({ examples: previewed }).where(eq(searches.id, recipient.searchId));
+    const examplesSent = async () => {
+      await run([newPost()], [recipient]).done;
+      return claudeRequest(claude.received().at(-1)!).context.examples;
+    };
+    expect(await examplesSent()).toEqual(previewed);
+    const post = newPost();
+    await give(recipient, post, { ...PLAIN_SCORE, summary: 'Later' });
+    await rate(recipient.workspaceId, recipient.searchId, await findIdOf(post), true);
+    expect(await examplesSent()).toEqual([{ title: 'Need a pool', summary: 'Later', relevant: true }, ...previewed.slice(0, -1)]);
   });
 
   it('has a search’s posts scored by its own marks alone, on its own workspace’s summaries', async () => {

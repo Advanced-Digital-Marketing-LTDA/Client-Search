@@ -134,6 +134,13 @@
       "when": 1797952065127,
       "tag": "0018_add_left_off_and_run_index",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797953121156,
+      "tag": "0019_add_previews",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
-import { configureApp } from '../app.js';
+import { configureApp, type Outside } from '../app.js';
+import { SEARCH_ENDPOINTS } from '../search/adapter.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
 import { TEST_COMPANY } from './company.js';
@@ -19,6 +20,9 @@ export const TEST_PROVIDER_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 6);
 /** The test web app's own Perplexity key, as the hosted service's would be. */
 export const TEST_APP_PERPLEXITY_KEY = 'pplx-test-app-key';
 
+/** An address nothing answers at. */
+const NOWHERE = 'http://127.0.0.1:1';
+
 export interface WebApp {
   connection: Connection;
   catcher: MailCatcher;
@@ -34,8 +38,8 @@ export function refusedEmail(label: string): string {
   return `${label}-${randomUUID()}@${REFUSED_DOMAIN}`;
 }
 
-/** Starts the app as the hosted service would run, with any settings in `overrides` changed. Claude is called at `claude`, a local stand-in, or nowhere. */
-export async function startWebApp(overrides: Record<string, string | undefined> = {}, claude = 'http://127.0.0.1:1'): Promise<WebApp> {
+/** Starts the app as the hosted service would run, with any settings in `overrides` changed. Claude and the search providers are called at local stand-ins, or nowhere. */
+export async function startWebApp(overrides: Record<string, string | undefined> = {}, outside: Partial<Outside> = {}): Promise<WebApp> {
   const logs = captureLogs();
   const catcher = await startMailCatcher({ refuse: address => address.endsWith(`@${REFUSED_DOMAIN}`) });
   const env = loadWebEnv({
@@ -53,7 +57,7 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, claude);
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, ...outside });
   return {
     connection,
     catcher,

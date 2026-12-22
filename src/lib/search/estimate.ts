@@ -1,3 +1,4 @@
+import { normalPhrase, phrasesIn } from './phrases.js';
 import { siteGroups, type SiteId, type SiteLimits } from './sites.js';
 
 /** The days a month of an estimate has. */
@@ -38,6 +39,27 @@ export interface Estimate {
   /** Credits for each X post read; zero when no provider charges for them. */
   perPost: number;
   providers: ProviderEstimate[];
+}
+
+/** About how many finds a month a search brings at a lowest score, from a preview of its look-back that found `found` posts and scored some of them. Null when it scored none. */
+export function expectedFinds({ found, days, scores }: { found: number; days: number; scores: readonly number[] }, minScore: number): number | null {
+  if (scores.length === 0) return null;
+  return Math.round(((found * scores.filter(score => score >= minScore).length) / scores.length / days) * MONTH_DAYS);
+}
+
+/** What a search asks its engines for, as the builder's fields hold it. */
+interface Asked {
+  phrases: string;
+  exclusions: string;
+  sites: readonly string[];
+  providers: readonly string[];
+}
+
+/** Whether two searches ask their engines for the same posts, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+export function asksTheSame(one: Asked, other: Asked): boolean {
+  const phrases = (text: string) => phrasesIn(text).map(normalPhrase).toSorted();
+  const asked = (search: Asked) => JSON.stringify([phrases(search.phrases), phrases(search.exclusions), search.sites.toSorted(), search.providers.toSorted()]);
+  return asked(one) === asked(other);
 }
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */

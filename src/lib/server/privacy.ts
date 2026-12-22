@@ -44,7 +44,7 @@ const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspace
 export async function accountExport(deps: AuthDeps, user: User) {
   const { db } = deps;
   const workspaceRows = await db
-    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt })
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))
@@ -92,7 +92,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
     .from(searches)
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));

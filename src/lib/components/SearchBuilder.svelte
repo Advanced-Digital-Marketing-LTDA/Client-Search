@@ -1,12 +1,15 @@
 <script lang="ts">
   import EstimateCard from '#lib/components/EstimateCard.svelte';
+  import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
-  import { monthlyEstimate } from '#lib/search/estimate.js';
+  import { asksTheSame, expectedFinds, monthlyEstimate } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
   import type { SiteId } from '#lib/search/sites.js';
+  import type { RatedExample } from '#lib/server/ai/score.js';
+  import type { Preview } from '#lib/server/preview.js';
   import type { Builder, SearchValues } from '#lib/server/search-builder.js';
 
-  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: boolean } | null;
+  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: boolean; preview?: Preview } | null;
   let { builder, form, saveLabel }: { builder: Builder; form: Sent; saveLabel: string } = $props();
 
   // What the server sent back, or the search as it is saved, until the user changes a field.
@@ -20,10 +23,14 @@
   let lookBack = $derived(start.lookBack);
   let frequency = $derived(start.frequency);
   let minScore = $derived(start.minScore);
+  /** Every find marked in a preview, the latest first. */
+  let marks = $derived(JSON.parse(start.examples) as RatedExample[]);
 
   let busy = $state(false);
+  /** An error that would have replaced the page, and with it what was typed and the preview. */
+  let broken = $state<App.Error | null>(null);
   /** The button that sent the form last. */
-  let sent = $state<'draft' | 'save'>('save');
+  let sent = $state<'draft' | 'preview' | 'save'>('save');
   const errors = $derived(form?.errors ?? {});
   const phraseCount = $derived(phrasesIn(phrases).length);
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
@@ -35,6 +42,16 @@
       sites: sites as SiteId[]
     });
   const estimate = $derived(estimateOf(providers));
+  // The last preview stays on the page through a later draft or a refused save, since a workspace may have only one.
+  let last: { preview: Preview; values: SearchValues } | undefined;
+  const shown = $derived.by(() => {
+    if (form?.preview && form.values) last = { preview: form.preview, values: form.values };
+    return last;
+  });
+  const expected = $derived.by(() => {
+    if (!shown || !asksTheSame(shown.values, { phrases, exclusions, sites, providers })) return null;
+    return expectedFinds({ ...shown.preview, scores: shown.preview.finds.map(find => find.intent) }, Number(minScore));
+  });
   /** What one provider takes in a run, or would take if it were picked too. */
   const perRun = (id: string) => estimateOf([...new Set([...providers, id])]).providers.find(provider => provider.id === id)!;
   const costOf = (provider: Builder['providers'][number]) => {
@@ -54,7 +71,7 @@
   method="POST"
   action="?/save"
   class="builder"
-  {@attach submitting(on => (busy = on), true)}
+  {@attach submitting(on => (busy = on), error => (broken = error))}
 >
   <!-- The first submit button is the one Enter presses in a field, so saving comes before drafting. -->
   <button class="sr-only" tabindex="-1" aria-hidden="true" disabled={busy} onclick={() => (sent = 'save')}>{saveLabel}</button>
@@ -72,7 +89,7 @@
     <legend>2. Review buyer phrases</legend>
     {#if builder.claudeOn}
       <p class="muted">Claude can draft them from your offer. Its draft replaces both lists.</p>
-      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : 'Draft phrases from the offer'}</button></div>
+      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases from the offer'}</button></div>
     {/if}
     {@render errorOf('draft')}
     {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
@@ -120,10 +137,29 @@
     {@render errorOf('minScore')}
   </fieldset>
 
+  <fieldset class="card stack" disabled={busy}>
+    <legend>5. Preview and rate</legend>
+    <input type="hidden" name="examples" value={JSON.stringify(marks)} />
+    {#if builder.canPreview}
+      <p class="muted">See up to 20 finds before you save. {builder.takesCredits ? 'Your workspace gets one preview, free.' : 'It searches on your own keys.'} Mark each find, and Claude scores later ones by your marks.</p>
+      <div><button formaction="?/preview" disabled={busy} onclick={() => (sent = 'preview')}>{busy && sent === 'preview' ? 'Searching…' : 'Preview this search'}</button></div>
+    {:else if !shown}
+      <p class="muted">Your workspace has had its free preview.</p>
+    {/if}
+    {@render errorOf('preview')}
+    {#if shown}<SearchPreview preview={shown.preview} bind:marks mostMarks={builder.mostMarks} />{/if}
+    {#if marks.length > 0}
+      <p role="status">Claude scores this search’s finds by {marks.length} {marks.length === 1 ? 'find' : 'finds'} you marked.</p>
+      <div><button type="button" onclick={() => (marks = [])}>Clear your marks</button></div>
+    {/if}
+    {@render errorOf('examples')}
+  </fieldset>
+
   {#if builder.saved}<p class="muted">Phrases, platforms or a schedule you change start with a first search over the look-back again.</p>{/if}
 
-  <EstimateCard {estimate} {names} takesCredits={builder.takesCredits} others={builder.others} />
+  <EstimateCard {estimate} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
   {@render errorOf('form')}
+  {#if broken}<p class="error" role="alert">{broken.message}. Nothing you typed was lost, so try again. Reference: <code>{broken.requestId}</code></p>{/if}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
 </form>

@@ -62,6 +62,17 @@ export interface SearchOutcome {
   postsFetched: number;
 }
 
+/** A call of a search failed: its provider refused it, could not be reached or gave an answer that cannot be used. */
+export class SearchStopped extends Error {
+  constructor(
+    /** The provider's name. */
+    readonly provider: string,
+    cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /** The calls a search takes on a provider, one for each of its site groups. */
 export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
   return siteGroups(adapter, query.sites).map(group => ({ text: query.text, exclusions: query.exclusions, filters: group, window }));
@@ -99,7 +110,7 @@ function keptAs(found: Found, query: ValidQuery, now: Date, finds: ReadonlyMap<s
 /**
  * Runs one search on one provider for a workspace, on the key its plan uses, and returns each find once. Throws, after
  * logging, when the query is invalid, the provider does not search a picked site, no key is there, no time filter
- * covers the span, or any call fails.
+ * covers the span, and a SearchStopped when any call fails.
  */
 export async function searchProvider(context: SearchContext, workspaceId: string, provider: SearchProviderId, input: SearchQuery): Promise<SearchOutcome> {
   const { logger } = context;
@@ -140,7 +151,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
       answer = await adapter.parse(await callProvider(logger, request, options), tools);
     } catch (err) {
       logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
-      throw err;
+      throw new SearchStopped(name, err);
     }
     dropped.skipped += answer.skipped;
     postsFetched += answer.postsFetched;

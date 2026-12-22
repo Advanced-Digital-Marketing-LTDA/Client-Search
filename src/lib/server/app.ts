@@ -11,9 +11,19 @@ import { COMPANY, type CompanyDetails } from './company.js';
 import { legalDetailsOf, type LegalDetails } from './legal.js';
 import { createMailer, type Mailer } from './mail/mailer.js';
 import { keySettingsOf, type KeySettings } from './providers/keys.js';
+import { SEARCH_ENDPOINTS, type SearchEndpoints } from './search/adapter.js';
 
-/** What request handlers need beyond the database: settings, the mailer and the passkey site. */
-export interface AppServices {
+/** The outside services the pages call. Production uses `OUTSIDE`; tests point these at local stand-ins. */
+export interface Outside {
+  /** Where Claude is called. */
+  claude: string;
+  /** Where the search providers are called. */
+  search: SearchEndpoints;
+}
+const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS };
+
+/** What request handlers need beyond the database: settings, the mailer, the passkey site and the outside services. */
+export interface AppServices extends Outside {
   origin: string;
   adminEmails: readonly string[];
   totpKey: Buffer;
@@ -21,19 +31,17 @@ export interface AppServices {
   rp: RelyingParty;
   legal: LegalDetails;
   keys: KeySettings;
-  /** Where Claude is called. */
-  claude: string;
 }
 
 let current: AppServices | undefined;
 
-/** Builds the services from the validated environment, the company details and where Claude is, once, at startup. */
-export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetails = COMPANY, claude = CLAUDE_ENDPOINT): AppServices {
+/** Builds the services from the validated environment, the company details and where the outside services are, once, at startup. */
+export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetails = COMPANY, outside = OUTSIDE): AppServices {
   if (current) throw new Error('The app is already configured');
   const legal = legalDetailsOf(company);
   if (legal.missing.length > 0) logger.error({ missing: legal.missing }, 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts');
   const keys = keySettingsOf(env, logger);
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, claude };
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, ...outside };
   logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys) }, 'App services configured');
   return current;
 }

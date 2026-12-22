@@ -7,7 +7,7 @@ import { newSearch, OFFER_LIMIT } from './runner/searches.js';
 import { creditsOf, searchIn, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
 
-const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70' };
+const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' };
 const providerIds = Object.keys(ADAPTERS);
 
 /** The errors the fields get, or undefined when they describe a search. */
@@ -21,7 +21,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled)).toEqual({
       ok: true,
-      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70 }
+      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [] }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' })).toMatchObject({
       ok: true,
@@ -50,6 +50,16 @@ describe('searchIn', () => {
     refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
     for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
     expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('reads the finds marked in a preview, and refuses marks that are not ones the page made', () => {
+    const mark = { title: null, summary: 'Wants a pool.', relevant: true };
+    expect(searchIn({ ...filled, examples: JSON.stringify([mark]) })).toMatchObject({ ok: true, search: { examples: [mark] } });
+    const marks = (count: number) => JSON.stringify(Array.from({ length: count }, () => mark));
+    expect(errorsOf({ examples: marks(20) })).toBeUndefined();
+    for (const examples of ['', 'null', '[', '{}', marks(21), JSON.stringify([{ ...mark, relevant: 'yes' }]), JSON.stringify([{ ...mark, summary: '' }])]) {
+      expect(errorsOf({ examples })).toEqual({ status: 400, errors: { examples: 'Your marks could not be read, so they were cleared. Mark the finds again.' }, kept: { ...filled, examples: '[]' } });
+    }
   });
 
   it('refuses an engine left with no platform, saying which to pick or clear', () => {
@@ -84,14 +94,14 @@ describe('searchIn', () => {
 });
 
 describe('valuesIn', () => {
-  it('reads every value of a list, and a field that was not sent or is a file as empty', () => {
+  it('reads every value of a list, and a field that was not sent or is a file as empty, and no marks as none', () => {
     const form = new FormData();
     form.append('name', 'Pools');
     form.append('sites', 'reddit');
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', examples: '[]' });
   });
 });
 

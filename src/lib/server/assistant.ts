@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { claudeClient, ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
-import { draftSearch, type Draft } from './ai/draft.js';
+import { draftSearch, type Draft, type Tried } from './ai/draft.js';
 import { writeReply } from './ai/reply.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
@@ -55,8 +55,8 @@ async function inTime<T>({ signal, timeoutMs }: AssistantContext, call: (signal:
   }
 }
 
-/** Drafts a search's buyer phrases and exclusions from its offer, on the key the workspace's plan uses. It takes no credits. Throws, after logging, on an offer no search may have, and when Claude is busy, down or turns down the key. */
-export async function draftFor(context: AssistantContext, workspaceId: string, offer: string): Promise<Draft | 'no-key' | 'declined'> {
+/** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any, on the key the workspace's plan uses. It takes no credits. Throws, after logging, on an offer no search may have, and when Claude is busy, down or turns down the key. */
+export async function draftFor(context: AssistantContext, workspaceId: string, offer: string, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
   const { logger } = context;
   const parsed = searchOffer.safeParse(offer);
   if (!parsed.success) {
@@ -67,7 +67,7 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
   try {
-    return await inTime(context, signal => draftSearch(claude.client, logger, signal, parsed.data));
+    return await inTime(context, signal => draftSearch(claude.client, logger, signal, parsed.data, tried));
   } catch (err) {
     logger.warn({ workspaceId, err }, 'Search not drafted');
     if (err instanceof ClaudeDeclined) return 'declined';

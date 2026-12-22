@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { memberships, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
@@ -8,7 +8,7 @@ import type { ProviderId } from '#lib/server/providers/registry.js';
 import { SITE_IDS } from '#lib/search/sites.js';
 import type { Builder, SearchValues } from '#lib/server/search-builder.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
+import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '#lib/server/testing/claude-stand-in.js';
 import { randomWord } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
@@ -19,15 +19,18 @@ import { actions as newActions, load as loadNew } from './new/+page.server.js';
 
 let app: WebApp;
 let claude: SearchStandIn;
+let providers: SearchStandIn;
 beforeAll(async () => {
   // The runner's tests dispatch every search due by the 2390s, so these are saved after them.
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2450-01-01T00:00:00.000Z') });
   claude = await startSearchStandIn();
-  app = await startWebApp({ BRAVE_API_KEY: 'brave-app', XAI_API_KEY: 'xai-app', ANTHROPIC_API_KEY: 'claude-app' }, claude.origin);
+  providers = await startSearchStandIn();
+  app = await startWebApp({ BRAVE_API_KEY: 'brave-app', XAI_API_KEY: 'xai-app', ANTHROPIC_API_KEY: 'claude-app' }, { claude: claude.origin, search: providers.endpoints });
 });
 afterAll(async () => {
   await app.close();
   await claude.close();
+  await providers.close();
   vi.useRealTimers();
 });
 
@@ -54,7 +57,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', examples: '[]', ...overrides });
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
 
@@ -87,11 +90,11 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70' });
+    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in one call each, once an hour, for the one search that is not paused.
-    expect(builder).toMatchObject({ saved: false, claudeOn: true, takesCredits: true, others: { credits: 1_440, perPost: 0 } });
+    expect(builder).toMatchObject({ saved: false, claudeOn: true, takesCredits: true, others: { credits: 1_440, perPost: 0 }, canPreview: true, mostMarks: 20 });
     // Every platform has its box, or an edit would drop it from a search that has it.
     expect(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).sort()).toEqual([...SITE_IDS].sort());
     expect(builderIn(await ask(loadEdit, user, { id: running.id }))).toMatchObject({ saved: true, others: { credits: 0 } });
@@ -102,7 +105,7 @@ describe('building a new search', () => {
     await saved(user, fields({ providers: ['tavily'] }));
     const builder = builderIn(await ask(loadNew, user));
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id)).toEqual(['tavily']);
-    expect(builder).toMatchObject({ values: { providers: ['tavily'] }, claudeOn: true, takesCredits: false, others: { credits: 0, perPost: 0 } });
+    expect(builder).toMatchObject({ values: { providers: ['tavily'] }, claudeOn: true, takesCredits: false, others: { credits: 0, perPost: 0 }, canPreview: true });
     expect(builderIn(await ask(loadNew, await lifetimeUser()))).toMatchObject({ values: { providers: [] }, claudeOn: false });
   });
 
@@ -118,7 +121,7 @@ describe('building a new search', () => {
     const values = fields({ name: '', minScore: 'secret score' });
     const logs = captureLogs();
     expect(await ask(newActions.save, user, { form: pairs(values), logs })).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.', minScore: 'Use a whole number from 0 to 100.' }, values } } });
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Search not saved: some fields are not valid', workspaceId: await workspaceIdOf(user), fields: ['name', 'minScore'] }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Search refused: some fields are not valid', action: 'save', workspaceId: await workspaceIdOf(user), fields: ['name', 'minScore'] }));
     expect(logs.raw()).not.toContain('secret score');
     expect(await storedSearches(user)).toEqual([]);
   });
@@ -179,10 +182,97 @@ describe('drafting phrases', () => {
   });
 });
 
+describe('previewing a search', () => {
+  const PERPLEXITY = '/perplexity/search';
+  const refusedPreview = (status: number, message: string, values: SearchValues) => ({ failure: { status, data: { errors: { preview: message }, values } } });
+  const preview = (user: User, values: SearchValues) => ask(newActions.preview, user, { form: pairs(values) });
+  const canPreview = async (user: User) => builderIn(await ask(loadNew, user)).canPreview;
+  const claudeFails = (status: number, type: string) => claude.answer(MESSAGES_PATH, { status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type, message: 'No.' } } });
+  /** Fields with one phrase, so a preview makes one search. */
+  const onePhrase = (overrides: Partial<SearchValues> = {}) => fields({ phrases: `need a pool ${randomWord()}`, ...overrides });
+  const finds = (count: number) => ({ body: { results: Array.from({ length: count }, (_, n) => ({ title: `Pool wanted ${n}`, url: `https://www.reddit.com/r/pools/comments/${n}/`, snippet: 'Who can build one?', date: '2449-12-31' })) } });
+  beforeEach(() => {
+    providers.respond(PERPLEXITY, () => finds(1));
+    answerScores(claude);
+  });
+
+  it('shows what the search finds, scored, once on the app’s keys, and saves nothing', async () => {
+    const user = await newUser();
+    const values = onePhrase({ examples: JSON.stringify([{ title: 'Old', summary: 'Sells pumps.', relevant: false }]) });
+    const { type, intent, summary, location, budget } = PLAIN_SCORE;
+    expect(await preview(user, values)).toEqual({
+      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z') }], found: 1, days: 3 }, values }
+    });
+    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, phrases: [values.phrases], examples: JSON.parse(values.examples) });
+    expect(await storedSearches(user)).toEqual([]);
+    expect(await canPreview(user)).toBe(false);
+    const before = providers.received().length;
+    expect(await preview(user, values)).toEqual(refusedPreview(409, 'Your workspace has had its free preview. Save the search to run it.', values));
+    expect(providers.received()).toHaveLength(before);
+  });
+
+  it('refuses bad fields as saving does, and a missing key, without a search', async () => {
+    const user = await newUser();
+    const before = providers.received().length;
+    const bad = onePhrase({ name: '' });
+    expect(await preview(user, bad)).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.' }, values: bad } } });
+    const values = onePhrase({ providers: ['tavily'] });
+    expect(await preview(user, values)).toEqual(refusedPreview(409, 'Tavily is not available yet.', values));
+    expect(await preview(await lifetimeUser(), values)).toEqual(refusedPreview(409, 'Save your Tavily and Anthropic (Claude) keys in Provider keys first.', values));
+    expect(providers.received()).toHaveLength(before);
+    expect(await canPreview(user)).toBe(true);
+  });
+
+  it('says what to do when an engine or Claude fails, and leaves the free preview', async () => {
+    const values = onePhrase();
+    const [user, own] = [await newUser(), await lifetimeUser('perplexity', 'anthropic')];
+    providers.answer(PERPLEXITY, { status: 500, body: 'secret words' });
+    expect(await preview(user, values)).toEqual(refusedPreview(503, 'Perplexity could not run the search. Try again in a minute. A preview that fails does not use up your free one.', values));
+    providers.answer(PERPLEXITY, { status: 401, body: 'secret words' });
+    expect(await preview(own, values)).toEqual(refusedPreview(503, 'Perplexity could not run the search. Check your Perplexity key in Provider keys, or try again in a minute.', values));
+    claudeFails(529, 'overloaded_error');
+    expect(await preview(user, values)).toEqual(refusedPreview(503, 'Claude is busy or down. Try the preview again in a minute.', values));
+    claudeFails(401, 'authentication_error');
+    expect(await preview(own, values)).toEqual(refusedPreview(409, 'Your Claude key does not work. Save it again in Provider keys.', values));
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await preview(user, values)).toEqual(refusedPreview(422, 'Claude could not score what this search found. Reword the offer, or try other phrases.', values));
+    claudeFails(401, 'authentication_error');
+    await expect(preview(user, values)).rejects.toThrow();
+    expect(await canPreview(user)).toBe(true);
+    expect(await preview(user, values)).toMatchObject({ data: { preview: { found: 1 } } });
+  });
+
+  it('previews as often as asked on the workspace’s own keys, for a saved search too', async () => {
+    const own = await lifetimeUser('perplexity', 'anthropic');
+    const row = await saved(own);
+    for (const [handler, id] of [[newActions.preview, undefined], [editActions.preview, row.id]] as const) expect(await ask(handler, own, { id, form: pairs(onePhrase()) })).toMatchObject({ data: { preview: { found: 1 } } });
+    expect(await canPreview(own)).toBe(true);
+    expect(await storedSearches(own)).toEqual([row]);
+  });
+
+  it('has the next draft learn from the marked finds, and names a field that keeps it from doing so', async () => {
+    const user = await newUser();
+    const marks = [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }];
+    const drafted = { phrases: Array.from({ length: 10 }, (_, n) => `need a pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] };
+    const values = onePhrase({ examples: JSON.stringify(marks) });
+    const contextOf = async (sent: SearchValues) => {
+      claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+      expect(await draft(user, sent)).toMatchObject({ data: { drafted: true, values: { examples: sent.examples } } });
+      return claudeRequest(claude.received().at(-1)!).context;
+    };
+    expect(await contextOf(values)).toEqual({ offer: null, phrases: [values.phrases], examples: marks });
+    expect(await contextOf({ ...values, name: '', examples: '[]' })).toBeNull();
+    const before = claude.received().length;
+    const unnamed = { ...values, name: '' };
+    expect(await draft(user, unnamed)).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.' }, values: unnamed } } });
+    expect(claude.received()).toHaveLength(before);
+  });
+});
+
 describe('editing a search', () => {
   it('shows the saved search as its fields, and saves changes in its place', async () => {
     const user = await newUser();
-    const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'] });
+    const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'], examples: JSON.stringify([{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }]) });
     const row = await saved(user, values);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(values);
     const changed = fields({ name: 'Spas', offer: 'Hot tubs', minScore: '55', exclusions: '' });
@@ -205,7 +295,9 @@ describe('editing a search', () => {
   it('keeps the search as it was when a change is refused', async () => {
     const user = await newUser();
     const row = await saved(user);
-    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases: '' })) })).toMatchObject({ failure: { status: 400 } });
+    const logs = captureLogs();
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases: '' })), logs })).toMatchObject({ failure: { status: 400 } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Search refused: some fields are not valid', action: 'save', searchId: row.id }));
     expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ providers: ['exa'] })) })).toMatchObject({ failure: { status: 409 } });
     expect(await storedSearches(user)).toEqual([row]);
   });
@@ -261,8 +353,10 @@ describe('who may see and change searches', () => {
     [listActions.resume, { form: { search: id } }],
     [listActions.delete, { form: { search: id } }],
     [newActions.draft, { form: pairs(fields()) }],
+    [newActions.preview, { form: pairs(fields()) }],
     [newActions.save, { form: pairs(fields()) }],
     [editActions.draft, { id, form: pairs(fields()) }],
+    [editActions.preview, { id, form: pairs(fields()) }],
     [editActions.save, { id, form: pairs(fields()) }]
   ];
 

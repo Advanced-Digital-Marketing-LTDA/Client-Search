@@ -2,7 +2,7 @@
   import { monthlyBill, PLAN_CREDITS } from '#lib/pricing.js';
   import type { Estimate } from '#lib/search/estimate.js';
 
-  let { estimate, names, takesCredits, others }: { estimate: Estimate; names: Record<string, string>; takesCredits: boolean; others: Pick<Estimate, 'credits' | 'perPost'> } = $props();
+  let { estimate, names, takesCredits, others, expected }: { estimate: Estimate; names: Record<string, string>; takesCredits: boolean; others: Pick<Estimate, 'credits' | 'perPost'>; expected: number | null } = $props();
 
   const whole = (value: number) => Math.round(value).toLocaleString('en');
   const dollars = (cents: number) => (cents / 100).toLocaleString('en', { style: 'currency', currency: 'USD' });
@@ -15,6 +15,7 @@
   <dl class="figures">
     <div><dt>Runs a month</dt><dd>{whole(estimate.runs)}</dd></div>
     <div><dt>Paid searches a month</dt><dd>{whole(estimate.searches)}</dd></div>
+    {#if expected !== null}<div><dt>Finds a month, about</dt><dd>{whole(expected)}</dd></div>{/if}
     {#if takesCredits}
       <div><dt>Credits a month</dt><dd>{whole(estimate.credits)}</dd></div>
     {:else}

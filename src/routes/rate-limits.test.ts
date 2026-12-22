@@ -214,10 +214,19 @@ describe('second-factor limit per account', () => {
 describe('phrase draft limit', () => {
   it('limits the drafts one account asks for, whatever its address, and asks Claude for none past it', async () => {
     const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-    const form = { name: '', offer: 'Custom pools', phrases: '', exclusions: '', lookBack: '7d', frequency: '1d', minScore: '70' };
+    const form = { name: '', offer: 'Custom pools', phrases: '', exclusions: '', lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' };
     const failed = (status: number, draft: string) => ({ failure: { status, data: { errors: { draft }, values: { ...form, sites: [], providers: [] } } } });
     // The app has no Claude key here, which a refused draft never gets to say.
     await expectLimited(LIMITS.drafts, user.id, newSearch.draft!, '/app/searches/new?/draft', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Claude is not available yet.')), message => failed(429, message));
+  });
+});
+
+describe('preview limit', () => {
+  it('limits the previews one account asks for, whatever its address', async () => {
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const form = { name: 'Pools', offer: 'Custom pools', phrases: 'need a pool', exclusions: '', sites: 'reddit', providers: 'perplexity', lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' };
+    const failed = (status: number, preview: string) => ({ failure: { status, data: { errors: { preview }, values: { ...form, sites: ['reddit'], providers: ['perplexity'] } } } });
+    await expectLimited(LIMITS.previews, user.id, newSearch.preview!, '/app/searches/new?/preview', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Anthropic (Claude) is not available yet.')), message => failed(429, message));
   });
 });
 

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import { FIND_TYPES } from '../ai/find-types.js';
+import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
@@ -16,7 +17,9 @@ export const workspaces = pgTable('workspaces', {
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   /** When the workspace bought the lifetime plan, which runs on its own provider keys. Billing sets it. */
-  lifetimeAt: timestamp('lifetime_at', { withTimezone: true })
+  lifetimeAt: timestamp('lifetime_at', { withTimezone: true }),
+  /** When the workspace got its free preview of a search on the app's keys. */
+  previewedAt: timestamp('previewed_at', { withTimezone: true })
 });
 
 /** A public post, job or gig, stored once by its normalised URL and shared by every workspace that finds it. */
@@ -457,7 +460,9 @@ export const searches = pgTable(
     /** The lowest score, from 0 to 100, of a find this search shows and alerts about. */
     minScore: integer('min_score').default(DEFAULT_MIN_SCORE),
     createdAt: createdAt(),
-    pausedAt: timestamp('paused_at', { withTimezone: true })
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    /** Finds of its previews that its user marked relevant or not, by title and summary, which its finds are scored by. */
+    examples: jsonb('examples').$type<RatedExample[]>()
   },
   table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_min_score', sql`${table.minScore} between 0 and 100`), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
 );
