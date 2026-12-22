@@ -17,19 +17,20 @@ A find is scored for each workspace by that workspace's first search on the quer
 
 Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. `askClaude()` takes only text that has been through it, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
 
-The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. They run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. Finds are stored and given out in groups of about 160 scores as they are scored, so a run cut off midway keeps what it has and its next attempt scores only the rest. The calls run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
 
 ## When it fails
 
 | What happened | What follows |
 | --- | --- |
-| Claude is busy (429), down (5xx) or cannot be reached | The call is sent 4 more times after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
+| Claude is down (5xx) or cannot be reached, or limits the app's key (429) | The call is sent 4 more times after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
 | Claude turns down the app's key (401, 402 or 403) | The same, without sending the call again. |
 | Claude turns down a workspace's own key | That workspace is left out, logged at `error` as `Workspace left out: Claude turned down its own key`. When that leaves a run with nobody, the run fails, so its span is searched again. |
+| Claude limits a workspace's own key (429) | The call is sent 4 more times as above, then that workspace is left out, logged at `error` as `Workspace left out: Claude limits its own key`, and the others get their finds. The run's attempt then fails, so the queue tries it again for the rest; its last attempt finishes without that workspace, or fails when that leaves nobody. On Bluesky the post is tried again for it every 30 seconds, behind the others, and after 5 tries is left out for it, logged at `error` as `Bluesky posts left out for the workspaces whose own key Claude limits`. |
 | Claude refuses a post, turns the request down (400, 413 or 422), or gives no usable answer in 3 tries | That find is left out for that workspace, logged at `warn` as `Find left out: Claude could not score it`; a request turned down is also logged at `error`. A run whose every new find was left out this way takes no credits. |
 | A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
 
-A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` with the workspaces.
+A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` or `Claude limits the key of:` with the workspaces.
 
 ## Tests
 
