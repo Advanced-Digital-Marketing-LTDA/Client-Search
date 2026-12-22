@@ -29,6 +29,8 @@ export const LIMITS = {
   replies: { name: 'replies', max: 30, windowMs: 60 * MINUTE },
   /** Clicks from one address on what the links in emails of finds do. */
   emailAlerts: { name: 'email_alerts', max: 30, windowMs: 15 * MINUTE },
+  /** Links that connect a Telegram chat, and looks for the chat, that one user asks for. */
+  telegram: { name: 'telegram', max: 30, windowMs: 15 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 

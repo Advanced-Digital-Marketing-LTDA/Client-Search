@@ -89,7 +89,7 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `TAVILY_API_KEY` | Tavily | Second index |
 | `EXA_API_KEY` | Exa | Industry forums by path |
 | `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
-| `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts |
+| `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts. The token @BotFather gives for a bot of the app's own: one with no webhook, whose messages no other program reads ([ALERTS.md](ALERTS.md#telegram)). |
 
 A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.
 
@@ -112,7 +112,7 @@ These are read only by the test tooling, never by the app.
 | `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://localhost:4330`. Use a host name, not an IP address, since passkeys refuse IP addresses; the app's `ORIGIN` must be the same address. |
 | `EXPECTED_COMMIT` | Yes for `npm run test:e2e` | Commit the image was built from; the suite checks `/build.json` against it. |
 | `E2E_SMTP_PORT` | Yes for `npm run test:e2e` | Port the suite's own mail catcher listens on at `127.0.0.1`. The app under test must send there: `SMTP_URL=smtp://127.0.0.1:<port>`. |
-| `E2E_OUTSIDE_PORT` | Yes for `npm run test:e2e` and for the app under test | Port the suite's own stand-in for Perplexity and Claude listens on at `127.0.0.1`. Start the app under test with `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, which sends its calls to them there. |
+| `E2E_OUTSIDE_PORT` | Yes for `npm run test:e2e` and for the app under test | Port the suite's own stand-in for Perplexity, Claude and Telegram listens on at `127.0.0.1`. Start the app under test with `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, which sends its calls to them there. |
 | `E2E_ADMIN_EMAIL` | Yes for `npm run test:e2e` | One address from the app's `ADMIN_EMAILS`, used to check that an admin must turn on two-factor sign-in. |
 | `E2E_DATABASE_URL` | Yes for `npm run test:e2e` | The `DATABASE_URL` of the app under test. The suite stores finds there, as the worker would, to test the list of finds. Never point it at a production database. |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | No | Path to a Chromium binary to use instead of the one Playwright installs. |

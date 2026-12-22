@@ -220,6 +220,34 @@ export const pushDevices = pgTable('push_devices', {
   endedAt: timestamp('ended_at', { withTimezone: true })
 });
 
+/** The chat with the app's Telegram bot where a user gets their notifications. */
+export const telegramChats = pgTable('telegram_chats', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** The chat's number at Telegram, which takes up to 52 bits. */
+  chatId: bigint('chat_id', { mode: 'number' }).notNull(),
+  createdAt: createdAt(),
+  /** When the last message could not be sent; cleared once one is. */
+  failedAt: timestamp('failed_at', { withTimezone: true }),
+  /** When Telegram said the chat takes no more messages, such as after its user blocked the bot. */
+  endedAt: timestamp('ended_at', { withTimezone: true })
+});
+
+/** A user's single-use link that connects their chat with the bot, keyed by the SHA-256 of its code. */
+export const telegramLinks = pgTable(
+  'telegram_links',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
+  },
+  table => [check('telegram_links_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
+);
+
 export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password', 'change_email']);
 
 /** A single-use link sent by email, keyed by the SHA-256 of its token. */
@@ -517,7 +545,7 @@ export const searches = pgTable(
     emailPausedAt: timestamp('email_paused_at', { withTimezone: true }),
     /** What the links in its emails that pause them or turn them off carry, so they work without signing in. */
     emailKey: uuid('email_key').unique().defaultRandom(),
-    /** When it was last set to notify its owner's devices of new finds: it tells of no find that came before. Null when it notifies none. */
+    /** When it was last set to notify its owner of new finds, on their devices and in Telegram: it tells of no find that came before. Null when it notifies none. */
     notifySince: timestamp('notify_since', { withTimezone: true })
   },
   table => [
@@ -533,7 +561,7 @@ export const searches = pgTable(
 );
 
 /** How a workspace is told of new finds. */
-export const alertChannel = pgEnum('alert_channel', ['email', 'push']);
+export const alertChannel = pgEnum('alert_channel', ['email', 'push', 'telegram']);
 
 /**
  * One message that tells a workspace of new finds, recorded with them before it is sent. `attempted_at` is set just

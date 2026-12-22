@@ -8,7 +8,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, businessProfiles, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, businessProfiles, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -53,6 +53,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
   const workspaceIds = workspaceRows.map(row => row.id);
   // A find can be told of once on each channel.
   const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
+  const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
   const findRows = await db
         .select({
           workspaceId: workspaceFinds.workspaceId,
@@ -76,7 +77,8 @@ export async function accountExport(deps: AuthDeps, user: User) {
           replyIdea: replyIdeas.text,
           replyIdeaWrittenAt: replyIdeas.writtenAt,
           emailedAt: notifications.sentAt,
-          notifiedAt: pushes.sentAt
+          notifiedAt: pushes.sentAt,
+          sentToTelegramAt: telegrams.sentAt
         })
         .from(workspaceFinds)
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
@@ -86,6 +88,8 @@ export async function accountExport(deps: AuthDeps, user: User) {
         .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
         .leftJoin(pushFinds, and(eq(pushFinds.workspaceId, workspaceFinds.workspaceId), eq(pushFinds.findId, workspaceFinds.findId), eq(pushFinds.channel, 'push')))
         .leftJoin(pushes, eq(pushes.id, pushFinds.notificationId))
+        .leftJoin(telegramFinds, and(eq(telegramFinds.workspaceId, workspaceFinds.workspaceId), eq(telegramFinds.findId, workspaceFinds.findId), eq(telegramFinds.channel, 'telegram')))
+        .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
         .where(inArray(workspaceFinds.workspaceId, workspaceIds))
         .orderBy(asc(finds.firstSeenAt));
   const ratingRows = await db
@@ -122,6 +126,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .from(usageDays)
     .where(inArray(usageDays.workspaceId, workspaceIds))
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  const [telegramChat] = await db.select({ chatId: telegramChats.chatId, createdAt: telegramChats.createdAt, failedAt: telegramChats.failedAt, endedAt: telegramChats.endedAt }).from(telegramChats).where(eq(telegramChats.userId, user.id));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
   const codes = single(
@@ -159,6 +164,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       .innerJoin(sessions, eq(sessions.id, pushDevices.sessionId))
       .where(eq(sessions.userId, user.id))
       .orderBy(asc(pushDevices.createdAt)),
+    telegramChat: telegramChat ?? null,
     twoFactor: {
       authenticatorApp: totp ?? null,
       passkeys: await db.select({ name: passkeys.name, transports: passkeys.transports, createdAt: passkeys.createdAt, lastUsedAt: passkeys.lastUsedAt }).from(passkeys).where(eq(passkeys.userId, user.id)).orderBy(asc(passkeys.createdAt)),

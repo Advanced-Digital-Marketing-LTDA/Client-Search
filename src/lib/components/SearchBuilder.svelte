@@ -172,8 +172,8 @@
 
   <fieldset class="card stack" disabled={busy}>
     <legend>6. Hear about new finds</legend>
-    <label class="choice"><input type="checkbox" name="notify" bind:checked={notify} aria-describedby="notify-hint" /> Notify my devices</label>
-    <p class="muted" id="notify-hint">Turn on each phone or computer in <a href="/settings/notifications" target="_blank">Notifications</a>.</p>
+    <label class="choice"><input type="checkbox" name="notify" bind:checked={notify} aria-describedby="notify-hint" /> Notify me</label>
+    <p class="muted" id="notify-hint">On each phone, computer and Telegram chat you turn on in <a href="/settings/notifications" target="_blank">Notifications</a>.</p>
     <label>Email me new finds
       <select name="emailFrequency" bind:value={emailFrequency} aria-describedby={describedBy('emailFrequency', 'emailFrequency-hint')}><option value="">Never</option>{#each builder.emailFrequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
     </label>

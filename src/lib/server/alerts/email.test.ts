@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
 import { createUser } from '../auth/users.js';
 import type { Queryable } from '../db/client.js';
-import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, users, workspaceFinds } from '../db/schema.js';
+import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, telegramChats, users, workspaceFinds } from '../db/schema.js';
 import { ALERTS_JOB, builtInSchedules, jobHandlers } from '../jobs/kinds.js';
 import { failAbandonedJobs, failJob, type ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
@@ -85,7 +85,7 @@ describe('dispatchAlerts', () => {
     const due = after(now, HOUR_MS);
     const logs = captureLogs();
     expect(await dispatchAlerts(db, logs.logger, due)).toMatchObject({ emails: 1, finds: 2 });
-    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Alerts dispatched', due: 1, emails: 1, pushes: 0, finds: 2, failed: 0 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Alerts dispatched', due: 1, emails: 1, pushes: 0, telegrams: 0, finds: 2, failed: 0 });
     expect(await told(owner.workspaceId)).toEqual([[atStart, atScore].sort()]);
     const [notification] = await notificationsOf(owner.workspaceId);
     expect(notification).toMatchObject({ searchId: search.id, channel: 'email', createdAt: due, attemptedAt: null, sentAt: null, failedAt: null });
@@ -175,22 +175,23 @@ describe('dispatchAlerts', () => {
     await db.delete(searches).where(eq(searches.id, bad.id));
   });
 
-  it('tells of a find both by email and on the devices of its user, and on the devices also when an email cannot be queued', async () => {
+  it('tells of a find by email, on the devices of its user and in Telegram, and on the others also when an email cannot be queued', async () => {
     const now = nextNow();
     // The push tests dispatch to every device that is signed in, so they must not see this one.
     await unseen(db, async tx => {
       const owner = await newOwnerIn(tx);
       const { session } = await createSession(tx, quiet(), owner.userId, 'signed_in', now);
       await saveDevice(tx, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
+      await tx.insert(telegramChats).values({ userId: owner.userId, chatId: 1, createdAt: now });
       const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now }, tx);
       const channelsOf = async (findId: string) => (await tx.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, findId))).map(row => row.channel).sort();
       const first = await foundIn(tx, search, now);
-      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, finds: 2 });
-      expect(await channelsOf(first)).toEqual(['email', 'push']);
+      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, telegrams: 1, finds: 3 });
+      expect(await channelsOf(first)).toEqual(['email', 'push', 'telegram']);
       await tx.update(searches).set({ emailFrequency: '1d', emailHour: 1, emailTimeZone: 'Mars/Olympus' }).where(eq(searches.id, search.id));
       const second = await foundIn(tx, search, now);
-      await expect(dispatchAlerts(tx, quiet(), after(now, HOUR_MS))).rejects.toThrow('1 of 2 alerts could not be queued');
-      expect(await channelsOf(second)).toEqual(['push']);
+      await expect(dispatchAlerts(tx, quiet(), after(now, HOUR_MS))).rejects.toThrow('1 of 3 alerts could not be queued');
+      expect(await channelsOf(second)).toEqual(['push', 'telegram']);
     });
   });
 

@@ -3,6 +3,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { CLAUDE_ENDPOINT } from './ai/claude.js';
 import { PUSH_SERVICES } from './alerts/devices.js';
 import { pushKeys } from './alerts/push.js';
+import { TELEGRAM_API } from './alerts/telegram-bot.js';
 import type { RequestContext } from './auth/audit.js';
 import type { AuthDeps } from './auth/flows.js';
 import { relyingPartyFor, type RelyingParty } from './auth/passkeys.js';
@@ -23,10 +24,12 @@ export interface Outside {
   search: SearchEndpoints;
   /** Where browsers may have their notifications sent. */
   pushServices: readonly string[];
+  /** Where the bots that send Telegram alerts are called. */
+  telegram: string;
   /** How long a preview may wait for Claude and the search providers, in milliseconds. */
   previewTimeoutMs: number;
 }
-const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES, previewTimeoutMs: 90_000 };
+const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pushServices: PUSH_SERVICES, telegram: TELEGRAM_API, previewTimeoutMs: 90_000 };
 
 /** What request handlers need beyond the database: settings, the mailer, the passkey site and the outside services. */
 export interface AppServices extends Outside {

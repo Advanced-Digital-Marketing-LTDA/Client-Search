@@ -5,14 +5,21 @@ import { memberships, searches } from '#lib/server/db/schema.js';
 import { newOwner, TEST_PUSH } from '#lib/server/testing/alerts.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { newPushBrowser } from '#lib/server/testing/push-browser.js';
+import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
+import { botPath, TEST_BOT_TOKEN } from '#lib/server/testing/telegram.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
 
 let app: WebApp;
+let telegram: SearchStandIn;
 beforeAll(async () => {
-  app = await startWebApp();
+  telegram = await startSearchStandIn();
+  app = await startWebApp({ TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN }, { telegram: telegram.origin });
 });
-afterAll(() => app.close());
+afterAll(async () => {
+  await app.close();
+  await telegram.close();
+});
 
 type Run = (event: never) => unknown;
 const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
@@ -28,7 +35,7 @@ type Browser = Awaited<ReturnType<typeof signIn>>;
 const page = async (browser?: Browser) => outcomeOf(async () => (load as Run)((await webEvent(app.connection, '/settings/notifications', { token: browser?.token })) as never));
 const devicesOn = async (browser: Browser) => ((await page(browser)) as { data: { devices: { id: string; name: string; endpoint: string | null; here: boolean }[] } }).data.devices;
 /** Sends a form from a browser, and returns its outcome and the lines it logged. */
-async function send(action: 'on' | 'off', browser: Browser | undefined, form: Record<string, string>) {
+async function send(action: 'on' | 'off' | 'connect', browser: Browser | undefined, form: Record<string, string> = {}) {
   const event = await webEvent(app.connection, `/settings/notifications?/${action}`, { method: 'POST', token: browser?.token, form });
   event.request.headers.set('user-agent', FIREFOX);
   const logs = captureLogs();
@@ -41,7 +48,7 @@ describe('the notifications page', () => {
   it('turns notifications on for the browser that asks and off for any device of its user', async () => {
     const phone = await signIn();
     const laptop = await signIn(phone);
-    expect(await page(phone)).toEqual({ data: { publicKey: TEST_PUSH.publicKey, devices: [], searches: 0, notifying: [] } });
+    expect(await page(phone)).toEqual({ data: { publicKey: TEST_PUSH.publicKey, devices: [], telegram: { ready: true, own: false, unreadable: false, chat: null }, searches: 0, notifying: [] } });
     const pushed = newPushBrowser(FCM);
     expect((await turnOn(phone, pushed)).outcome).toEqual({ data: { turnedOn: true } });
     const [device] = await devicesOn(phone);
@@ -92,6 +99,14 @@ describe('the notifications page', () => {
     for (const id of [device!.id, randomUUID()]) expect((await send('off', stranger, { device: id })).outcome).toEqual({ failure: { status: 404, data: { errors: { form: 'That device is not in the list any more.' }, values: {} } } });
     expect((await send('off', stranger, { device: 'x' })).outcome).toMatchObject({ failure: { status: 400, data: { errors: { device: 'Pick a device from the list.' } } } });
     expect(await devicesOn(owner)).toEqual([device]);
+  });
+
+  it('tells a user of the hosted service, whose bot is the app’s, only to try again when Telegram refuses it', async () => {
+    const browser = await signIn();
+    for (const status of [401, 409]) {
+      telegram.answer(botPath('getMe'), { status, body: { ok: false, description: 'No' } });
+      expect((await send('connect', browser)).outcome).toEqual({ failure: { status: 502, data: { errors: { form: 'Telegram did not answer as it should. Try again in a few minutes.' }, values: {} } } });
+    }
   });
 
   it('is only for a signed-in owner of a workspace', async () => {

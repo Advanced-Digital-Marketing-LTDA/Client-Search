@@ -51,7 +51,7 @@
 <main class="narrow">
   <p><a href="/app">Back to your finds</a></p>
   <h1>Notifications</h1>
-  <p>See new finds on this phone or computer as they come in, even with ClientSearch closed.</p>
+  <p>See new finds on your phone, your computer or in Telegram as they come in, even with ClientSearch closed.</p>
   {#if form?.errors}<p class="error" role="alert">{Object.values(form.errors)[0]}</p>{/if}
   {#if form?.turnedOff}<p class="success" role="status">Turned off.</p>{/if}
 
@@ -73,6 +73,43 @@
       <button class="primary" onclick={turnOn} disabled={busy}>{busy ? 'Turning on…' : 'Turn on notifications on this device'}</button>
     {/if}
     <form method="POST" action="?/on" hidden bind:this={turnedOnForm} {@attach submitting(sending => (busy = sending))}><input type="hidden" name="subscription" value={subscription} /></form>
+  </section>
+
+  <section class="card stack" aria-labelledby="telegram-heading">
+    <h2 id="telegram-heading">Telegram</h2>
+    {#if form?.connected}<p class="success" role="status">Connected. New finds come to your chat with the bot.</p>{/if}
+    {#if form?.disconnected}<p class="success" role="status">Disconnected.</p>{/if}
+    {#if data.telegram.unreadable}
+      <p class="error">Your bot’s token can no longer be read, so nothing comes to Telegram. Save it again under <a href="/settings/keys">Provider keys</a>.</p>
+    {:else if !data.telegram.ready}
+      <p>{#if data.telegram.own}Make a bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a> in Telegram and save its token under <a href="/settings/keys">Provider keys</a>.{:else}Telegram alerts are off on this server.{/if}</p>
+    {/if}
+    {#if data.telegram.chat}
+      <p>Connected since {day(data.telegram.chat.createdAt)}.</p>
+      {#if data.telegram.chat.endedAt}
+        <p class="error">Your chat stopped taking messages on {day(data.telegram.chat.endedAt)}. Unblock the bot in Telegram, then connect again.</p>
+      {:else if data.telegram.chat.failedAt}
+        <p class="error">The last message could not be delivered on {day(data.telegram.chat.failedAt)}.</p>
+      {/if}
+      <form method="POST" action="?/disconnect" {@attach submitting(sending => (busy = sending))}><button disabled={busy}>Disconnect Telegram</button></form>
+    {/if}
+    {#if data.telegram.ready && (!data.telegram.chat || data.telegram.chat.endedAt)}
+      {#if form?.link}
+        {#if form.waiting}<p role="status">Your chat has not reached us yet. Open Telegram, press Start and try again.</p>{/if}
+        <ol>
+          <li><a href={form.link.address} target="_blank" rel="noopener noreferrer">Open @{form.link.bot} in Telegram</a></li>
+          <li>Press Start there.</li>
+          <li>Come back here and finish.</li>
+        </ol>
+        <form method="POST" action="?/check" {@attach submitting(sending => (busy = sending))}>
+          <input type="hidden" name="bot" value={form.link.bot} />
+          <input type="hidden" name="code" value={form.link.code} />
+          <button class="primary" disabled={busy}>I pressed Start in Telegram</button>
+        </form>
+      {:else}
+        <form method="POST" action="?/connect" {@attach submitting(sending => (busy = sending))}><button class="primary" disabled={busy}>Connect Telegram</button></form>
+      {/if}
+    {/if}
   </section>
 
   <section class="card stack" aria-labelledby="searches-heading">
@@ -107,6 +144,6 @@
 </main>
 
 <style>
-  section p, section ul { margin: 0; }
+  section p, section ul, section ol { margin: 0; }
   li { overflow-wrap: anywhere; }
 </style>

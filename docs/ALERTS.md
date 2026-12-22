@@ -1,10 +1,10 @@
 # Alerts
 
-A search can tell its workspace's owner of the finds it brings, by email and by notifications on their phones and computers. Neither takes credits. The code is in `src/lib/server/alerts`, and the email itself in `src/lib/server/mail/finds.ts`.
+A search can tell its workspace's owner of the finds it brings, by email, by notifications on their phones and computers and in Telegram. None takes credits. The code is in `src/lib/server/alerts`, and the email itself in `src/lib/server/mail/finds.ts`.
 
 ## Which finds
 
-Both channels tell of finds that search brought its workspace first, that reach its lowest score, came since the channel was turned on, and that the user has not opened, marked or saved. `notification_finds` holds one row for each find and channel in a workspace, so no find is in two emails, or in two notifications, even when several searches match it. A paused search sends nothing; what it had waiting goes out once it runs again.
+Every channel tells of finds that search brought its workspace first, that reach its lowest score, came since the channel was turned on, and that the user has not opened, marked or saved. `notification_finds` holds one row for each find and channel in a workspace, so no find is in two messages on the same channel, even when several searches match it. A paused search sends nothing; what it had waiting goes out once it runs again.
 
 ## When emails come
 
@@ -35,7 +35,7 @@ The `alert-email` job sends one email to the owner's confirmed address.
 
 ## Notifications
 
-A new search notifies the owner's devices unless they untick "Notify my devices" (`searches.notify_since`). Each phone or computer is turned on once, under Settings, Notifications, with web push: the browser signs up at its maker's push service, and the page saves its address there and its keys in `push_devices`. On an iPhone or iPad this works only from the Home Screen, which the page explains.
+A new search notifies the owner's devices unless they untick "Notify me" (`searches.notify_since`). Each phone or computer is turned on once, under Settings, Notifications, with web push: the browser signs up at its maker's push service, and the page saves its address there and its keys in `push_devices`. On an iPhone or iPad this works only from the Home Screen, which the page explains.
 
 - **Sign-in.** A device belongs to the session it was turned on in, so signing out, an expired session or a deleted account takes it out of the list. A browser that another account turns on moves to that account.
 - **Push services.** The worker sends only to the services of Google, Mozilla, Microsoft and Apple (`PUSH_SERVICES`). Any other address is refused when a device is turned on.
@@ -43,6 +43,16 @@ A new search notifies the owner's devices unless they untick "Notify my devices"
 - **Sending.** One `alert-push` job for each device encrypts the notification for that browser and signs it with `PUSH_PRIVATE_KEY`. One that fails is tried 5 times in all over about 10 minutes, and logged at `error` each time. One that arrives twice shows once, by its tag. The push service keeps it for a device that is off for a day.
 - **Problems.** The notifications page says when the last one to a device could not be delivered (`failed_at`), or that a browser stopped taking them (`ended_at`, once its service answers 404 or 410) and has to be turned on again.
 - **On the device.** `src/service-worker` shows the notification and opens the find, or the inbox for several, when it is pressed. It stores no page.
+
+## Telegram
+
+A bot sends new finds to the owner's own chat with it, for the same searches that notify their devices (`searches.notify_since`). On the hosted service the app's bot sends them for every plan (`TELEGRAM_BOT_TOKEN`). On a self-hosted server each workspace saves the token of its own bot, made with @BotFather, under Settings, Provider keys.
+
+- **Connecting.** Under Settings, Notifications, "Connect Telegram" makes a link to the bot with a code in it. It works once, for 15 minutes; only its hash is stored (`telegram_links`). The user presses Start in Telegram, which sends the bot that code, then the button on the page. The app then reads what the bot was sent, connects every private chat that sent a working code (`telegram_chats`) and keeps nothing else of it. Each user gets 30 tries in 15 minutes.
+- **One reader.** Telegram gives a bot's messages to one program. A bot that has a webhook, or that another program reads, cannot connect chats; the page says so for a self-hosted bot.
+- **When.** The `alert-dispatch` job runs every minute. A search with finds waiting sends one message: the find itself, or the best 5 with a link to the inbox for the rest. A chat hears of no find from before it was connected.
+- **Sending.** An `alert-telegram` job sends each message as emails are sent: tried 12 times in all over about 5 hours when Telegram refuses it, and never sent again when it may have arrived.
+- **Problems.** The notifications page says when the last message could not be delivered (`failed_at`), or that the chat takes no more (`ended_at`), as after its user blocked the bot. It then has to be connected again.
 
 ## Links in the emails
 

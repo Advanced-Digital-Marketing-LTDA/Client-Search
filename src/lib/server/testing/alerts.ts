@@ -13,8 +13,8 @@ import { captureLogs } from './log-capture.js';
 export const TEST_PUSH_PRIVATE_KEY = Buffer.alloc(32, 7);
 export const TEST_PUSH: PushSettings = { ...pushKeys(TEST_PUSH_PRIVATE_KEY), contact: 'mailto:alerts@clientsearch.example' };
 
-/** Alert settings for tests of jobs that send none: nothing answers at its mail server, so an email fails. */
-export const NO_EMAILS: AlertSettings = { mailer: createMailer('smtp://127.0.0.1:1', 'ClientSearch <alerts@clientsearch.example>', captureLogs().logger), origin: ORIGIN, push: TEST_PUSH };
+/** Alert settings for tests of jobs that send none: nothing answers at its mail server or in Telegram's place, so a message fails. */
+export const NO_EMAILS: AlertSettings = { mailer: createMailer('smtp://127.0.0.1:1', 'ClientSearch <alerts@clientsearch.example>', captureLogs().logger), origin: ORIGIN, push: TEST_PUSH, telegram: { endpoint: 'http://127.0.0.1:1', keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32, 6) } } };
 
 /** A new user with a confirmed address and the workspace they own. */
 export interface Owned {

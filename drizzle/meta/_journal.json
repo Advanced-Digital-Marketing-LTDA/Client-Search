@@ -176,6 +176,13 @@
       "when": 1797965008512,
       "tag": "0024_push_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797969901948,
+      "tag": "0025_telegram_chats",
+      "breakpoints": true
     }
   ]
 }

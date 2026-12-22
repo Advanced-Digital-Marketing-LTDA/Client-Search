@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import type { Database, Queryable } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { finds, findScores, jobs, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
@@ -74,7 +74,7 @@ export interface DueMessage {
  * arrived, so it is not sent again, and is recorded as failed. `ready` makes the message before it counts as tried and
  * returns what sends it, or null when there is nobody to send it to any more, which drops it too.
  */
-export async function sendMessage(db: Database, { channel, label, taker, dropped, wanted, notSent }: SendOnce, payload: unknown, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>, ready: (message: DueMessage) => Promise<(() => Promise<void>) | null>): Promise<void> {
+export async function sendMessage(db: Queryable, { channel, label, taker, dropped, wanted, notSent }: SendOnce, payload: unknown, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>, ready: (message: DueMessage) => Promise<(() => Promise<void>) | null>): Promise<void> {
   const { notificationId } = payloadOf.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db

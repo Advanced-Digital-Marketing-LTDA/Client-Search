@@ -4,6 +4,7 @@ import type { Logger } from 'pino';
 import { generateRequestDetails } from 'web-push';
 import { z } from 'zod';
 import type { PushMessage } from '../../push-message.js';
+import { shortened } from '../../text.js';
 import type { Database, Queryable } from '../db/client.js';
 import { finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
@@ -38,8 +39,18 @@ export function pushKeys(privateKey: Buffer): Pick<PushSettings, 'publicKey' | '
   return { publicKey: curve.getPublicKey('base64url'), privateKey: privateKey.toString('base64url') };
 }
 
-/** A search that notifies devices and is not paused. */
-const notifying = and(isNotNull(searches.notifySince), isNull(searches.pausedAt));
+/** A search that notifies its owner and is not paused. */
+export const notifying = and(isNotNull(searches.notifySince), isNull(searches.pausedAt));
+
+/** A search that notifies its owner, locked, unless it changed or another worker has it. */
+export async function notifyingSearch(tx: Queryable, searchId: string) {
+  const [search] = await tx
+    .select()
+    .from(searches)
+    .where(and(eq(searches.id, searchId), notifying))
+    .for('update', { skipLocked: true });
+  return search;
+}
 
 /** A device of the workspace's owner that takes notifications and is still signed in. */
 const liveDevices = (db: Queryable, now: Date) =>
@@ -60,11 +71,7 @@ export async function pushesDue(db: Queryable, now: Date): Promise<string[]> {
 
 /** Records one notification of a search's waiting finds and queues it for each device. It tells of no find that came before the first of them was turned on. */
 export async function queuePush(tx: Queryable, logger: Logger, searchId: string, now: Date): Promise<Queued> {
-  const [search] = await tx
-    .select()
-    .from(searches)
-    .where(and(eq(searches.id, searchId), notifying))
-    .for('update', { skipLocked: true });
+  const search = await notifyingSearch(tx, searchId);
   if (!search) {
     logger.debug({ searchId }, 'Notification not queued: the search changed or another worker has it');
     return NOTHING;
@@ -87,16 +94,10 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
   return { messages: 1, finds: waiting.length };
 }
 
-/** A text cut between characters, never inside one. */
-const shortened = (text: string) => {
-  const characters = Array.from(text);
-  return characters.length > LONGEST_TEXT ? `${characters.slice(0, LONGEST_TEXT - 1).join('')}…` : text;
-};
-
 /** The notification for these finds of a search, best first. */
 export function pushMessage(tag: string, search: { id: string; name: string }, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
   const best = told[0]!;
-  const title = shortened(best.title ?? best.summary);
+  const title = shortened(best.title ?? best.summary, LONGEST_TEXT);
   if (told.length === 1) return { title, body: `Score ${best.score} · ${best.site} · ${search.name}`, path: `/app/finds/${best.id}`, tag };
   return { title: `${told.length} new finds: ${search.name}`, body: `Best: ${title}`, path: `/app?${new URLSearchParams({ search: search.id })}`, tag };
 }

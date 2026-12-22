@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { answerScores } from '../src/lib/server/testing/claude-stand-in.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
+import { answerAsTelegram } from '../src/lib/server/testing/telegram.js';
 
 function portIn(name: string, use: string): number {
   const port = Number(process.env[name]);
@@ -14,7 +15,7 @@ function portIn(name: string, use: string): number {
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * and Claude, which scores them; the app under test reaches it by preloading e2e/outside.mjs.
+ * Claude, which scores them, and Telegram, where a test presses Start by posting to /telegram/start; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const port = portIn('E2E_SMTP_PORT', 'the port in the app’s SMTP_URL, for example 2525');
@@ -22,6 +23,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
   outside.respond('/perplexity/search', () => ({ body: { results } }));
   answerScores(outside);
+  const telegram = answerAsTelegram(outside, '/telegram');
+  outside.respond('/telegram/start', ({ body }) => {
+    telegram.press(body, 1);
+    return {};
+  });
   const mailbox = mkdtempSync(join(tmpdir(), 'clientsearch-e2e-mail-'));
   process.env.E2E_MAILBOX_DIR = mailbox;
   let count = 0;

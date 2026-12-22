@@ -1,6 +1,7 @@
 import { CLAUDE_ENDPOINT } from '#lib/server/ai/claude.js';
 import { runCommand } from '#lib/server/cli.js';
 import { pushKeys } from '#lib/server/alerts/push.js';
+import { TELEGRAM_API } from '#lib/server/alerts/telegram-bot.js';
 import { loadWorkerEnv, senderAddress } from '#lib/server/env.js';
 import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
 import { runWorkerProcess } from '#lib/server/jobs/process.js';
@@ -24,7 +25,7 @@ await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
   const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
-  const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` } };
+  const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` }, telegram: { endpoint: TELEGRAM_API, keys: runner.keys } };
   const clock = () => new Date();
   return runWorkerProcess(
     env,

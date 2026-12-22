@@ -5,7 +5,7 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -74,6 +74,9 @@ describe('sweepRetention', () => {
     const token = (expiresAt: Date) => ({ id: hashToken(newToken()), purpose: 'sign_in' as const, email: user.email, userId: user.id, expiresAt });
     const [expiredLink, liveLink] = [token(daysBefore(0, 1)), token(daysBefore(-1))];
     await db.insert(emailTokens).values([expiredLink, liveLink]);
+    const chatLinks = [];
+    for (const expiresAt of [daysBefore(0, 1), daysBefore(-1)]) chatLinks.push({ id: hashToken(newToken()), userId: (await seedUser()).id, expiresAt });
+    await db.insert(telegramLinks).values(chatLinks);
     const challenge = await createSession(db, quiet(), user.id, 'signed_in', daysBefore(1));
     await db.insert(webauthnChallenges).values([
       { sessionId: challenge.session.id, purpose: 'register', challenge: 'old', expiresAt: daysBefore(0, 1) },
@@ -123,13 +126,14 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, notifications: 1, finishedJobs: 2, workerHeartbeats: 1 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, notifications: 1, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, user.id))).sort()).toEqual([liveSession.session.id, challenge.session.id].sort());
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expiredSession.session.id)))).toEqual([]);
     expect(ids(await db.select({ id: emailTokens.id }).from(emailTokens).where(inArray(emailTokens.id, [expiredLink.id, liveLink.id])))).toEqual([liveLink.id]);
+    expect(await db.select().from(telegramLinks).where(inArray(telegramLinks.id, chatLinks.map(({ id }) => id)))).toEqual([chatLinks[1]]);
     expect(await db.select({ challenge: webauthnChallenges.challenge }).from(webauthnChallenges).where(inArray(webauthnChallenges.sessionId, [challenge.session.id, liveSession.session.id]))).toEqual([{ challenge: 'live' }]);
     expect(await db.select({ key: rateLimits.key }).from(rateLimits).where(inArray(rateLimits.key, [`stale-${user.id}`, `current-${user.id}`]))).toEqual([{ key: `current-${user.id}` }]);
     expect(ids(await db.select({ id: securityEvents.id }).from(securityEvents).where(inArray(securityEvents.id, [oldEvent!.id, cutoffEvent!.id])))).toEqual([cutoffEvent!.id]);
@@ -160,7 +164,7 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, finishedJobs: 0, workerHeartbeats: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, finishedJobs: 0, workerHeartbeats: 0 });
   });
 
   it('stops between steps once the job running it is told to stop', async () => {

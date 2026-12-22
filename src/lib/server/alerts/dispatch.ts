@@ -4,10 +4,13 @@ import { EMAILS, emailsDue, queueEmails, type EmailSettings, type Queued } from 
 import { pushesDue, queuePush, type PushSettings } from './push.js';
 import type { AlertChannel } from './record.js';
 import { recordFailed } from './send.js';
+import { queueTelegram, TELEGRAMS, telegramsDue } from './telegram.js';
+import type { TelegramSettings } from './telegram-chats.js';
 
 /** What the worker needs to send alerts on every channel. */
 export interface AlertSettings extends EmailSettings {
   push: PushSettings;
+  telegram: TelegramSettings;
 }
 
 /** What one channel queued for the searches that were due on it. */
@@ -41,12 +44,19 @@ async function dispatchEmails(db: Queryable, logger: Logger, now: Date): Promise
 /** Queues a notification for every search that has finds its owner's devices were not told of. */
 export const dispatchPushes = async (db: Queryable, logger: Logger, now: Date): Promise<Dispatched> => queueEach(db, logger, now, 'push', await pushesDue(db, now), queuePush);
 
+/** Queues a message for every search that has finds its owner's chat was not told of, after recording those queued before that failed for good. */
+export async function dispatchTelegrams(db: Queryable, logger: Logger, now: Date): Promise<Dispatched> {
+  await recordFailed(db, logger, TELEGRAMS, now);
+  return queueEach(db, logger, now, 'telegram', await telegramsDue(db), queueTelegram);
+}
+
 export interface AlertCounts {
   /** The searches whose email was due. */
   due: number;
   emails: number;
   /** The notifications for a workspace's devices. */
   pushes: number;
+  telegrams: number;
   /** The finds told of, counted once for each channel. */
   finds: number;
 }
@@ -55,9 +65,10 @@ export interface AlertCounts {
 export async function dispatchAlerts(db: Queryable, logger: Logger, now: Date): Promise<AlertCounts> {
   const emails = await dispatchEmails(db, logger, now);
   const pushes = await dispatchPushes(db, logger, now);
-  const counts = { due: emails.due, emails: emails.messages, pushes: pushes.messages, finds: emails.finds + pushes.finds };
-  const failures = [...emails.failures, ...pushes.failures];
+  const telegrams = await dispatchTelegrams(db, logger, now);
+  const counts = { due: emails.due, emails: emails.messages, pushes: pushes.messages, telegrams: telegrams.messages, finds: emails.finds + pushes.finds + telegrams.finds };
+  const failures = [...emails.failures, ...pushes.failures, ...telegrams.failures];
   logger.debug({ ...counts, failed: failures.length }, 'Alerts dispatched');
-  if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of ${emails.due + pushes.due} alerts could not be queued`);
+  if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of ${emails.due + pushes.due + telegrams.due} alerts could not be queued`);
   return counts;
 }

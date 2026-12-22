@@ -9,11 +9,12 @@ import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
+import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
@@ -102,14 +103,18 @@ describe('accountExport', () => {
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
     const emailed = new Date(now.getTime() - 1_000);
-    const tell = async (to: string, channel: 'email' | 'push', sentAt: Date) => {
+    const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
       const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
       await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel, notificationId: notification!.id });
     };
     await tell(workspaceId, 'email', emailed);
     await tell(workspaceId, 'push', used);
+    const telegrammed = new Date(now.getTime() - 2_000);
+    await tell(workspaceId, 'telegram', telegrammed);
+    await db.insert(telegramChats).values([{ userId: user.id, chatId: 77, createdAt: now, failedAt: used }, { userId: (await newOwner(db)).userId, chatId: 78 }]);
     await tell(elsewhere, 'email', now);
     await tell(elsewhere, 'push', now);
+    await tell(elsewhere, 'telegram', now);
     const { subscription } = newPushBrowser('https://fcm.googleapis.com');
     await saveDevice(db, captureLogs().logger, session.session, 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', subscription, now);
     const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };
@@ -147,7 +152,7 @@ describe('accountExport', () => {
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', createdAt: granted },
@@ -158,6 +163,7 @@ describe('accountExport', () => {
       ],
       sessions: [{ stage: 'signed_in', createdAt: now, expiresAt: session.session.expiresAt }],
       notificationDevices: [{ name: 'Firefox on Linux', createdAt: now, failedAt: null, endedAt: null }],
+      telegramChat: { chatId: 77, createdAt: now, failedAt: used, endedAt: null },
       twoFactor: { authenticatorApp: { confirmedAt: now, createdAt: now }, passkeys: [{ name: 'Laptop', transports: ['internal'], createdAt: now, lastUsedAt: used }], recoveryCodes: { unused: 1, used: 1 } },
       securityLog: [
         { event: 'terms_accepted', succeeded: true, email: null, ip: CONTEXT.ip, userAgent: CONTEXT.userAgent, details: { version: LEGAL_VERSION }, createdAt: now },
@@ -258,7 +264,7 @@ describe('accountExport', () => {
   it('gives an account with no workspace an empty list, and says whether it has a password', async () => {
     const user = await createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', verified: true }, new Date());
     await db.delete(workspaces).where(eq(workspaces.id, await workspaceOf(user)));
-    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], notificationDevices: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
+    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], notificationDevices: [], telegramChat: null, securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
   });
 });
 

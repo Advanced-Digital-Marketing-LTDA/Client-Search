@@ -7,7 +7,7 @@ import { ofScore, scoredEnough } from '../finds.js';
 export type AlertChannel = (typeof notifications.$inferSelect)['channel'];
 
 /** When a search was last set to tell of its finds on each channel: it tells of none that came before. */
-const SINCE = { email: searches.emailSince, push: searches.notifySince } as const;
+const SINCE = { email: searches.emailSince, push: searches.notifySince, telegram: searches.notifySince } as const;
 
 /**
  * The finds a search has to tell its user of on a channel, best first, that also meet `and`: those it brought first, at

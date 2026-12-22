@@ -3,6 +3,7 @@ import type { CDPSession, Page, Worker } from '@playwright/test';
 import type { PushSubscription } from '../src/lib/server/alerts/devices.js';
 import { newPushBrowser } from '../src/lib/server/testing/push-browser.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
+import { TEST_BOT_TOKEN } from '../src/lib/server/testing/telegram.js';
 import { email, signInByLink } from './accounts.js';
 import { endDevices, giveFinds, moveDevices, sendAlerts } from './finds.js';
 import { expect, test } from './fixtures.js';
@@ -140,4 +141,30 @@ test('a browser whose user refuses notifications says so and stays off', async (
   await page.getByRole('button', { name: 'Turn on notifications on this device' }).click();
   await expect(page.getByRole('alert')).toHaveText('Notifications were not allowed. Try again and choose Allow.');
   await expect(page.getByRole('region', { name: 'Devices with notifications on' })).toContainText('None yet.');
+});
+
+test('connect Telegram with a bot of one’s own, then disconnect it', async ({ page, request }) => {
+  await signInByLink(page, email('telegram'), 'new account');
+  await page.goto('/settings/notifications');
+  const telegram = page.getByRole('region', { name: 'Telegram' });
+  await telegram.getByRole('link', { name: 'Provider keys' }).click();
+  await page.getByLabel('Bot token').fill(TEST_BOT_TOKEN);
+  await page.getByRole('button', { name: 'Save Telegram key' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved the Telegram key.');
+  await page.goto('/settings/notifications');
+  await telegram.getByRole('button', { name: 'Connect Telegram' }).click();
+  const link = telegram.getByRole('link', { name: 'Open @finds_test_bot in Telegram' });
+  const start = new URL((await link.getAttribute('href'))!);
+  expect(`${start.origin}${start.pathname}`).toBe('https://t.me/finds_test_bot');
+  const done = telegram.getByRole('button', { name: 'I pressed Start in Telegram' });
+  await done.click();
+  await expect(telegram.getByRole('status')).toHaveText('Your chat has not reached us yet. Open Telegram, press Start and try again.');
+  await request.post(`http://127.0.0.1:${process.env.E2E_OUTSIDE_PORT}/telegram/start`, { data: start.searchParams.get('start')!, headers: { 'content-type': 'text/plain' } });
+  await done.click();
+  await expect(telegram.getByRole('status')).toHaveText('Connected. New finds come to your chat with the bot.');
+  await page.reload();
+  await expect(telegram).toContainText('Connected since');
+  await telegram.getByRole('button', { name: 'Disconnect Telegram' }).click();
+  await expect(telegram.getByRole('status')).toHaveText('Disconnected.');
+  await expect(telegram.getByRole('button', { name: 'Connect Telegram' })).toBeVisible();
 });

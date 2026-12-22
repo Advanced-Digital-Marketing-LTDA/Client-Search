@@ -60,7 +60,7 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, pushServices: PUSH_SERVICES, previewTimeoutMs: 10_000, ...outside });
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) as unknown as SearchEndpoints, pushServices: PUSH_SERVICES, telegram: NOWHERE, previewTimeoutMs: 10_000, ...outside });
   return {
     connection,
     catcher,
