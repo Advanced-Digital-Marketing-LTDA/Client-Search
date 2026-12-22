@@ -1,9 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { dispatchAlerts } from '../src/lib/server/alerts/dispatch.js';
 import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { finds, findScores, memberships, replyIdeas, searches, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -36,6 +36,14 @@ export async function giveReply(email: string, link: string, text: string): Prom
     const [find] = await db.select({ findId: finds.id }).from(finds).where(eq(finds.url, link));
     if (!find) throw new Error(`No find has the link ${link}`);
     await db.insert(replyIdeas).values({ ...owned, ...find, text, startedAt: new Date(), writtenAt: new Date() });
+  });
+}
+
+/** Ends the notifications of a user's devices, as the worker does when their push service says they are gone. */
+export async function endDevices(email: string): Promise<void> {
+  await inWorkspaceOf(email, async db => {
+    const signedIn = db.select({ id: sessions.id }).from(sessions).innerJoin(users, eq(users.id, sessions.userId)).where(eq(users.email, email));
+    await db.update(pushDevices).set({ endedAt: new Date() }).where(inArray(pushDevices.sessionId, signedIn));
   });
 }
 

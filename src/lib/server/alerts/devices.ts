@@ -1,3 +1,4 @@
+import { ECDH } from 'node:crypto';
 import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
@@ -21,9 +22,19 @@ export function onPushService(endpoint: string, services: readonly string[]): bo
   return services.some(service => (service.startsWith(WILDCARD) ? url.protocol === 'https:' && url.port === '' && url.hostname.endsWith(service.slice(WILDCARD.length - 1)) : url.origin === service));
 }
 
-const bytes = (length: number) => z.string().refine(value => /^[A-Za-z0-9_-]+$/.test(value) && Buffer.from(value, 'base64url').length === length);
+const bytes = (length: number) => z.string().refine(value => /^[A-Za-z0-9_-]+$/.test(value) && Buffer.from(value, 'base64url').length === length, { abort: true });
+/** Whether a key is a point of the curve web push encrypts with: nothing could be sent to a browser with any other. */
+function onCurve(key: string): boolean {
+  try {
+    ECDH.convertKey(key, 'prime256v1', 'base64url');
+    return true;
+  } catch {
+    // The one thing it throws for here is such a key, which the form then refuses.
+    return false;
+  }
+}
 /** A browser's push subscription, as `PushSubscription.toJSON` gives it. */
-export const pushSubscription = z.object({ endpoint: z.url().max(2_000), keys: z.object({ p256dh: bytes(65), auth: bytes(16) }) });
+export const pushSubscription = z.object({ endpoint: z.url().max(2_000), keys: z.object({ p256dh: bytes(65).refine(onCurve), auth: bytes(16) }) });
 export type PushSubscription = z.infer<typeof pushSubscription>;
 
 const BROWSERS = [['Edg', 'Edge'], ['OPR/', 'Opera'], ['SamsungBrowser', 'Samsung Internet'], ['Firefox', 'Firefox'], ['FxiOS', 'Firefox'], ['CriOS', 'Chrome'], ['Chrome', 'Chrome'], ['Safari', 'Safari']] as const;
@@ -47,7 +58,7 @@ export async function saveDevice(db: Database, logger: Logger, session: Pick<Ses
   logger.info({ userId: session.userId, name, service: new URL(endpoint).host }, 'Notifications turned on for a device');
 }
 
-/** The user's devices that were set to show notifications, the oldest first, and whether each is the one `session` is on. */
+/** The user's devices that were set to show notifications, the oldest first, and whether each is the one `session` is on. Only that one's address is given, since an address is as good as a key to its browser. */
 export async function devicesOf(db: Queryable, logger: Logger, session: Pick<Session, 'id' | 'userId'>) {
   const rows = await db
     .select({ id: pushDevices.id, sessionId: pushDevices.sessionId, name: pushDevices.name, endpoint: pushDevices.endpoint, createdAt: pushDevices.createdAt, failedAt: pushDevices.failedAt, endedAt: pushDevices.endedAt })
@@ -56,7 +67,10 @@ export async function devicesOf(db: Queryable, logger: Logger, session: Pick<Ses
     .where(eq(sessions.userId, session.userId))
     .orderBy(asc(pushDevices.createdAt), asc(pushDevices.id));
   logger.debug({ userId: session.userId, devices: rows.length }, 'Devices read');
-  return rows.map(({ sessionId, ...device }) => ({ ...device, here: sessionId === session.id }));
+  return rows.map(({ sessionId, endpoint, ...device }) => {
+    const here = sessionId === session.id;
+    return { ...device, endpoint: here ? endpoint : null, here };
+  });
 }
 
 /** Turns off notifications for one of the user's devices. Returns false when they have no such device. */

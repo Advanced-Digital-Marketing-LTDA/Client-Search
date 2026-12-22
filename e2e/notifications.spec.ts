@@ -1,18 +1,30 @@
-import type { CDPSession, Page } from '@playwright/test';
+import { createECDH } from 'node:crypto';
+import type { CDPSession, Page, Worker } from '@playwright/test';
 import { pushMessage } from '../src/lib/server/alerts/push.js';
 import type { PushSubscription } from '../src/lib/server/alerts/devices.js';
 import { newPushBrowser } from '../src/lib/server/testing/push-browser.js';
 import { email, signInByLink } from './accounts.js';
-import { giveFinds } from './finds.js';
+import { endDevices, giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
 
-/** Stands in for the push service of the browser under test, which has none, by signing it up at an address there. */
+/** Stands in for the push service of the browser under test, which has none, by signing it up at an address there. Like a browser, it takes a new key only once an earlier sign-up is over. */
 async function signsUpAt(page: Page, subscription: PushSubscription) {
   await page.addInitScript(given => {
     const signedUp = 'signed-up';
-    const own = () => ({ endpoint: given.endpoint, toJSON: () => given, unsubscribe: async () => (localStorage.removeItem(signedUp), true) }) as unknown as globalThis.PushSubscription;
-    PushManager.prototype.getSubscription = async () => (localStorage.getItem(signedUp) ? own() : null);
-    PushManager.prototype.subscribe = async () => (localStorage.setItem(signedUp, 'yes'), own());
+    const bytes = (key: string) => Uint8Array.from(atob(key.replaceAll('-', '+').replaceAll('_', '/')), each => each.charCodeAt(0)).buffer;
+    const own = (key: string) => ({ endpoint: given.endpoint, options: { userVisibleOnly: true, applicationServerKey: bytes(key) }, toJSON: () => given, unsubscribe: async () => (localStorage.removeItem(signedUp), true) }) as unknown as globalThis.PushSubscription;
+    PushManager.prototype.getSubscription = async () => {
+      const key = localStorage.getItem(signedUp);
+      return key ? own(key) : null;
+    };
+    PushManager.prototype.subscribe = async options => {
+      if (!options?.userVisibleOnly) throw new DOMException('Notifications must be shown', 'NotAllowedError');
+      if (localStorage.getItem(signedUp)) throw new DOMException('Signed up already', 'InvalidStateError');
+      const key = options.applicationServerKey as string;
+      if (bytes(key).byteLength !== 65) throw new DOMException('Not a public key', 'InvalidAccessError');
+      localStorage.setItem(signedUp, key);
+      return own(key);
+    };
   }, subscription);
 }
 
@@ -25,6 +37,18 @@ const registrationOf = (browser: CDPSession) =>
 
 const shown = (page: Page) =>
   page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map(({ title, body, tag, data }) => ({ title, body, tag, path: data as string })));
+
+/** Presses the one notification that shows and returns the pages the app opened. The browser under test opens none itself without a real press. */
+const pressed = (worker: Worker) =>
+  worker.evaluate(async () => {
+    // The types of these tests know pages, not service workers.
+    const scope = self as unknown as { clients: { openWindow: (path: string) => Promise<null> }; registration: ServiceWorkerRegistration; NotificationEvent: new (type: string, options: { notification: Notification }) => Event; dispatchEvent: (event: Event) => boolean };
+    const opened: string[] = [];
+    scope.clients.openWindow = async path => (opened.push(path), null);
+    const [notification] = await scope.registration.getNotifications();
+    scope.dispatchEvent(new scope.NotificationEvent('notificationclick', { notification: notification! }));
+    return opened;
+  });
 
 test('turn on notifications, get one of a new find that leads to it, then turn them off', async ({ page, context }) => {
   const user = email('notifications');
@@ -52,6 +76,8 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   const browser = await context.newCDPSession(page);
   await browser.send('ServiceWorker.deliverPushMessage', { origin, registrationId: await registrationOf(browser), data: JSON.stringify(message) });
   await expect.poll(() => shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · reddit.com · Pools', tag: 'tag-1', path }]);
+  expect(await pressed(context.serviceWorkers()[0]!)).toEqual([path]);
+  await expect.poll(() => shown(page)).toEqual([]);
   await page.goto(path);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Need a pool in Austin');
 
@@ -60,6 +86,33 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   await expect(page.getByText('Turned off.')).toBeVisible();
   await expect(here).toContainText('Off.');
   await expect(devices).toContainText('None yet.');
+});
+
+test('a device that stopped taking notifications says so and can be turned on again', async ({ page, context }) => {
+  const user = email('notifications-stopped');
+  await context.grantPermissions(['notifications'], { origin: new URL(process.env.APP_URL!).origin });
+  await signsUpAt(page, newPushBrowser('https://fcm.googleapis.com').subscription);
+  await signInByLink(page, user, 'new account');
+  await page.goto('/settings/notifications');
+  const here = page.getByRole('region', { name: 'This device' });
+  const turnOn = async () => {
+    await here.getByRole('button', { name: 'Turn on notifications on this device' }).click();
+    await expect(here.getByRole('status')).toHaveText('On.');
+  };
+  await turnOn();
+  const stops: (() => Promise<unknown>)[] = [
+    // The push service said it is gone, the browser dropped it, and it was made with another key of the app.
+    () => endDevices(user),
+    () => page.evaluate(() => localStorage.removeItem('signed-up')),
+    () => page.evaluate(key => localStorage.setItem('signed-up', key), createECDH('prime256v1').generateKeys('base64url'))
+  ];
+  for (const stop of stops) {
+    await stop();
+    await page.reload();
+    await expect(here).toContainText('This browser stopped taking notifications. Turn them on again to get them.');
+    await turnOn();
+    await expect(page.getByRole('button', { name: /^Turn off on/ })).toHaveCount(1);
+  }
 });
 
 test('a browser whose user refuses notifications says so and stays off', async ({ page }) => {

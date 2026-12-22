@@ -16,7 +16,7 @@
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   async function look() {
     try {
-      browser = await pushState();
+      browser = await pushState(data.publicKey);
     } catch (error) {
       problem = `This browser’s notifications could not be checked: ${message(error)}`;
     }

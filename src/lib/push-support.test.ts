@@ -1,5 +1,6 @@
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { missingForPush } from './push.js';
+import { madeWith, missingForPush } from './push-support.js';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1';
 const IPAD = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15';
@@ -14,5 +15,20 @@ describe('missingForPush', () => {
     expect(missing(IPAD, 0)).toBe('unsupported');
     expect(missing(WINDOWS, 10)).toBe('unsupported');
     for (const agent of [IPHONE, IPAD, WINDOWS]) expect(missing(agent, 5, true)).toBeNull();
+  });
+});
+
+describe('madeWith', () => {
+  const key = fc.uint8Array({ minLength: 65, maxLength: 65 });
+  const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
+  it('knows a subscription made with the key of the app from one made with another or with none', () => {
+    fc.assert(
+      fc.property(key, key, (own, other) => {
+        fc.pre(text(own) !== text(other));
+        return madeWith(text(own), own.slice().buffer) && !madeWith(text(own), other.slice().buffer);
+      })
+    );
+    expect(madeWith('', null)).toBe(false);
   });
 });

@@ -26,7 +26,7 @@ const signIn = async (user?: { userId: string }) => {
 type Browser = Awaited<ReturnType<typeof signIn>>;
 
 const page = async (browser?: Browser) => outcomeOf(async () => (load as Run)((await webEvent(app.connection, '/settings/notifications', { token: browser?.token })) as never));
-const devicesOn = async (browser: Browser) => ((await page(browser)) as { data: { devices: { id: string; name: string; endpoint: string; here: boolean }[] } }).data.devices;
+const devicesOn = async (browser: Browser) => ((await page(browser)) as { data: { devices: { id: string; name: string; endpoint: string | null; here: boolean }[] } }).data.devices;
 /** Sends a form from a browser, and returns its outcome and the lines it logged. */
 async function send(action: 'on' | 'off', browser: Browser | undefined, form: Record<string, string>) {
   const event = await webEvent(app.connection, `/settings/notifications?/${action}`, { method: 'POST', token: browser?.token, form });
@@ -46,7 +46,7 @@ describe('the notifications page', () => {
     expect((await turnOn(phone, pushed)).outcome).toEqual({ data: { turnedOn: true } });
     const [device] = await devicesOn(phone);
     expect(device).toMatchObject({ name: 'Firefox on Linux', endpoint: pushed.subscription.endpoint, here: true });
-    expect(await devicesOn(laptop)).toEqual([{ ...device, here: false }]);
+    expect(await devicesOn(laptop)).toEqual([{ ...device, endpoint: null, here: false }]);
     expect((await send('off', laptop, { device: device!.id })).outcome).toEqual({ data: { turnedOff: true } });
     expect(await devicesOn(phone)).toEqual([]);
   });
@@ -60,11 +60,17 @@ describe('the notifications page', () => {
 
   it('refuses what is not a subscription, or one on a service it does not know, and logs neither address', async () => {
     const browser = await signIn();
-    const unread = { failure: { status: 400, data: { errors: { subscription: 'Your browser’s answer could not be read. Reload the page and try again.' }, values: {} } } };
-    for (const subscription of ['', '{', '{}', JSON.stringify({ endpoint: `${FCM}/wp/a`, keys: {} })]) {
-      const { outcome, logs } = await send('on', browser, { subscription });
+    const unread = { failure: { status: 400, data: { errors: { form: 'Your browser’s answer could not be read. Reload the page and try again.' }, values: {} } } };
+    const cases: [Record<string, string>, unknown][] = [
+      [{}, [': invalid_type']],
+      [{ subscription: `{"endpoint":"${FCM}/wp/cut` }, 'not JSON'],
+      [{ subscription: JSON.stringify({ endpoint: `${FCM}/wp/cut`, keys: { auth: 'cut' } }) }, ['keys.p256dh: invalid_type', 'keys.auth: custom']]
+    ];
+    for (const [form, reason] of cases) {
+      const { outcome, logs } = await send('on', browser, form);
       expect(outcome).toEqual(unread);
-      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Notifications not changed for a device', userId: browser.userId, fields: ['subscription'] }));
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Notifications not changed for a device', userId: browser.userId, reason }));
+      expect(logs.raw()).not.toContain('cut');
     }
     const elsewhere = newPushBrowser('https://10.0.0.1');
     const { outcome, logs } = await turnOn(browser, elsewhere);

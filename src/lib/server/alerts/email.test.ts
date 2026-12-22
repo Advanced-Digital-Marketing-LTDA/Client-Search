@@ -56,6 +56,13 @@ async function emailing(owner: Owned, schedule: EmailSchedule, since: Date, over
   return search!;
 }
 
+/** Has a user's notifications sent to a browser they sign in on, until the function it returns signs them out. */
+async function onDevice({ userId }: Owned, now: Date) {
+  const { session } = await createSession(db, quiet(), userId, 'signed_in', now);
+  await saveDevice(db, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
+  return () => db.delete(sessions).where(eq(sessions.id, session.id));
+}
+
 const found = (search: { id: string; workspaceId: string }, at: Date, fields?: FoundFields) => foundIn(db, search, at, fields);
 
 const notificationsOf = (workspaceId: string) => db.select().from(notifications).where(eq(notifications.workspaceId, workspaceId)).orderBy(asc(notifications.createdAt), asc(notifications.id));
@@ -166,24 +173,29 @@ describe('dispatchAlerts', () => {
     const bad = await emailing(broken, { frequency: '1d', hour: 1, timeZone: 'UTC' }, after(now, -2 * DAY_MS), { emailTimeZone: 'Mars/Olympus' });
     const good = await emailing(fine, { frequency: 'immediate' }, now);
     await found(good, now);
+    // Notifications go out all the same.
+    const pushed = await newOwner();
+    const signedOut = await onDevice(pushed, now);
+    await found((await db.insert(searches).values({ workspaceId: pushed.workspaceId, name: 'Spas', phrases: ['spa'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', notifySince: now }).returning())[0]!, now);
     const logs = captureLogs();
-    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('1 of 2 alerts could not be queued');
+    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('1 of 3 alerts could not be queued');
+    expect((await notificationsOf(pushed.workspaceId)).map(each => each.channel)).toEqual(['push']);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Alert could not be queued', channel: 'email', searchId: bad.id, err: expect.objectContaining({ message: expect.stringContaining('not a time zone') }) }));
     expect(await told(fine.workspaceId)).toHaveLength(1);
     await db.delete(searches).where(eq(searches.id, bad.id));
+    await signedOut();
   });
 
   it('tells of a find both by email and on the devices of its user', async () => {
     const now = nextNow();
     const owner = await newOwner();
-    const { session } = await createSession(db, quiet(), owner.userId, 'signed_in', now);
-    await saveDevice(db, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
+    const signedOut = await onDevice(owner, now);
     const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now });
     const id = await found(search, now);
     expect(await dispatchAlerts(db, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, finds: 2 });
     const channels = await db.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, id));
     expect(channels.map(row => row.channel).sort()).toEqual(['email', 'push']);
-    await db.delete(sessions).where(eq(sessions.id, session.id));
+    await signedOut();
   });
 
   it('never records a find in two emails, whatever comes when and however many workers dispatch at once', async () => {

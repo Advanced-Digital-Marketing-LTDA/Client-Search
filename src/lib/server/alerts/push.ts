@@ -71,9 +71,15 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
   const live = liveDevices(tx, now);
   const devices = await tx.select().from(live).where(eq(live.workspaceId, search.workspaceId)).orderBy(asc(live.createdAt));
   const [first] = devices;
-  if (!first) return NOTHING;
+  if (!first) {
+    logger.debug({ searchId }, 'Notification not queued: no device of its owner takes any');
+    return NOTHING;
+  }
   const waiting = await waitingFinds(tx, searchId, 'push', sql`${workspaceFinds.createdAt} >= ${first.createdAt}`);
-  if (waiting.length === 0) return NOTHING;
+  if (waiting.length === 0) {
+    logger.debug({ searchId }, 'No notification: the search has no new finds');
+    return NOTHING;
+  }
   const notificationId = await recordMessage(tx, search, 'push', waiting, now);
   for (const { id: deviceId } of devices) await enqueueJob(tx, logger, { kind: PUSH_JOB, payload: { notificationId, deviceId }, runAt: now, dedupeKey: `${PUSH_JOB}:${notificationId}:${deviceId}`, maxAttempts: PUSH_ATTEMPTS });
   logger.debug({ searchId, notificationId, finds: waiting.length, devices: devices.length }, 'Notification queued');
@@ -97,6 +103,10 @@ export function pushMessage(tag: string, search: { id: string; name: string }, t
 const pushPayload = z.object({ notificationId: z.uuid(), deviceId: z.uuid() });
 /** What a push service answers for a browser that takes no more notifications. */
 const GONE = new Set([404, 410]);
+/** How much of a push service's answer the logs keep. */
+const LOGGED_ANSWER = 500;
+/** An answer as the logs keep it. Some repeat the device's address, which is as good as a key to it, so anything as long as one is left out. */
+const forLogs = (answer: string) => answer.replace(/[\w:%.~+=-]{20,}/g, '[…]').slice(0, LOGGED_ANSWER);
 
 /** Posts one notification to a device's push service. Returns false when the service says the device takes no more. Throws, after logging, on any other refusal. */
 async function post(logger: Logger, settings: PushSettings, device: typeof pushDevices.$inferSelect, message: PushMessage, signal: AbortSignal): Promise<boolean> {
@@ -108,53 +118,59 @@ async function post(logger: Logger, settings: PushSettings, device: typeof pushD
     urgency: 'high'
   });
   logger.debug({ deviceId: device.id, service }, 'Notification sent to the push service');
-  let response: Response;
+  let status: number;
+  let answer: string;
   try {
-    response = await fetch(endpoint, { method: 'POST', headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, String(value)])), body: new Uint8Array(body!), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(PUSH_TIMEOUT_MS)]) });
+    const response = await fetch(endpoint, { method: 'POST', headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, String(value)])), body: new Uint8Array(body!), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(PUSH_TIMEOUT_MS)]) });
+    // Taken, whatever becomes of the rest of the answer.
+    if (response.ok) return true;
+    status = response.status;
+    answer = await response.text();
   } catch (err) {
     logger.warn({ deviceId: device.id, service, err }, 'Push service could not be reached');
     throw new Error(`The push service ${service} could not be reached`, { cause: err });
   }
-  const answer = await response.text();
-  if (response.ok) return true;
-  logger.warn({ deviceId: device.id, service, status: response.status, body: answer }, 'Push service refused a notification');
-  if (GONE.has(response.status)) return false;
-  throw new Error(`The push service ${service} answered ${response.status}`);
+  logger.warn({ deviceId: device.id, service, status, body: forLogs(answer) }, 'Push service refused a notification');
+  if (GONE.has(status)) return false;
+  throw new Error(`The push service ${service} answered ${status}`);
 }
 
 /**
  * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
- * notifies no more, or its user has seen every find in it. A refusal is tried again: a notification that arrives twice
+ * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
+ * goes too, so its finds are told of once the search runs again. A refusal is tried again: a notification that arrives twice
  * shows once, by its tag.
  */
 export async function sendPush(db: Database, settings: PushSettings, payload: unknown, { logger, now, signal }: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
   const { notificationId, deviceId } = pushPayload.parse(payload);
+  const isThis = eq(notifications.id, notificationId);
   const [row] = await db
     .select({ device: pushDevices, search: { id: searches.id, name: searches.name } })
     .from(notifications)
-    .innerJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
-    .innerJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
-    .where(eq(notifications.id, notificationId));
+    .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
+    .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
+    .where(isThis);
   const told = await db
     .select({ id: finds.id, site: finds.site, title: finds.title, summary: findScores.summary, score: findScores.intent })
     .from(notificationFinds)
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
-    .where(and(eq(notificationFinds.notificationId, notificationId), eq(workspaceFinds.status, 'new')))
+    .where(and(eq(notificationFinds.notificationId, notificationId), eq(workspaceFinds.status, 'new'), isNull(workspaceFinds.savedAt)))
     .orderBy(desc(findScores.intent), asc(finds.id));
-  if (!row || told.length === 0) {
+  const { device, search } = row ?? {};
+  if (!search) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
+  if (!device || !search || told.length === 0) {
     logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen');
     return;
   }
-  const { device, search } = row;
   const isDevice = eq(pushDevices.id, deviceId);
   let taken: boolean;
   try {
     taken = await post(logger, settings, device, pushMessage(notificationId, search, told), signal);
   } catch (err) {
-    await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
     logger.error({ err, notificationId, deviceId }, 'Notification not sent');
+    await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
     throw err;
   }
   if (!taken) {
@@ -166,6 +182,6 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })
-    .where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
+    .where(and(isThis, isNull(notifications.sentAt)));
   logger.info({ notificationId, deviceId, searchId: search.id, finds: told.length }, 'Notification sent');
 }

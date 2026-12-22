@@ -62,7 +62,8 @@ describe('dispatchPushes', () => {
     const search = await notifying(owner, now, { minScore: 80 });
     const [phone, laptop] = [await device(owner, now), await device(owner, after(now, 1))];
     // One that ended, one whose sign-in is over by then, and one of a member who owns another workspace.
-    const [ended, expired, member] = [await device(owner, now), await device(owner, after(now, -SESSION_LIFETIME_MS + HOUR_MS)), await newOwner(db)];
+    const [ended, member] = [await device(owner, now), await newOwner(db)];
+    await device(owner, after(now, -SESSION_LIFETIME_MS + HOUR_MS));
     await db.update(pushDevices).set({ endedAt: now }).where(eq(pushDevices.id, ended.id));
     await db.insert(memberships).values({ workspaceId: owner.workspaceId, userId: member.userId, role: 'member' });
     await device(member, now);
@@ -79,7 +80,6 @@ describe('dispatchPushes', () => {
     const queued = await jobsOf(notification!.id);
     expect(queued.map(job => (job.payload as { deviceId: string }).deviceId).sort()).toEqual([phone.id, laptop.id].sort());
     for (const job of queued) expect(job).toMatchObject({ runAt: due, maxAttempts: PUSH_ATTEMPTS, status: 'queued' });
-    expect(queued.map(job => job.id)).not.toContain(expired.id);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Notification queued', notificationId: notification!.id, finds: 2, devices: 2 }));
     expect(await dispatchPushes(db, quiet(), after(due, 60_000))).toMatchObject({ messages: 0 });
   });
@@ -116,14 +116,14 @@ describe('dispatchPushes', () => {
         for (const step of steps) {
           for (let count = 0; count < step.finds; count += 1) all.push(await found(db, search, now));
           now = after(now, step.wait * 60_000);
-          await Promise.all([dispatchPushes(db, quiet(), now), dispatchPushes(db, quiet(), now)]);
+          for (const { failures } of await Promise.all([dispatchPushes(db, quiet(), now), dispatchPushes(db, quiet(), now)])) expect(failures).toEqual([]);
         }
         await dispatchPushes(db, quiet(), after(now, HOUR_MS));
         const told = await Promise.all((await pushesOf(owner.workspaceId)).map(({ id }) => toldIn(id)));
         expect(told.flat().sort()).toEqual(all.sort());
         expect(told).not.toContainEqual([]);
       }),
-      { numRuns: 6 }
+      { numRuns: 25 }
     );
   });
 });
@@ -175,8 +175,9 @@ describe('sendPush', () => {
     expect((await stored()).sentAt).toEqual(after(now, 1_000));
   });
 
-  it('drops one whose finds were all seen, whose search is paused or notifies no more, or whose device was turned off or ended', async () => {
+  it('drops one whose finds were all seen or saved, whose search is paused or notifies no more, or whose device was turned off or ended', async () => {
     const changes: ((made: Awaited<ReturnType<typeof queued>>) => Promise<unknown>)[] = [
+      ({ owner, now }) => db.update(workspaceFinds).set({ savedAt: now }).where(eq(workspaceFinds.workspaceId, owner.workspaceId)),
       ({ owner }) => db.update(workspaceFinds).set({ status: 'opened' }).where(eq(workspaceFinds.workspaceId, owner.workspaceId)),
       ({ search, now }) => db.update(searches).set({ pausedAt: now }).where(eq(searches.id, search.id)),
       ({ search }) => db.update(searches).set({ notifySince: null }).where(eq(searches.id, search.id)),
@@ -191,8 +192,35 @@ describe('sendPush', () => {
       await made.send(logs);
       expect(made.phone.received()).toEqual([]);
       expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen', notificationId: made.id })]);
-      expect(await made.stored()).toMatchObject({ sentAt: null });
+      expect(await made.stored()).toBeOneOf([undefined, expect.objectContaining({ sentAt: null })]);
     }
+  });
+
+  it('tells of the finds of a paused search once it runs again, unless a device had them already', async () => {
+    for (const had of [false, true]) {
+      const { now, owner, search, phone, ids, send, stored } = await queued();
+      service.answer(phone.path, { status: 201 });
+      if (had) await send();
+      const pause = (pausedAt: Date | null) => db.update(searches).set({ pausedAt }).where(eq(searches.id, search.id));
+      await pause(now);
+      await send();
+      await pause(null);
+      expect(await dispatchPushes(db, quiet(), after(now, HOUR_MS))).toMatchObject({ messages: had ? 0 : 1 });
+      expect(await pushesOf(owner.workspaceId)).toHaveLength(1);
+      expect(await toldIn((await stored()).id)).toEqual(ids);
+      expect(phone.received()).toHaveLength(had ? 1 : 0);
+    }
+  });
+
+  it('keeps an address that a push service repeats in its answer out of the logs, and only the start of a long one', async () => {
+    const { phone, send } = await queued();
+    service.answer(phone.path, { status: 500, body: `The requested URL <code>${phone.path}</code> was not found. ${'word '.repeat(500)}` });
+    const logs = captureLogs();
+    await expect(send(logs)).rejects.toThrow('answered 500');
+    expect(logs.raw()).not.toContain(phone.path.split('/').at(-1));
+    const { body } = logs.lines().find(line => line.msg === 'Push service refused a notification') as { body: string };
+    expect(body).toMatch(/^The requested URL <code>\/push\/\[…\]<\/code> was not found\. word /);
+    expect(body).toHaveLength(500);
   });
 
   it('ends a device whose service says it is gone, and queues nothing more for it', async () => {
@@ -209,7 +237,7 @@ describe('sendPush', () => {
     }
   });
 
-  it('fails, to be tried again, when the service refuses it, sends it elsewhere or does not answer, and says so on the device', async () => {
+  it('fails, to be tried again, when the service refuses it, sends it elsewhere or cannot be reached, and says so on the device', async () => {
     const elsewhere = newPushBrowser(service.origin);
     const answers = [{ status: 500, body: 'busy' }, { status: 429 }, { status: 307, headers: { location: `${service.origin}${elsewhere.path}` } }];
     for (const answer of answers) {

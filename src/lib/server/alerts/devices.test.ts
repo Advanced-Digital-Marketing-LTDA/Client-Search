@@ -47,6 +47,8 @@ describe('pushSubscription', () => {
     const withKeys = (keys: Partial<typeof subscription.keys>) => pushSubscription.safeParse({ ...subscription, keys: { ...subscription.keys, ...keys } }).success;
     for (const length of [15, 17]) expect(withKeys({ auth: Buffer.alloc(length).toString('base64url') })).toBe(false);
     for (const length of [64, 66]) expect(withKeys({ p256dh: Buffer.alloc(length).toString('base64url') })).toBe(false);
+    // As long as a key, but no point of the curve.
+    expect(withKeys({ p256dh: Buffer.alloc(65, 4).toString('base64url') })).toBe(false);
     expect(withKeys({ auth: `${subscription.keys.auth}==` })).toBe(false);
     expect(withKeys({ auth: `+${subscription.keys.auth.slice(1)}` })).toBe(false);
     const long = (length: number) => pushSubscription.safeParse({ ...subscription, endpoint: `${FCM}/`.padEnd(length, 'a') }).success;
@@ -90,8 +92,13 @@ describe('devices', () => {
     const second = await on(laptop, undefined, new Date(NOW.getTime() + 1));
     const first = await on(phone, undefined, NOW, logs);
     await on(await signIn(other.userId));
-    const device = (browser: typeof first, createdAt: Date, here: boolean) => ({ id: expect.any(String), name: 'Chrome on Windows', endpoint: browser.subscription.endpoint, createdAt, failedAt: null, endedAt: null, here });
-    expect(await list(phone)).toEqual([device(first, NOW, true), device(second, new Date(NOW.getTime() + 1), false)]);
+    const [failedAt, endedAt] = [new Date(NOW.getTime() + 2), new Date(NOW.getTime() + 3)];
+    await db.update(pushDevices).set({ failedAt, endedAt }).where(eq(pushDevices.endpoint, second.subscription.endpoint));
+    // The address of another device never leaves the server: whoever has it could take its notifications for theirs.
+    expect(await list(phone)).toEqual([
+      { id: expect.any(String), name: 'Chrome on Windows', endpoint: first.subscription.endpoint, createdAt: NOW, failedAt: null, endedAt: null, here: true },
+      { id: expect.any(String), name: 'Chrome on Windows', endpoint: null, createdAt: new Date(NOW.getTime() + 1), failedAt, endedAt, here: false }
+    ]);
     expect((await list(laptop)).map(each => each.here)).toEqual([false, true]);
     expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notifications turned on for a device', userId, name: 'Chrome on Windows', service: 'fcm.googleapis.com' })]);
     for (const secret of [first.path, ...Object.values(first.subscription.keys)]) expect(logs.raw()).not.toContain(secret);
