@@ -84,6 +84,21 @@ function readSearch(event: Event, workspace: OwnedWorkspace, form: FormData, act
   return read;
 }
 
+/** What the user can do about an engine that failed. */
+function afterStop(err: SearchStopped, workspace: OwnedWorkspace): string {
+  if (takesCredits(appServices().keys, workspace)) return 'Try again in a minute. A preview that fails does not use up your free one.';
+  return err.keyRefused ? `Check your ${err.provider} key in Provider keys, or try again in a minute.` : 'Try again in a minute.';
+}
+
+/** What the user can do about a preview that failed, whose error has been logged; any error they can do nothing about is thrown on. */
+function previewFailure(err: unknown, workspace: OwnedWorkspace, values: SearchValues): BuilderFailure {
+  if (err instanceof NoProviderKey) return builderError(409, 'preview', missingKeys(workspace, err.providers), values);
+  if (err instanceof ClaudeDeclined) return builderError(422, 'preview', 'Claude could not score what this search found. Reword the offer, or try other phrases.', values);
+  if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases or search engines.', values);
+  if (err instanceof SearchStopped) return builderError(503, 'preview', `${err.provider} could not run the search. ${afterStop(err, workspace)}`, values);
+  return claudeFailure(err, workspace, values, 'preview', 'Try the preview again in a minute.');
+}
+
 /** Runs the search once, as it is filled in, and shows what it finds. Saves nothing. */
 export async function previewAction(event: Event) {
   const { user } = signedIn(event);
@@ -100,18 +115,7 @@ export async function previewAction(event: Event) {
     if (preview === 'used') return builderError(409, 'preview', 'Your workspace has had its free preview. Save the search to run it.', values);
     return { preview, values };
   } catch (err) {
-    if (err instanceof NoProviderKey) return builderError(409, 'preview', missingKeys(workspace, err.providers), values);
-    if (err instanceof ClaudeDeclined) return builderError(422, 'preview', 'Claude could not score what this search found. Reword the offer, or try other phrases.', values);
-    if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases or search engines.', values);
-    if (err instanceof SearchStopped) {
-      const next = takesCredits(keys, workspace)
-        ? 'Try again in a minute. A preview that fails does not use up your free one.'
-        : err.keyRefused
-          ? `Check your ${err.provider} key in Provider keys, or try again in a minute.`
-          : 'Try again in a minute.';
-      return builderError(503, 'preview', `${err.provider} could not run the search. ${next}`, values);
-    }
-    return claudeFailure(err, workspace, values, 'preview', 'Try the preview again in a minute.');
+    return previewFailure(err, workspace, values);
   }
 }
 

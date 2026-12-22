@@ -66,8 +66,9 @@
     if (!builder.takesCredits) return searches;
     return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
   };
-  /** The fields that must change before the search is saved. The draft and the form as a whole have messages of their own. */
-  const wrongFields = $derived(Object.keys(errors).filter(field => field !== 'draft' && field !== 'form').length);
+  /** The fields that must change before what was asked is done. The draft, the preview and the form as a whole have messages of their own. */
+  const wrongFields = $derived(Object.keys(errors).filter(field => !['draft', 'preview', 'form'].includes(field)).length);
+  const REFUSED = { draft: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
   const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
 </script>
 
@@ -76,6 +77,10 @@
 {/snippet}
 {#snippet alertOf(field: string)}
   {#if errors[field]}<p class="error" role="alert">{errors[field]}</p>{/if}
+{/snippet}
+<!-- Beside the button that was pressed, where its user still looks. -->
+{#snippet brokenAfter(button: typeof sent)}
+  {#if broken && sent === button}<p class="error" role="alert">{broken.message}. Nothing you typed was lost, so try again. Reference: <code>{broken.requestId}</code></p>{/if}
 {/snippet}
 
 <form
@@ -103,6 +108,7 @@
       <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases from the offer'}</button></div>
     {/if}
     {@render alertOf('draft')}
+    {@render brokenAfter('draft')}
     {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
     <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
@@ -157,7 +163,8 @@
     {:else if !shown}
       <p class="muted">Your workspace has had its free preview.</p>
     {/if}
-    {@render errorOf('preview')}
+    {@render alertOf('preview')}
+    {@render brokenAfter('preview')}
     {#if shown}<SearchPreview preview={shown.preview} bind:marks mostMarks={builder.mostMarks} />{/if}
     {#if marks.length > 0}
       <p role="status">Claude scores this search’s finds by {marks.length} {marks.length === 1 ? 'find' : 'finds'} you marked.</p>
@@ -170,8 +177,9 @@
 
   <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
-  {#if wrongFields > 0}<p class="error" role="alert">{sent === 'draft' ? 'Nothing was drafted' : 'The search was not saved'}. Change the {wrongFields === 1 ? 'field' : `${wrongFields} fields`} with a message.</p>{/if}
+  {#if wrongFields > 0}<p class="error" role="alert">{REFUSED[sent]}. Change the {wrongFields === 1 ? 'field' : `${wrongFields} fields`} with a message.</p>{/if}
   {@render alertOf('form')}
+  {@render brokenAfter('save')}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
 </form>
 
