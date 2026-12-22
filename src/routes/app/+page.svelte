@@ -1,6 +1,37 @@
 <script lang="ts">
-  let { data } = $props();
+  import { navigating } from '$app/state';
+  import FindFacts from '#lib/components/FindFacts.svelte';
+  import { KIND_NAMES, listQuery, STATUS_NAMES } from '#lib/finds.js';
+  import { submitting } from '#lib/forms.js';
+  import type { FindButton } from '#lib/server/find-actions.js';
+  import type { FindQuery, ListedFind } from '#lib/server/finds.js';
+
+  let { data, form } = $props();
+  let busy = $state(false);
+  const inbox = $derived(data.inbox);
+  const LISTS = { inbox: 'Inbox', new: STATUS_NAMES.new, contacted: STATUS_NAMES.contacted, won: STATUS_NAMES.won, lost: STATUS_NAMES.lost, saved: 'Saved', hidden: STATUS_NAMES.hidden };
+  const DONE: Record<FindButton, string> = { save: 'Saved. It stays until you unsave it.', unsave: 'Unsaved. The daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', hide: 'Hidden. It is in the Hidden list.', unhide: 'Unhidden. It stands where it did before.' };
+  const EMPTY: Record<FindQuery['show'], string> = {
+    inbox: 'No finds yet. Your searches add them here as they run.',
+    new: 'Nothing new. Finds you have not opened yet show here.',
+    contacted: 'None contacted yet. Open a find and set where it stands.',
+    won: 'None won yet. Open a find and set where it stands.',
+    lost: 'None lost. Open a find to set where it stands.',
+    saved: 'None saved yet. Save a find to keep it.',
+    hidden: 'None hidden.'
+  };
+
+  /** The address of the list with some of what it asks for changed. */
+  const listed = (changes: Partial<FindQuery>) => (inbox ? listQuery({ ...inbox.query, ...changes }) : '');
+  const nameOf = (find: ListedFind) => find.title ?? find.summary;
 </script>
+
+{#snippet press(button: FindButton, label: string, find: ListedFind)}
+  <form method="POST" action="?/{button}&{listed({})}" {@attach submitting(on => (busy = on))}>
+    <input type="hidden" name="find" value={find.id} />
+    <button disabled={busy} aria-label="{label} {nameOf(find)}">{label}</button>
+  </form>
+{/snippet}
 
 <svelte:head><title>Your finds · ClientSearch</title></svelte:head>
 
@@ -16,19 +47,107 @@
       <form method="POST" action="/signout"><button>Sign out of {data.email}</button></form>
     </nav>
   </header>
-  {#each data.workspaces as workspace (workspace.id)}
-    <section class="card stack">
-      <h2>{workspace.name}</h2>
-      {#if workspace.toDo === 'business'}
+  {#if inbox === null}
+    <p class="card">Only the workspace’s owner can see and change its finds.</p>
+  {:else}
+    <h2>{inbox.workspace}</h2>
+    {#if inbox.toDo === 'business'}
+      <section class="card stack">
         <p>Start with what you do. Claude uses it to draft your search phrases and to score what they find.</p>
         <p><a class="button primary" href="/settings/business">Fill in your business profile</a></p>
-      {:else if workspace.toDo === 'search'}
+      </section>
+    {:else if inbox.toDo === 'search'}
+      <section class="card stack">
         <p>Your business profile is saved. Next, tell ClientSearch who to look for.</p>
         <p><a class="button primary" href="/app/searches/new">Build your first search</a></p>
-      {/if}
-      <p class="muted">The list of finds is not ready yet. <a href="/app/searches">Your searches</a> collect them meanwhile.</p>
-    </section>
-  {:else}
-    <p class="error" role="alert">Your account has no workspace. Contact support with the reference on this page.</p>
-  {/each}
+      </section>
+    {/if}
+
+    <nav aria-label="Lists of finds" class="lists">
+      {#each Object.entries(LISTS) as [show, name] (show)}
+        <a href="/app?{listed({ show: show as FindQuery['show'], page: 1 })}" aria-current={inbox.query.show === show ? 'page' : undefined}>{name}</a>
+      {/each}
+    </nav>
+
+    <form method="GET" action="/app" class="filters">
+      {#if inbox.query.show !== 'inbox'}<input type="hidden" name="show" value={inbox.query.show} />{/if}
+      <label>
+        Kind
+        <select name="kind" value={inbox.query.kind}>
+          <option value="">Every kind</option>
+          {#each Object.entries(KIND_NAMES) as [kind, name] (kind)}<option value={kind}>{name}</option>{/each}
+        </select>
+      </label>
+      <label>
+        Lowest score
+        <select name="score" value={inbox.query.score}>
+          <option value="">Each search’s own</option>
+          <option value="0">Any score</option>
+          {#each ['50', '70', '80', '90'] as score (score)}<option value={score}>{score}</option>{/each}
+        </select>
+      </label>
+      <label>
+        Search
+        <select name="search" value={inbox.query.search}>
+          <option value="">Every search</option>
+          {#each inbox.searches as search (search.id)}<option value={search.id}>{search.name}</option>{/each}
+        </select>
+      </label>
+      <button>Show finds</button>
+    </form>
+
+    {#if form?.errors}<p class="error" role="alert">{form.errors.form ?? form.errors.find}</p>{/if}
+    {#if form?.did}<p class="success" role="status">{DONE[form.did]}</p>{/if}
+    {#if navigating.to}<p class="muted" role="status">Loading…</p>{/if}
+
+    <ol class="finds" aria-busy={navigating.to !== null}>
+      {#each inbox.finds as find (find.id)}
+        <li class="card">
+          <!-- Opening a find marks it as opened, so its page is not loaded before it is asked for. -->
+          <h2><a href="/app/finds/{find.id}" data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
+          <FindFacts {find} now={inbox.now} />
+          {#if find.title !== null}<p>{find.summary}</p>{/if}
+          <p class="muted">{STATUS_NAMES[find.status]}{find.saved ? ' · Saved' : ''}{find.search ? ` · From ${find.search}` : ''}</p>
+          <div class="actions">
+            <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>
+            {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
+            {#if find.status === 'hidden'}{@render press('unhide', 'Unhide', find)}{:else}{@render press('hide', 'Hide', find)}{/if}
+          </div>
+        </li>
+      {:else}
+        <li class="card">
+          {#if inbox.lower > 0}
+            <p>Nothing here scores high enough. <a href="/app?{listed({ score: '0' })}">Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
+          {:else if inbox.query.page > 1}
+            <p>No more finds. <a href="/app?{listed({ page: 1 })}">Go to the newest</a></p>
+          {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== ''}
+            <p>Nothing here matches. <a href="/app?{listed({ kind: '', search: '', score: '' })}">Show every find in this list</a></p>
+          {:else}
+            <p>{EMPTY[inbox.query.show]}</p>
+          {/if}
+        </li>
+      {/each}
+    </ol>
+    {#if inbox.finds.length > 0 && (inbox.query.page > 1 || inbox.more)}
+      <nav aria-label="Pages of finds" class="actions">
+        {#if inbox.query.page > 1}<a class="button" href="/app?{listed({ page: inbox.query.page - 1 })}">Newer finds</a>{/if}
+        {#if inbox.more}<a class="button" href="/app?{listed({ page: inbox.query.page + 1 })}">Older finds</a>{/if}
+      </nav>
+    {/if}
+    <p class="muted">A saved find stays until you unsave it. Any other is deleted 90 days after ClientSearch first found it.</p>
+  {/if}
 </main>
+
+<style>
+  .bar { margin-bottom: 1rem; }
+  section.stack p { margin: 0; }
+  .lists, .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .lists { margin: 1rem 0; }
+  .lists a { padding: .4rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); text-decoration: none; }
+  .lists a[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .85rem; align-items: end; margin-bottom: 1rem; }
+  .finds { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+  .finds li { display: grid; gap: .5rem; min-width: 0; }
+  .finds p, .finds h2 { margin: 0; overflow-wrap: anywhere; }
+  .finds h2 { font-size: 1.1rem; }
+</style>

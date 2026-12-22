@@ -8,7 +8,7 @@ import { readSession } from '#lib/server/auth/sessions.js';
 import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
 import { passkeysOf } from '#lib/server/auth/passkeys.js';
 import { recoveryCodesLeft } from '#lib/server/auth/recovery-codes.js';
-import { businessProfiles, memberships, searches, securityEvents, sessions } from '#lib/server/db/schema.js';
+import { securityEvents, sessions } from '#lib/server/db/schema.js';
 import { SoftwareAuthenticator } from '#lib/server/testing/authenticator.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -18,7 +18,6 @@ import { POST as registration } from '../../api/passkeys/registration/+server.js
 import { POST as authenticationOptions } from '../../api/passkeys/authentication/options/+server.js';
 import { POST as authentication } from '../../api/passkeys/authentication/+server.js';
 import { actions as twoFactor, load as twoFactorLoad } from '../../signin/two-factor/+page.server.js';
-import { load as appLoad } from '../../app/+page.server.js';
 import { actions, load } from './+page.server.js';
 
 let app: WebApp;
@@ -329,27 +328,5 @@ describe('second-factor sign-in', () => {
     expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: 'https://evil.example/' })}`, { method: 'POST', token: waiting, form: { code: hotp(key, totpStep(now)) } }))).toEqual({ redirect: { status: 303, location: '/app' } });
     const next = await tokenFor(app.connection, user, 'second_factor');
     expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: '/settings/security' })}`, { method: 'POST', token: next, form: { code: hotp(key, totpStep(now) + 1) } }))).toEqual({ redirect: { status: 303, location: '/settings/security' } });
-  });
-});
-
-describe('the app home', () => {
-  it("shows only the user's own workspace, and what its owner has yet to do: the business profile, then a search", async () => {
-    const [user, other] = [await newUser(), await newUser()];
-    const { db } = app.connection;
-    const shown = async (who: User) => (await outcomeOf(async () => appLoad((await webEvent(app.connection, '/app', { token: await tokenFor(app.connection, who) })) as never))) as { data: { email: string; workspaces: { id: string; name: string; toDo: string | null }[] } };
-    const first = await shown(user);
-    expect(first).toEqual({ data: { email: user.email, workspaces: [{ id: expect.any(String), name: 'My workspace', toDo: 'business' }] } });
-    const workspaceId = first.data.workspaces[0]!.id;
-    await db.insert(businessProfiles).values({ workspaceId, industry: 'Pools', services: 'Pools', portfolio: [], updatedAt: new Date() });
-    const addSearch = (workspaceId: string) => db.insert(searches).values({ workspaceId, name: 'Pools', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() });
-    await addSearch((await shown(other)).data.workspaces[0]!.id);
-    const toDo = async (who: User) => new Map((await shown(who)).data.workspaces.map(each => [each.id, each.toDo])).get(workspaceId);
-    expect(await toDo(user)).toBe('search');
-    // A member of the workspace can do neither.
-    await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
-    expect(await toDo(other)).toBeNull();
-    expect((await shown(other)).data.workspaces.map(each => each.toDo).toSorted()).toEqual(['business', null]);
-    await addSearch(workspaceId);
-    expect(await toDo(user)).toBeNull();
   });
 });

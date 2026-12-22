@@ -11,18 +11,12 @@ import { UnreadableKey } from './providers/keys.js';
 import { NoProviderKey, saveSearch, updateSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
-import { ownedWorkspaceOf, type OwnedWorkspace } from './workspaces.js';
+import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
 type Event = Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>;
 
-/** The workspace whose searches the signed-in user may see and change: their own. A member of another's is refused. */
-export async function searchWorkspace(event: Pick<RequestEvent, 'locals'>): Promise<OwnedWorkspace> {
-  const { user } = signedIn(event);
-  const workspace = await ownedWorkspaceOf(webDatabase().db, event.locals.log, user.id);
-  if (workspace) return workspace;
-  event.locals.log.warn({ userId: user.id }, 'Searches refused: the user owns no workspace');
-  httpError(event.locals, 403, 'Only the workspace’s owner can see and change its searches.');
-}
+/** The workspace whose searches the signed-in user may see and change. */
+export const searchWorkspace = (event: Pick<RequestEvent, 'locals'>) => ownWorkspace(event, 'searches');
 
 /** What the builder page shows; a 404 when the workspace has no search with this id. */
 export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId: string | null) {

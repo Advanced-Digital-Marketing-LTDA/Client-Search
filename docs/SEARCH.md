@@ -49,6 +49,15 @@ Gemini gives each source as a link through Google's redirect (`vertexaisearch.cl
 
 A refused call (any status that is not OK), a body that stops arriving, a body that is not JSON, or a body that does not fit the provider's documented shape fails the search. So do a DataForSEO status other than 20000, an xAI answer whose status is not `completed`, and a Gemini answer that stopped for any reason other than `STOP`. The status is checked before the body is read, and a refused call's body is read only for the log. The log line names the provider, the status and the body, or the provider's own message for a DataForSEO or xAI status; the error names only the status, so a provider's own words never reach a page. The `Search stopped` line says how many calls had begun. Calls never follow a redirect, so a key in a request's headers cannot go to another host. A single result that does not fit is left out, and the count is logged at `warn`.
 
+## The list of finds
+
+`/app` lists the finds of the workspace the user owns, 25 to a page, and `/app/finds/<id>` shows one (`src/lib/server/finds.ts`).
+
+- **Lists.** The inbox holds every find that is not hidden, the newest posts first. The others hold the new, contacted, won, lost or hidden finds, and the saved ones, the last saved first. Each can be narrowed by kind, lowest score and search.
+- **Lowest score.** Unless the user picks a score, a find shows when it reaches its search's `min_score`, or 70 once that search is deleted. A find the user saved or marked as contacted, won, lost or hidden shows whatever it scored.
+- **Where a find stands.** `workspace_finds.status` starts at `new` and becomes `opened` when the user opens the find's page. The user sets the rest there, with notes and the value won. A hidden find keeps where it stood in `status_before_hidden`, and goes back there when it is unhidden. ClientSearch does not record that a user follows the link to the post.
+- **Saved finds.** Saving sets `workspace_finds.saved_at`, which keeps the find from the 90-day cleanup until the user unsaves it.
+
 ## Building a search
 
 The pages under `/app/searches` list a workspace's searches and build, edit, pause, resume and delete them. Only the workspace's owner may open them: a member gets a 403, and another workspace's search is a 404. The form is read and checked in `src/lib/server/search-builder.ts`, and `src/lib/server/search-actions.ts` holds its load and actions.

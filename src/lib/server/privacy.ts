@@ -60,6 +60,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
           publishedAt: finds.publishedAt,
           firstSeenAt: finds.firstSeenAt,
           status: workspaceFinds.status,
+          statusBeforeHidden: workspaceFinds.statusBeforeHidden,
           notes: workspaceFinds.notes,
           valueWonCents: workspaceFinds.valueWonCents,
           savedAt: workspaceFinds.savedAt,

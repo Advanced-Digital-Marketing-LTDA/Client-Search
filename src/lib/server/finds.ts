@@ -1,0 +1,151 @@
+import { and, count, desc, eq, sql, type SQL } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import { z } from 'zod';
+import { FIND_TYPES } from './ai/find-types.js';
+import type { Database, Queryable } from './db/client.js';
+import { single } from './db/rows.js';
+import { DEFAULT_MIN_SCORE, finds, findScores, findStatus, searches, workspaceFinds } from './db/schema.js';
+
+export type FindStatus = (typeof findStatus.enumValues)[number];
+
+/** The lists of finds: the inbox, which leaves out hidden ones, the finds of one status, and the saved ones. */
+export const LISTS = ['inbox', 'new', 'contacted', 'won', 'lost', 'saved', 'hidden'] as const;
+/** The lowest scores the list can be narrowed to. */
+export const SCORES = ['0', '50', '70', '80', '90'] as const;
+/** How many finds a page of the list holds. */
+export const FINDS_PAGE = 25;
+
+/** What a list of finds is asked for in the address of its page; a select left on its first choice sends an empty value. */
+export const findQuery = z.object({
+  show: z.enum(LISTS).default('inbox'),
+  kind: z.enum(['', ...FIND_TYPES]).default(''),
+  /** Empty for each search's own lowest score. */
+  score: z.enum(['', ...SCORES]).default(''),
+  search: z.union([z.literal(''), z.uuid()]).default(''),
+  page: z.coerce.number().int().min(1).max(10_000).default(1)
+});
+export type FindQuery = z.infer<typeof findQuery>;
+
+/**
+ * Whether a find scores high enough for the search that brought it. A find its user saved or acted on stays in its
+ * lists whatever it scored, and one whose search was deleted needs the score a new search starts with.
+ */
+const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
+
+/** The finds of a list, whatever they score. */
+function listed({ show }: FindQuery): SQL {
+  if (show === 'inbox') return sql`${workspaceFinds.status} <> 'hidden'`;
+  return show === 'saved' ? sql`${workspaceFinds.savedAt} is not null` : eq(workspaceFinds.status, show);
+}
+
+const shown = {
+  id: finds.id,
+  url: finds.url,
+  site: finds.site,
+  title: finds.title,
+  publishedAt: finds.publishedAt,
+  // Of this workspace alone: when any first found it is not told.
+  foundAt: workspaceFinds.createdAt,
+  kind: findScores.type,
+  score: findScores.intent,
+  summary: findScores.summary,
+  location: findScores.location,
+  budget: findScores.budget,
+  status: workspaceFinds.status,
+  saved: sql<boolean>`${workspaceFinds.savedAt} is not null`,
+  search: searches.name
+};
+
+const isOf = (workspaceId: string, findId: string) => and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId));
+const ofScore = and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId));
+
+/** One page of a workspace's finds, the newest posts first, or for the saved list the last saved first. */
+export async function findsOf(db: Queryable, logger: Logger, workspaceId: string, query: FindQuery) {
+  const { show, kind, score, search, page } = query;
+  const narrowed = and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), kind === '' ? undefined : eq(findScores.type, kind), search === '' ? undefined : eq(workspaceFinds.searchId, search));
+  const rows = await db
+    .select(shown)
+    .from(workspaceFinds)
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .innerJoin(findScores, ofScore)
+    .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
+    .where(and(narrowed, score === '' ? scoredEnough : sql`${findScores.intent} >= ${Number(score)}`))
+    .orderBy(show === 'saved' ? desc(workspaceFinds.savedAt) : desc(sql`coalesce(${finds.publishedAt}, ${workspaceFinds.createdAt})`), desc(finds.id))
+    .limit(FINDS_PAGE + 1)
+    .offset((page - 1) * FINDS_PAGE);
+  const found = rows.slice(0, FINDS_PAGE);
+  // An empty list says so when there are finds that only score too low for it.
+  const lower = found.length > 0 || page > 1 ? 0 : single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).where(narrowed)).count;
+  logger.debug({ workspaceId, ...query, found: found.length, lower }, 'Finds listed');
+  return { finds: found, more: rows.length > FINDS_PAGE, lower };
+}
+export type ListedFind = Awaited<ReturnType<typeof findsOf>>['finds'][number];
+
+/** Logs whether a change reached the workspace's find, and returns it. */
+function changed(logger: Logger, workspaceId: string, findId: string, change: string, rows: readonly unknown[]): boolean {
+  logger.debug({ workspaceId, findId, change, found: rows.length > 0 }, 'Find changed');
+  return rows.length > 0;
+}
+
+/** A workspace's find with its user's notes, marked as opened when it was new, or null when the workspace has no such find. */
+export async function openFind(db: Database, logger: Logger, workspaceId: string, findId: string, now: Date) {
+  const opened = await db.update(workspaceFinds).set({ status: 'opened', updatedAt: now }).where(and(isOf(workspaceId, findId), eq(workspaceFinds.status, 'new'))).returning({ findId: workspaceFinds.findId });
+  const [find] = await db
+    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents })
+    .from(workspaceFinds)
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .innerJoin(findScores, ofScore)
+    .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
+    .where(isOf(workspaceId, findId));
+  logger.debug({ workspaceId, findId, found: find !== undefined, wasNew: opened.length > 0 }, 'Find opened');
+  return find ?? null;
+}
+
+/** Saves a workspace's find, which keeps it for good, or unsaves it. Saving one again keeps when it was saved. False when the workspace has no such find. */
+export async function keepFind(db: Queryable, logger: Logger, workspaceId: string, findId: string, keep: boolean, now: Date): Promise<boolean> {
+  const savedAt = keep ? sql`coalesce(${workspaceFinds.savedAt}, ${now})` : null;
+  return changed(logger, workspaceId, findId, keep ? 'save' : 'unsave', await db.update(workspaceFinds).set({ savedAt, updatedAt: now }).where(isOf(workspaceId, findId)).returning({ findId: workspaceFinds.findId }));
+}
+
+/** What a user records of a find: where it stands and, on its own page, their notes and what it brought in. */
+export interface FindMarks {
+  status: Exclude<FindStatus, 'new'>;
+  notes?: string | null;
+  valueWonCents?: number | null;
+}
+
+/** Records what the user marked on a workspace's find. A hidden one keeps where it stood before. False when the workspace has no such find. The logs never hold the notes or the value. */
+export async function markFind(db: Queryable, logger: Logger, workspaceId: string, findId: string, marks: FindMarks, now: Date): Promise<boolean> {
+  const { status, statusBeforeHidden: before } = workspaceFinds;
+  const statusBeforeHidden = marks.status === 'hidden' ? sql`case when ${status} = 'hidden' then ${before} else ${status} end` : null;
+  return changed(logger, workspaceId, findId, marks.status, await db.update(workspaceFinds).set({ ...marks, statusBeforeHidden, updatedAt: now }).where(isOf(workspaceId, findId)).returning({ findId: workspaceFinds.findId }));
+}
+
+/** Puts a workspace's hidden find back where it stood; one that is not hidden stays as it is. False when the workspace has no such find. */
+export async function unhideFind(db: Queryable, logger: Logger, workspaceId: string, findId: string, now: Date): Promise<boolean> {
+  const { status, statusBeforeHidden: before } = workspaceFinds;
+  return changed(logger, workspaceId, findId, 'unhide', await db.update(workspaceFinds).set({ status: sql`coalesce(${before}, ${status})`, statusBeforeHidden: null, updatedAt: now }).where(isOf(workspaceId, findId)).returning({ findId: workspaceFinds.findId }));
+}
+
+/** The longest notes a find may have, in characters. */
+export const NOTES_LIMIT = 5_000;
+/** The most a find may bring in, in dollars. */
+export const MOST_WON = 20_000_000;
+
+/** What the form on a find's page must hold. */
+export const findForm = z.object({
+  status: z.enum(['opened', 'contacted', 'won', 'lost', 'hidden'], 'Pick where it stands.'),
+  notes: z
+    .string()
+    // A form sends a line break as two characters, which the page counts as one.
+    .overwrite(text => text.replaceAll('\r\n', '\n'))
+    .trim()
+    .max(NOTES_LIMIT, `Use ${NOTES_LIMIT.toLocaleString('en')} characters or fewer.`)
+    .transform(text => (text === '' ? null : text)),
+  value: z
+    .string()
+    .trim()
+    .regex(/^(?:\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?)?$/, 'Use an amount in dollars, such as 1,200 or 1200.50.')
+    .transform(text => (text === '' ? null : Math.round(Number(text.replace(/[$,]/g, '')) * 100)))
+    .refine(cents => cents === null || cents <= MOST_WON * 100, `Use $${MOST_WON.toLocaleString('en')} or less.`)
+});

@@ -1,0 +1,2 @@
+ALTER TABLE "workspace_finds" ADD COLUMN "status_before_hidden" "find_status";--> statement-breakpoint
+ALTER TABLE "workspace_finds" ADD CONSTRAINT "workspace_finds_before_hidden" CHECK (("workspace_finds"."status" = 'hidden') = ("workspace_finds"."status_before_hidden" is not null) and "workspace_finds"."status_before_hidden" is distinct from 'hidden');

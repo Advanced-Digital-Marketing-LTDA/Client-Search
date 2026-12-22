@@ -56,6 +56,8 @@ export const workspaceFinds = pgTable(
       .notNull()
       .references(() => finds.id, { onDelete: 'restrict' }),
     status: findStatus('status').notNull().default('new'),
+    /** Where a hidden find stood, to put it back there; null for one that is not hidden. */
+    statusBeforeHidden: findStatus('status_before_hidden'),
     notes: text('notes'),
     valueWonCents: integer('value_won_cents'),
     savedAt: timestamp('saved_at', { withTimezone: true }),
@@ -68,7 +70,8 @@ export const workspaceFinds = pgTable(
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     index('workspace_finds_find_id_idx').on(table.findId),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
-    check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`)
+    check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`),
+    check('workspace_finds_before_hidden', sql`(${table.status} = 'hidden') = (${table.statusBeforeHidden} is not null) and ${table.statusBeforeHidden} is distinct from 'hidden'`)
   ]
 );
 

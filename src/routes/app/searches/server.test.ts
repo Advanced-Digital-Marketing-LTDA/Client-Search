@@ -374,7 +374,7 @@ describe('who may see and change searches', () => {
     for (const [handler, asked] of every(row.id)) {
       const logs = captureLogs();
       expect(await ask(handler, member, { ...asked, logs })).toEqual({ error: { status: 403, message: 'Only the workspace’s owner can see and change its searches.' } });
-      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Searches refused: the user owns no workspace', userId: member.id }));
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Refused: the user owns no workspace', what: 'searches', userId: member.id }));
     }
     expect(claude.received()).toHaveLength(before);
     expect(await storedSearches(owner)).toEqual([row]);

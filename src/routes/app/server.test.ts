@@ -1,0 +1,372 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import * as fc from 'fast-check';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createUser, type User } from '#lib/server/auth/users.js';
+import { saveBusiness } from '#lib/server/business.js';
+import { finds, findScores, memberships, searches, workspaceFinds } from '#lib/server/db/schema.js';
+import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
+import { sweepRetention } from '#lib/server/retention.js';
+import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { newFind } from '#lib/server/testing/finds.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import type { FindType } from '#lib/server/ai/find-types.js';
+import { actions as listActions, load as loadList } from './+page.server.js';
+import { actions as findActions, load as loadFind } from './finds/[id]/+page.server.js';
+
+let app: WebApp;
+beforeAll(async () => {
+  app = await startWebApp();
+});
+afterAll(() => app.close());
+
+const DAY = 86_400_000;
+const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
+const GONE = { failure: { status: 404, data: { errors: { form: 'That find is not there any more.' }, values: {} } } };
+const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its finds.' } };
+const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
+
+const db = () => app.connection.db;
+const quiet = () => captureLogs().logger;
+const newUser = () => createUser(db(), quiet(), { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+const workspaceIdOf = async (user: User) => (await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
+/** A user who belongs only to another's workspace. */
+async function memberOf(owner: User) {
+  const member = await newUser();
+  await db().update(memberships).set({ workspaceId: await workspaceIdOf(owner), role: 'member' }).where(eq(memberships.userId, member.id));
+  return member;
+}
+
+const addSearch = async (user: User, name = 'Pools', minScore = 70) =>
+  (await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name, minScore, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() }).returning({ id: searches.id }))[0]!.id;
+
+interface Given {
+  title?: string | null;
+  kind?: FindType;
+  score?: number;
+  status?: FindStatus;
+  savedAt?: Date | null;
+  searchId?: string | null;
+  publishedAt?: Date | null;
+  firstSeenAt?: Date;
+  /** When the workspace got it. */
+  foundAt?: Date;
+}
+/** Adds a scored find to the user's workspace and returns its id. */
+async function addFind(user: User, { title = 'Need a pool builder', kind = 'request', score = 90, status = 'new', savedAt = null, searchId = null, publishedAt = null, firstSeenAt, foundAt }: Given = {}) {
+  const workspaceId = await workspaceIdOf(user);
+  const { id } = await newFind(db(), { firstSeenAt });
+  await db().update(finds).set({ title, publishedAt }).where(eq(finds.id, id));
+  await db().insert(workspaceFinds).values({ workspaceId, findId: id, status, statusBeforeHidden: status === 'hidden' ? 'opened' : null, savedAt, searchId, createdAt: foundAt });
+  await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', scoredAt: new Date() });
+  return id;
+}
+/** Gives a find of one user to another too, with a score and place of its own. */
+async function share(findId: string, other: User) {
+  const workspaceId = await workspaceIdOf(other);
+  await db().insert(workspaceFinds).values({ workspaceId, findId });
+  await db().insert(findScores).values({ workspaceId, findId, type: 'gig', intent: 99, summary: 'Theirs.', location: 'Denver', budget: '$1', scoredAt: new Date() });
+}
+const stored = async (user: User, findId: string) => (await db().select().from(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, await workspaceIdOf(user)), eq(workspaceFinds.findId, findId))))[0];
+
+type Run = (event: never) => unknown;
+interface Asked {
+  id?: string;
+  form?: Record<string, string>;
+  logs?: ReturnType<typeof captureLogs>;
+}
+/** Runs a load or an action as the user, or signed out. */
+async function ask(handler: unknown, user: User | undefined, { id, form, logs = captureLogs() }: Asked = {}, address = '/app'): Promise<Outcome> {
+  const event = await webEvent(app.connection, address, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
+  Object.assign(event.locals, { log: logs.logger });
+  if (id !== undefined) Object.assign(event, { params: { id } });
+  return outcomeOf(() => (handler as Run)(event as never));
+}
+
+interface Listed {
+  email: string;
+  inbox: { workspace: string; toDo: string | null; searches: { id: string; name: string }[]; finds: { id: string; status: string; saved: boolean }[]; more: boolean; lower: number } | null;
+}
+const listOf = async (user: User, query = '') => ((await ask(loadList, user, {}, `/app?${query}`)) as { data: Listed }).data;
+const idsOf = async (user: User, query = '') => (await listOf(user, query)).inbox!.finds.map(find => find.id);
+const press = (user: User | undefined, button: keyof typeof listActions, find: string, logs = captureLogs()) => ask(listActions[button], user, { form: { find }, logs });
+
+describe('the list of finds', () => {
+  it('says what its owner has yet to do: the business profile, then a search', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    await addSearch(other);
+    const toDo = async () => (await listOf(user)).inbox!.toDo;
+    expect(await toDo()).toBe('business');
+    await saveBusiness(db(), quiet(), await workspaceIdOf(user), { industry: 'Pools', services: 'Pools', rates: null, area: null, portfolio: [] }, new Date());
+    expect(await toDo()).toBe('search');
+    const id = await addSearch(user);
+    expect(await toDo()).toBeNull();
+    expect((await listOf(user)).inbox!.searches).toEqual([{ id, name: 'Pools' }]);
+  });
+
+  it('shows each find with what Claude said of it and where it stands, the newest posts first', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const searchId = await addSearch(user);
+    const at = (days: number) => new Date(Date.UTC(2026, 11, days));
+    const posted = await addFind(user, { searchId, publishedAt: at(3), foundAt: at(20), title: null });
+    // Another workspace found it long before this one did, which this one is never told.
+    const found = await addFind(user, { firstSeenAt: at(1), foundAt: at(5) });
+    const newest = await addFind(user, { publishedAt: at(9), foundAt: at(10), status: 'contacted', savedAt: at(11), kind: 'job' });
+    await share(posted, other);
+    const { email, inbox } = await listOf(user);
+    expect(email).toBe(user.email);
+    expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
+    expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0 });
+    const [link] = await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted));
+    expect(inbox!.finds[2]).toEqual({ id: posted, url: link!.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', saved: false, search: 'Pools' });
+    expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
+    expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
+  });
+
+  it('leaves out finds under the lowest score of their search, or of a new search once theirs is deleted, but for the ones the user saved or acted on', async () => {
+    const user = await newUser();
+    const [strict, loose] = [await addSearch(user, 'Strict', 80), await addSearch(user, 'Loose', 0)];
+    const under = await addFind(user, { searchId: strict, score: 79 });
+    const orphan = await addFind(user, { score: 69, status: 'opened' });
+    expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 2 });
+    expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
+    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 70 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
+    expect(new Set(await idsOf(user))).toEqual(new Set(kept));
+    // A score the user picks holds for every find.
+    expect(new Set(await idsOf(user, 'score=70'))).toEqual(new Set([under, kept[0], kept[2]]));
+    expect(await idsOf(user, 'score=0')).toHaveLength(7);
+    expect(await idsOf(user, 'score=0')).toContain(orphan);
+  });
+
+  it('keeps hidden finds out of the inbox, and lists the finds of each status and the saved ones, the last saved first', async () => {
+    const user = await newUser();
+    const byStatus = Object.fromEntries(await Promise.all((['new', 'opened', 'contacted', 'won', 'lost', 'hidden'] as const).map(async status => [status, await addFind(user, { status })]))) as Record<FindStatus, string>;
+    const { hidden, ...others } = byStatus;
+    expect(new Set(await idsOf(user))).toEqual(new Set(Object.values(others)));
+    for (const status of ['new', 'contacted', 'won', 'lost', 'hidden'] as const) expect(await idsOf(user, `show=${status}`)).toEqual([byStatus[status]]);
+    await db().update(workspaceFinds).set({ savedAt: new Date(2) }).where(eq(workspaceFinds.findId, byStatus.new));
+    await db().update(workspaceFinds).set({ savedAt: new Date(1) }).where(eq(workspaceFinds.findId, hidden));
+    expect(await idsOf(user, 'show=saved')).toEqual([byStatus.new, hidden]);
+  });
+
+  it('narrows the list to a kind and a search', async () => {
+    const user = await newUser();
+    const [pools, decks] = [await addSearch(user), await addSearch(user, 'Decks')];
+    const job = await addFind(user, { kind: 'job', searchId: pools });
+    const request = await addFind(user, { searchId: decks });
+    expect(await idsOf(user, 'kind=job')).toEqual([job]);
+    expect(await idsOf(user, `search=${decks}`)).toEqual([request]);
+    expect((await listOf(user, `search=${decks}&kind=job`)).inbox).toMatchObject({ finds: [], lower: 0 });
+  });
+
+  it('pages through every find once', async () => {
+    const user = await newUser();
+    const all = [];
+    // All posted at once, so only their ids say which comes first.
+    for (let n = 0; n < FINDS_PAGE; n += 1) all.push(await addFind(user, { publishedAt: new Date(Date.UTC(2026, 0, 1)) }));
+    expect((await listOf(user)).inbox!.more).toBe(false);
+    all.push(await addFind(user, { publishedAt: new Date(Date.UTC(2026, 0, 1)) }));
+    const [first, second] = [(await listOf(user)).inbox!, (await listOf(user, 'page=2')).inbox!];
+    expect([first.finds.length, first.more, second.more]).toEqual([FINDS_PAGE, true, false]);
+    expect([...first.finds, ...second.finds].map(find => find.id)).toEqual(all.toSorted().toReversed());
+  });
+
+  it.each(['show=everything', 'kind=lead', 'score=65', 'search=1', 'page=0', 'page=1.5', 'page=10001'])('refuses %s in its address, logged', async query => {
+    const user = await newUser();
+    const logs = captureLogs();
+    expect(await ask(loadList, user, { logs }, `/app?${query}`)).toEqual({ error: { status: 400, message: 'This address asks for a list of finds that does not exist.' } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, userId: user.id, fields: [query.split('=')[0]] }));
+  });
+
+  it('shows no finds to a member who does not own the workspace, and nothing signed out', async () => {
+    const owner = await newUser();
+    await addFind(owner);
+    const member = await memberOf(owner);
+    expect(await listOf(member)).toEqual({ email: member.email, inbox: null });
+    await expect(ask(loadList, undefined)).rejects.toThrow(SIGNED_OUT);
+  });
+});
+
+describe('the buttons of a find in the list', () => {
+  it('save, unsave, hide and unhide it, in its own workspace alone', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const id = await addFind(user);
+    await share(id, other);
+    const logs = captureLogs();
+    expect(await press(user, 'save', id, logs)).toEqual({ data: { did: 'save' } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Find changed', workspaceId: await workspaceIdOf(user), findId: id, change: 'save', found: true }));
+    const { savedAt, updatedAt } = (await stored(user, id))!;
+    expect(savedAt).toEqual(updatedAt);
+    // Saving it again does not move it up the saved list.
+    await press(user, 'save', id);
+    expect(await stored(user, id)).toMatchObject({ savedAt, status: 'new' });
+    expect(await press(user, 'hide', id)).toEqual({ data: { did: 'hide' } });
+    expect(await stored(user, id)).toMatchObject({ savedAt, status: 'hidden' });
+    expect(await press(user, 'unhide', id)).toEqual({ data: { did: 'unhide' } });
+    expect(await press(user, 'unsave', id)).toEqual({ data: { did: 'unsave' } });
+    expect(await stored(user, id)).toMatchObject({ savedAt: null, status: 'new' });
+    expect(await stored(other, id)).toMatchObject({ savedAt: null, status: 'new' });
+  });
+
+  it.each(['opened', 'contacted', 'won', 'lost'] as const)('put a hidden find back as %s, where it stood', async status => {
+    const user = await newUser();
+    const id = await addFind(user, { status });
+    // Hidden twice, from the list and from its page.
+    await press(user, 'hide', id);
+    await ask(findActions.mark, user, { id, form: { status: 'hidden', notes: 'Too far', value: '' } });
+    expect(await stored(user, id)).toMatchObject({ status: 'hidden' });
+    await press(user, 'unhide', id);
+    expect(await stored(user, id)).toMatchObject({ status, notes: 'Too far' });
+    // Unhiding one that is not hidden, as a second tab may, changes nothing.
+    await ask(findActions.mark, user, { id, form: { status: 'lost', notes: '', value: '' } });
+    await press(user, 'unhide', id);
+    expect(await stored(user, id)).toMatchObject({ status: 'lost', statusBeforeHidden: null });
+  });
+
+  it('are refused for another workspace’s find, one that is gone, a bad id, a member and a signed-out caller', async () => {
+    const owner = await newUser();
+    const id = await addFind(owner);
+    const [stranger, member] = [await newUser(), await memberOf(owner)];
+    for (const button of ['save', 'unsave', 'hide', 'unhide'] as const) {
+      expect(await press(stranger, button, id)).toEqual(GONE);
+      expect(await press(owner, button, randomUUID())).toEqual(GONE);
+      expect(await press(owner, button, 'all')).toEqual({ failure: { status: 400, data: { errors: { find: 'Pick a find from the list.' }, values: { find: 'all' } } } });
+      expect(await press(member, button, id)).toEqual(NOT_OWNER);
+      await expect(press(undefined, button, id)).rejects.toThrow(SIGNED_OUT);
+    }
+    expect(await stored(owner, id)).toMatchObject({ savedAt: null, status: 'new' });
+  });
+});
+
+describe('the 90-day cleanup', () => {
+  it('keeps a find saved here until it is unsaved', async () => {
+    // Long before the rows of any other test, since the cleanup deletes whatever is due in the whole database.
+    const now = new Date('1990-06-01T00:00:00.000Z');
+    const user = await newUser();
+    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'won' })];
+    await press(user, 'save', kept);
+    await sweepRetention(db(), quiet(), now);
+    expect(await idsOf(user)).toEqual([kept]);
+    expect(await stored(user, dropped)).toBeUndefined();
+    await press(user, 'unsave', kept);
+    await sweepRetention(db(), quiet(), now);
+    expect(await idsOf(user)).toEqual([]);
+  });
+});
+
+describe('a find’s page', () => {
+  const open = (user: User | undefined, id: string, logs = captureLogs()) => ask(loadFind, user, { id, logs });
+  const mark = (user: User | undefined, id: string, form: Record<string, string>, logs = captureLogs()) => ask(findActions.mark, user, { id, form, logs });
+
+  it('shows the find and marks it as opened when it was new, whatever it scored, in its own workspace alone', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const id = await addFind(user, { score: 5, searchId: await addSearch(user) });
+    await share(id, other);
+    const logs = captureLogs();
+    expect(await open(user, id, logs)).toMatchObject({ data: { find: { id, score: 5, summary: 'Wants a pool.', location: 'Austin', status: 'opened', saved: false, search: 'Pools', notes: null, valueWonCents: null }, now: expect.any(Date) } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Find opened', findId: id, found: true, wasNew: true }));
+    expect(await stored(user, id)).toMatchObject({ status: 'opened' });
+    expect(await stored(other, id)).toMatchObject({ status: 'new' });
+    const won = await addFind(user, { status: 'won' });
+    expect(await open(user, won)).toMatchObject({ data: { find: { status: 'won' } } });
+    expect(await stored(user, won)).toMatchObject({ status: 'won' });
+  });
+
+  it('records where it stands, the notes and the value won, and clears what is left empty', async () => {
+    const user = await newUser();
+    const id = await addFind(user);
+    const logs = captureLogs();
+    expect(await mark(user, id, { status: 'won', notes: ' Signed on Monday ', value: '$12,500.50' }, logs)).toEqual({ data: { did: 'mark' } });
+    expect(await stored(user, id)).toMatchObject({ status: 'won', notes: 'Signed on Monday', valueWonCents: 1_250_050, savedAt: null });
+    expect(logs.raw()).not.toMatch(/Monday|1250050|12,500/);
+    // Hiding it from the list leaves them alone.
+    await press(user, 'hide', id);
+    expect(await stored(user, id)).toMatchObject({ status: 'hidden', notes: 'Signed on Monday', valueWonCents: 1_250_050 });
+    await mark(user, id, { status: 'lost', notes: ' ', value: '' });
+    expect(await stored(user, id)).toMatchObject({ status: 'lost', notes: null, valueWonCents: null });
+  });
+
+  it('names each field that is not valid, keeps what was typed, and changes nothing', async () => {
+    const user = await newUser();
+    const id = await addFind(user);
+    const bad = { status: 'new', notes: 'a'.repeat(NOTES_LIMIT + 1), value: '-5' };
+    expect(await mark(user, id, bad)).toEqual({ failure: { status: 400, data: { errors: { status: 'Pick where it stands.', notes: 'Use 5,000 characters or fewer.', value: 'Use an amount in dollars, such as 1,200 or 1200.50.' }, values: bad } } });
+    expect(await stored(user, id)).toMatchObject({ status: 'new', notes: null, valueWonCents: null });
+  });
+
+  it('saves and unsaves the find', async () => {
+    const user = await newUser();
+    const id = await addFind(user);
+    expect(await ask(findActions.save, user, { id, form: {} })).toEqual({ data: { did: 'save' } });
+    expect((await stored(user, id))!.savedAt).not.toBeNull();
+    expect(await ask(findActions.unsave, user, { id, form: {} })).toEqual({ data: { did: 'unsave' } });
+    expect((await stored(user, id))!.savedAt).toBeNull();
+  });
+
+  it('is a 404 for another workspace’s find and an id that names none, and refused to a member and signed out', async () => {
+    const owner = await newUser();
+    const id = await addFind(owner);
+    const [stranger, member] = [await newUser(), await memberOf(owner)];
+    const form = { status: 'won', notes: '', value: '' };
+    for (const [user, missing] of [
+      [stranger, id],
+      [owner, randomUUID()]
+    ] as const) {
+      expect(await open(user, missing)).toEqual(NOT_FOUND);
+      expect(await mark(user, missing, form)).toEqual(GONE);
+      for (const action of [findActions.save, findActions.unsave]) expect(await ask(action, user, { id: missing, form: {} })).toEqual(GONE);
+    }
+    expect(await open(owner, 'first')).toEqual(NOT_FOUND);
+    expect(await mark(owner, 'first', form)).toEqual(NOT_FOUND);
+    expect(await open(member, id)).toEqual(NOT_OWNER);
+    expect(await mark(member, id, form)).toEqual(NOT_OWNER);
+    for (const action of [findActions.save, findActions.unsave]) {
+      expect(await ask(action, member, { id, form: {} })).toEqual(NOT_OWNER);
+      await expect(ask(action, undefined, { id, form: {} })).rejects.toThrow(SIGNED_OUT);
+    }
+    await expect(open(undefined, id)).rejects.toThrow(SIGNED_OUT);
+    await expect(mark(undefined, id, form)).rejects.toThrow(SIGNED_OUT);
+    expect(await stored(owner, id)).toMatchObject({ status: 'new' });
+  });
+});
+
+describe('findForm', () => {
+  const centsOf = (value: string) => {
+    const read = findForm.safeParse({ status: 'won', notes: '', value });
+    return read.success ? read.data.value : read.error.issues.map(issue => issue.message);
+  };
+  const NOT_DOLLARS = ['Use an amount in dollars, such as 1,200 or 1200.50.'];
+
+  it.each([
+    ['', null],
+    [' 0 ', 0],
+    ['1200', 120_000],
+    ['1,200', 120_000],
+    ['$1,200,300.5', 120_030_050],
+    ['0.07', 7],
+    [String(MOST_WON), MOST_WON * 100],
+    [`${MOST_WON}.01`, ['Use $20,000,000 or less.']],
+    ['1200,50', NOT_DOLLARS],
+    ['1.200,50', NOT_DOLLARS],
+    ['1,20', NOT_DOLLARS],
+    ['1.005', NOT_DOLLARS],
+    ['5k', NOT_DOLLARS],
+    ['$', NOT_DOLLARS]
+  ])('reads the value %j as %j', (value, expected) => {
+    expect(centsOf(value)).toEqual(expected);
+  });
+
+  it('reads back every amount of cents exactly', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: MOST_WON * 100 }), cents => {
+        expect(centsOf(`${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`)).toBe(cents);
+      })
+    );
+  });
+
+  it('takes notes up to their limit, counting a line break once, as the browser does', () => {
+    const notes = `${'a'.repeat(NOTES_LIMIT - 2)}\nb`;
+    expect(findForm.parse({ status: 'opened', notes: notes.replace('\n', '\r\n'), value: '' }).notes).toBe(notes);
+  });
+});
