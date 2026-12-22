@@ -635,7 +635,8 @@ export const queries = pgTable(
 
 /**
  * Which queries each search runs. A link's own first run looks back over the search's look-back, once, or further when
- * the query it took the place of on an edit had left off before that, at `left_off_at`.
+ * the query it took the place of had left off before that, at `left_off_at`. When it `resumes` a query that had its first
+ * run, as when a change of plan moves a search to other keys, it starts at `left_off_at` alone.
  */
 export const searchQueries = pgTable(
   'search_queries',
@@ -648,7 +649,8 @@ export const searchQueries = pgTable(
       .references(() => queries.id, { onDelete: 'cascade' }),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull(),
     backfilledAt: timestamp('backfilled_at', { withTimezone: true }),
-    leftOffAt: timestamp('left_off_at', { withTimezone: true })
+    leftOffAt: timestamp('left_off_at', { withTimezone: true }),
+    resumes: boolean('resumes')
   },
   table => [primaryKey({ columns: [table.searchId, table.queryId] }), index('search_queries_query_id_idx').on(table.queryId)]
 );

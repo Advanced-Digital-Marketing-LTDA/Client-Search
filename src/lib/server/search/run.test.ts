@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaces } from '../db/schema.js';
@@ -225,6 +226,19 @@ describe('searchProvider', () => {
     const workspaceId = await newWorkspace();
     const logs = captureLogs();
     await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'exa', query()), `Exa search for workspace ${workspaceId} refused: no key is there`, 'no key is there');
+  });
+
+  it('refuses, logged and with no call, a search that must run on a key the workspace’s plan does not use', async () => {
+    const logs = captureLogs();
+    const hosted = { ...contextOf(logs, settings('hosted', { perplexity: { apiKey: 'app' } })) };
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    const refused = async (keySource: 'app' | 'workspace') =>
+      refusedWith(logs, searchProvider({ ...hosted, keySource }, workspaceId, 'perplexity', query()), `Perplexity search for workspace ${workspaceId} refused: its plan now uses another key`, 'its plan now uses another key');
+    await refused('workspace');
+    await db.update(workspaces).set({ lifetimeAt: now }).where(eq(workspaces.id, workspaceId));
+    await refused('app');
+    standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [] } });
+    expect(await searchProvider({ ...hosted, keySource: 'workspace' }, workspaceId, 'perplexity', query())).toMatchObject({ calls: 1 });
   });
 
   it('refuses, logged and with no call, a query that is not valid', async () => {

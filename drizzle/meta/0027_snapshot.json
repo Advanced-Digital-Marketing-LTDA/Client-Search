@@ -1,5 +1,5 @@
 {
-  "id": "c1507476-5ed4-41cc-8889-26699342f191",
+  "id": "d16e7f51-a955-4ed3-91b9-42d47887e4ff",
   "prevId": "b55ebf99-c89f-48e6-b1be-765c60bd10bd",
   "version": "7",
   "dialect": "postgresql",
@@ -2323,6 +2323,12 @@
         "left_off_at": {
           "name": "left_off_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "resumes": {
+          "name": "resumes",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         }

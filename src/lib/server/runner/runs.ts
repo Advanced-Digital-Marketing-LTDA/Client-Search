@@ -149,6 +149,15 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
  * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
  */
 export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySettings, query: Query, searchId: string | null, hold: Hold | null = null): Promise<Recipient[]> {
+  // Locked before their plans are read, which cannot change then, and in one order, so two runs for the same workspaces
+  // wait for each other rather than deadlock.
+  if (hold !== null)
+    await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(inArray(workspaces.id, db.select({ id: searches.workspaceId }).from(searchQueries).innerJoin(searches, eq(searches.id, searchQueries.searchId)).where(eq(searchQueries.queryId, query.id))))
+      .orderBy(asc(workspaces.id))
+      .for('no key update');
   const linked = await db
     .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, asks: { offer: searches.offer, phrases: searches.phrases, examples: searches.examples } })
     .from(searchQueries)
@@ -159,14 +168,6 @@ export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySetti
   const { provider } = query;
   // Free sources cost nothing and need no key, so every workspace on one takes its runs.
   const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites).length);
-  // Locked in one order, so two runs for the same workspaces wait for each other rather than deadlock.
-  if (hold !== null && linked.length > 0)
-    await db
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(inArray(workspaces.id, linked.map(link => link.workspaceId)))
-      .orderBy(asc(workspaces.id))
-      .for('no key update');
   const recipients: Recipient[] = [];
   for (const link of linked) {
     if (recipients.some(each => each.workspaceId === link.workspaceId)) continue;
@@ -209,11 +210,12 @@ export interface DispatchCounts {
   unused: number;
 }
 
-/** Where a search link's first run starts: its look-back before it joined, or where the query it replaced left off when that is earlier, at most 30 days before. */
-function firstSince(joinedAt: Date, lookBack: LookBack, leftOffAt: Date | null): Date {
+/** Where a search link's first run starts: its look-back before it joined, or where the query it replaced left off when that is earlier or it resumes that query, at most 30 days before. */
+function firstSince({ joinedAt, lookBack, leftOffAt, resumes }: { joinedAt: Date; lookBack: LookBack; leftOffAt: Date | null; resumes: boolean | null }): Date {
   const start = joinedAt.getTime() - LOOK_BACK_MS[lookBack];
   if (leftOffAt === null) return new Date(start);
-  return new Date(Math.min(start, Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS)));
+  const left = Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS);
+  return new Date(resumes ? left : Math.min(start, left));
 }
 
 /**
@@ -290,6 +292,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
       workspaceId: searches.workspaceId,
       joinedAt: searchQueries.joinedAt,
       leftOffAt: searchQueries.leftOffAt,
+      resumes: searchQueries.resumes,
       lookBack: searches.lookBack,
       query: queries,
       lastFailedAt: sql`(select max(${queryRuns.finishedAt}) from ${queryRuns} where ${queryRuns.searchId} = ${searchQueries.searchId} and ${queryRuns.queryId} = ${searchQueries.queryId} and ${queryRuns.status} = 'failed')`.mapWith(queryRuns.finishedAt)
@@ -323,7 +326,7 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
           logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run not queued: another dispatch queued it');
           return;
         }
-        const since = firstSince(link.joinedAt, link.lookBack, link.leftOffAt);
+        const since = firstSince(link);
         const runId = await recordRun(tx, logger, { queryId: link.query.id, searchId: link.searchId, since, until: now }, now);
         counts.backfills += 1;
         logger.debug({ queryId: link.query.id, searchId: link.searchId, runId, since, until: now }, 'First run queued');
@@ -466,8 +469,9 @@ async function callQuery(db: Database, settings: RunnerSettings, { logger, signa
     const outcome = await FREE_SEARCHES[provider]({ logger, endpoints: settings.sources, signal, timeoutMs: CALL_TIMEOUT_MS, now }, span);
     return { found: outcome.finds.map(({ source, ...find }) => ({ ...find, site: source })), calls: 0, postsFetched: 0, unread: outcome.failures.map(failure => failure.at) };
   }
-  // Every recipient of a query on the app's keys is on the app's keys, so the first one's key is the app's.
-  const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites });
+  // Every recipient of a query on the app's keys was on them when the run began. One whose plan changed since fails this attempt, so no one's own key pays for others.
+  const keySource = query.workspaceId === null ? 'app' : 'workspace';
+  const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now, keySource }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites });
   return { found: outcome.finds, calls: outcome.calls, postsFetched: outcome.postsFetched, unread: [] };
 }
 

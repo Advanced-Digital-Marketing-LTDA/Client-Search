@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Database } from '../db/client.js';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
@@ -19,7 +20,7 @@ import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE }
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
-import { deleteSearch, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
+import { deleteSearch, moveSearches, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
 let standIn: SearchStandIn;
@@ -301,6 +302,85 @@ describe('updateSearch', () => {
     expect(refused).toMatchObject({ workspaceId, providers: ['Tavily'] });
     expect([await searchesOf(db, captureLogs().logger, workspaceId), await linksOf(searchId)]).toEqual(before);
     expect(await searchesOf(db, captureLogs().logger, stranger)).toEqual([]);
+  });
+});
+
+describe('moveSearches', () => {
+  const daysBefore = (now: Date, days: number) => new Date(now.getTime() - days * DAY_MS);
+  const move = (on: Database, workspaceId: string, lifetimeAt: Date | null, now: Date) =>
+    on.transaction(async tx => {
+      await tx.update(workspaces).set({ lifetimeAt }).where(eq(workspaces.id, workspaceId));
+      await moveSearches(tx, captureLogs().logger, workspaceId, lifetimeAt !== null, now);
+    });
+  const paidFor = async (input: NewSearch, now: Date) => {
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    await saveOwnKey(workspaceId);
+    return { workspaceId, searchId: await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now) };
+  };
+  const firstRunOf = async (searchId: string, now: Date) => {
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    return runsOf((await queriesOf(searchId))[0]!.id);
+  };
+
+  it('goes on from where a search left off, at most 30 days back, looking back only when it had not yet', async () => {
+    const now = nextNow();
+    const cases = [
+      { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 2 },
+      { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 2 },
+      { savedDaysAgo: 45, lookedBack: true, moves: [0], since: 30 },
+      { savedDaysAgo: 2, lookedBack: false, moves: [1, 0], since: 7 }
+    ];
+    for (const { savedDaysAgo, lookedBack, moves, since } of cases) {
+      const savedAt = daysBefore(now, savedDaysAgo);
+      const { workspaceId, searchId } = await paidFor(search({ lookBack: '7d', frequency: '7d' }), savedAt);
+      if (lookedBack) await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
+      for (const [step, daysAgo] of moves.entries()) await move(db, workspaceId, step % 2 === 0 ? savedAt : null, daysBefore(now, daysAgo));
+      expect(await firstRunOf(searchId, now)).toMatchObject([{ searchId, since: daysBefore(now, since), until: now }]);
+    }
+  });
+
+  it('keeps every search’s queries, of those that share a phrase and of one that is paused, there and back', async () => {
+    const now = nextNow();
+    const [shared, own, other] = [newPhrase(), newPhrase(), newPhrase()];
+    const { workspaceId, searchId } = await paidFor(search({ phrases: [shared, own] }), now);
+    const save = (input: NewSearch) => saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now);
+    const [second, paused] = [await save(search({ phrases: [shared] })), await save(search({ phrases: [other] }))];
+    await pauseSearch(db, captureLogs().logger, workspaceId, paused, now);
+    for (const lifetimeAt of [now, null]) {
+      await move(db, workspaceId, lifetimeAt, now);
+      const asked = await Promise.all([searchId, second, paused].map(async id => (await queriesOf(id)).map(query => [query.text, query.workspaceId])));
+      const owner = lifetimeAt && workspaceId;
+      expect(asked).toEqual([[shared, own].sort().map(text => [text, owner]), [[shared, owner]], [[other, owner]]]);
+      expect(await freeQueriesOf(searchId)).toHaveLength(6);
+    }
+  });
+
+  it('has a save, an edit and a run wait for a change of plan that is on, and follow it', async () => {
+    const now = nextNow();
+    const input = search();
+    const { workspaceId, searchId } = await paidFor(input, now);
+    const [run] = await firstRunOf(searchId, now);
+    const name = `plan-${randomUUID()}`;
+    const [own, worker, observer] = [appConnection(name), appConnection(name), appConnection()];
+    const before = standIn.received().length;
+    try {
+      let saving!: Promise<string>;
+      let rest!: Promise<unknown>;
+      await db.transaction(async tx => {
+        await move(tx as Database, workspaceId, now, now);
+        saving = saveSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now);
+        const editing = updateSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...input, name: 'Changed' }, now);
+        rest = Promise.all([saving, editing, runQuery(worker.db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now), logger: captureLogs().logger, now, signal: new AbortController().signal })]);
+        await expect.poll(() => sessionsWaitingForLock(observer.db, name, workspaces), { timeout: 5_000 }).toBe(3);
+      });
+      await rest;
+      for (const id of [searchId, await saving]) expect((await queriesOf(id)).map(query => query.workspaceId)).toEqual([workspaceId]);
+      expect(standIn.received()).toHaveLength(before);
+      expect(await db.select().from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, RUN_HOLD)))).toEqual([]);
+    } finally {
+      await Promise.all([own.pool.end(), worker.pool.end(), observer.pool.end()]);
+    }
   });
 });
 

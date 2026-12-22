@@ -38,7 +38,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 
 ## Refunds
 
-Refund a payment in full in Stripe, and the app takes back what it bought, once: what is left of the pack's or the month's credits, or the lifetime plan, whose searches go back to the app's keys and to credits. To end the monthly plan too, cancel its subscription in Stripe. A refund in part takes nothing back. A payment the buyer's bank returns counts as refunded once its dispute is lost.
+Refund a payment in full in Stripe, and the app takes back what it bought, once: what is left of the pack's or the month's credits, or the lifetime plan, whose searches go back to the app's keys and to credits. To end the monthly plan too, cancel its subscription in Stripe. A refund in part takes nothing back. While a run or reply idea holds some of the workspace's credits, the refund waits and is tried again. A payment the buyer's bank returns counts as refunded once its dispute is lost.
 
 ## Deleted accounts
 
@@ -52,7 +52,7 @@ Deleting an account queues an `end-billing` job in the same transaction. It clos
 | `A workspace pays for two monthly plans: cancel one in Stripe` | `error` | Cancel and refund the newer one in Stripe. |
 | `Checkout complete but not paid` | `error` | Look the checkout up in Stripe. The worker tries it again every 10 minutes. |
 | `A checkout was paid before it could be closed: refund it in Stripe` | `error` | Its account was deleted, or its workspace got the lifetime plan, moments before. Refund the checkout it names. |
-| `A workspace on the lifetime plan paid for something it has no use for: refund it in Stripe` | `error` | Refund the checkout it names. |
+| `A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe` | `error` | Refund the checkout or invoice its `source` names. |
 | `Refund in part: what the payment bought stays` | `warn` | Refund the rest in Stripe if it should not. |
 | `Month given late: Stripe’s message of it did not come or was not acted on` | `warn` | If it repeats, check the webhook endpoint in Stripe: its address, its events and its failed deliveries. |
 | `Stripe event refused: its signature is missing, old or wrong` | `warn` | If it repeats for real events, `STRIPE_WEBHOOK_SECRET` is not this endpoint's. |

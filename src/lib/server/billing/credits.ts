@@ -4,6 +4,7 @@ import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { creditEntries, workspaces } from '../db/schema.js';
 import { eachAlone } from '../jobs/each-alone.js';
+import { isLifetime } from '../providers/keys.js';
 
 /** The reason of a month's credits of the monthly plan, of what was left of them when the month was over, and of a pack's. */
 const PLAN_REASON = 'monthly plan';
@@ -105,6 +106,7 @@ async function grant(tx: Queryable, logger: Logger, { workspaceId, credits, sour
   await before();
   await tx.insert(creditEntries).values({ workspaceId, amount: credits, reason, source, expiresAt, chargedBefore: expiresAt === null ? null : (await charges(tx, workspaceId)).charged, createdAt: now });
   logger.info({ workspaceId, credits, source, expiresAt }, 'Credits added');
+  if (await isLifetime(tx, logger, workspaceId)) logger.error({ workspaceId, source }, 'A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe');
 }
 
 /** Adds a pack's credits, which never expire. */
@@ -127,11 +129,17 @@ export async function expirePlanCredits(db: Database, logger: Logger, now: Date,
 
 /**
  * Takes back what is left of what a refunded payment, named by its source, gave: of a pack no more than there is beside
- * the plan's credits, and of a month its own. The caller calls it once for a pack.
+ * the plan's credits, and of a month its own. The caller calls it once for a pack. Throws while credits are held, for
+ * how many are left is known only once the run or reply idea that holds them is done; the worker then tries again.
  */
 export async function takeBack(tx: Queryable, logger: Logger, source: string, now: Date): Promise<void> {
   const { id, workspaceId, amount, expiresAt } = single(await tx.select().from(creditEntries).where(eq(creditEntries.source, source)));
   await lockCredits(tx, workspaceId);
+  const { held } = await charges(tx, workspaceId);
+  if (held > 0) {
+    logger.warn({ workspaceId, source, held }, 'Credits of a refunded payment not taken back yet: some are held');
+    throw new Error(`Credits of ${source} cannot be taken back while ${held} of its workspace are held`);
+  }
   if (expiresAt !== null) return expire(tx, logger, workspaceId, now, month => month.id === id, REFUND_REASON);
   const { total, plan } = await creditsLeft(tx, workspaceId);
   const taken = Math.min(amount, Math.max(0, total - plan));

@@ -99,11 +99,11 @@ export async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings
   return workspace.lifetimeAt !== null;
 }
 
-/** Where the queries a search runs now left off, by what they ask where: one whose first run was not made yet is still where the query it replaced left off. */
-async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPlan) => Date | undefined> {
+/** Where the queries a search runs now left off, by what they ask where, and whether they looked back already: one whose first run was not made yet is still where the query it replaced left off. */
+async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPlan) => { coveredUntil: Date; lookedBack: boolean } | undefined> {
   const coveredUntil = sql`case when ${searchQueries.backfilledAt} is null then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
-  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
-  return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text)?.coveredUntil;
+  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil, lookedBack: sql<boolean>`${searchQueries.backfilledAt} is not null or coalesce(${searchQueries.resumes}, false)` }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
+  return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text);
 }
 
 /** What of a search its queries are made from. */
@@ -113,10 +113,10 @@ type Asking = Pick<ValidSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency
  * Links each search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
  * query another search on the app's keys, or any search on a free source, already runs, and unlinks the queries it no
  * longer asks. A new link's first run looks back over the search's look-back, and from where the query it takes the
- * place of left off when that is earlier; one it already had goes on as it was. Bluesky is read live, so its links
+ * place of left off when that is earlier, or with `resume` from there alone; one it already had goes on as it was. Bluesky is read live, so its links
  * have no first run. Returns how many queries they ask.
  */
-async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date): Promise<number> {
+async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date, resume = false): Promise<number> {
   const asked = new Map<string, { plan: QueryPlan; owner: string | null; searchIds: Set<string> }>();
   const queryIds = new Map<string, string[]>();
   const leftOffAt = new Map<string, Awaited<ReturnType<typeof leftOff>>>();
@@ -145,9 +145,10 @@ async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: str
     );
     for (const searchId of searchIds) {
       queryIds.get(searchId)!.push(query.id);
+      const replaced = leftOffAt.get(searchId)!(plan);
       await tx
         .insert(searchQueries)
-        .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: leftOffAt.get(searchId)!(plan) })
+        .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack })
         .onConflictDoNothing();
     }
   }
@@ -157,11 +158,11 @@ async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: str
 
 /**
  * Moves all of a hosted workspace's searches to its own keys as it gets the lifetime plan, or back to the app's as it
- * loses it. One whose provider has no key waits for it. The caller has locked the workspace.
+ * loses it, each going on from where it left off. One whose provider has no key waits for it. The caller has locked the workspace.
  */
 export async function moveSearches(tx: Queryable, logger: Logger, workspaceId: string, lifetime: boolean, now: Date): Promise<void> {
   const saved = await tx.select().from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.id)).for('no key update');
-  const asked = await linkQueries(tx, 'hosted', workspaceId, lifetime, saved, now);
+  const asked = await linkQueries(tx, 'hosted', workspaceId, lifetime, saved, now, true);
   logger.info({ workspaceId, lifetime, searches: saved.length, queries: asked }, lifetime ? 'Searches moved to the workspace’s own keys' : 'Searches moved to the app’s keys');
 }
 

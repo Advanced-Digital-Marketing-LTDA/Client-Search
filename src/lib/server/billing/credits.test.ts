@@ -79,9 +79,14 @@ describe('credits', () => {
             } else if (each.kind === 'refund') {
               const paid = sold[each.of];
               if (!paid) continue;
+              // How many are left is known only once nothing is held, so the refund is tried again then.
+              if (holds.length > 0) {
+                await expect(tx.transaction(inner => takeBack(inner, quiet(), paid.source, now))).rejects.toThrow('are held');
+                continue;
+              }
               sold = sold.filter(other => other !== paid);
               await takeBack(tx, quiet(), paid.source, now);
-              pack -= Math.min(paid.credits, Math.max(0, pack - held()));
+              pack -= Math.min(paid.credits, Math.max(0, pack));
             } else if (each.kind === 'over') {
               const [soonest] = months;
               if (soonest) await tx.update(creditEntries).set({ expiresAt: now }).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.expiresAt, at(soonest.end)), isNull(creditEntries.expiredAt)));
@@ -135,6 +140,25 @@ describe('credits', () => {
     await grantMonth(db, quiet(), bought(id, 2_000), at(31), at(33));
     await expirePlanCredits(db, quiet(), at(33), going);
     expect(await creditsLeft(db, id)).toEqual({ total: 1_800, plan: 1_800 });
+  });
+
+  it('takes back a refunded month’s own credits once nothing is held, and leaves the month after it', async () => {
+    await unseen(db, async tx => {
+      const { id } = await newWorkspace(tx);
+      const [first, second] = [bought(id, 500), bought(id, 700)];
+      await grantMonth(tx, quiet(), first, at(530), at(500));
+      const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -10, reason: 'search run hold', createdAt: at(501) }).returning({ id: creditEntries.id });
+      const logs = captureLogs();
+      await expect(takeBack(tx, logs.logger, first.source, at(501))).rejects.toThrow('10 of its workspace are held');
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, workspaceId: id, source: first.source, held: 10 }));
+      expect(await creditBalance(tx, id)).toBe(490);
+      await tx.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
+      await grantMonth(tx, quiet(), second, at(560), at(530));
+      await takeBack(tx, quiet(), first.source, at(531));
+      expect(await creditsLeft(tx, id)).toEqual({ total: 700, plan: 700 });
+      await takeBack(tx, quiet(), second.source, at(531));
+      expect(await creditsLeft(tx, id)).toEqual({ total: 0, plan: 0 });
+    });
   });
 
   it('takes back only months that are over, to the moment, and says what it took', async () => {

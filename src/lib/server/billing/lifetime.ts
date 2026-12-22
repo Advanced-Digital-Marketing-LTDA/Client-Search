@@ -3,9 +3,9 @@ import type { Logger } from 'pino';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { checkouts, lifetimePlaces, workspaces } from '../db/schema.js';
+import { billingAccounts, checkouts, lifetimePlaces, workspaces } from '../db/schema.js';
 import { moveSearches } from '../runner/searches.js';
-import { accountOf, subscribed } from './accounts.js';
+import { subscribed } from './accounts.js';
 import { queueEnd } from './end.js';
 
 /** How many lifetime plans are neither bought nor held by a checkout that is open, and whether the workspace has or holds one. */
@@ -41,7 +41,8 @@ export async function startLifetime(tx: Queryable, logger: Logger, workspaceId: 
     return;
   }
   await moveSearches(tx, logger, workspaceId, true, now);
-  const account = await accountOf(tx, workspaceId);
+  // Locked, so a subscription being brought up to date either is seen here or sees the lifetime plan.
+  const [account = null] = await tx.select().from(billingAccounts).where(eq(billingAccounts.workspaceId, workspaceId)).for('update');
   const open = await tx.select({ sessionId: checkouts.sessionId }).from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), ne(checkouts.product, 'lifetime'), isNull(checkouts.closedAt), isNotNull(checkouts.sessionId)));
   const subscriptionIds = subscribed(account) ? [account!.subscriptionId!] : [];
   if (open.length + subscriptionIds.length > 0) await queueEnd(tx, logger, { sessionIds: open.map(({ sessionId }) => sessionId!), subscriptionIds }, now);

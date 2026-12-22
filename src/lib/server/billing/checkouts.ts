@@ -8,6 +8,7 @@ import { eachAlone } from '../jobs/each-alone.js';
 import { isLifetime } from '../providers/keys.js';
 import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.js';
 import { grantPack, lockCredits, SOURCES } from './credits.js';
+import { queueEnd } from './end.js';
 import { settleInvoice } from './invoices.js';
 import { freePlace, holdPlace, startLifetime } from './lifetime.js';
 import { priceOf, PRODUCTS, type ProductId } from './products.js';
@@ -79,7 +80,6 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
   }
   const { kind, credits } = PRODUCTS[product];
   if (kind === 'lifetime') return close(db, logger, checkout, 'paid', now, tx => startLifetime(tx, logger, workspaceId, now));
-  if (await isLifetime(db, logger, workspaceId)) logger.error({ checkoutId, workspaceId, product }, 'A workspace on the lifetime plan paid for something it has no use for: refund it in Stripe');
   if (kind === 'monthly') {
     if (paid.subscription === null || paid.invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
     await syncSubscription(db, ask, logger, paid.subscription, now);
@@ -108,32 +108,29 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
     if (state.open) return state.url ?? 'opening';
   }
   const monthly = PRODUCTS[product].kind === 'monthly';
-  const refusal = async () => {
-    const plan = (await isLifetime(db, logger, workspaceId)) ? 'lifetime' : monthly && subscribed(await accountOf(db, workspaceId)) ? 'subscribed' : null;
+  const refusal = async (on: Queryable) => {
+    const plan = (await isLifetime(on, logger, workspaceId)) ? 'lifetime' : monthly && subscribed(await accountOf(on, workspaceId)) ? 'subscribed' : null;
     if (plan) logger.info({ workspaceId, product, plan }, 'Checkout not opened: the workspace has a plan');
     return plan;
   };
-  const before = await refusal();
+  const before = await refusal(db);
   if (before) return before;
   const price = await priceOf(ask, logger, product);
   const customer = await customerOf(db, ask, logger, workspaceId, email, now);
   const checkout = await db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
     const [inserted] = await tx.insert(checkouts).values({ workspaceId, product, startedAt: now }).onConflictDoNothing().returning();
     if (!inserted) {
       logger.info({ workspaceId, product }, 'Checkout not opened: another one for the same product is opening');
       return 'opening';
     }
-    if (product !== 'lifetime' || (await holdPlace(tx, logger, workspaceId))) return inserted;
+    // Another checkout can have been paid and closed since the plan was looked for; from here on this one is the only one open.
+    const refused = (await refusal(tx)) ?? (product !== 'lifetime' || (await holdPlace(tx, logger, workspaceId)) ? null : 'sold-out');
+    if (refused === null) return inserted;
     await tx.delete(checkouts).where(eq(checkouts.id, inserted.id));
-    return 'sold-out';
+    return refused;
   });
   if (typeof checkout === 'string') return checkout;
-  // Another checkout can have been paid and closed since the plan was looked for; from here on this one is the only one open.
-  const meanwhile = await refusal();
-  if (meanwhile) {
-    await close(db, logger, checkout, 'failed', now);
-    return meanwhile;
-  }
   const back = new URL(BILLING_PATH, origin);
   const paid = new URL(back);
   paid.searchParams.set(CHECKOUT_PARAM, checkout.id);
@@ -154,8 +151,15 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
         { idempotencyKey: checkout.id }
       )
     );
-    // With its account deleted meanwhile there is no row, and its address is given to no one.
-    single(await db.update(checkouts).set({ sessionId }).where(eq(checkouts.id, checkout.id)).returning({ id: checkouts.id }));
+    const meanwhile = await db.transaction(async tx => {
+      await lockCredits(tx, workspaceId);
+      // With its account deleted meanwhile there is no row, and its address is given to no one.
+      single(await tx.update(checkouts).set({ sessionId }).where(eq(checkouts.id, checkout.id)).returning({ id: checkouts.id }));
+      const refused = await refusal(tx);
+      if (refused) await queueEnd(tx, logger, { sessionIds: [sessionId] }, now);
+      return refused;
+    });
+    if (meanwhile) return meanwhile;
     logger.info({ checkoutId: checkout.id, workspaceId, product }, 'Checkout opened');
     return url;
   } catch (err) {

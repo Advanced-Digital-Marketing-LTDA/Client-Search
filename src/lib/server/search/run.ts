@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Queryable } from '../db/client.js';
 import { resolveProviderKey, type KeySettings } from '../providers/keys.js';
-import { PROVIDERS } from '../providers/registry.js';
+import { PROVIDERS, type KeySource } from '../providers/registry.js';
 import { type Found, type ProviderCall, type SearchAdapter, type SearchEndpoints, type SearchProviderId } from './adapter.js';
 import { callProvider, CallRefused, resolveRedirect, type CallOptions } from './http.js';
 import { brave } from './providers/brave.js';
@@ -47,6 +47,8 @@ export interface SearchContext {
   /** How long one call to a provider may take. */
   timeoutMs: number;
   now: Date;
+  /** Whose key the search must run on; any the plan uses when left out. */
+  keySource?: KeySource;
 }
 
 /** A result on one of the searched sites, inside the span and free of the left-out phrases. */
@@ -133,6 +135,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
   if (refused !== null) fail(refused);
   const key = await resolveProviderKey(context.db, logger, context.keys, workspaceId, provider);
   if (key === null) return fail('no key is there');
+  if (context.keySource && key.source !== context.keySource) return fail('its plan now uses another key', { source: key.source });
   const span = { since: query.since, until: query.until };
   let window: Window;
   try {

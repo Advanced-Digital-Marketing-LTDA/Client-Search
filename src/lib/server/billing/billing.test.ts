@@ -101,7 +101,7 @@ describe('startCheckout', () => {
     };
     expect(await startCheckout(db, payingMeanwhile, quiet(), ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, 'monthly', new Date())).toBe('subscribed');
     expect(stripe.asked('POST', 'checkout/sessions')).toHaveLength(asked);
-    expect(await checkoutsOf(id)).toMatchObject([{ outcome: 'failed', sessionId: null }]);
+    expect(await checkoutsOf(id)).toEqual([]);
   });
 
   it('makes one customer when a plan and a pack are bought at once', async () => {

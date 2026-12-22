@@ -3,19 +3,25 @@ import { and, eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { Database, Queryable } from '../db/client.js';
-import { creditEntries, jobs, lifetimePlaces, queries, searches, searchQueries, workspaces } from '../db/schema.js';
+import { billingAccounts, checkouts, creditEntries, jobs, lifetimePlaces, queries, searches, searchQueries, workspaces } from '../db/schema.js';
 import { saveSearch } from '../runner/searches.js';
 import { billingBench, errorsIn, quiet } from '../testing/billing.js';
+import { ORIGIN } from '../testing/auth.js';
 import { newWorkspace, randomWord } from '../testing/finds.js';
 import { unseen } from '../testing/jobs.js';
+import { appConnection } from '../testing/database.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
+import type { ProductId } from './products.js';
 import type { TestStripe } from '../testing/stripe.js';
 import { syncSubscription } from './accounts.js';
-import { settleCheckout } from './checkouts.js';
+import { settleCheckout, startCheckout } from './checkouts.js';
 import { creditBalance, creditsLeft, grantPack } from './credits.js';
 import { END_BILLING_JOB, queueEnd } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
-import { placesFor } from './lifetime.js';
+import { settleInvoice } from './invoices.js';
+import { placesFor, startLifetime } from './lifetime.js';
+import { StripeFailed, type AskStripe } from './stripe.js';
 
 const bench = billingBench();
 const { db, work, start, checkoutsOf, opened, settle, bought, subscriber, settingsOf } = bench;
@@ -84,6 +90,81 @@ describe('the lifetime plan', () => {
     expect(stripe.sessions.get(pack)!.status).toBe('expired');
   });
 
+  it('ends a monthly plan that Stripe’s message is being acted on as it starts', async () => {
+    const { workspaceId, subscriptionId } = await subscriber();
+    await db.update(billingAccounts).set({ subscriptionStatus: 'canceled' }).where(eq(billingAccounts.workspaceId, workspaceId));
+    const name = `lifetime-${randomUUID()}`;
+    const [own, observer] = [appConnection(name), appConnection()];
+    try {
+      let starting!: Promise<void>;
+      await db.transaction(async tx => {
+        await tx.update(billingAccounts).set({ subscriptionStatus: 'active' }).where(eq(billingAccounts.workspaceId, workspaceId));
+        starting = own.db.transaction(on => startLifetime(on, quiet(), workspaceId, new Date()));
+        await expect.poll(() => sessionsWaitingForLock(observer.db, name, billingAccounts), { timeout: 5_000 }).toBe(1);
+      });
+      await starting;
+      expect(await endsOf(subscriptionId)).toEqual([{ sessionIds: [], subscriptionIds: [subscriptionId] }]);
+    } finally {
+      await Promise.all([own.pool.end(), observer.pool.end()]);
+    }
+  });
+
+  /** Starts a checkout for a workspace that buys the lifetime plan while Stripe is asked for something. */
+  const startWhileBuying = async (workspaceId: string, product: ProductId, asked: string) => {
+    let buying = false;
+    const buyingMeanwhile: AskStripe = async (logger, what, answer, call) => {
+      const answered = await bench.ask(logger, what, answer, call);
+      if (what === asked && !buying) {
+        buying = true;
+        await bought('lifetime', workspaceId);
+      }
+      return answered;
+    };
+    return startCheckout(db, buyingMeanwhile, quiet(), ORIGIN, { workspaceId, email: 'buyer@clientsearch.example' }, product, new Date());
+  };
+
+  it('is the last thing sold to a workspace that buys it while another checkout is made', async () => {
+    for (const product of ['credits_1500', 'lifetime'] as const) {
+      const { id } = await newWorkspace(db);
+      const before = stripe.sessions.size;
+      expect(await startWhileBuying(id, product, 'find a price')).toBe('lifetime');
+      expect(stripe.sessions.size).toBe(before + 1);
+      expect(await checkoutsOf(id)).toMatchObject([{ product: 'lifetime', outcome: 'paid' }]);
+    }
+  });
+
+  it('closes a checkout Stripe opened while the plan was bought, giving out no address for it', async () => {
+    const { id } = await newWorkspace(db);
+    expect(await startWhileBuying(id, 'credits_1500', 'open a checkout')).toBe('lifetime');
+    const pack = (await checkoutsOf(id)).find(({ product }) => product === 'credits_1500')!;
+    for (const payload of await endsOf(pack.sessionId!)) await work(END_BILLING_JOB, payload);
+    expect(stripe.sessions.get(pack.sessionId!)!.status).toBe('expired');
+    expect(await settle(pack)).toEqual({ open: false, outcome: 'expired' });
+  });
+
+  it('frees the place of a checkout Stripe refused to open or never named, for the next try', async () => {
+    const { id } = await newWorkspace(db);
+    bench.service.answer('/v1/checkout/sessions', { status: 400, body: { error: { type: 'invalid_request_error', code: 'parameter_missing', message: 'no' } } });
+    await expect(start(id, 'lifetime')).rejects.toThrow(StripeFailed);
+    expect(await placeOf(id)).toBeUndefined();
+    const { checkout } = await opened('lifetime', id);
+    await db.update(checkouts).set({ sessionId: null }).where(eq(checkouts.id, checkout.id));
+    const later = new Date(checkout.startedAt.getTime() + 5 * 60_000);
+    expect(await settle({ ...checkout, sessionId: null }, later)).toEqual({ open: false, outcome: 'failed' });
+    expect(await placeOf(id)).toBeUndefined();
+    await opened('lifetime', id);
+    expect(await placeOf(id)).toBeGreaterThan(0);
+  });
+
+  it('says as an error that a person must refund a pack paid after it, once', async () => {
+    const { workspaceId, checkout, sessionId } = await opened('credits_1500');
+    await bought('lifetime', workspaceId);
+    stripe.pay(sessionId);
+    const logs = captureLogs();
+    for (let time = 0; time < 2; time += 1) await settle(checkout, new Date(), logs);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, source: `checkout:${sessionId}` })]);
+  });
+
   it('has nothing to end in Stripe for a workspace that only bought it', async () => {
     const { paid } = await bought('lifetime');
     expect(await endsOf(paid.id)).toEqual([]);
@@ -95,7 +176,7 @@ describe('the lifetime plan', () => {
     const { subscription } = stripe.pay(sessionId);
     const logs = captureLogs();
     await settle(checkout, new Date(), logs);
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, product: 'monthly', msg: 'A workspace on the lifetime plan paid for something it has no use for: refund it in Stripe' })]);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, source: expect.stringMatching(/^invoice:/), msg: 'A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe' })]);
     for (const payload of await endsOf(subscription!)) await work(END_BILLING_JOB, payload);
     expect(stripe.subscriptions.get(subscription!)!.status).toBe('canceled');
     const before = (await endsOf(subscription!)).length;
@@ -160,6 +241,21 @@ describe('a refund', () => {
     await db.insert(creditEntries).values({ workspaceId, amount: -300, reason: 'test run' });
     for (let time = 0; time < 2; time += 1) await refunded(stripe.refund(stripe.invoices.get(invoiceId)!));
     expect(await creditsLeft(db, workspaceId)).toEqual({ total: 1_500, plan: 0 });
+  });
+
+  it('of an earlier month leaves the month that is on', async () => {
+    const { workspaceId, subscriptionId, invoiceId } = await subscriber();
+    await settleInvoice(db, bench.ask, quiet(), stripe.renew(subscriptionId).id, new Date());
+    await refunded(stripe.refund(stripe.invoices.get(invoiceId)!));
+    expect(await creditsLeft(db, workspaceId)).toEqual({ total: 2_000, plan: 2_000 });
+  });
+
+  it('of a month told of before the month’s own message leaves nothing of it', async () => {
+    const { workspaceId, subscriptionId } = await subscriber();
+    const invoice = stripe.renew(subscriptionId);
+    await refunded(stripe.refund(invoice));
+    await work(STRIPE_EVENT_JOB, { type: 'invoice.paid', id: invoice.id });
+    expect(await creditsLeft(db, workspaceId)).toEqual({ total: 0, plan: 0 });
   });
 
   it('of a purchase not settled yet leaves nothing of it, whenever it is settled', async () => {
