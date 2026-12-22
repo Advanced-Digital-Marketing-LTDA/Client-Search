@@ -59,6 +59,10 @@ describe('queryPlan and queryHash', () => {
     );
   });
 
+  it('sorts the phrases to leave out and the sites by code unit', () => {
+    expect(queryPlan('x', ['zebra', 'Apple', 'mango'], { provider: 'perplexity', sites: ['web', 'reddit', 'jobBoards'] }, '1h')).toMatchObject({ exclusions: ['apple', 'mango', 'zebra'], sites: ['jobBoards', 'reddit', 'web'] });
+  });
+
   it('keeps apart queries that ask another thing, on another provider, as often, or for a workspace on its own keys', () => {
     const plan = queryPlan('need a pool builder', ['for hire'], { provider: 'perplexity', sites: ['reddit'] }, '1h');
     const hashes = [

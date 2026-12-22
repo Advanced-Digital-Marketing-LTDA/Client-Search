@@ -62,7 +62,8 @@ export function nextSlot(now: Date, frequency: Frequency): Date {
 /** A phrase as queries compare it: lower case, with single spaces. */
 export const normalPhrase = (phrase: string) => phrase.trim().replace(/\s+/g, ' ').toLowerCase();
 
-const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(values)].sort();
+// By code unit, as a hash needs, whatever the server's locale.
+const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(values)].sort((a, b) => Number(a > b) - Number(a < b));
 
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {
