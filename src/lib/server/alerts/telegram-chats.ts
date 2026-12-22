@@ -103,9 +103,13 @@ export async function chatOf(db: Queryable, logger: Logger, userId: string) {
   return chat ?? null;
 }
 
-/** Sends no more to the user's chat. Returns false when they had connected none. */
+/** Sends no more to the user's chat, and ends a link they have not used, which would connect it again. Returns false when they had connected none. */
 export async function removeChat(db: Queryable, logger: Logger, userId: string): Promise<boolean> {
-  const removed = (await db.delete(telegramChats).where(eq(telegramChats.userId, userId)).returning({ userId: telegramChats.userId })).length > 0;
+  // The link goes first, the order connecting a chat takes, so the two cannot deadlock.
+  const removed = await db.transaction(async tx => {
+    await tx.delete(telegramLinks).where(eq(telegramLinks.userId, userId));
+    return (await tx.delete(telegramChats).where(eq(telegramChats.userId, userId)).returning({ userId: telegramChats.userId })).length > 0;
+  });
   logger.info({ userId, removed }, 'Telegram chat disconnected');
   return removed;
 }

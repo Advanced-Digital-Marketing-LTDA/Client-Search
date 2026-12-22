@@ -65,6 +65,18 @@ describe('Telegram on the notifications page', () => {
     expect((await send('disconnect', user)).outcome).toEqual(refused(404, 'Telegram is not connected any more.'));
   });
 
+  it('ends a link that was not used yet with the chat, so pressing Start on it later connects nothing', async () => {
+    const user = await owner();
+    const first = await connect(user);
+    telegram.press(first.code, 98);
+    await send('check', user, { bot: first.bot, code: first.code });
+    const unused = await connect(user);
+    expect((await send('disconnect', user)).outcome).toEqual({ data: { disconnected: true } });
+    telegram.press(unused.code, 98);
+    expect((await send('check', user, { bot: unused.bot, code: unused.code })).outcome).toEqual(refused(410, OVER));
+    expect(await shownTo(user)).toMatchObject({ chat: null });
+  });
+
   it('says that a link is over once it expired, also when an earlier chat ended', async () => {
     for (const ended of [false, true]) {
       const user = await owner();
