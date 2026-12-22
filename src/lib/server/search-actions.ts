@@ -45,7 +45,7 @@ export async function draftAction(event: Event) {
   const wait = await refusal(event, [[LIMITS.drafts, user.id]]);
   if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
   const { keys, claude } = appServices();
-  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: event.request.signal, now: new Date() };
+  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: event.request.signal, clock: () => new Date() };
   try {
     const draft = await draftFor(context, workspace.id, values.offer);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
