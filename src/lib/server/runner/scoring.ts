@@ -4,7 +4,6 @@ import type { Logger } from 'pino';
 import { claudeClient, ClaudeDeclined, ClaudeKeyRefused } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
 import type { Database, Queryable } from '../db/client.js';
-import { single } from '../db/rows.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import type { Found } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
@@ -46,8 +45,7 @@ export interface ScoringContext {
 }
 
 /** What a search's posts are scored by. */
-async function briefOf(db: Queryable, searchId: string): Promise<SharedBrief> {
-  const { examples: previewed, ...search } = single(await db.select({ offer: searches.offer, phrases: searches.phrases, examples: searches.examples }).from(searches).where(eq(searches.id, searchId)));
+async function briefOf(db: Queryable, { searchId, asks }: Recipient): Promise<SharedBrief> {
   const rated: RatedExample[] = await db
     .select({ title: finds.title, summary: findScores.summary, relevant: findRatings.relevant })
     .from(findRatings)
@@ -57,7 +55,7 @@ async function briefOf(db: Queryable, searchId: string): Promise<SharedBrief> {
     .orderBy(desc(findRatings.ratedAt), desc(findRatings.findId))
     .limit(EXAMPLES_LIMIT);
   // The finds marked since it was saved come first, then those marked in its previews.
-  return sharedBrief({ ...search, examples: [...rated, ...(previewed ?? [])].slice(0, EXAMPLES_LIMIT) });
+  return sharedBrief({ ...asks, examples: [...rated, ...(asks.examples ?? [])].slice(0, EXAMPLES_LIMIT) });
 }
 
 /**
@@ -148,8 +146,8 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   }
 
   const scorers = new Map<string, { client: Anthropic; brief: SharedBrief }>();
-  for (const { workspaceId, searchId, claudeKey } of new Set(tasks.map(task => task.recipient))) {
-    scorers.set(workspaceId, { client: claudeClient(logger, context.claude, claudeKey), brief: await briefOf(db, searchId) });
+  for (const recipient of new Set(tasks.map(task => task.recipient))) {
+    scorers.set(recipient.workspaceId, { client: claudeClient(logger, context.claude, recipient.claudeKey), brief: await briefOf(db, recipient) });
   }
   const turnedDown = new Set<string>();
   try {

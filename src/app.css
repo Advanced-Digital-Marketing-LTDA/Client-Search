@@ -58,7 +58,6 @@ section.card, form.card { margin-bottom: 1rem; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 fieldset { margin: 0 0 1rem; min-width: 0; }
 legend { font-size: 1.2rem; font-weight: 600; padding: 0 .35rem; }
-textarea { resize: vertical; }
 .choices { display: grid; gap: .5rem; }
 .choice { display: flex; gap: .6rem; align-items: baseline; font-weight: 400; }
 .choice input { width: auto; flex: none; }

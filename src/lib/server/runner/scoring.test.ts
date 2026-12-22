@@ -26,11 +26,11 @@ afterAll(async () => {
 });
 
 const NOW = new Date('2026-12-22T12:00:00.000Z');
-const newSearch = async (workspaceId: string, offer: string | null = 'Custom pools in Austin') =>
-  (await db.insert(searches).values({ workspaceId, name: 'Pools', offer, phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
-const newRecipient = async (overrides: Partial<Recipient> = {}, offer?: string | null): Promise<Recipient> => {
+const newSearch = async (workspaceId: string) =>
+  (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
+const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId, offer), charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin }, posts, recipients) });
@@ -201,9 +201,8 @@ describe('rateFind', () => {
   });
 
   it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
-    const recipient = await newRecipient();
     const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
-    await db.update(searches).set({ examples: previewed }).where(eq(searches.id, recipient.searchId));
+    const recipient = await newRecipient({ asks: { offer: null, phrases: [], examples: previewed } });
     const examplesSent = async () => {
       await run([newPost()], [recipient]).done;
       return claudeRequest(claude.received().at(-1)!).context.examples;
