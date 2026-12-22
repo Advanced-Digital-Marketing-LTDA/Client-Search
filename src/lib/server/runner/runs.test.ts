@@ -343,7 +343,7 @@ describe('saving while the unused queries are deleted', () => {
     const unused = [...(await queriesOf(old)), ...(await freeQueriesOf(old))].sort((a, b) => (a.hash < b.hash ? -1 : 1));
     await deleteSearch(db, captureLogs().logger, workspaceId, old);
     const name = `saving-${randomUUID()}`;
-    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    const [own, holder, observer, dispatcher] = [appConnection(name), appConnection(), appConnection(), appConnection(`${name}-dispatch`)];
     let finish!: () => void;
     const finishing = new Promise<void>(resolve => (finish = resolve));
     try {
@@ -358,15 +358,17 @@ describe('saving while the unused queries are deleted', () => {
       await held;
       const saving = saveSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase] }), now);
       await expect.poll(() => sessionsWaitingForLock(observer.db, name, queries), { timeout: 5_000 }).toBe(1);
-      const dispatched = dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
-      await new Promise(resolve => setTimeout(resolve, 200));
+      let dispatchDone = false;
+      const dispatched = dispatchRuns(dispatcher.db, captureLogs().logger, keysOf('hosted'), now).finally(() => (dispatchDone = true));
+      // By now it has deleted the unused queries, or waits for one of these.
+      await expect.poll(async () => dispatchDone || (await sessionsWaitingForLock(observer.db, `${name}-dispatch`, queries)) === 1, { timeout: 5_000 }).toBe(true);
       finish();
       await other;
       const [searchId] = await Promise.all([saving, dispatched]);
       expect([...(await queriesOf(searchId)), ...(await freeQueriesOf(searchId))].map(query => query.hash).sort()).toEqual(unused.map(query => query.hash));
     } finally {
       finish();
-      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end(), dispatcher.pool.end()]);
     }
   });
 
@@ -532,12 +534,12 @@ describe('runQuery', () => {
     // its workspace after, so no later test's dispatch reaches its query.
     const saved = new Date('2026-12-21T12:00:00.000Z');
     const workspaceId = await newWorkspace();
-    let queryId: string | undefined;
+    let queryIds: string[] = [];
     try {
       await grant(workspaceId, 50);
       const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'xai', sites: ['x'] }] }), saved);
       const [query] = await queriesOf(searchId);
-      queryId = query!.id;
+      queryIds = [query!, ...(await freeQueriesOf(searchId))].map(each => each.id);
       await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved);
       const [backfill] = await runsOf(query!.id);
       const post = `https://x.com/i/status/${(BigInt(saved.getTime() - HOUR_MS) - 1_288_834_974_657n) << 22n}`;
@@ -564,11 +566,12 @@ describe('runQuery', () => {
     } finally {
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
     }
-    // Its query, on the app's keys, outlives the workspace until the next dispatch finds no search on it.
-    const logs = captureLogs();
-    // With its three free-source queries.
-    expect(await dispatchRuns(db, logs.logger, keysOf('hosted'), saved)).toMatchObject({ unused: 4 });
-    expect(await db.select().from(queries).where(eq(queries.id, queryId!))).toEqual([]);
+    // Its queries, on the app's keys, outlive the workspace until the next dispatch finds no search on them. Other test
+    // files leave unused queries behind too, so the count may be higher.
+    expect(queryIds).toHaveLength(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(4);
+    expect((await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved)).unused).toBeGreaterThanOrEqual(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(0);
   });
 
   it('runs a lifetime workspace’s query on its own key and a self-hosted one’s on the saved key, charging neither', async () => {

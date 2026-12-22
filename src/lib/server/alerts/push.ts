@@ -135,13 +135,44 @@ async function post(logger: Logger, settings: PushSettings, device: typeof pushD
   throw new Error(`The push service ${service} answered ${status}`);
 }
 
+/** The finds a notification tells of that its user has not seen, best first. */
+function unseenFinds(db: Queryable, notificationId: string) {
+  return db
+    .select({ id: finds.id, site: finds.site, title: finds.title, summary: findScores.summary, score: findScores.intent })
+    .from(notificationFinds)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .innerJoin(findScores, ofScore)
+    .where(and(toldBy(notificationId, 'push'), eq(workspaceFinds.status, 'new'), isNull(workspaceFinds.savedAt)))
+    .orderBy(desc(findScores.intent), asc(finds.id));
+}
+
+/** Sends a notification to a device and records how that went. Returns false when the device takes no more. Throws, after logging, when it was not sent, so it is tried again. */
+async function deliver(db: Database, settings: PushSettings, device: typeof pushDevices.$inferSelect, notificationId: string, message: PushMessage, { logger, now, signal }: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<boolean> {
+  const { id: deviceId } = device;
+  const isDevice = eq(pushDevices.id, deviceId);
+  let taken: boolean;
+  try {
+    taken = await post(logger, settings, device, message, signal);
+  } catch (err) {
+    logger.error({ err, notificationId, deviceId }, 'Notification not sent');
+    // A worker that was told to stop cut it off itself, so nothing is wrong with the device.
+    if (!signal.aborted) await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
+    throw err;
+  }
+  await db.update(pushDevices).set(taken ? { failedAt: null } : { endedAt: now }).where(isDevice);
+  if (!taken) logger.warn({ notificationId, deviceId }, 'Device takes no more notifications; its user is told to turn them on again');
+  return taken;
+}
+
 /**
  * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
  * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
  * goes too, so its finds are told of once the search runs again. A refusal is tried again: a notification that arrives twice
  * shows once, by its tag.
  */
-export async function sendPush(db: Database, settings: PushSettings, payload: unknown, { logger, now, signal }: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
+export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
+  const { logger, now } = context;
   const { notificationId, deviceId } = pushPayload.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
@@ -150,36 +181,14 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
     .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
     .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
     .where(isThis);
-  const told = await db
-    .select({ id: finds.id, site: finds.site, title: finds.title, summary: findScores.summary, score: findScores.intent })
-    .from(notificationFinds)
-    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
-    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
-    .innerJoin(findScores, ofScore)
-    .where(and(toldBy(notificationId, 'push'), eq(workspaceFinds.status, 'new'), isNull(workspaceFinds.savedAt)))
-    .orderBy(desc(findScores.intent), asc(finds.id));
+  const told = await unseenFinds(db, notificationId);
   const { device, search } = row ?? {};
   if (!search) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
   if (!device || !search || told.length === 0) {
     logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen or came before it was turned on');
     return;
   }
-  const isDevice = eq(pushDevices.id, deviceId);
-  let taken: boolean;
-  try {
-    taken = await post(logger, settings, device, pushMessage(notificationId, search, told), signal);
-  } catch (err) {
-    logger.error({ err, notificationId, deviceId }, 'Notification not sent');
-    // A worker that was told to stop cut it off itself, so nothing is wrong with the device.
-    if (!signal.aborted) await db.update(pushDevices).set({ failedAt: now }).where(isDevice);
-    throw err;
-  }
-  if (!taken) {
-    await db.update(pushDevices).set({ endedAt: now }).where(isDevice);
-    logger.warn({ notificationId, deviceId }, 'Device takes no more notifications; its user is told to turn them on again');
-    return;
-  }
-  await db.update(pushDevices).set({ failedAt: null }).where(isDevice);
+  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, search, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })

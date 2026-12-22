@@ -142,14 +142,14 @@ async function linkQueries(tx: Queryable, keys: KeySettings, workspaceId: string
  */
 export async function saveSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, input: NewSearch, now: Date): Promise<string> {
   const search = validSearch(logger, workspaceId, input);
-  return db.transaction(async tx => {
+  const saved = await db.transaction(async tx => {
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now), notifySince: notify ? now : null }).returning({ id: searches.id }));
-    const asked = await linkQueries(tx, keys, workspaceId, lifetime, id, search, now);
-    logger.debug({ workspaceId, searchId: id, phrases: search.phrases.length, providers: search.routes.length, queries: asked }, 'Search saved');
-    return id;
+    return { id, queries: await linkQueries(tx, keys, workspaceId, lifetime, id, search, now) };
   });
+  logger.debug({ workspaceId, searchId: saved.id, phrases: search.phrases.length, providers: search.routes.length, queries: saved.queries }, 'Search saved');
+  return saved.id;
 }
 
 const searchOf = (workspaceId: string, searchId: string) => and(eq(searches.id, searchId), eq(searches.workspaceId, workspaceId));
