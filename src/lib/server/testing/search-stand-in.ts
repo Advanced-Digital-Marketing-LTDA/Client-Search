@@ -21,6 +21,8 @@ export interface Answer {
   delayMs?: number;
   /** Sends the status and headers, then never finishes the body. */
   stallBody?: boolean;
+  /** Sends the status and headers, then breaks the connection off within the body. */
+  cutBody?: boolean;
 }
 
 export interface SearchStandIn {
@@ -62,6 +64,7 @@ export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
         if (response.destroyed) return;
         response.writeHead(next.status ?? 200, { 'content-type': 'application/json', ...next.headers });
         if (next.stallBody) response.write(text.slice(0, 1));
+        else if (next.cutBody) response.write(text.slice(0, 1), () => response.destroy());
         else response.end(text);
       }, next.delayMs ?? 0);
     });

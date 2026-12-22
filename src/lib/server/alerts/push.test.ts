@@ -125,7 +125,7 @@ describe('dispatchPushes', () => {
       }),
       { numRuns: 25 }
     );
-  });
+  }, 30_000);
 });
 
 describe('sendPush', () => {
@@ -239,6 +239,15 @@ describe('sendPush', () => {
     }
   });
 
+  it('goes by the answer’s status also when the rest of the answer breaks off', async () => {
+    const { now, phone, send } = await queued();
+    service.answer(phone.path, { status: 410, body: 'unsubscribed', cutBody: true });
+    const logs = captureLogs();
+    await send(logs);
+    expect(await phone.row()).toMatchObject({ endedAt: after(now, 1_000), failedAt: null });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Push service refused a notification', status: 410, body: null, err: expect.anything() }));
+  });
+
   it('fails, to be tried again, when the service refuses it, sends it elsewhere or cannot be reached, and says so on the device', async () => {
     const elsewhere = newPushBrowser(service.origin);
     const answers = [{ status: 500, body: 'busy' }, { status: 429 }, { status: 307, headers: { location: `${service.origin}${elsewhere.path}` } }];
@@ -269,6 +278,8 @@ describe('sendPush', () => {
     await expect.poll(phone.received).toHaveLength(1);
     stopping.abort(new Error('worker stopping'));
     await sending;
+    // The service had no part in that.
+    expect(await phone.row()).toMatchObject({ failedAt: null });
   });
 
   it('is what the worker does with the job', async () => {

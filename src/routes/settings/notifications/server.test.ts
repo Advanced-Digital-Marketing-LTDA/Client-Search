@@ -51,11 +51,11 @@ describe('the notifications page', () => {
     expect(await devicesOn(phone)).toEqual([]);
   });
 
-  it('names the searches of the workspace that notify its owner', async () => {
+  it('names the searches of the workspace that notify its owner, and which of them are paused', async () => {
     const owner = await newOwner(app.connection.db);
-    const search = { workspaceId: owner.workspaceId, phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: new Date() } as const;
-    await app.connection.db.insert(searches).values([{ ...search, name: 'Pools', notifySince: new Date() }, { ...search, name: 'Spas' }].map(each => ({ ...each, phrases: [...each.phrases], exclusions: [], routes: [] })));
-    expect(await page(await signIn(owner))).toMatchObject({ data: { searches: 2, notifying: ['Pools'] } });
+    const search = { workspaceId: owner.workspaceId, phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', notifySince: new Date() } as const;
+    await app.connection.db.insert(searches).values([{ ...search, name: 'Pools' }, { ...search, name: 'Ponds', pausedAt: new Date() }, { ...search, name: 'Spas', notifySince: null }].map((each, at) => ({ ...each, createdAt: new Date(at), phrases: [...each.phrases], exclusions: [], routes: [] })));
+    expect(await page(await signIn(owner))).toMatchObject({ data: { searches: 3, notifying: [{ name: 'Pools', paused: false }, { name: 'Ponds', paused: true }] } });
   });
 
   it('refuses what is not a subscription, or one on a service it does not know, and logs neither address', async () => {
@@ -78,6 +78,11 @@ describe('the notifications page', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Notifications not changed for a device', service: '10.0.0.1' }));
     expect(logs.raw()).not.toContain(elsewhere.path);
     expect(await devicesOn(browser)).toEqual([]);
+  });
+
+  it('fails loudly, rather than blame the browser, when what it sent does not arrive', async () => {
+    const event = await webEvent(app.connection, '/settings/notifications?/on', { method: 'POST', token: (await signIn()).token, body: 'cut off' });
+    await expect((actions.on as Run)(event as never)).rejects.toThrow();
   });
 
   it('answers 404 to a device that is another user’s or unknown, and leaves it on', async () => {

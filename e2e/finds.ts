@@ -1,12 +1,14 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { dispatchAlerts } from '../src/lib/server/alerts/dispatch.js';
 import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
+import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
 import { finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
+import { TEST_PUSH } from '../src/lib/server/testing/alerts.js';
 import { newFind } from '../src/lib/server/testing/finds.js';
 import { captureLogs } from '../src/lib/server/testing/log-capture.js';
 
@@ -39,25 +41,35 @@ export async function giveReply(email: string, link: string, text: string): Prom
   });
 }
 
+const sessionsOf = (db: Database, email: string) => db.select({ id: sessions.id }).from(sessions).innerJoin(users, eq(users.id, sessions.userId)).where(eq(users.email, email));
+
 /** Ends the notifications of a user's devices, as the worker does when their push service says they are gone. */
 export async function endDevices(email: string): Promise<void> {
   await inWorkspaceOf(email, async db => {
-    const signedIn = db.select({ id: sessions.id }).from(sessions).innerJoin(users, eq(users.id, sessions.userId)).where(eq(users.email, email));
-    await db.update(pushDevices).set({ endedAt: new Date() }).where(inArray(pushDevices.sessionId, signedIn));
+    await db.update(pushDevices).set({ endedAt: new Date() }).where(inArray(pushDevices.sessionId, sessionsOf(db, email)));
   });
 }
 
-/** Queues every email of new finds that is due and sends the queued ones, as the app's worker does each minute; one running beside the suite may send some. */
-export async function emailNewFinds(email: string): Promise<void> {
+/** Moves the address of a user's devices to a stand-in for their push service on this machine. */
+export async function moveDevices(email: string, endpoint: string): Promise<void> {
+  await inWorkspaceOf(email, async db => {
+    await db.update(pushDevices).set({ endpoint }).where(inArray(pushDevices.sessionId, sessionsOf(db, email)));
+  });
+}
+
+/** Queues every alert of new finds that is due and sends the queued ones, as the app's worker does each minute; one running beside the suite may send some. */
+export async function sendAlerts(email: string): Promise<void> {
   await inWorkspaceOf(email, async db => {
     const { logger } = captureLogs();
     const alerts = { mailer: createMailer(`smtp://127.0.0.1:${process.env.E2E_SMTP_PORT}`, 'ClientSearch <alerts@e2e.clientsearch.example>', logger), origin: new URL(process.env.APP_URL!).origin };
+    const { signal } = new AbortController();
     await dispatchAlerts(db, logger, new Date());
     for (;;) {
       const now = new Date();
-      const job = await claimJob(db, logger, { workerId: 'e2e', kinds: [EMAIL_JOB], now, leaseMs: LEASE_MS });
+      const job = await claimJob(db, logger, { workerId: 'e2e', kinds: [EMAIL_JOB, PUSH_JOB], now, leaseMs: LEASE_MS });
       if (!job) return;
-      await sendAlert(db, alerts, job.payload, { job, logger, now });
+      if (job.kind === EMAIL_JOB) await sendAlert(db, alerts, job.payload, { job, logger, now });
+      else await sendPush(db, TEST_PUSH, job.payload, { logger, now, signal });
       await completeJob(db, logger, job, new Date());
     }
   });
@@ -65,11 +77,12 @@ export async function emailNewFinds(email: string): Promise<void> {
 
 /**
  * Stores finds with these titles in the workspace a user owns, as the worker would after its search "Pools", newest
- * first, and returns their links. The search is paused, unless it is to email each find at once.
+ * first, and returns their links. The search is paused, unless it is to email each find at once or to notify the user's
+ * devices.
  */
-export async function giveFinds(email: string, titles: readonly string[], { emailed = false } = {}): Promise<string[]> {
+export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false } = {}): Promise<string[]> {
   return inWorkspaceOf(email, async (db, owned) => {
-    const [search] = await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : { pausedAt: new Date() }) }).returning({ id: searches.id });
+    const [search] = await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id });
     const links: string[] = [];
     for (const [at, title] of titles.entries()) {
       const { id, url: link } = await newFind(db);

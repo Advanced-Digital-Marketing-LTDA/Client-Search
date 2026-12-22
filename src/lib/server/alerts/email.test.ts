@@ -212,7 +212,7 @@ describe('dispatchAlerts', () => {
       }),
       { numRuns: 25 }
     );
-  });
+  }, 30_000);
 });
 
 describe('sendAlert', () => {

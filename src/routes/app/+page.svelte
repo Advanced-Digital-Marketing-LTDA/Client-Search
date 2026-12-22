@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { navigating } from '$app/state';
   import FindFacts from '#lib/components/FindFacts.svelte';
   import { DONE, KIND_NAMES, listAddress, STATUS_NAMES } from '#lib/finds.js';
@@ -104,7 +105,7 @@
       {#each inbox.finds as find (find.id)}
         <li class="card">
           <!-- Opening a find marks it as opened, so its page is not loaded before it is asked for. -->
-          <h2><a href="/app/finds/{find.id}" data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
+          <h2><a href={resolve('/app/finds/[id]', { id: find.id })} data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
           <FindFacts {find} now={inbox.now} />
           <div class="actions">
             <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>

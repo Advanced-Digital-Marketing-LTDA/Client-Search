@@ -17,7 +17,7 @@ export const load: PageServerLoad = async event => {
     publicKey: appServices().pushKey,
     devices: await devicesOf(db, event.locals.log, signedIn(event).session),
     searches: searches.length,
-    notifying: searches.filter(search => search.notifySince !== null).map(search => search.name)
+    notifying: searches.filter(search => search.notifySince !== null).map(({ name, pausedAt }) => ({ name, paused: pausedAt !== null }))
   };
 };
 
@@ -28,8 +28,9 @@ const refused = (event: RequestEvent, context: Record<string, unknown>) => event
 
 /** The subscription a browser gave the page, or null, after logging why, when it cannot be read. */
 async function subscriptionIn(event: RequestEvent): Promise<PushSubscription | null> {
+  const form = await event.request.formData();
   try {
-    return pushSubscription.parse(JSON.parse(String((await event.request.formData()).get('subscription'))));
+    return pushSubscription.parse(JSON.parse(String(form.get('subscription'))));
   } catch (err) {
     refused(event, { reason: whyUnread(err) });
     return null;
