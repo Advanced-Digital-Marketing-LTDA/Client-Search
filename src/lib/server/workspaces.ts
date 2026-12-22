@@ -35,6 +35,11 @@ export async function ownedWorkspaceOf(db: Queryable, logger: Logger, userId: st
   return row ? { id: row.id, name: row.name, lifetime: row.lifetimeAt !== null, previewed: row.previewedAt !== null } : null;
 }
 
+/** Whether a user belongs to a workspace, their own or another's. */
+export async function inWorkspace(db: Queryable, userId: string): Promise<boolean> {
+  return (await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, userId)).limit(1)).length > 0;
+}
+
 /** The workspace the signed-in user owns, whose searches or finds only they may see and change. A member of another's is refused. */
 export async function ownWorkspace(event: Pick<RequestEvent, 'locals'>, what: 'searches' | 'finds'): Promise<OwnedWorkspace> {
   const { user } = signedIn(event);

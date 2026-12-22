@@ -39,7 +39,10 @@ export const actions: Actions = {
   delete: async event => {
     const workspace = await workspaceOf(event);
     if (!workspace) return notOwner(event);
-    if (!(await deleteBusiness(webDatabase().db, event.locals.log, workspace.id))) return formError(404, 'There is no business profile to delete.');
+    if (!(await deleteBusiness(webDatabase().db, event.locals.log, workspace.id))) {
+      event.locals.log.warn({ workspaceId: workspace.id }, 'Business profile not deleted: there was none');
+      return formError(404, 'There is no business profile to delete.');
+    }
     return { deleted: true };
   }
 };

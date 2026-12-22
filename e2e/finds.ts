@@ -8,6 +8,8 @@ import { captureLogs } from '../src/lib/server/testing/log-capture.js';
 export async function giveFinds(email: string, titles: readonly string[]): Promise<string[]> {
   const url = process.env.E2E_DATABASE_URL;
   if (!url) throw new Error('Set E2E_DATABASE_URL to the DATABASE_URL of the app under test');
+  const { hostname } = new URL(url);
+  if (!['127.0.0.1', 'localhost'].includes(hostname)) throw new Error(`E2E_DATABASE_URL names a database on ${hostname}; these tests write finds to it, so it must be on this machine`);
   const { db, pool } = connect(url, captureLogs().logger, { applicationName: 'clientsearch-e2e', max: 1 });
   try {
     const [owned] = await db

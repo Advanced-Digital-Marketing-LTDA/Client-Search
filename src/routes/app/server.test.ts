@@ -133,6 +133,9 @@ describe('the list of finds', () => {
     expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
     const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 70 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
     expect(new Set(await idsOf(user))).toEqual(new Set(kept));
+    // Hiding is an action too, so the list of hidden finds holds each of them, whatever it scored.
+    const hidden = await addFind(user, { score: 1, status: 'hidden' });
+    expect(await idsOf(user, 'show=hidden')).toEqual([hidden]);
     // A score the user picks holds for every find.
     expect(new Set(await idsOf(user, 'score=70'))).toEqual(new Set([under, kept[0], kept[2]]));
     expect(await idsOf(user, 'score=0')).toHaveLength(7);
@@ -186,6 +189,14 @@ describe('the list of finds', () => {
     expect(await listOf(member)).toEqual({ email: member.email, inbox: null });
     await expect(ask(loadList, undefined)).rejects.toThrow(SIGNED_OUT);
   });
+
+  it('fails, logged, for a user who belongs to no workspace at all', async () => {
+    const user = await newUser();
+    await db().delete(memberships).where(eq(memberships.userId, user.id));
+    const logs = captureLogs();
+    expect(await ask(loadList, user, { logs })).toMatchObject({ error: { status: 500, message: 'Your account has no workspace. Contact support with the reference on this page.' } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'User belongs to no workspace', userId: user.id }));
+  });
 });
 
 describe('the buttons of a find in the list', () => {
@@ -229,7 +240,9 @@ describe('the buttons of a find in the list', () => {
     const id = await addFind(owner);
     const [stranger, member] = [await newUser(), await memberOf(owner)];
     for (const button of ['save', 'unsave', 'hide', 'unhide'] as const) {
-      expect(await press(stranger, button, id)).toEqual(GONE);
+      const logs = captureLogs();
+      expect(await press(stranger, button, id, logs)).toEqual(GONE);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find not changed: the workspace has no such find', workspaceId: await workspaceIdOf(stranger), findId: id, change: button }));
       expect(await press(owner, button, randomUUID())).toEqual(GONE);
       expect(await press(owner, button, 'all')).toEqual({ failure: { status: 400, data: { errors: { find: 'Pick a find from the list.' }, values: { find: 'all' } } } });
       expect(await press(member, button, id)).toEqual(NOT_OWNER);
@@ -239,12 +252,20 @@ describe('the buttons of a find in the list', () => {
   });
 });
 
+it('refuses to store a hidden find without where it stood, or where another stood before it was hidden', async () => {
+  const user = await newUser();
+  const id = await addFind(user);
+  const refused: Partial<typeof workspaceFinds.$inferInsert>[] = [{ status: 'hidden' }, { status: 'hidden', statusBeforeHidden: 'hidden' }, { statusBeforeHidden: 'opened' }];
+  for (const change of refused) await expect(db().update(workspaceFinds).set(change).where(eq(workspaceFinds.findId, id))).rejects.toMatchObject({ cause: { constraint: 'workspace_finds_before_hidden' } });
+  expect(await stored(user, id)).toMatchObject({ status: 'new', statusBeforeHidden: null });
+});
+
 describe('the 90-day cleanup', () => {
   it('keeps a find saved here until it is unsaved', async () => {
     // Long before the rows of any other test, since the cleanup deletes whatever is due in the whole database.
     const now = new Date('1990-06-01T00:00:00.000Z');
     const user = await newUser();
-    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'won' })];
+    const [kept, dropped] = [await addFind(user, { firstSeenAt: new Date(now.getTime() - 400 * DAY) }), await addFind(user, { firstSeenAt: new Date(now.getTime() - 91 * DAY), status: 'hidden' })];
     await press(user, 'save', kept);
     await sweepRetention(db(), quiet(), now);
     expect(await idsOf(user)).toEqual([kept]);

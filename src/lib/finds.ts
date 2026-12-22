@@ -1,4 +1,5 @@
 import type { FindType } from './server/ai/find-types.js';
+import type { FindButton } from './server/find-actions.js';
 import type { FindQuery, FindStatus } from './server/finds.js';
 
 /** What each kind of find is called. */
@@ -6,6 +7,9 @@ export const KIND_NAMES: Record<FindType, string> = { request: 'Request for work
 
 /** What each status is called. */
 export const STATUS_NAMES: Record<FindStatus, string> = { new: 'New', opened: 'Opened', contacted: 'Contacted', won: 'Won', lost: 'Lost', hidden: 'Hidden' };
+
+/** What a page says once a find's button did its work. */
+export const DONE: Record<FindButton, string> = { save: 'Saved. It stays until you unsave it.', unsave: 'Unsaved. The daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', hide: 'Hidden. It is in the Hidden list.', unhide: 'Unhidden. It stands where it did before.' };
 
 const UNITS = [
   ['minute', 60_000],
@@ -28,8 +32,11 @@ export function dollars(cents: number): string {
 
 const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', score: '', search: '', page: 1 };
 
-/** The query of the address that asks for a list of finds, without what the first page of the inbox leaves out. */
-export function listQuery(query: FindQuery): string {
-  const asked = (Object.keys(FIRST_LIST) as (keyof FindQuery)[]).filter(name => query[name] !== FIRST_LIST[name]);
-  return new URLSearchParams(asked.map(name => [name, String(query[name])])).toString();
+/** The address of a list of finds, without what the first page of the inbox leaves out, or of one of its finds' buttons, which comes back to it. */
+export function listAddress(query: FindQuery, button?: FindButton): string {
+  // Only its path and query are used, so the page's own origin stands.
+  const url = new URL('/app', 'https://clientsearch.invalid');
+  if (button) url.searchParams.set(`/${button}`, '');
+  for (const name of Object.keys(FIRST_LIST) as (keyof FindQuery)[]) if (query[name] !== FIRST_LIST[name]) url.searchParams.set(name, String(query[name]));
+  return `${url.pathname}${url.search}`;
 }

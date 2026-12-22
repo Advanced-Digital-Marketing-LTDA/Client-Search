@@ -70,7 +70,9 @@ describe('the business profile page', () => {
     expect((await send('delete', user)).outcome).toEqual({ data: { deleted: true } });
     expect(await page(user)).toEqual({ data: { owner: true, business: null } });
     expect(await page(other)).toEqual({ data: { owner: true, business: typed } });
-    expect((await send('delete', user)).outcome).toEqual({ failure: { status: 404, data: { errors: { form: 'There is no business profile to delete.' }, values: {} } } });
+    const { outcome, logs } = await send('delete', user);
+    expect(outcome).toEqual({ failure: { status: 404, data: { errors: { form: 'There is no business profile to delete.' }, values: {} } } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Business profile not deleted: there was none', workspaceId: await ownedBy(user) }));
   });
 
   it('shows nothing to a member of another’s workspace, and lets them change nothing', async () => {

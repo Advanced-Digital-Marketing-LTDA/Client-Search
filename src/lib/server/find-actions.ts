@@ -21,6 +21,9 @@ export type FindButton = keyof typeof FIND_BUTTONS;
 /** Makes a change to a find of the signed-in user's own workspace, named as `did` for the page to say what was done. */
 export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange) {
   const workspace = await ownWorkspace(event, 'finds');
-  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) return formError(404, 'That find is not there any more.');
+  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) {
+    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find');
+    return formError(404, 'That find is not there any more.');
+  }
   return { did };
 }

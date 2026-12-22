@@ -1,10 +1,13 @@
 <script lang="ts">
   import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   let { data, form } = $props();
   let busy = $state<'' | 'save' | 'delete'>('');
   let broken = $state<App.Error | null>(null);
   let confirming = $state(false);
+  /** Whether the user called a delete off, so its button takes the focus back. */
+  let kept = $state(false);
   const EMPTY = { industry: '', services: '', rates: '', area: '', portfolio: '' };
   /** What a refused save typed, else what is saved. */
   const values = $derived({ ...EMPTY, ...data.business, ...form?.values });
@@ -24,7 +27,7 @@
       {#if rows > 0}<textarea {name} {rows} {...limits} {...describedBy(name)} value={values[name]}></textarea>{:else}<input {name} {...limits} {...describedBy(name)} value={values[name]} />{/if}
     </label>
     <p class="muted" id="{name}-hint">{hint}</p>
-    {#if errors[name]}<p class="error" id="{name}-error">{errors[name]}</p>{/if}
+    {#if errors[name]}<p class="error" id="{name}-error" role="alert">{errors[name]}</p>{/if}
   </div>
 {/snippet}
 
@@ -52,11 +55,11 @@
     {#if data.business}
       <form method="POST" action="?/delete" class="stack" {@attach submitting(asked, error => (broken = error))}>
         {#if confirming}
-          <p>Delete everything in your business profile?</p>
+          <p tabindex="-1" {@attach focused}>Delete everything in your business profile?</p>
           <button class="danger" disabled={busy !== ''}>{busy === 'delete' ? 'Deleting…' : 'Yes, delete business profile'}</button>
-          <button type="button" onclick={() => (confirming = false)}>Keep business profile</button>
+          <button type="button" onclick={() => ([confirming, kept] = [false, true])}>Keep business profile</button>
         {:else}
-          <button type="button" class="danger" onclick={() => (confirming = true)}>Delete business profile</button>
+          <button type="button" class="danger" {@attach kept && focused} onclick={() => (confirming = true)}>Delete business profile</button>
         {/if}
       </form>
     {/if}
@@ -66,4 +69,5 @@
 <style>
   .field { display: grid; gap: .35rem; }
   .field p { margin: 0; }
+  textarea { resize: vertical; }
 </style>

@@ -18,6 +18,7 @@ test('a new user fills in the business profile, corrects a link, goes on to a se
   await page.getByLabel('Links to past work').fill('https://pools.example/work');
   await save.click();
   await expect(page.getByRole('status')).toHaveText('Saved. Build a search');
+  await expect(page.getByLabel('Services you offer')).toHaveValue('Gunite pools and spas');
   // A save that fails takes the answer of the one before it away.
   await page.route('**/settings/business?/save', route => route.abort());
   await save.click();
@@ -34,6 +35,10 @@ test('a new user fills in the business profile, corrects a link, goes on to a se
   await expect(page).toHaveURL(/\/app\/searches\/new$/);
 
   await page.goto('/settings/business');
+  await page.getByRole('button', { name: 'Delete business profile' }).click();
+  await expect(page.getByText('Delete everything in your business profile?')).toBeFocused();
+  await page.getByRole('button', { name: 'Keep business profile' }).click();
+  await expect(page.getByRole('button', { name: 'Delete business profile' })).toBeFocused();
   await page.getByRole('button', { name: 'Delete business profile' }).click();
   await page.getByRole('button', { name: 'Yes, delete business profile' }).click();
   await expect(page.getByRole('status')).toContainText('Deleted.');
