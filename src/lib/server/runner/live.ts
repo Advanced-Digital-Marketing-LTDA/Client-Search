@@ -87,6 +87,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
   };
   let handling: BlueskyPost | null = null;
   let leftOut: number | null = null;
+  const failedOn = () => handling?.seq ?? null;
   const onPost = async (post: BlueskyPost) => {
     // Jetstream sends the event at the cursor again, which a post left out would otherwise fail on once more.
     if (post.seq === leftOut) return;
@@ -131,7 +132,8 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       await listenToJetstream({ endpoint: settings.endpoint, logger, signal, cursor, onPost, retry: settings.retry, idleMs: settings.idleMs });
     } catch (err) {
       if (!(err instanceof JetstreamStopped)) throw err;
-      cursor = err.cursor ?? cursor;
+      // Before any post was handled there is no place to go back to but the post it failed on, which Jetstream sends again.
+      cursor = err.cursor ?? cursor ?? failedOn();
       stuck = stuck !== null && stuck.cursor === cursor ? { cursor, failures: stuck.failures + 1 } : { cursor, failures: 1 };
       if (stuck.failures >= settings.giveUpAfter) {
         await passOver(err, stuck.failures);

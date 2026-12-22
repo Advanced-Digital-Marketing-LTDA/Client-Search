@@ -45,6 +45,20 @@ function listen(settings: LiveSettings, clock: () => Date = () => new Date(), on
   return { stop, logs, done: listenToBluesky(on, logs.logger, settings, stop.signal, clock) };
 }
 
+/** Has the database refuse to store the post while `work` runs, or until it calls `allow`. */
+async function refusing(seq: number, work: (allow: () => Promise<unknown>) => Promise<void>): Promise<void> {
+  const owner = ownerConnection();
+  const constraint = sql.identifier(`refuses_${seq}`);
+  const allow = () => owner.db.execute(sql`alter table ${finds} drop constraint if exists ${constraint}`);
+  await owner.db.execute(sql`alter table ${finds} add constraint ${constraint} check (url <> ${sql.raw(`'${postUrl(seq)}'`)}) not valid`);
+  try {
+    await work(allow);
+  } finally {
+    await allow();
+    await owner.pool.end();
+  }
+}
+
 describe('listenToBluesky', () => {
   it('gives each new post to every workspace with a search it matches that is not paused, and starts again where it stopped', async () => {
     await db.delete(streamCursors).where(eq(streamCursors.stream, BLUESKY_STREAM));
@@ -142,10 +156,7 @@ describe('listenToBluesky', () => {
     const phrase = newPhrase();
     await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const seq = 5_000_000 + Math.floor(Math.random() * 1_000_000);
-    const owner = ownerConnection();
-    const constraint = sql.identifier(`refuses_${seq}`);
-    await owner.db.execute(sql`alter table ${finds} add constraint ${constraint} check (url <> ${sql.raw(`'${postUrl(seq)}'`)}) not valid`);
-    try {
+    await refusing(seq, async () => {
       const listening = listen(settingsOf());
       let connection = await standIn.connection();
       connection.send(jetstreamPost(seq - 1, {}, phrase));
@@ -162,10 +173,7 @@ describe('listenToBluesky', () => {
       expect(listening.logs.lines().filter(line => line.msg === 'Bluesky post left out: it failed again and again')).toEqual([expect.objectContaining({ level: 50, seq, failures: 3, uri: expect.stringContaining(String(seq)), err: expect.anything() })]);
       listening.stop.abort();
       await listening.done;
-    } finally {
-      await owner.db.execute(sql`alter table ${finds} drop constraint ${constraint}`);
-      await owner.pool.end();
-    }
+    });
   });
 
   it('gives up, failing the worker, when the database does not take its place either, without passing the post', async () => {
@@ -189,6 +197,27 @@ describe('listenToBluesky', () => {
     expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it could not save its place past a post it failed on', cursor: 30, seq: 31, failures: 3 }));
     expect(listening.logs.lines().filter(line => line.msg === 'Bluesky listener stopped on a failure; it listens again after a wait')).toHaveLength(2);
     expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
+  it('starts again at the first post when it fails on that one, with no place saved yet', async () => {
+    await db.delete(streamCursors).where(eq(streamCursors.stream, BLUESKY_STREAM));
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 6_000_000 + Math.floor(Math.random() * 1_000_000);
+    await refusing(seq, async allow => {
+      const listening = listen(settingsOf());
+      const connection = await standIn.connection();
+      expect(connection.query.get('cursor')).toBeNull();
+      connection.send(jetstreamPost(seq, {}, phrase));
+      const again = await standIn.connection();
+      expect(again.query.get('cursor')).toBe(String(seq));
+      await allow();
+      again.send(jetstreamPost(seq, {}, phrase));
+      await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
+      listening.stop.abort();
+      await listening.done;
+    });
   });
 
   it('gives up when the stream itself keeps failing on the same event, with no post to leave out', async () => {
