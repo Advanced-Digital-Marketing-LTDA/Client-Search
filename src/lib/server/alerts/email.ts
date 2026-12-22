@@ -130,7 +130,7 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
     return;
   }
   if (notification.attemptedAt !== null) {
-    await db.update(notifications).set({ failedAt: now }).where(isThis);
+    await db.update(notifications).set({ failedAt: now }).where(and(isThis, isNull(notifications.sentAt)));
     logger.error({ notificationId, workspaceId, attemptedAt: notification.attemptedAt }, 'Email alert given up: a worker stopped while sending it, so it may have arrived and is not sent again');
     return;
   }
@@ -150,7 +150,12 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
   const { id: searchId, name, emailKey } = search;
   if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails, so notification ${notificationId} cannot be sent`);
   const mail = findsMessage(await ownersEmail(db, notification), origin, { id: searchId, name, emailKey }, told, now);
-  await db.update(notifications).set({ attemptedAt: now }).where(isThis);
+  // Only one worker sends it, also when one stalled past its lease and another took its job over.
+  const claimed = await db.update(notifications).set({ attemptedAt: now }).where(and(isThis, isNull(notifications.attemptedAt))).returning({ id: notifications.id });
+  if (claimed.length === 0) {
+    logger.warn({ notificationId, workspaceId }, 'Email alert left to the worker that is already sending it');
+    return;
+  }
   try {
     await mailer.send(mail, 'new finds');
   } catch (err) {
@@ -164,7 +169,7 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
     logger.error({ err, notificationId, workspaceId, attempt: job.attempt }, 'Email alert not sent: the mail server refused it');
     throw err;
   }
-  await db.update(notifications).set({ sentAt: now }).where(isThis);
+  await db.update(notifications).set({ sentAt: now, failedAt: null }).where(isThis);
   logger.info({ notificationId, workspaceId, searchId, finds: told.length }, 'Email alert sent');
 }
 

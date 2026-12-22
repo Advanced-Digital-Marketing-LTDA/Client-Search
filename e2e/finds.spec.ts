@@ -5,6 +5,11 @@ import { expect, test } from './fixtures.js';
 
 const titles = (page: Page) => page.getByRole('list').getByRole('heading', { level: 2 });
 const lists = (page: Page, name: string) => page.getByRole('navigation', { name: 'Lists of finds' }).getByRole('link', { name, exact: true });
+/** Opens a list and waits for it, since the filters submit the list that shows. */
+async function openList(page: Page, name: string) {
+  await lists(page, name).click();
+  await expect(lists(page, name)).toHaveAttribute('aria-current', 'page');
+}
 
 test('work through the inbox: narrow it, save and hide finds, open one and its post, and record how it went', async ({ page, context }) => {
   const address = email('finds');
@@ -19,22 +24,22 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(page.getByRole('status')).toHaveText('Hidden. It is in the Hidden list.');
   await expect(titles(page)).toHaveText(['Deck builder wanted', 'Fence builder wanted']);
   await page.getByRole('button', { name: 'Save Fence builder wanted' }).click();
-  await lists(page, 'Saved').click();
+  await openList(page, 'Saved');
   await expect(titles(page)).toHaveText(['Fence builder wanted']);
-  await lists(page, 'Hidden').click();
+  await openList(page, 'Hidden');
   // The list a button was pressed in stays open.
   await page.getByRole('button', { name: 'Unhide Pool builder wanted' }).click();
   await expect(page.getByText('None hidden.')).toBeVisible();
   await expect(lists(page, 'Hidden')).toHaveAttribute('aria-current', 'page');
 
-  await lists(page, 'Inbox').click();
+  await openList(page, 'Inbox');
   await page.getByLabel('Lowest score').selectOption('90');
   await page.getByRole('button', { name: 'Show finds' }).click();
   await expect(page).toHaveURL(/score=90/);
   await expect(titles(page)).toHaveText(['Pool builder wanted']);
 
   // Resting on a find does not open it; its page does.
-  await lists(page, 'New').click();
+  await openList(page, 'New');
   await page.getByLabel('Lowest score').selectOption('');
   await page.getByRole('button', { name: 'Show finds' }).click();
   const deck = page.getByRole('link', { name: 'Deck builder wanted', exact: true });
@@ -69,7 +74,7 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await page.getByRole('button', { name: 'Save your progress' }).click();
   await expect(page.getByRole('status')).toHaveText('Your changes are saved.');
   await page.getByRole('link', { name: 'Back to your finds' }).click();
-  await lists(page, 'Won').click();
+  await openList(page, 'Won');
   await titles(page).getByRole('link', { name: 'Deck builder wanted' }).click();
   await expect(page.getByLabel('Notes')).toHaveValue('Signed on Monday');
   await expect(page.getByLabel('Value won')).toHaveValue('$12,500');
@@ -128,7 +133,7 @@ test('a list opened while a find is still being saved stays open and shows it', 
     await route.continue();
   });
   await page.getByRole('button', { name: 'Save Pool builder wanted' }).click();
-  await lists(page, 'Saved').click();
+  await openList(page, 'Saved');
   await expect(page.getByText('None saved yet.')).toBeVisible();
   answer();
   await expect(titles(page)).toHaveText(['Pool builder wanted']);
