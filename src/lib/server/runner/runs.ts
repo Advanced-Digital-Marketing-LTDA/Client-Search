@@ -381,6 +381,19 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
   return counts;
 }
 
+/** Gives a stored find with its score to the workspaces it was scored for that still exist and do not have it yet, and returns how many got it. */
+async function giveFind(tx: Queryable, { findId, scores }: { findId: string; scores: ScoredFind['scores'] }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<number> {
+  let given = 0;
+  for (const { recipient: { workspaceId, searchId }, score } of scores) {
+    if (!kept.workspaces.has(workspaceId)) continue;
+    const added = await tx.insert(workspaceFinds).values({ workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
+    if (added.length === 0) continue;
+    await tx.insert(findScores).values({ workspaceId, findId, ...score, scoredAt: now });
+    given += 1;
+  }
+  return given;
+}
+
 /**
  * Stores scored finds once each, leaving out any whose link a retention sweep expired meanwhile, and gives each with its
  * score to the workspaces it was scored for, unless they got it meanwhile. A workspace keeps its finds when their search
@@ -398,14 +411,7 @@ export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now:
       .onConflictDoNothing({ target: finds.urlHash });
     const [stored] = await tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, urlHash));
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);
-    for (const { recipient, score } of scores) {
-      const { workspaceId, searchId } = recipient;
-      if (!kept.workspaces.has(workspaceId)) continue;
-      const added = await tx.insert(workspaceFinds).values({ workspaceId, findId: stored.id, searchId: kept.searches.has(searchId) ? searchId : null }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
-      if (added.length === 0) continue;
-      await tx.insert(findScores).values({ workspaceId, findId: stored.id, ...score, scoredAt: now });
-      given += 1;
-    }
+    given += await giveFind(tx, { findId: stored.id, scores }, kept, now);
   }
   return { stored: scored.length - expired.size, given, expired: expired.size };
 }
