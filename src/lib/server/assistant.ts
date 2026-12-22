@@ -135,6 +135,12 @@ async function findAsked(db: Queryable, ask: Ask) {
   return find ?? null;
 }
 
+/** The find's reply idea when it was written before, or null. */
+async function writtenReply(db: Queryable, ask: Ask): Promise<{ text: string } | null> {
+  const [idea] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
+  return idea?.text ? { text: idea.text } : null;
+}
+
 function missing(logger: Logger, ask: Ask): 'missing' {
   logger.debug(ask, 'No reply idea: the workspace has no such find');
   return 'missing';
@@ -229,8 +235,8 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   const ask: Ask = { workspaceId, findId };
   const find = await findAsked(db, ask);
   if (find === null) return missing(logger, ask);
-  const [written] = await db.select({ text: replyIdeas.text }).from(replyIdeas).where(replyOf(ask));
-  if (written?.text) return { text: written.text };
+  const written = await writtenReply(db, ask);
+  if (written !== null) return written;
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
   const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
