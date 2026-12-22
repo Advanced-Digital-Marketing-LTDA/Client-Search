@@ -66,6 +66,15 @@ async function searchAll(context: PreviewContext, signal: AbortSignal, workspace
   return found;
 }
 
+/** Logs why a preview was not made, and returns the error to throw for it: when its time was up, one that names the step it was at. */
+function notMade({ logger, signal }: PreviewContext, workspaceId: string, at: { timeout: AbortSignal; scoring: boolean }, err: unknown): unknown {
+  const { scoring } = at;
+  const late = at.timeout.aborted && !signal.aborted;
+  logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
+  if (!late) return err;
+  return scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
+}
+
 /** Searches, and scores the newest of what it finds, within the time a preview may take. */
 async function makePreview(context: PreviewContext, workspaceId: string, search: ValidSearch): Promise<Preview> {
   const timeout = AbortSignal.timeout(context.timeoutMs);
@@ -79,10 +88,7 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
     signal.throwIfAborted();
     return { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
   } catch (err) {
-    const late = timeout.aborted && !context.signal.aborted;
-    context.logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
-    if (!late) throw err;
-    throw scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
+    throw notMade(context, workspaceId, { timeout, scoring }, err);
   }
 }
 
