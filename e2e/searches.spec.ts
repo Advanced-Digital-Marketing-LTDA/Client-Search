@@ -32,13 +32,14 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await page.getByLabel('What you sell, to whom and where').fill('Pool repairs');
   await expect(figure(page, 'Finds a month, about')).toHaveCount(0);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  await button('Relevant: find 1').click();
-  await button('Relevant: find 2').click();
+  const answer = (name: string) => page.getByRole('radio', { name, exact: true });
+  await answer('Relevant: find 1').click();
+  await answer('Relevant: find 2').click();
   // A second thought replaces the first.
-  await button('Not relevant: find 2').click();
-  await expect(button('Relevant: find 1')).toHaveAttribute('aria-pressed', 'true');
-  await expect(button('Relevant: find 2')).toHaveAttribute('aria-pressed', 'false');
-  await expect(button('Not relevant: find 2')).toHaveAttribute('aria-pressed', 'true');
+  await answer('Not relevant: find 2').click();
+  await expect(answer('Relevant: find 1')).toHaveAttribute('aria-checked', 'true');
+  await expect(answer('Relevant: find 2')).toHaveAttribute('aria-checked', 'false');
+  await expect(answer('Not relevant: find 2')).toHaveAttribute('aria-checked', 'true');
   const marked = page.getByText('Claude scores this search’s finds by 2 finds you marked.');
   await expect(marked).toBeVisible();
   await button('Save search').click();

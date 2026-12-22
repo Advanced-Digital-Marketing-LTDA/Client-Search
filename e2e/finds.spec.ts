@@ -61,13 +61,17 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await post.close();
 
   // One mark takes the place of the other.
-  const [relevant, irrelevant] = [page.getByRole('button', { name: 'Relevant', exact: true }), page.getByRole('button', { name: 'Not relevant' })];
+  const [relevant, irrelevant] = [page.getByRole('radio', { name: 'Relevant', exact: true }), page.getByRole('radio', { name: 'Not relevant' })];
   await relevant.click();
-  await expect(relevant).toHaveAttribute('aria-pressed', 'true');
-  await irrelevant.click();
+  await expect(relevant).toHaveAttribute('aria-checked', 'true');
+  // The arrow keys reach the other answer without giving it.
+  await relevant.press('ArrowRight');
+  await expect(irrelevant).toBeFocused();
+  await expect(irrelevant).toHaveAttribute('aria-checked', 'false');
+  await irrelevant.press('Enter');
   await expect(page.getByRole('status')).toHaveText('Marked not relevant. Pools scores its next finds by it.');
-  await expect(irrelevant).toHaveAttribute('aria-pressed', 'true');
-  await expect(relevant).toHaveAttribute('aria-pressed', 'false');
+  await expect(irrelevant).toHaveAttribute('aria-checked', 'true');
+  await expect(relevant).toHaveAttribute('aria-checked', 'false');
 
   await page.getByLabel('Where it stands').selectOption('Won');
   await page.getByLabel('Notes').fill('Signed on Monday');

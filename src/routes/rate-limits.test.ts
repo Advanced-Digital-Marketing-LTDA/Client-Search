@@ -237,7 +237,7 @@ describe('reply idea limit', () => {
     expect(LIMITS.replies).toMatchObject({ max: 30, windowMs: 3_600_000 });
     const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
     const failed = (status: number, form: string) => ({ failure: { status, data: { errors: { form }, values: {} } } });
-    const asked = async (event: { params: Record<string, string> }) => findPage.reply!(Object.assign(event, { params: { id: randomUUID() } }) as never);
+    const asked = (event: { params: Record<string, string> }) => findPage.reply!(Object.assign(event, { params: { id: randomUUID() } }) as never);
     await expectLimited(LIMITS.replies, user.id, asked as Handler, '/app/finds/1?/reply', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form: {} }), outcome => expect(outcome).toEqual(failed(404, 'That find is not there any more.')), message => failed(429, message));
   });
 });
