@@ -4,6 +4,7 @@ import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
+import { saveBusiness } from '../business.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { appConnection } from '../testing/database.js';
@@ -50,6 +51,7 @@ describe('scoreFound', () => {
   it('scores each post for each workspace by its own search, on its own key', async () => {
     const [pools, decks] = [await newRecipient({}, 'Custom pools'), await newRecipient({}, null)];
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, intent: claudeRequest(request).context.offer === 'Custom pools' ? 90 : 10 }));
+    await saveBusiness(db, captureLogs().logger, pools.workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] }, NOW);
     const posts = [newPost({ snippet: 'Call Dave at 512-555-0147' }), newPost({ title: null })];
     const before = claude.received().length;
     const { done, logs } = run(posts, [pools, decks]);
@@ -62,7 +64,10 @@ describe('scoreFound', () => {
     }
     const calls = claude.received().slice(before);
     expect(calls).toHaveLength(4);
-    for (const call of calls) expect(claudeRequest(call).context).toEqual({ offer: keyOf(call) === pools.claudeKey ? 'Custom pools' : null, phrases: ['need a pool builder'], examples: [] });
+    for (const call of calls) {
+      const mine = keyOf(call) === pools.claudeKey;
+      expect(claudeRequest(call).context).toEqual({ offer: mine ? 'Custom pools' : null, business: mine ? { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin' } : null, phrases: ['need a pool builder'], examples: [] });
+    }
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', finds: 2, scored: 4 }));
     for (const secret of ['555-0147', pools.claudeKey, decks.claudeKey]) expect(logs.raw()).not.toContain(secret);

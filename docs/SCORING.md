@@ -11,13 +11,25 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
 
-A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
 
 ## What Claude is sent
 
-Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. `askClaude()` takes only text that has been through it, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
+Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. A business profile goes through `withoutContacts()`, which leaves names that no words such as "ask for" introduce, since a town or a trade often reads as one. `askClaude()` takes only text that has been through one of them, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
 
 The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. They run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+
+## Business profile
+
+`/settings/business` holds what the workspace says of its business, one row in `business_profiles`: industry and services, and if it likes, rates, where it works and at most 10 links to past work. A new user's first page asks for it, then for a first search; both can be left for later. Only the workspace's owner sees and changes it.
+
+| Claude is sent | Industry and services | Where it works | Rates | Links |
+| --- | --- | --- | --- | --- |
+| To score a find or a preview | Yes | Yes | Yes | No |
+| To draft a search | Yes | Yes | No | No |
+| To write a reply idea | Yes | Yes | No | Only whether there are any |
+
+Where the profile and a search's offer differ, Claude is told to go by the offer. A change counts from the next find on.
 
 ## When it fails
 
@@ -33,11 +45,11 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 
-`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget and the search's offer; the post's text is not there to send. It is written on the first ask and kept in `reply_ideas`, deleted with the workspace's find.
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written on the first ask and kept in `reply_ideas`, deleted with the workspace's find.
 
 - **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrokenForm from './BrokenForm.svelte';
   import EstimateCard from '#lib/components/EstimateCard.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
@@ -160,6 +161,6 @@
   <EstimateCard {estimate} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
   {@render errorOf('form')}
-  {#if broken}<p class="error" role="alert">{broken.message}. Nothing you typed was lost, so try again. Reference: <code>{broken.requestId}</code></p>{/if}
+  <BrokenForm error={broken} />
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
 </form>

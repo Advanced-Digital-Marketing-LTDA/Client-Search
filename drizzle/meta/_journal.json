@@ -148,6 +148,13 @@
       "when": 1797955934644,
       "tag": "0020_tie_ratings_to_their_search",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797956308307,
+      "tag": "0021_add_business_profiles",
+      "breakpoints": true
     }
   ]
 }

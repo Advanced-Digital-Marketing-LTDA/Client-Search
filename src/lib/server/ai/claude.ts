@@ -26,7 +26,7 @@ export class ClaudeDeclined extends Error {}
 const KEY_REFUSED = new Set<unknown>([401, 402, 403]);
 const REQUEST_REFUSED = new Set<unknown>([400, 413, 422]);
 
-/** What a task may send Claude: every text in it has been through `forClaude`. */
+/** What a task may send Claude: every text in it has been through `forClaude` or `withoutContacts`. */
 export type Shareable = Stripped | number | boolean | null | readonly Shareable[] | { readonly [field: string]: Shareable };
 
 export interface ClaudeTask<T> {

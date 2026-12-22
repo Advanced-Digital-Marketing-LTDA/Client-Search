@@ -7,7 +7,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, businessProfiles, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -85,6 +85,12 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .innerJoin(finds, eq(finds.id, findRatings.findId))
     .where(inArray(findRatings.workspaceId, workspaceIds))
     .orderBy(asc(findRatings.ratedAt));
+  // Only its owner sees a workspace's business profile.
+  const ownedIds = workspaceRows.filter(({ role }) => role === 'owner').map(({ id }) => id);
+  const businessRows = await db
+    .select({ workspaceId: businessProfiles.workspaceId, industry: businessProfiles.industry, services: businessProfiles.services, rates: businessProfiles.rates, area: businessProfiles.area, portfolio: businessProfiles.portfolio, updatedAt: businessProfiles.updatedAt })
+    .from(businessProfiles)
+    .where(inArray(businessProfiles.workspaceId, ownedIds));
   // Which providers each workspace saved a key for, and when; never the keys themselves.
   const keyRows = await db
     .select({ workspaceId: providerKeys.workspaceId, provider: providerKeys.provider, savedAt: providerKeys.savedAt })
@@ -128,6 +134,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     },
     workspaces: workspaceRows.map(workspace => ({
       ...workspace,
+      business: rowsOf(businessRows, workspace.id)[0] ?? null,
       providerKeys: rowsOf(keyRows, workspace.id),
       searches: rowsOf(searchRows, workspace.id),
       finds: rowsOf(findRows, workspace.id),

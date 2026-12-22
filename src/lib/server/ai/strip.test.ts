@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { forClaude } from './strip.js';
+import { forClaude, withoutContacts } from './strip.js';
 
 describe('forClaude', () => {
   it.each([
@@ -17,6 +17,7 @@ describe('forClaude', () => {
     ['020 7946 0958 / 07700 900123 / 06 12 34 56 78', '[phone] / [phone] / [phone]'],
     ['555-0147 after 5', '[phone] after 5'],
     ['Call 5125551000, 8005550000, 800-250-1000 or (800) 500-2000', 'Call [phone], [phone], [phone] or [phone]'],
+    ['Budget $ 512.555.0147, R$ 2.500 512-555-0147', 'Budget $ [phone], R$ 2.500 [phone]'],
     ['Fone 850 1234 5678', 'Fone [phone]'],
     ['Budget $500 800-250-1000', 'Budget $[phone]'],
     ['Start 2026-12-20 512-555-0147, posted 12.20.2026 512.555.0147', 'Start 2026-12-20 [phone], posted 12.20.2026 [phone]']
@@ -34,6 +35,7 @@ describe('forClaude', () => {
     ['Maria Silva, IN need of a pool', '[name], IN need of a pool'],
     ['Contact Maria Silva MS for the plans', 'Contact [name] for the plans'],
     ['Maria, OK with any style', '[name], OK with any style'],
+    ['Call Santa Maria Silva or Santa Smith', 'Call [name] or [name]'],
     ['Sarah London here, need a site', '[name] here, need a site']
   ])('takes out the names in %j', (text, expected) => {
     expect(forClaude(text)).toBe(expected);
@@ -49,6 +51,8 @@ describe('forClaude', () => {
     'Tyler  TX, deck repair',
     '$12345678 raised, hiring now',
     'Looking For A Web Developer In San Diego For Shopify Plus Store',
+    'Pool builder in Santa Monica or Santa Barbara',
+    'Budget R$ 2.500-10.000, $2.500-10.000, €1.200.000 - 2.400.000 or 2.500-10.000 €',
     'React/Node.js dev, 3-5 years, 40 hours a week at 9:30'
   ])('leaves prices, dates, places and the work itself in %j', text => {
     expect(forClaude(text)).toBe(text);
@@ -92,5 +96,15 @@ describe('forClaude', () => {
         expect(text).toContain('[name]');
       })
     );
+  });
+});
+
+describe('withoutContacts', () => {
+  it.each(['Austin', 'Austin, Dallas and Houston', 'Greater Austin', 'Grant writing', 'Mason', 'Bill collection'])('leaves the place or trade %j, though it reads as a name', text => {
+    expect(withoutContacts(text)).toBe(text);
+  });
+
+  it('takes out contact details, and names after words that introduce one', () => {
+    expect(withoutContacts('Pools in Austin, ask for Dave, joe@pools.example, @joe, 512-555-0147 or pools.example at https://pools.example')).toBe('Pools in Austin, ask for [name], [email], [username], [phone] or pools.example at [link]');
   });
 });

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { claudeClient, ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
 import { draftSearch, type Draft, type Tried } from './ai/draft.js';
 import { writeReply } from './ai/reply.js';
+import { businessOf } from './business.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
@@ -67,8 +68,9 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
   }
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
+  const business = await businessOf(context.db, logger, workspaceId);
   try {
-    return await inTime(context, signal => draftSearch(claude.client, logger, signal, parsed.data, tried));
+    return await inTime(context, signal => draftSearch(claude.client, logger, signal, parsed.data, business, tried));
   } catch (err) {
     logger.warn({ workspaceId, err }, 'Search not drafted');
     if (err instanceof ClaudeDeclined) return 'declined';
@@ -143,6 +145,7 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   if (written?.text) return { text: written.text };
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
+  const business = await businessOf(db, logger, workspaceId);
 
   const begun = await db.transaction(async (tx): Promise<ReplyIdea | { chargeId: string | null }> => {
     // Two asks at once, or an ask and a run, wait for each other here, so they never spend the same credit.
@@ -171,7 +174,7 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   // A later ask may have dropped this one as lost and started its own.
   const attempt = and(mine, eq(replyIdeas.startedAt, now), isNull(replyIdeas.text));
   try {
-    const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, find));
+    const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
     const kept = await db.transaction(async tx => {
       if (chargeId !== null) await tx.update(creditEntries).set({ reason: REPLY_REASON }).where(eq(creditEntries.id, chargeId));
       return tx.update(replyIdeas).set({ text, writtenAt: clock() }).where(attempt).returning({ findId: replyIdeas.findId });

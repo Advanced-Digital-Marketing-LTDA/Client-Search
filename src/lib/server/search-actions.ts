@@ -57,7 +57,7 @@ export async function draftAction(event: Event) {
   try {
     const draft = await draftFor(context, workspace.id, values.offer, tried);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
-    if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it, or write the phrases yourself.', values);
+    if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values);
     return { drafted: true, values: withDraft(values, draft) };
   } catch (err) {
     return claudeFailure(err, workspace, values, 'draft', 'Try again in a minute, or write the phrases yourself.');

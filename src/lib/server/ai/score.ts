@@ -1,6 +1,8 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import type { Business } from '../business.js';
+import { sharedBusiness } from './business.js';
 import { askClaude, type Shareable } from './claude.js';
 import { FIND_TYPES } from './find-types.js';
 import { forClaude } from './strip.js';
@@ -24,10 +26,12 @@ export const EXAMPLES_LIMIT = 20;
 export const ratedExample = z.object({ title: z.string().max(5_000).nullable(), summary: line(400), relevant: z.boolean() });
 export type RatedExample = z.infer<typeof ratedExample>;
 
-/** What a search is after: the offer it is for, its buyer phrases and its rated examples. */
+/** What a search is after: the offer it is for, the business that makes it, its buyer phrases and its rated examples. */
 export interface ScoringBrief {
   /** Null for a search saved without one. */
   offer: string | null;
+  /** Null for a workspace with no business profile. */
+  business: Business | null;
   phrases: readonly string[];
   examples: readonly RatedExample[];
 }
@@ -39,11 +43,11 @@ export interface PostText {
 
 const INSTRUCTIONS = `You read public posts for someone who sells a service and looks for people who want to hire for it.
 
-The first JSON object describes the seller's search: "offer" is what they sell, "phrases" are the words their buyers use, and "examples" are earlier posts the seller marked as relevant to them or not. The second JSON object is one post, or the part of it a search engine showed.
+The first JSON object describes the seller's search: "offer" is what they sell, "business" is what they say of their business, or null, "phrases" are the words their buyers use, and "examples" are earlier posts the seller marked as relevant to them or not. The second JSON object is one post, or the part of it a search engine showed.
 
 Answer with:
 - type: "request" when the writer asks for someone to do the work or for a recommendation of someone; "job" for an employment opening; "gig" for a freelance or one-off project listing; "discussion" when the post is about the subject but the writer is not looking to hire; "seller" when the writer offers their own services or looks for work themselves.
-- intent: a whole number from 0 to 100, how likely the writer is to hire someone for what this seller offers. Give 70 or more only when the writer wants to hire for work the offer covers. Give 40 to 69 when they may hire, or the work is close to the offer. Give under 40 when they are not hiring or the work is something else, and under 10 for sellers and people looking for work. Follow the seller's examples where they show what is relevant to them.
+- intent: a whole number from 0 to 100, how likely the writer is to hire someone for what this seller offers. Give 70 or more only when the writer wants to hire for work the offer covers. Give 40 to 69 when they may hire, or the work is close to the offer. Give under 40 when they are not hiring or the work is something else, and under 10 for sellers and people looking for work. Where the offer and the business differ, go by the offer. Take off up to 30 when the post names a place the seller cannot serve, or a budget far under their rates. Follow the seller's examples where they show what is relevant to them.
 - summary: one or two plain sentences in English, at most 300 characters, saying what the writer wants. Leave out people's names, usernames and contact details.
 - location: where the work is, or "Remote", in a few words as the post says it, or null when it does not say.
 - budget: the price, rate or salary as the post writes it, or null when it gives none.
@@ -57,12 +61,16 @@ export type SharedBrief = Shareable;
 
 const titleOf = (title: string | null) => (title === null ? null : forClaude(title));
 
+/** A rated example as it may go to Claude. */
+export const sharedExample = ({ title, summary, relevant }: RatedExample) => ({ title: titleOf(title), summary: forClaude(summary), relevant });
+
 /** The brief as it may go to Claude. */
-export function sharedBrief({ offer, phrases, examples }: ScoringBrief): SharedBrief {
+export function sharedBrief({ offer, business, phrases, examples }: ScoringBrief): SharedBrief {
   return {
     offer: offer === null ? null : forClaude(offer),
+    business: sharedBusiness(business, ['industry', 'services', 'rates', 'area']),
     phrases: phrases.map(forClaude),
-    examples: examples.map(({ title, summary, relevant }) => ({ title: titleOf(title), summary: forClaude(summary), relevant }))
+    examples: examples.map(sharedExample)
   };
 }
 

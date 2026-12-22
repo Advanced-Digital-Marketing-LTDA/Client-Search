@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
+import { saveBusiness } from '#lib/server/business.js';
 import { memberships, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
@@ -165,7 +166,7 @@ describe('drafting phrases', () => {
   it('says what to do when Claude declines, is down or turns the workspace’s key down', async () => {
     const values = fields();
     claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
-    expect(await draft(await newUser(), values)).toEqual(refusedDraft(422, 'Claude could not draft phrases for this offer. Reword it, or write the phrases yourself.', values));
+    expect(await draft(await newUser(), values)).toEqual(refusedDraft(422, 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values));
     const failing = (status: number, type: string) => claude.answer(MESSAGES_PATH, { status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type, message: 'No.' } } });
     failing(529, 'overloaded_error');
     expect(await draft(await newUser(), values)).toEqual(refusedDraft(503, 'Claude is busy or down. Try again in a minute, or write the phrases yourself.', values));
@@ -199,11 +200,12 @@ describe('previewing a search', () => {
   it('shows what the search finds, scored, once on the app’s keys, and saves nothing', async () => {
     const user = await newUser();
     const values = onePhrase({ examples: JSON.stringify([{ title: 'Old', summary: 'Sells pumps.', relevant: false }]) });
+    await saveBusiness(app.connection.db, captureLogs().logger, await workspaceIdOf(user), { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, new Date());
     const { type, intent, summary, location, budget } = PLAIN_SCORE;
     expect(await preview(user, values)).toEqual({
       data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z') }], found: 1, days: 3 }, values }
     });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, phrases: [values.phrases], examples: JSON.parse(values.examples) });
+    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
     expect(await canPreview(user)).toBe(false);
     const before = providers.received().length;
@@ -260,8 +262,8 @@ describe('previewing a search', () => {
       expect(await draft(user, sent)).toMatchObject({ data: { drafted: true, values: { examples: sent.examples } } });
       return claudeRequest(claude.received().at(-1)!).context;
     };
-    expect(await contextOf(values)).toEqual({ offer: null, phrases: [values.phrases], examples: marks });
-    expect(await contextOf({ ...values, name: '', examples: '[]' })).toBeNull();
+    expect(await contextOf(values)).toEqual({ business: null, tried: { phrases: [values.phrases], examples: marks } });
+    expect(await contextOf({ ...values, name: '', examples: '[]' })).toEqual({ business: null, tried: null });
     const before = claude.received().length;
     const unnamed = { ...values, name: '' };
     expect(await draft(user, unnamed)).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.' }, values: unnamed } } });

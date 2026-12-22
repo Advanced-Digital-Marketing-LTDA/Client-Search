@@ -1,6 +1,8 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import type { Business } from '../business.js';
+import { sharedBusiness } from './business.js';
 import { askClaude } from './claude.js';
 import type { Score } from './score.js';
 import { forClaude } from './strip.js';
@@ -19,11 +21,11 @@ const reply = z.object({
 
 const INSTRUCTIONS = `You suggest a reply to a public post for someone who sells a service. They read it, change it to fit and post it themselves from their own account.
 
-The first JSON object is the seller's offer. The second is what is known of the post: its title, a summary, what kind of post it is, and its place and budget when it gave them. You have not seen the post itself.
+The first JSON object holds the seller's offer and what they say of their business, each null when there is none; where the two differ, go by the offer. The second is what is known of the post: its title, a summary, what kind of post it is, and its place and budget when it gave them. You have not seen the post itself.
 
 Write one reply that helps first:
 - Open with something useful to this writer about their need: a concrete tip, a question that decides the work, or what to look out for. Not a greeting, praise or a pitch.
-- Then say in at most one sentence that the seller does this work and is glad to help.
+- Then say in at most one sentence that the seller does this work and is glad to help. When "hasPastWork" is true, that sentence may offer to show past work.
 - 3 to 6 short sentences, at most 800 characters, in plain, friendly words a person would type. No headings, lists, hashtags, emoji, links, prices or contact details.
 - For a job or a gig, write it as a short answer to the listing.
 - Never invent facts about the seller, such as experience, past clients, results or availability, or details the post did not give.
@@ -41,15 +43,15 @@ export interface RepliedTo extends Pick<Score, 'type' | 'summary' | 'location' |
 const share = (text: string | null) => (text === null ? null : forClaude(text));
 
 /** Writes a reply idea to a find. Every text is stripped of contact details and names before it is sent. */
-export async function writeReply(client: Anthropic, logger: Logger, signal: AbortSignal, offer: string | null, find: RepliedTo): Promise<string> {
+export async function writeReply(client: Anthropic, logger: Logger, signal: AbortSignal, offer: string | null, business: Business | null, find: RepliedTo): Promise<string> {
   const { reply: text } = await askClaude(client, logger, signal, {
     name: 'write a reply idea',
     model: 'claude-sonnet-5-6',
     effort: 'low',
     maxTokens: 4_000,
     instructions: INSTRUCTIONS,
-    context: { offer: share(offer) },
-    input: { title: share(find.title), summary: forClaude(find.summary), type: forClaude(find.type), location: share(find.location), budget: share(find.budget) },
+    context: { offer: share(offer), business: sharedBusiness(business, ['industry', 'services', 'area', 'hasPastWork']) },
+    input: { title: share(find.title), summary: forClaude(find.summary), type: forClaude(find.type), location: find.location === null ? null : forClaude(`The work is in ${find.location}`), budget: share(find.budget) },
     answer: reply
   });
   return text;

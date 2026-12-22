@@ -7,6 +7,7 @@ import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
+import { saveBusiness } from './business.js';
 import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
@@ -97,6 +98,9 @@ describe('accountExport', () => {
       await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
+    const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };
+    await saveBusiness(db, captureLogs().logger, workspaceId, business, now);
+    await saveBusiness(db, captureLogs().logger, elsewhere, { ...business, industry: 'Theirs' }, now);
     const granted = new Date(now.getTime() - 60_000);
     await db.insert(creditEntries).values([
       { workspaceId, amount: 2000, reason: 'monthly plan', createdAt: granted },
@@ -126,6 +130,7 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           previewedAt: null,
+          business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now }, expect.objectContaining({ url: unscored.url, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
@@ -167,6 +172,10 @@ describe('accountExport', () => {
     for (const secret of secrets) expect(text).not.toContain(secret);
     expect(await eventsOf(user.id, 'data_exported')).toMatchObject([{ succeeded: true, createdAt: now }]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 2 });
+    // A member's export holds the workspace, but not the business profile, which only its owner sees.
+    await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
+    const members = await accountExport(deps(captureLogs(), now), other);
+    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, searches: [{ name: 'Pools' }] });
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

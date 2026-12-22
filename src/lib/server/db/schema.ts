@@ -98,6 +98,20 @@ export const findScores = pgTable(
   ]
 );
 
+/** What a workspace says of its business, which Claude drafts its searches, scores its finds and writes its reply ideas by. */
+export const businessProfiles = pgTable('business_profiles', {
+  workspaceId: uuid('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  industry: text('industry').notNull(),
+  services: text('services').notNull(),
+  rates: text('rates'),
+  area: text('area'),
+  /** Links to past work. */
+  portfolio: text('portfolio').array().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull()
+});
+
 /** A find a search's user marked relevant or not, which the search's later finds are scored by. */
 export const findRatings = pgTable(
   'find_ratings',

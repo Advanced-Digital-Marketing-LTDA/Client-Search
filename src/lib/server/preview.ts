@@ -5,6 +5,7 @@ import { SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
 import { claudeClient, ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
 import { scorePost, sharedBrief, type Score } from './ai/score.js';
+import { businessOf } from './business.js';
 import type { Database } from './db/client.js';
 import { workspaces } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
@@ -116,7 +117,7 @@ async function scoreNewest({ db, logger, keys, claude }: PreviewContext, signal:
   const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
   if (key?.credentials.apiKey === undefined) throw new Error(`Preview for workspace ${workspaceId} refused: its Claude key was removed meanwhile`);
   const client = claudeClient(logger, claude, key.credentials.apiKey);
-  const brief = sharedBrief(search);
+  const brief = sharedBrief({ ...search, business: await businessOf(db, logger, workspaceId) });
   const newest = posts.toSorted(newestFirst).slice(0, PREVIEW_FINDS);
   const scored = new Map<Find, PreviewFind>();
   await eachAtOnce(newest, SCORING_AT_ONCE, signal, async (post, stopping) => {

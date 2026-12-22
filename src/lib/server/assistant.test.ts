@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ANSWER_TRIES, ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { REPLY_LIMIT } from './ai/reply.js';
 import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
+import { saveBusiness } from './business.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
@@ -80,7 +81,7 @@ describe('replyIdea', () => {
       model: 'claude-sonnet-5-6',
       output_config: { effort: 'low' },
       context: { offer: 'Custom pools by [name]' },
-      input: { title: 'Need a pool builder', summary: 'Wants a pool, call [phone].', type: 'request', location: 'Austin, Texas', budget: '$50,000' }
+      input: { title: 'Need a pool builder', summary: 'Wants a pool, call [phone].', type: 'request', location: 'The work is in Austin, Texas', budget: '$50,000' }
     });
     expect(await replyIdea(contextOf({ clock: () => new Date(NOW.getTime() + 1) }), workspaceId, findId)).toEqual({ text: REPLY });
     expect(claude.received()).toHaveLength(before + 1);
@@ -97,7 +98,24 @@ describe('replyIdea', () => {
     await db.update(findScores).set({ location: 'Austin, Texas, call 512-555-0147', budget: '$50,000, quotes to maria@pools.com' }).where(eq(findScores.findId, findId));
     answerReply();
     await replyIdea(contextOf(), workspaceId, findId);
-    expect(claudeRequest(claude.received().at(-1)!).input).toMatchObject({ title: 'Need a pool, ask for [name]', location: 'Austin, Texas, call [phone]', budget: '$50,000, quotes to [email]' });
+    expect(claudeRequest(claude.received().at(-1)!).input).toMatchObject({ title: 'Need a pool, ask for [name]', location: 'The work is in Austin, Texas, call [phone]', budget: '$50,000, quotes to [email]' });
+  });
+
+  it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {
+    const [mine, other] = [await scoredFind(), await scoredFind()];
+    const business = { industry: 'Pools', services: 'Gunite pools, call 512-555-0147', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] };
+    await saveBusiness(db, captureLogs().logger, mine.workspaceId, business, NOW);
+    await saveBusiness(db, captureLogs().logger, other.workspaceId, { ...business, industry: 'Decks', services: 'Decks', area: null, portfolio: [] }, NOW);
+    for (const [{ workspaceId, findId }, expected] of [
+      [mine, { industry: 'Pools', services: 'Gunite pools, call [phone]', area: 'Austin', hasPastWork: true }],
+      [other, { industry: 'Decks', services: 'Decks', area: null, hasPastWork: false }]
+    ] as const) {
+      answerReply();
+      const logs = captureLogs();
+      await replyIdea(contextOf({}, logs), workspaceId, findId);
+      expect(claudeRequest(claude.received().at(-1)!).context.business).toEqual(expected);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Business profile read', workspaceId, found: true }));
+    }
   });
 
   it('refuses to wait for Claude for as long as a reply counts as lost', async () => {
@@ -149,7 +167,7 @@ describe('replyIdea', () => {
     answerReply('Theirs.');
     for (const [{ workspaceId, findId }, text, offer] of [[mine, 'Mine.', 'Custom pools by [name]'], [other, 'Theirs.', 'Pool cleaning']] as const) {
       expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text });
-      expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer });
+      expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer, business: null });
       expect(await creditBalance(db, workspaceId)).toBe(4);
     }
     expect(await ideaOf(mine.workspaceId, mine.findId)).toMatchObject({ text: 'Mine.' });
@@ -354,7 +372,7 @@ describe('replyIdea', () => {
     await db.delete(searches).where(eq(searches.id, searchId));
     answerReply();
     expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text: REPLY });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: null });
+    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: null, business: null });
     await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await creditBalance(db, workspaceId)).toBe(4);
@@ -396,6 +414,14 @@ describe('draftFor', () => {
     expect(call.headers.authorization).toBe('Bearer claude-app');
     expect(claudeRequest(call).input).toEqual({ offer: 'Custom pools' });
     expect(await creditBalance(db, workspaceId)).toBe(0);
+  });
+
+  it('drafts by the workspace’s business', async () => {
+    const { workspaceId } = await scoredFind(0);
+    await saveBusiness(db, captureLogs().logger, workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, NOW);
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    await draftFor(contextOf(), workspaceId, 'Custom pools');
+    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ business: { industry: 'Pools', services: 'Gunite pools', area: 'Austin' }, tried: null });
   });
 
   it('refuses, logged, an offer no search may have, without asking Claude', async () => {

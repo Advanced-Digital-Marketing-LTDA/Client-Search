@@ -3,12 +3,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { checkTotp } from '#lib/server/auth/totp-credentials.js';
 import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { base32 } from '#lib/server/auth/base32.js';
-import { createUser } from '#lib/server/auth/users.js';
+import { createUser, type User } from '#lib/server/auth/users.js';
 import { readSession } from '#lib/server/auth/sessions.js';
 import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
 import { passkeysOf } from '#lib/server/auth/passkeys.js';
 import { recoveryCodesLeft } from '#lib/server/auth/recovery-codes.js';
-import { securityEvents, sessions } from '#lib/server/db/schema.js';
+import { businessProfiles, memberships, searches, securityEvents, sessions } from '#lib/server/db/schema.js';
 import { SoftwareAuthenticator } from '#lib/server/testing/authenticator.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -333,10 +333,23 @@ describe('second-factor sign-in', () => {
 });
 
 describe('the app home', () => {
-  it("shows only the user's own workspace", async () => {
-    const user = await newUser();
-    await newUser();
-    const outcome = await outcomeOf(async () => appLoad((await webEvent(app.connection, '/app', { token: await tokenFor(app.connection, user) })) as never));
-    expect(outcome).toEqual({ data: { email: user.email, workspaces: [{ id: expect.any(String), name: 'My workspace', role: 'owner' }] } });
+  it("shows only the user's own workspace, and what its owner has yet to do: the business profile, then a search", async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const { db } = app.connection;
+    const shown = async (who: User) => (await outcomeOf(async () => appLoad((await webEvent(app.connection, '/app', { token: await tokenFor(app.connection, who) })) as never))) as { data: { email: string; workspaces: { id: string; name: string; toDo: string | null }[] } };
+    const first = await shown(user);
+    expect(first).toEqual({ data: { email: user.email, workspaces: [{ id: expect.any(String), name: 'My workspace', toDo: 'business' }] } });
+    const workspaceId = first.data.workspaces[0]!.id;
+    await db.insert(businessProfiles).values({ workspaceId, industry: 'Pools', services: 'Pools', portfolio: [], updatedAt: new Date() });
+    const addSearch = (workspaceId: string) => db.insert(searches).values({ workspaceId, name: 'Pools', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() });
+    await addSearch((await shown(other)).data.workspaces[0]!.id);
+    const toDo = async (who: User) => new Map((await shown(who)).data.workspaces.map(each => [each.id, each.toDo])).get(workspaceId);
+    expect(await toDo(user)).toBe('search');
+    // A member of the workspace can do neither.
+    await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
+    expect(await toDo(other)).toBeNull();
+    expect((await shown(other)).data.workspaces.map(each => each.toDo).toSorted()).toEqual(['business', null]);
+    await addSearch(workspaceId);
+    expect(await toDo(user)).toBeNull();
   });
 });
