@@ -82,11 +82,15 @@ async function releaseHeld(tx: Queryable, which: SQL | undefined): Promise<strin
   return released.map(({ workspaceId }) => workspaceId);
 }
 
-/** Deletes the given reply ideas that have no text and gives back what they took. Returns their finds. */
+/**
+ * Gives back what the given reply ideas that have no text took, and deletes them. Returns their finds. The holds go
+ * first, as they do wherever both are changed: deleting a hold also changes its reply idea, so two sessions that took
+ * them in different orders would block each other.
+ */
 async function dropUnwritten(tx: Queryable, which: SQL | undefined): Promise<string[]> {
-  const dropped = await tx.delete(replyIdeas).where(and(which, isNull(replyIdeas.text))).returning({ findId: replyIdeas.findId, chargeId: replyIdeas.chargeId });
-  const charges = dropped.flatMap(({ chargeId }) => (chargeId === null ? [] : [chargeId]));
-  if (charges.length > 0) await releaseHeld(tx, inArray(creditEntries.id, charges));
+  const unwritten = and(which, isNull(replyIdeas.text));
+  await releaseHeld(tx, inArray(creditEntries.id, tx.select({ id: replyIdeas.chargeId }).from(replyIdeas).where(unwritten)));
+  const dropped = await tx.delete(replyIdeas).where(unwritten).returning({ findId: replyIdeas.findId });
   return dropped.map(({ findId }) => findId);
 }
 
