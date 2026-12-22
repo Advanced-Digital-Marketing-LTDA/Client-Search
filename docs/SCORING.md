@@ -1,6 +1,6 @@
 # Scoring, drafts and reply ideas
 
-Claude reads each new find once, on the worker, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
+Claude reads each new find on the worker, for each workspace whose search it matches, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
 
 ## What a find gets
 
@@ -39,9 +39,9 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 `replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget and the search's offer; the post's text is not there to send. It is written on the first ask and kept in `reply_ideas`, deleted with the workspace's find.
 
-- **Credits.** On the app's keys it takes 1 credit. The charge and the row are recorded in one transaction, with the workspace locked, before Claude is called; when Claude writes none, both are deleted. Later asks take nothing.
+- **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.
-- **A reply lost with its server** (a row with no text, 2 minutes old) is dropped and its credit given back, logged at `warn`: by the next ask, which starts a new one, or by the worker's `lost-replies` job, every 5 minutes.
+- **A reply lost with its server** (a row with no text, 2 minutes old) is dropped and its credit given back, logged at `warn`: by the next ask, which starts a new one, or by the worker's `lost-replies` job, every 5 minutes. The job goes by the hold, so the credit also comes back when the find was deleted since.
 - **Its find deleted meanwhile.** The user still gets the text; when Claude writes none, the credit is given back all the same.
 - **Failures.** When Claude is busy, down, takes more than a minute or turns down the key, `Reply idea not written` is logged at `warn` and the call throws. When it refuses the find or gives no usable answer, the call returns `declined`.
 

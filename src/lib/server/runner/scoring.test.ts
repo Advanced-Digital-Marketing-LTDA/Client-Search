@@ -254,4 +254,15 @@ describe('rateFind', () => {
     }
     for (const { searchId } of [mine, other]) expect(await db.select().from(findRatings).where(eq(findRatings.searchId, searchId))).toEqual([]);
   });
+
+  it('cannot be stored for another workspace’s search, and goes with its own', async () => {
+    const [mine, other] = [await newRecipient(), await newRecipient()];
+    const post = newPost();
+    await give(mine, post);
+    const rating = { workspaceId: mine.workspaceId, findId: await findIdOf(post), relevant: true, ratedAt: NOW };
+    await expect(db.insert(findRatings).values({ ...rating, searchId: other.searchId })).rejects.toMatchObject({ cause: { constraint: 'find_ratings_search_fk' } });
+    await db.insert(findRatings).values({ ...rating, searchId: mine.searchId });
+    await db.delete(searches).where(eq(searches.id, mine.searchId));
+    expect(await db.select().from(findRatings).where(eq(findRatings.workspaceId, mine.workspaceId))).toEqual([]);
+  });
 });

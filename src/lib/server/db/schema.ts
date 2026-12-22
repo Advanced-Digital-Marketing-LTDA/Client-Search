@@ -5,7 +5,7 @@ import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -102,9 +102,7 @@ export const findScores = pgTable(
 export const findRatings = pgTable(
   'find_ratings',
   {
-    searchId: uuid('search_id')
-      .notNull()
-      .references(() => searches.id, { onDelete: 'cascade' }),
+    searchId: uuid('search_id').notNull(),
     workspaceId: uuid('workspace_id').notNull(),
     findId: uuid('find_id').notNull(),
     relevant: boolean('relevant').notNull(),
@@ -113,6 +111,7 @@ export const findRatings = pgTable(
   table => [
     primaryKey({ columns: [table.searchId, table.findId] }),
     index('find_ratings_workspace_find_idx').on(table.workspaceId, table.findId),
+    foreignKey({ name: 'find_ratings_search_fk', columns: [table.searchId, table.workspaceId], foreignColumns: [searches.id, searches.workspaceId] }).onDelete('cascade'),
     foreignKey({ name: 'find_ratings_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade')
   ]
 );
@@ -464,7 +463,7 @@ export const searches = pgTable(
     /** Finds of its previews that its user marked relevant or not, by title and summary, which its finds are scored by. */
     examples: jsonb('examples').$type<RatedExample[]>()
   },
-  table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_min_score', sql`${table.minScore} between 0 and 100`), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
+  table => [index('searches_workspace_id_idx').on(table.workspaceId), unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId), check('searches_min_score', sql`${table.minScore} between 0 and 100`), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
 );
 
 /**
