@@ -177,7 +177,7 @@ test('turn on an authenticator app, then sign in with a code and with a recovery
   await page.getByRole('button', { name: 'Set up authenticator app' }).click();
   await expect(page.getByRole('img', { name: 'QR code for your authenticator app' })).toBeVisible();
   const key = decodeBase32((await page.getByTestId('totp-secret').textContent()) ?? '');
-  await page.getByLabel('6-digit code').fill(hotp(key, totpStep(new Date()) - 1));
+  await page.getByLabel('6-digit code').fill(hotp(key, totpStep(new Date())));
   await page.getByRole('button', { name: 'Turn on authenticator app' }).click();
   await expect(page.getByText('On. Sign-in asks for a code from your app.')).toBeVisible();
   const codes = await page.getByRole('list', { name: 'Recovery codes' }).locator('code').allTextContents();
@@ -186,7 +186,8 @@ test('turn on an authenticator app, then sign in with a code and with a recovery
   await signOut(page);
   await signInByLink(page, address, 'returning');
   await expect(page).toHaveURL(/\/signin\/two-factor\?next=%2Fapp$/);
-  await page.getByLabel('6-digit code').fill(hotp(key, totpStep(new Date())));
+  // The next code, taken a step early: the one above works once, and one a step old can run out while it is sent.
+  await page.getByLabel('6-digit code').fill(hotp(key, totpStep(new Date()) + 1));
   await page.getByRole('button', { name: 'Confirm code' }).click();
   await expect(page).toHaveURL(/\/app$/);
 
