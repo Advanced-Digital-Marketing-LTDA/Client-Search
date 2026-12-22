@@ -55,6 +55,8 @@ interface Term {
 
 /** Whether what reads as a name is a town: it is a place, or a US state's code follows it. A first name with more after it is one only before its region. */
 function isTown(terms: readonly Term[], after: string): boolean {
+  // A state's code on its own, or after one word, as in "Tyler TX".
+  if (terms.length <= 2 && STATE_CODES.has(terms.at(-1)!.text)) return true;
   const last = nlp(terms.at(-1)!.text);
   if (terms.length > 1 && nlp(terms[0]!.text).has('#FirstName')) return last.has('#Region');
   const next = /^,?\s+([A-Z]{2})\b/.exec(after)?.[1];

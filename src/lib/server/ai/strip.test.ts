@@ -17,6 +17,7 @@ describe('forClaude', () => {
     ['020 7946 0958 / 07700 900123 / 06 12 34 56 78', '[phone] / [phone] / [phone]'],
     ['555-0147 after 5', '[phone] after 5'],
     ['Call 5125551000, 8005550000, 800-250-1000 or (800) 500-2000', 'Call [phone], [phone], [phone] or [phone]'],
+    ['Fone 850 1234 5678', 'Fone [phone]'],
     ['Budget $500 800-250-1000', 'Budget $[phone]'],
     ['Start 2026-12-20 512-555-0147, posted 12.20.2026 512.555.0147', 'Start 2026-12-20 [phone], posted 12.20.2026 [phone]']
   ])('takes out the contact details in %j', (text, expected) => {
@@ -31,6 +32,7 @@ describe('forClaude', () => {
     ['Need a logo. Regards, Priya Raman', 'Need a logo. Regards, [name]'],
     ['Contact Maria Silva, CA based', 'Contact [name], CA based'],
     ['Maria Silva, IN need of a pool', '[name], IN need of a pool'],
+    ['Contact Maria Silva MS for the plans', 'Contact [name] for the plans'],
     ['Maria, OK with any style', '[name], OK with any style'],
     ['Sarah London here, need a site', '[name] here, need a site']
   ])('takes out the names in %j', (text, expected) => {
@@ -42,6 +44,10 @@ describe('forClaude', () => {
     'Season 2025-2026, $12345678 raised, 10000000 users, sizes 100 200 300',
     'Pool builder in Charlotte, NC or Madison Wisconsin, near New York City',
     'Based in Madison, WI, paying 550-1000 a month',
+    'Marion, IL: pool builder wanted',
+    'Pool builder in Jackson, MS',
+    'Tyler  TX, deck repair',
+    '$12345678 raised, hiring now',
     'Looking For A Web Developer In San Diego For Shopify Plus Store',
     'React/Node.js dev, 3-5 years, 40 hours a week at 9:30'
   ])('leaves prices, dates, places and the work itself in %j', text => {
