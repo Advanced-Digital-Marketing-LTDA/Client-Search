@@ -373,7 +373,7 @@ interface Results {
   postsFetched: number;
 }
 
-/** Stores a run's results in one transaction, unless the run ended while its provider was called. */
+/** Stores a run's results in one transaction, unless the run ended or another attempt took it over while its provider was called. */
 async function storeRun(db: Database, logger: Logger, { run, query, recipients, holds, found, calls, postsFetched }: Results, now: Date): Promise<void> {
   const credits = creditsFor(query.provider, { calls, postsFetched });
   await db.transaction(async tx => {
@@ -383,7 +383,11 @@ async function storeRun(db: Database, logger: Logger, { run, query, recipients, 
       logger.warn({ runId: run.id, status: locked?.status }, 'Run results not stored: the run ended while its provider was called');
       return;
     }
-    await releaseHolds(tx, run.id, holds);
+    // An attempt that took over gave back this one's holds, so these results are no longer this attempt's to store.
+    if ((await releaseHolds(tx, run.id, holds)) < holds.length) {
+      logger.warn({ runId: run.id, holds: holds.length }, 'Run results not stored: another attempt took the run over');
+      return;
+    }
     const { stored, given, expired } = await deliver(tx, found, recipients, now);
     const day = isoDay(now);
     for (const recipient of recipients) {

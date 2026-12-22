@@ -578,6 +578,28 @@ describe('shared queries', () => {
     expect(await creditBalance(db, workspaceId)).toBe(4);
   });
 
+  it('stores nothing and charges nothing when another attempt took the run over while it called', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 5);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now);
+    const [query] = await queriesOf(searchId);
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, searchId));
+    await dispatchRuns(db, captureLogs().logger, 'hosted', query!.nextRunAt);
+    const [run] = await runsOf(query!.id);
+    standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 300 });
+    const before = standIn.received().length;
+    const logs = captureLogs();
+    const running = runOnce(runnerOf('hosted'), run!.id, now, logs);
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+    // An attempt that took over gave back this one's credits, then failed and gave back its own.
+    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)));
+    expect(await running).toMatchObject({ status: 'started', finds: null });
+    expect(await creditBalance(db, workspaceId)).toBe(5);
+    expect(await findsOf(workspaceId)).toEqual([]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run results not stored: another attempt took the run over', runId: run!.id }));
+  });
+
   it('leaves a first run as it ended when another attempt finished it while this one was starting', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
