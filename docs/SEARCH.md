@@ -57,7 +57,7 @@ Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves
 - **Spans.** A query's run searches from where its last finished run left off (`covered_until`) up to the time the run is made, so a failed or skipped run's span is picked up by the next one, at most 30 days back. A query with a run still going waits for it. A search link's first run looks back over the search's look-back and is the search's own: its finds and charge go to that search's workspace only.
 - **Finds.** A run stores each find once by its link, without the fragment or tracking parameters; its hash also ignores `www.`, the scheme and a trailing slash. It keeps the link, site, title and date, never the text. A link whose find the retention sweep deleted (`expired_finds`) is not stored again. Each workspace on the query gets the find once, marked with its first search on the query.
 - **Who gets a run.** A run is for each workspace with a search on the query that is not paused. A workspace whose run takes credits and that holds fewer than the run's fewest is left out, logged at `info`. A query no workspace can take a run of moves to its next time without one; a queued run left with no workspace is marked `skipped`. A query no search uses any more is deleted at the next dispatch.
-- **Failures.** A failed call fails the run's attempt, logged at `warn`, and the queue tries it again; on its last of 3 attempts the run is marked `failed` with the error, and no credits are taken. A run whose job failed for good without marking it is marked `failed` by the next dispatch, logged at `error`. One query that cannot be dispatched is logged and the others go on; the dispatch job then fails, so the queue records it.
+- **Failures.** A failed call fails the run's attempt, logged at `warn`, and the queue tries it again; on its last of 3 attempts the run is marked `failed` with the error, and no credits are taken. A run whose job failed for good without marking it is marked `failed` by the next dispatch, logged at `error`. A first run that failed is queued again by the first dispatch a run of its query's frequency after it failed, such as an hour later for an hourly search. One query that cannot be dispatched is logged and the others go on; the dispatch job then fails, so the queue records it.
 
 ## Credits
 
@@ -70,7 +70,7 @@ Searches on the app's keys, on the hosted service, take credits once their run f
 | Gemini, Exa | 3 a call |
 | xAI | 1 for each X post read |
 
-A workspace must hold a run's credits for every call, and one X post on xAI, before a run is made for it. How many posts an xAI call reads is known only once it answers, so an xAI run can take a balance below zero.
+A workspace must hold a run's credits for every call, and one X post on xAI, before a run is made for it. Just before it calls the provider, the run locks the workspace and sets those credits aside as a `search run hold` row, so two runs made at the same time cannot spend the same credits. When the run finishes, the hold becomes its charge; when an attempt fails or is lost, the hold is given back. How many posts an xAI call reads is known only once it answers, so an xAI run can take a balance below zero.
 
 ## Tests
 

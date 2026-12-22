@@ -11,7 +11,7 @@ import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, nextSlot } from './plan.js';
-import { creditBalance, dispatchRuns, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
+import { creditBalance, dispatchRuns, HOLD_REASON, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { saveSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -209,6 +209,36 @@ describe('dispatchRuns', () => {
     await dispatchRuns(db, captureLogs().logger, 'hosted', last);
     expect((await runsOf(query!.id))[1]).toMatchObject({ id: again!.id, status: 'failed', error: 'its job ended without finishing it' });
   });
+  it('queues a first run again a run apart after it failed for good, giving back the credits it set aside', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 10);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ lookBack: '3d' }), now);
+    const [query] = await queriesOf(searchId);
+    const since = new Date(now.getTime() - 3 * DAY_MS);
+    const backfilledAt = async () => (await db.select().from(searchQueries).where(eq(searchQueries.searchId, searchId)))[0]!.backfilledAt;
+    await dispatchRuns(db, captureLogs().logger, 'hosted', now);
+    const [first] = await runsOf(query!.id);
+    standIn.answer(pathOf('perplexity'), { status: 503, body: { error: 'busy' } });
+    await expect(runQuery(db, runnerOf('hosted'), { runId: first!.id }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal })).rejects.toThrow(/503/);
+    expect(await backfilledAt()).toBeNull();
+    const soon = new Date(now.getTime() + 30 * 60_000);
+    const logs = captureLogs();
+    expect(await dispatchRuns(db, logs.logger, 'hosted', soon)).toMatchObject({ backfills: 0 });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'First run waits: it failed less than a run apart ago', searchId }));
+    const later = new Date(now.getTime() + HOUR_MS);
+    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', later)).toMatchObject({ backfills: 1 });
+    const second = (await runsOf(query!.id)).find(run => run.searchId === searchId && run.id !== first!.id);
+    expect(second).toMatchObject({ since, until: later, status: 'started' });
+    // An attempt that set credits aside and then was lost, as when its worker stopped, gives them back too.
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: second!.id, createdAt: later });
+    await db.delete(jobs).where(eq(jobs.dedupeKey, `${RUN_JOB}:${second!.id}`));
+    const lost = new Date(later.getTime() + HOUR_MS);
+    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', lost)).toMatchObject({ lost: 1, backfills: 0 });
+    expect(await backfilledAt()).toBeNull();
+    expect(await creditBalance(db, workspaceId)).toBe(10);
+    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', new Date(lost.getTime() + HOUR_MS))).toMatchObject({ backfills: 1 });
+  });
 });
 
 describe('runQuery', () => {
@@ -365,6 +395,7 @@ describe('runQuery', () => {
     const firstLogs = await attempt(1);
     expect((await runsOf(query!.id))[0]).toMatchObject({ status: 'started', error: null, finishedAt: null });
     expect(firstLogs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run failed', runId: run!.id, attempt: 1, last: false }));
+    expect(await creditBalance(db, workspaceId)).toBe(10);
     await attempt(RUN_ATTEMPTS);
     expect((await runsOf(query!.id))[0]).toMatchObject({ status: 'failed', finishedAt: now, error: expect.stringMatching(/503/) });
     expect(await creditBalance(db, workspaceId)).toBe(10);
@@ -497,6 +528,32 @@ describe('shared queries', () => {
     expect(await creditBalance(db, workspaceId)).toBe(10);
     expect(await findsOf(workspaceId)).toEqual([]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run results not stored: the run ended while its provider was called', runId: run!.id, status: 'failed' }));
+  });
+
+  it('sets a run’s credits aside before calling, so runs made at once cannot take a workspace below zero', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 1);
+    const [one, two] = [await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now), await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now)];
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, one));
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, two));
+    const [[oneQuery], [twoQuery]] = [await queriesOf(one), await queriesOf(two)];
+    const due = oneQuery!.nextRunAt;
+    expect(await dispatchRuns(db, captureLogs().logger, 'hosted', due)).toMatchObject({ runs: 2 });
+    const [[oneRun], [twoRun]] = [await runsOf(oneQuery!.id), await runsOf(twoQuery!.id)];
+    // An attempt lost after setting credits aside leaves them set aside until the run is tried again.
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: oneRun!.id, createdAt: due });
+    standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 300 });
+    const before = standIn.received().length;
+    const running = runOnce(runnerOf('hosted'), oneRun!.id, due);
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+    const logs = captureLogs();
+    expect(await runOnce(runnerOf('hosted'), twoRun!.id, due, logs)).toMatchObject({ status: 'skipped' });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Run left out a workspace: not enough credits', workspaceId, balance: 0, least: 1 }));
+    expect(await running).toMatchObject({ status: 'done', finds: 1 });
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+    expect(await db.select({ amount: creditEntries.amount, reason: creditEntries.reason }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, oneRun!.id)))).toEqual([{ amount: -1, reason: 'search run' }]);
   });
 
   it('queues the other runs when one query cannot be dispatched, then fails loudly', async () => {
