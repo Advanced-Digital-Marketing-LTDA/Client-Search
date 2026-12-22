@@ -14,7 +14,7 @@ Daily and weekly emails follow the clocks of the time zone (`schedule.ts`): an h
 
 - **Which finds.** An email holds finds that search brought its workspace first, that reach its lowest score, came since its emails were turned on or resumed, and that the user has not opened, marked or saved. With none, no email is sent. It lists up to 25, best scores first, and links to the inbox for the rest.
 - **Once.** `notification_finds` holds one row for each find and channel in a workspace, so no find is in two emails, even when several searches match it.
-- **Pausing.** On the list of searches the user pauses and resumes a search's emails apart from the search. Once resumed, it emails only finds that come from then on; earlier ones it had not emailed yet stay in the inbox. A paused search sends no emails either; those it had waiting go out once it runs again.
+- **Pausing.** On the list of searches the user pauses and resumes a search's emails apart from the search. Once resumed, it emails only finds that come from then on; earlier ones it had not emailed yet stay in the inbox, also those in an email that waited to be sent again. A paused search sends no emails either; those it had waiting go out once it runs again.
 - **Editing.** Changing a search keeps an email that is already due; the new schedule counts after it.
 
 ## Sending

@@ -1,18 +1,33 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { answerScores } from '../src/lib/server/testing/claude-stand-in.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
+import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
+
+function portIn(name: string, use: string): number {
+  const port = Number(process.env[name]);
+  if (!Number.isInteger(port) || port <= 0) throw new Error(`Set ${name} to ${use}`);
+  return port;
+}
 
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
- * writes each message to a folder the test workers read.
+ * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
+ * and Claude, which scores them; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
-  const port = Number(process.env.E2E_SMTP_PORT);
-  if (!Number.isInteger(port) || port <= 0) throw new Error('Set E2E_SMTP_PORT to the port in the app’s SMTP_URL, for example 2525');
+  const port = portIn('E2E_SMTP_PORT', 'the port in the app’s SMTP_URL, for example 2525');
+  const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
+  const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
+  outside.respond('/perplexity/search', () => ({ body: { results } }));
+  answerScores(outside);
   const mailbox = mkdtempSync(join(tmpdir(), 'clientsearch-e2e-mail-'));
   process.env.E2E_MAILBOX_DIR = mailbox;
   let count = 0;
   const catcher = await startMailCatcher({ port, onMessage: mail => writeFileSync(join(mailbox, `${String((count += 1)).padStart(6, '0')}.json`), JSON.stringify(mail)) });
-  return () => catcher.close();
+  return async () => {
+    await outside.close();
+    await catcher.close();
+  };
 }

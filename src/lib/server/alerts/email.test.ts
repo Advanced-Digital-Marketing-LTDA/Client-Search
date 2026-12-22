@@ -298,7 +298,7 @@ describe('sendAlert', () => {
     await db.update(searches).set(change).where(eq(searches.id, search.id));
     const logs = captureLogs();
     await send(id, now, { logs });
-    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden' }]);
+    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed' }]);
     expect(await told(owner.workspaceId)).toEqual([]);
     expect(mailsTo(owner.email)).toEqual([]);
   });
@@ -320,6 +320,16 @@ describe('sendAlert', () => {
       expect(mailsTo(owner.email)).toEqual([]);
       expect(await told(owner.workspaceId)).toEqual([]);
     }
+  });
+
+  it('drops an email that waited to be sent while its search’s emails were paused and resumed, as only later finds are emailed', async () => {
+    const { owner, search, now, id } = await queued();
+    for (const pause of [true, false]) await pauseEmails(db, quiet(), owner.workspaceId, search.id, pause, after(now, 1));
+    await send(id, after(now, 2));
+    const later = await found(search, after(now, 3));
+    await dispatchAlerts(db, quiet(), after(now, HOUR_MS));
+    expect(await told(owner.workspaceId)).toEqual([[later]]);
+    expect(mailsTo(owner.email)).toEqual([]);
   });
 
   it('does nothing for an email whose record is gone, and fails when its owner has no confirmed address', async () => {

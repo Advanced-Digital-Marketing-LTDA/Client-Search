@@ -9,11 +9,11 @@ import { emailScheduleOf } from './alerts/settings.js';
 import type { Queryable } from './db/client.js';
 import { DEFAULT_MIN_SCORE } from './db/schema.js';
 import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
-import type { FieldErrors } from './forms.js';
+import { whyUnread, type FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
-import { buyerPhrase, MOST_PHRASES, OFFER_LIMIT, searchesOf, type NewSearch, type SavedSearch } from './runner/searches.js';
+import { buyerPhrase, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
 import type { OwnedWorkspace } from './workspaces.js';
@@ -170,8 +170,8 @@ const picked = <const Id extends string>(ids: readonly [Id, ...Id[]], none: stri
 const markedFinds = z.string().transform((text, context) => {
   try {
     return z.array(ratedExample).max(EXAMPLES_LIMIT).parse(JSON.parse(text));
-  } catch {
-    context.addIssue({ code: 'custom', message: BAD_MARKS });
+  } catch (err) {
+    context.addIssue({ code: 'custom', message: BAD_MARKS, params: { reason: whyUnread(err) } });
     return z.NEVER;
   }
 });
@@ -218,7 +218,7 @@ const searchForm = z
     emailTimeZone: z.string(),
     examples: markedFinds
   })
-  .transform(({ sites, providers, minScore, emailFrequency, emailHour, emailWeekday, emailTimeZone, ...rest }, context): NewSearch => {
+  .transform(({ sites, providers, minScore, emailFrequency, emailHour, emailWeekday, emailTimeZone, ...rest }, context): ValidSearch => {
     const email = emailIn({ emailFrequency, emailHour, emailWeekday, emailTimeZone }, context);
     const routes = routesFor(providers.map(estimated), sites).map(({ provider, sites: searched }) => ({ provider: provider.id as SearchProviderId, sites: searched }));
     const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
@@ -247,12 +247,15 @@ export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: Search
 /** A failure of the builder's form with one message, keeping what was typed. */
 export const builderError = (status: number, field: string, message: string, values: SearchValues): BuilderFailure => fail(status, { errors: { [field]: message } as FieldErrors, values });
 
-/** The search the fields describe, or a 400 failure that names each bad field and keeps what was typed. */
-export function searchIn(values: SearchValues): { ok: true; search: NewSearch } | { ok: false; failure: BuilderFailure } {
+/** The search the fields describe, or a 400 failure that names each bad field and keeps what was typed. Marks that cannot be read are logged with why. */
+export function searchIn(values: SearchValues, log: Logger): { ok: true; search: ValidSearch } | { ok: false; failure: BuilderFailure } {
   const parsed = searchForm.safeParse({ ...values, phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
   if (parsed.success) return { ok: true, search: parsed.data };
   const errors: FieldErrors = {};
-  for (const issue of parsed.error.issues) errors[String(issue.path[0])] ??= issue.message;
+  for (const issue of parsed.error.issues) {
+    errors[String(issue.path[0])] ??= issue.message;
+    if (issue.path[0] === 'examples' && issue.code === 'custom') log.warn({ reason: issue.params?.reason as unknown }, 'Marked finds could not be read');
+  }
   // Marks that cannot be read are of no use to the page either.
   return { ok: false, failure: fail(400, { errors, values: errors.examples === undefined ? values : { ...values, examples: '[]' } }) };
 }

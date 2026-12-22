@@ -16,6 +16,40 @@ async function saveKey(page: Page, provider: string) {
 const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
 // The suite's app runs as a self-hosted server, so every workspace saves its own keys.
+test('mark the finds of a preview, and the saved search keeps the marks', async ({ page }) => {
+  await signInByLink(page, email('searches-preview'), 'new account');
+  await page.goto('/settings/keys');
+  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools for homeowners in Austin, Texas');
+  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  await page.getByRole('button', { name: 'Preview this search' }).click();
+  await expect(page.getByText('Found 2 posts.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Relevant: find 1').click();
+  await button('Relevant: find 2').click();
+  // A second thought replaces the first.
+  await button('Not relevant: find 2').click();
+  await expect(button('Relevant: find 1')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('Relevant: find 2')).toHaveAttribute('aria-pressed', 'false');
+  await expect(button('Not relevant: find 2')).toHaveAttribute('aria-pressed', 'true');
+  const marked = page.getByText('Claude scores this search’s finds by 2 finds you marked.');
+  await expect(marked).toBeVisible();
+  await button('Save search').click();
+
+  const search = page.getByRole('region', { name: 'Pools' });
+  await search.getByRole('button', { name: 'Pause Pools' }).click();
+  await search.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(marked).toBeVisible();
+  await button('Clear your marks').click();
+  await button('Save changes').click();
+  await search.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
+  await expect(marked).toHaveCount(0);
+});
+
 test('an error while a search is built keeps what was typed, with a reference', async ({ page, browserProblems }) => {
   await signInByLink(page, email('searches-error'), 'new account');
   await page.goto('/app/searches/new');

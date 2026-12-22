@@ -947,6 +947,48 @@ describe('shared queries', () => {
     }
   });
 
+  it('waits for a search or workspace that is being deleted, rather than deadlock, when it queues, starts, stores or fails its first run', { timeout: 20_000 }, async () => {
+    const name = `runner-deletion-${randomUUID().slice(0, 8)}`;
+    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    const attempt = (runId: string, now: Date) => runQuery(own.db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal });
+    const stages = ['queue', 'start', 'store', 'fail'] as const;
+    try {
+      for (const table of [searches, workspaces])
+        for (const stage of stages) {
+          const now = nextNow();
+          const workspaceId = await newWorkspace();
+          await grant(workspaceId, 5);
+          const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now);
+          const [query] = await queriesOf(searchId);
+          if (stage !== 'queue') await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+          const [run] = await runsOf(query!.id);
+          const before = standIn.received().length;
+          let working: Promise<unknown> | undefined;
+          if (stage === 'store' || stage === 'fail') {
+            standIn.answer(pathOf('perplexity'), stage === 'fail' ? { status: 503, body: { error: 'busy' }, delayMs: 400 } : { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 400 });
+            working = attempt(run!.id, now).catch((err: unknown) => err);
+            await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+          }
+          await holder.db.transaction(async tx => {
+            const deleted = eq(table.id, table === searches ? searchId : workspaceId);
+            // A deletion locks its own row before those that go with it.
+            await tx.select({ id: table.id }).from(table).where(deleted).for('update');
+            working ??= (stage === 'queue' ? dispatchRuns(own.db, captureLogs().logger, keysOf('hosted'), now) : attempt(run!.id, now)).catch((err: unknown) => err);
+            await expect.poll(() => sessionsWaitingForLock(observer.db, name, table), { timeout: 5_000 }).toBe(1);
+            await tx.delete(table).where(deleted);
+          });
+          const outcome = await working;
+          if (stage === 'queue') expect(outcome).toMatchObject({ backfills: 0 });
+          else if (stage === 'fail') expect(outcome).toMatchObject({ message: expect.stringContaining('503') });
+          else expect(outcome).toBeUndefined();
+          expect(await runsOf(query!.id)).toEqual([]);
+          expect(await findsOf(workspaceId)).toEqual([]);
+        }
+    } finally {
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+    }
+  });
+
   it('queues the other runs when one query cannot be dispatched, then fails loudly', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();

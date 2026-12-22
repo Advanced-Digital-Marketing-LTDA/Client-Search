@@ -8,13 +8,15 @@ import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
 import { newSearch, OFFER_LIMIT } from './runner/searches.js';
 import { creditsOf, emailText, searchIn, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
+import { captureLogs } from './testing/log-capture.js';
 
 const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', examples: '[]' };
+const quiet = captureLogs().logger;
 const providerIds = Object.keys(ADAPTERS);
 
 /** The errors the fields get, or undefined when they describe a search. */
-const errorsOf = (changes: Partial<SearchValues>) => {
-  const read = searchIn({ ...filled, ...changes });
+const errorsOf = (changes: Partial<SearchValues>, logs = captureLogs()) => {
+  const read = searchIn({ ...filled, ...changes }, logs.logger);
   return read.ok ? undefined : { status: read.failure.status, errors: read.failure.data.errors, kept: read.failure.data.values };
 };
 const refusal = (changes: Partial<SearchValues>, errors: Record<string, string>) => expect(errorsOf(changes)).toEqual({ status: 400, errors, kept: { ...filled, ...changes } });
@@ -28,11 +30,11 @@ describe('takesCredits', () => {
 
 describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
-    expect(searchIn(filled)).toEqual({
+    expect(searchIn(filled, quiet)).toEqual({
       ok: true,
       search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null }
     });
-    expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' })).toMatchObject({
+    expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
       ok: true,
       search: { routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }], minScore: 0 }
     });
@@ -63,17 +65,29 @@ describe('searchIn', () => {
 
   it('reads the finds marked in a preview, and refuses marks that are not ones the page made', () => {
     const mark = { title: null, summary: 'Wants a pool.', relevant: true };
-    expect(searchIn({ ...filled, examples: JSON.stringify([mark]) })).toMatchObject({ ok: true, search: { examples: [mark] } });
+    expect(searchIn({ ...filled, examples: JSON.stringify([mark]) }, quiet)).toMatchObject({ ok: true, search: { examples: [mark] } });
     const marks = (count: number) => JSON.stringify(Array.from({ length: count }, () => mark));
     expect(errorsOf({ examples: marks(20) })).toBeUndefined();
-    for (const examples of ['', 'null', '[', '{}', marks(21), JSON.stringify([{ ...mark, relevant: 'yes' }]), JSON.stringify([{ ...mark, summary: '' }])]) {
-      expect(errorsOf({ examples })).toEqual({ status: 400, errors: { examples: 'Your marks could not be read, so they were cleared. Mark the finds again.' }, kept: { ...filled, examples: '[]' } });
+    const unread: [examples: string, reason: unknown][] = [
+      ['', 'not JSON'],
+      ['[{"title":"Private', 'not JSON'],
+      ['null', [': invalid_type']],
+      ['{}', [': invalid_type']],
+      [marks(21), [': too_big']],
+      [JSON.stringify([{ ...mark, title: 'Private', relevant: 'yes' }]), ['0.relevant: invalid_type']],
+      [JSON.stringify([{ ...mark, summary: '' }]), ['0.summary: too_small']]
+    ];
+    for (const [examples, reason] of unread) {
+      const logs = captureLogs();
+      expect(errorsOf({ examples }, logs)).toEqual({ status: 400, errors: { examples: 'Your marks could not be read, so they were cleared. Mark the finds again.' }, kept: { ...filled, examples: '[]' } });
+      expect(logs.lines()).toEqual([expect.objectContaining({ level: 40, msg: 'Marked finds could not be read', reason })]);
+      expect(logs.raw()).not.toContain('Private');
     }
   });
 
   it('reads when to email new finds, with the hour, day and time zone only where they count', () => {
     const emailOf = (changes: Partial<SearchValues>) => {
-      const read = searchIn({ ...filled, ...changes });
+      const read = searchIn({ ...filled, ...changes }, quiet);
       return read.ok ? read.search.email : read.failure.data.errors;
     };
     const at = { emailHour: '17', emailWeekday: '0', emailTimeZone: 'America/Sao_Paulo' };
@@ -103,7 +117,7 @@ describe('searchIn', () => {
         fc.record({ sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS)), providers: fc.uniqueArray(fc.constantFrom(...providerIds)), lookBack: fc.constantFrom(...LOOK_BACKS), frequency: fc.constantFrom(...FREQUENCIES), minScore: fc.integer({ min: -5, max: 105 }).map(String), phrases: fc.string(), exclusions: fc.string() }),
         picked => {
           const values = { ...filled, ...picked };
-          const read = searchIn(values);
+          const read = searchIn(values, quiet);
           if (!read.ok) {
             expect(Object.keys(read.failure.data.errors)).not.toEqual([]);
             return;

@@ -144,7 +144,7 @@ async function ownersEmail(db: Queryable, { id, workspaceId }: typeof notificati
 
 /**
  * Sends one recorded email of new finds. An email its user no longer wants, since they paused or turned off the
- * search's emails or hid its finds, is dropped with its record, so a find that was never emailed can still be. One the
+ * search's emails, also when they resumed them since, or hid its finds, is dropped with its record, so a find that was never emailed can still be. One the
  * mail server refused is tried again. One whose worker stopped or whose connection broke while sending it may have
  * arrived, so it is not sent again, and is recorded as failed.
  */
@@ -177,11 +177,11 @@ export async function sendAlert(db: Database, { mailer, origin }: AlertSettings,
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, notificationFinds.workspaceId), eq(workspaceFinds.findId, notificationFinds.findId)))
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
-    .where(and(eq(notificationFinds.notificationId, notificationId), ne(workspaceFinds.status, 'hidden')))
+    .where(and(eq(notificationFinds.notificationId, notificationId), ne(workspaceFinds.status, 'hidden'), sql`${workspaceFinds.createdAt} >= (select ${searches.emailSince} from ${searches} where ${searches.id} = ${notification.searchId})`))
     .orderBy(desc(findScores.intent), asc(finds.id));
   if (!search || !email.wanted || told.length === 0) {
     await db.delete(notifications).where(isThis);
-    logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden');
+    logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed');
     return;
   }
   const { id: searchId, name, emailKey } = search;

@@ -19,8 +19,10 @@ export interface Outside {
   claude: string;
   /** Where the search providers are called. */
   search: SearchEndpoints;
+  /** How long a preview may wait for both, in milliseconds. */
+  previewTimeoutMs: number;
 }
-const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS };
+const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, previewTimeoutMs: 90_000 };
 
 /** What request handlers need beyond the database: settings, the mailer, the passkey site and the outside services. */
 export interface AppServices extends Outside {
