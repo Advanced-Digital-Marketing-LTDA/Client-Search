@@ -333,6 +333,8 @@ describe('listenToBluesky', () => {
     for (let run = 0; run < 2; run += 1) {
       matching();
       await expect.poll(() => listening.logs.lines().some(line => line.waiting === 1), { timeout: 5_000 }).toBe(true);
+      // The first post is read once its place is saved; a stream that breaks before then goes back further.
+      await expect.poll(() => listening.logs.lines().some(line => line.msg === 'Bluesky place saved' && line.cursor === seq), { timeout: 5_000 }).toBe(true);
       for (let n = 0; n <= MAX_PENDING; n += 1) connection.send(jetstreamPost(seq + 3 + n, {}, 'nothing to see'));
       connection = await standIn.connection();
       expect(connection.query.get('cursor')).toBe(String(seq));
