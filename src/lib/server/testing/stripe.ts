@@ -32,6 +32,7 @@ interface Subscription {
   customer: string;
   status: string;
   cancel_at: number | null;
+  latest_invoice: string | null;
   items: { data: { current_period_end: number }[] };
 }
 interface Invoice {
@@ -99,9 +100,10 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
   };
   const subscribe: TestStripe['subscribe'] = (customer, start = Math.floor(Date.now() / 1000)) => {
     const end = start + MONTH_SECONDS;
-    const subscription = { id: idOf('sub'), customer, status: 'active', cancel_at: null, items: { data: [{ current_period_end: end }] } };
+    const invoice = keepInvoice(customer, 'subscription_create', end);
+    const subscription = { id: idOf('sub'), customer, status: 'active', cancel_at: null, latest_invoice: invoice.id, items: { data: [{ current_period_end: end }] } };
     keepSubscription(subscription);
-    return { subscription, invoice: keepInvoice(customer, 'subscription_create', end) };
+    return { subscription, invoice };
   };
 
   const pay: TestStripe['pay'] = sessionId => {
@@ -181,7 +183,9 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       const subscription = subscriptions.get(subscriptionId)!;
       const [item] = subscription.items.data;
       item!.current_period_end += MONTH_SECONDS;
-      return keepInvoice(subscription.customer, 'subscription_cycle', item!.current_period_end);
+      const invoice = keepInvoice(subscription.customer, 'subscription_cycle', item!.current_period_end);
+      subscription.latest_invoice = invoice.id;
+      return invoice;
     },
     asked: (method, name) =>
       service

@@ -16,7 +16,7 @@ export const STRIPE_EVENT_JOB = 'stripe-event';
 /** How many times an event is tried: over about a day, so one outlasts a long failure of Stripe or of the app. */
 const EVENT_ATTEMPTS = 30;
 
-type Act = (db: Database, ask: AskStripe, logger: Logger, id: string, now: Date) => Promise<void>;
+type Act = (db: Database, ask: AskStripe, logger: Logger, id: string, now: Date) => Promise<unknown>;
 
 const checkoutChanged: Act = async (db, ask, logger, sessionId, now) => {
   const [checkout] = await db.select().from(checkouts).where(eq(checkouts.sessionId, sessionId));

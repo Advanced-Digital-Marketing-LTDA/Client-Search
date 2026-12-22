@@ -49,7 +49,7 @@ async function buy(user: Owned, product: string, pay = true) {
   if (pay) stripe.pay(session.id);
   return new URL(session.success_url).search;
 }
-const FAILED = 'Stripe did not open its page, and nothing was charged. Try again in a minute.';
+const FAILED = 'Stripe did not open its page, and this try charged nothing. Try again in a minute.';
 
 describe('the plan and credits page', () => {
   it('shows a new workspace that it has no plan, and what there is to buy', async () => {

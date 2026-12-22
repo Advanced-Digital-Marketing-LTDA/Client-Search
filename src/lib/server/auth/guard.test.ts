@@ -58,6 +58,10 @@ describe('the auth hook', () => {
     for (const path of ['/', '/signin', '/signup', '/application', '/settingsx', '/administrator', '/healthz']) expect(await visit(path)).toMatchObject({ status: 200, resolved: true });
   });
 
+  it('lets Stripe send its events, which it signs', async () => {
+    expect(await visit('/api/stripe/events', undefined, 'POST')).toMatchObject({ status: 200, resolved: true });
+  });
+
   it('reads a live session into locals and lets the user through', async () => {
     const user = await newUser();
     const result = await visit('/app', await tokenFor(app.connection, user));

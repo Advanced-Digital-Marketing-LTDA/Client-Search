@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { waitForCredits } from '../billing/accounts.js';
-import { creditBalance } from '../billing/credits.js';
+import { creditBalance, RUN_HOLD } from '../billing/credits.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
@@ -29,9 +29,6 @@ export const CALL_TIMEOUT_MS = 30_000;
 /** The most of an error message kept on a failed run; the full error is in the logs. */
 export const RUN_ERROR_LIMIT = 500;
 
-/** The reason of the credits a run sets aside while it calls its provider; they become its charge or are given back. */
-export const HOLD_REASON = 'search run hold';
-
 /** What runs need beyond the database: whose keys to call providers with, and where those, the free sources and Claude are. */
 export interface RunnerSettings {
   keys: KeySettings;
@@ -50,7 +47,7 @@ const runJobKey = (runId: string) => `${RUN_JOB}:${runId}`;
 async function releaseHolds(tx: Queryable, runId: string, ids?: readonly string[]): Promise<number> {
   if (ids?.length === 0) return 0;
   const own = ids === undefined ? undefined : inArray(creditEntries.id, [...ids]);
-  return (await tx.delete(creditEntries).where(and(eq(creditEntries.runId, runId), eq(creditEntries.reason, HOLD_REASON), own)).returning({ id: creditEntries.id })).length;
+  return (await tx.delete(creditEntries).where(and(eq(creditEntries.runId, runId), eq(creditEntries.reason, RUN_HOLD), own)).returning({ id: creditEntries.id })).length;
 }
 
 /**
@@ -58,7 +55,7 @@ async function releaseHolds(tx: Queryable, runId: string, ids?: readonly string[
  * such a run stores and charges nothing, so its credits are free at once.
  */
 async function releaseLostHolds(db: Queryable, logger: Logger): Promise<void> {
-  const lost = await db.delete(creditEntries).where(and(isNull(creditEntries.runId), eq(creditEntries.reason, HOLD_REASON))).returning({ workspaceId: creditEntries.workspaceId });
+  const lost = await db.delete(creditEntries).where(and(isNull(creditEntries.runId), eq(creditEntries.reason, RUN_HOLD))).returning({ workspaceId: creditEntries.workspaceId });
   if (lost.length > 0) logger.info({ holds: lost.length, workspaces: [...new Set(lost.map(hold => hold.workspaceId))] }, 'Credits given back: their runs were deleted with their query or search');
 }
 
@@ -136,7 +133,7 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
     return false;
   }
   if (hold !== null) {
-    const [held] = await db.insert(creditEntries).values({ workspaceId, amount: -least, reason: HOLD_REASON, runId: hold.runId, createdAt: hold.now }).returning({ id: creditEntries.id });
+    const [held] = await db.insert(creditEntries).values({ workspaceId, amount: -least, reason: RUN_HOLD, runId: hold.runId, createdAt: hold.now }).returning({ id: creditEntries.id });
     if (!held) throw new Error('insert returned no hold');
     hold.ids.push(held.id);
   }

@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
-import { creditBalance } from '../billing/credits.js';
+import { creditBalance, RUN_HOLD } from '../billing/credits.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { removeProviderKey, saveProviderKey, type KeySettings } from '../providers/keys.js';
 import type { ProviderId } from '../providers/registry.js';
@@ -18,7 +18,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
-import { dispatchRuns, HOLD_REASON, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
+import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { deleteSearch, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -474,7 +474,7 @@ describe('dispatchRuns', () => {
     const second = (await runsOf(query!.id)).find(run => run.searchId === searchId && run.id !== first!.id);
     expect(second).toMatchObject({ since, until: later, status: 'started' });
     // An attempt that set credits aside and then was lost, as when its worker stopped, gives them back too.
-    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: second!.id, createdAt: later });
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: RUN_HOLD, runId: second!.id, createdAt: later });
     await db.delete(jobs).where(eq(jobs.dedupeKey, `${RUN_JOB}:${second!.id}`));
     const lost = new Date(later.getTime() + HOUR_MS);
     expect(await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), lost)).toMatchObject({ lost: 1, backfills: 0 });
@@ -787,7 +787,7 @@ describe('shared queries', () => {
     expect(await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due)).toMatchObject({ runs: 6 });
     const [[oneRun], [twoRun]] = [await runsOf(oneQuery!.id), await runsOf(twoQuery!.id)];
     // An attempt lost after setting credits aside leaves them set aside until the run is tried again.
-    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: oneRun!.id, createdAt: due });
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: RUN_HOLD, runId: oneRun!.id, createdAt: due });
     standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 300 });
     const before = standIn.received().length;
     const running = runOnce(runnerOf('hosted'), oneRun!.id, due);
@@ -816,7 +816,7 @@ describe('shared queries', () => {
       await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
       // Another run of the workspace still calls, and keeps what it set aside.
       const [otherRun] = await runsOf(other!.id);
-      await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: otherRun!.id });
+      await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: RUN_HOLD, runId: otherRun!.id });
       const [run] = await runsOf(query!.id);
       standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 400 });
       const before = standIn.received().length;
@@ -903,10 +903,10 @@ describe('shared queries', () => {
     const failing = runQuery(db, runnerOf('hosted'), { runId: run!.id }, { job: jobOf(now), logger: captureLogs().logger, now, signal: new AbortController().signal });
     await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
     // An attempt that took over once this one's lease ran out gave back this one's credits and set its own aside.
-    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)));
-    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: run!.id, createdAt: now });
+    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, RUN_HOLD)));
+    await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: RUN_HOLD, runId: run!.id, createdAt: now });
     await expect(failing).rejects.toThrow(/503/);
-    expect(await db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)))).toEqual([{ amount: -1 }]);
+    expect(await db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, RUN_HOLD)))).toEqual([{ amount: -1 }]);
     expect(await creditBalance(db, workspaceId)).toBe(4);
   });
 
@@ -925,7 +925,7 @@ describe('shared queries', () => {
     const running = runOnce(runnerOf('hosted'), run!.id, now, logs);
     await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
     // An attempt that took over gave back this one's credits, then failed and gave back its own.
-    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, HOLD_REASON)));
+    await db.delete(creditEntries).where(and(eq(creditEntries.runId, run!.id), eq(creditEntries.reason, RUN_HOLD)));
     expect(await running).toMatchObject({ status: 'started', finds: null });
     expect(await creditBalance(db, workspaceId)).toBe(5);
     expect(await findsOf(workspaceId)).toEqual([]);

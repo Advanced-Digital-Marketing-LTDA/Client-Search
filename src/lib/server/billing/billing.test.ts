@@ -121,6 +121,51 @@ describe('startCheckout', () => {
     await opened('monthly', workspaceId);
   });
 
+  it('sells no second monthly plan to a workspace that paid for one and did not come back, and gives it its month', async () => {
+    const { workspaceId, sessionId } = await opened('monthly');
+    stripe.pay(sessionId);
+    const asked = stripe.asked('POST', 'checkout/sessions').length;
+    expect(await start(workspaceId, 'monthly')).toBe('subscribed');
+    expect(await creditBalance(db, workspaceId)).toBe(2_000);
+    expect(stripe.asked('POST', 'checkout/sessions')).toHaveLength(asked);
+  });
+
+  it('sells no second monthly plan to a workspace that pays for one while the second checkout is made', async () => {
+    const { id } = await newWorkspace(db);
+    const asked = stripe.asked('POST', 'checkout/sessions').length;
+    const payingMeanwhile: AskStripe = async (logger, what, answer, call) => {
+      if (what === 'find a price') await givePlan(db, id);
+      return ask(logger, what, answer, call);
+    };
+    expect(await startCheckout(db, payingMeanwhile, quiet(), ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, 'monthly', new Date())).toBe('subscribed');
+    expect(stripe.asked('POST', 'checkout/sessions')).toHaveLength(asked);
+    expect(await checkoutsOf(id)).toMatchObject([{ outcome: 'failed', sessionId: null }]);
+  });
+
+  it('makes one customer when a plan and a pack are bought at once', async () => {
+    const { id } = await newWorkspace(db);
+    const before = stripe.customers.size;
+    const both = await Promise.all([start(id, 'monthly'), start(id, 'credits_1500')]);
+    expect(both).toEqual([expect.any(URL), expect.any(URL)]);
+    expect(stripe.customers.size).toBe(before + 1);
+  });
+
+  it('has the customer removed when the workspace was deleted while Stripe made it', async () => {
+    const { id } = await newWorkspace(db);
+    const deleting: AskStripe = async (logger, what, answer, call) => {
+      const answered = await ask(logger, what, answer, call);
+      if (what === 'make a customer') await db.delete(workspaces).where(eq(workspaces.id, id));
+      return answered;
+    };
+    const logs = captureLogs();
+    await expect(startCheckout(db, deleting, logs.logger, ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, 'credits_1500', new Date())).rejects.toThrow(`Workspace ${id} was deleted`);
+    const [failure] = errorsIn(logs) as { customerId: string }[];
+    expect(stripe.customers.get(failure!.customerId)?.deleted).toBeUndefined();
+    const queued = (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(failure!.customerId))!;
+    await work(END_BILLING_JOB, queued.payload);
+    expect(stripe.customers.get(failure!.customerId)?.deleted).toBe(true);
+  });
+
   it('opens one checkout when the button is pressed twice at once', async () => {
     const { id } = await newWorkspace(db);
     const before = stripe.sessions.size;
@@ -200,6 +245,17 @@ describe('settleCheckout', () => {
     expect(await settle(lost!, later(5 * MINUTE_MS))).toEqual({ open: false, outcome: 'failed' });
   });
 
+  it('leaves the plan’s checkout open while its invoice paid for no month, and gives the month once it did', async () => {
+    const { workspaceId, checkout, sessionId } = await opened('monthly');
+    const invoice = stripe.invoices.get(stripe.pay(sessionId).invoice!)!;
+    invoice.status = 'open';
+    await expect(settle(checkout)).rejects.toThrow(StripeFailed);
+    expect((await checkoutOf(db, workspaceId, checkout.id))!.outcome).toBeNull();
+    invoice.status = 'paid';
+    expect(await settle(checkout)).toEqual({ open: false, outcome: 'paid' });
+    expect(await creditBalance(db, workspaceId)).toBe(2_000);
+  });
+
   it('finds a checkout only for the workspace it belongs to', async () => {
     const [mine, other] = [await opened('credits_1500'), await opened('credits_1500')];
     expect(await checkoutOf(db, mine.workspaceId, mine.checkout.id)).toEqual(mine.checkout);
@@ -208,6 +264,31 @@ describe('settleCheckout', () => {
 });
 
 describe('the worker', () => {
+  it('gives the months it had no word of and ends the plans that are over, one that fails not stopping the others, and looks up no plan before it is late', async () => {
+    // It reaches every plan started two hours before its time, so these start before any other test's.
+    const over = new Date('1971-02-01T00:00:00.000Z');
+    const after = (hours: number) => new Date(over.getTime() + hours * 60 * MINUTE_MS);
+    const [renewed, ended, broken, unpaid] = [await subscriber(), await subscriber(), await subscriber(), await subscriber()];
+    for (const { workspaceId } of [renewed, ended, broken, unpaid]) {
+      await db.update(billingAccounts).set({ createdAt: new Date('1971-01-01T00:00:00.000Z') }).where(eq(billingAccounts.workspaceId, workspaceId));
+      // The month's credits last a day longer than the month.
+      await db.update(creditEntries).set({ expiresAt: after(24) }).where(eq(creditEntries.workspaceId, workspaceId));
+    }
+    stripe.renew(renewed.subscriptionId);
+    stripe.renew(unpaid.subscriptionId).status = 'open';
+    for (const { subscriptionId } of [ended, broken]) stripe.subscriptions.get(subscriptionId)!.status = 'canceled';
+    stripe.subscriptions.get(broken.subscriptionId)!.items.data = [];
+    const balances = () => Promise.all([renewed, ended, unpaid].map(({ workspaceId }) => creditBalance(db, workspaceId)));
+    await db.insert(creditEntries).values({ workspaceId: renewed.workspaceId, amount: -500, reason: 'test run' });
+    await work('late-months', {}, new Date(after(2).getTime() - 1));
+    expect(await balances()).toEqual([1_500, 2_000, 2_000]);
+    await expect(work('late-months', {}, after(2))).rejects.toThrow('Failed to settle a late month for 1 of 4');
+    expect(await balances()).toEqual([2_000, 2_000, 2_000]);
+    expect((await settingsOf(ended.workspaceId)).status).toBe('canceled');
+    // The one settled and the one that is over are not looked up again; the unpaid one is until it is paid.
+    await expect(work('late-months', {}, after(3))).rejects.toThrow('for 1 of 2');
+  });
+
   it('settles the checkouts Stripe sent no word of, one that fails not stopping the others', async () => {
     // It reaches every checkout started by its time, so these start before any other test's.
     const now = new Date('1975-01-01T00:00:00.000Z');
@@ -223,7 +304,7 @@ describe('the worker', () => {
 
   it('has no checkouts to settle on a self-hosted server, and says so when it is sent work for Stripe there', async () => {
     const logs = captureLogs();
-    await work('open-checkouts', {}, new Date(), logs, null);
+    for (const kind of ['open-checkouts', 'late-months']) await work(kind, {}, new Date(), logs, null);
     expect(errorsIn(logs)).toEqual([]);
     for (const kind of [STRIPE_EVENT_JOB, END_BILLING_JOB]) await expect(work(kind, {}, new Date(), logs, null)).rejects.toThrow('DEPLOYMENT_MODE differs');
   });
@@ -273,6 +354,18 @@ describe('syncSubscription', () => {
       await syncSubscription(db, ask, quiet(), subscriptionId);
       expect(await settingsOf(workspaceId)).toMatchObject({ status, endsAt });
     }
+  });
+
+  it('keeps how the plan stands now when it changed while an earlier look was on its way', async () => {
+    const { workspaceId, subscriptionId } = await subscriber();
+    let reads = 0;
+    const canceledMeanwhile: AskStripe = async (logger, what, answer, call) => {
+      const answered = await ask(logger, what, answer, call);
+      if ((reads += 1) === 1) stripe.subscriptions.get(subscriptionId)!.status = 'canceled';
+      return answered;
+    };
+    await syncSubscription(db, canceledMeanwhile, quiet(), subscriptionId);
+    expect((await settingsOf(workspaceId)).status).toBe('canceled');
   });
 
   it('takes a new plan in place of one that is over, and never an old one in place of the new', async () => {
@@ -408,6 +501,14 @@ describe('the end of a workspace’s billing', () => {
     expect(stripe.sessions.get(sessionId)!.status).toBe('expired');
     expect(stripe.subscriptions.get(subscriptionId)!.status).toBe('canceled');
     expect(stripe.customers.get(customer)).toMatchObject({ deleted: true, email: null });
+  });
+
+  it('says as an error that a checkout was paid before it could be closed, so a person refunds it', async () => {
+    const { sessionId } = await opened('credits_1500');
+    stripe.pay(sessionId);
+    const logs = captureLogs();
+    await work(END_BILLING_JOB, { customerIds: [], sessionIds: [sessionId] }, new Date(), logs);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ sessionId, msg: 'A deleted workspace paid for a checkout it got nothing for: refund it in Stripe' })]);
   });
 
   it('deletes the customer though a checkout could not be closed, and fails so that it is tried again', async () => {

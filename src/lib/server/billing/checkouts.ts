@@ -9,7 +9,7 @@ import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.
 import { grantPack } from './credits.js';
 import { settleInvoice } from './invoices.js';
 import { priceOf, PRODUCTS, type ProductId } from './products.js';
-import type { AskStripe } from './stripe.js';
+import { StripeFailed, type AskStripe } from './stripe.js';
 
 export type Checkout = typeof checkouts.$inferSelect;
 
@@ -66,12 +66,15 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
   if (status === 'expired') return close(db, logger, checkout, 'expired', now);
   if (payment === 'unpaid') {
     logger.error({ checkoutId, workspaceId, payment }, 'Checkout complete but not paid');
-    throw new Error(`Checkout ${checkoutId} is complete but not paid`);
+    throw new StripeFailed(`Checkout ${checkoutId} is complete but not paid`, undefined);
   }
   if (PRODUCTS[product].monthly) {
     if (paid.subscription === null || paid.invoice === null) throw new Error(`Checkout ${checkoutId} of the monthly plan has no subscription or invoice`);
     await syncSubscription(db, ask, logger, paid.subscription);
-    await settleInvoice(db, ask, logger, paid.invoice, now);
+    if (!(await settleInvoice(db, ask, logger, paid.invoice, now))) {
+      logger.error({ checkoutId, workspaceId, invoiceId: paid.invoice }, 'Checkout complete but its invoice paid for no month');
+      throw new StripeFailed(`Checkout ${checkoutId} is complete but its invoice paid for no month`, undefined);
+    }
     return close(db, logger, checkout, 'paid', now);
   }
   return db.transaction(async tx => {
@@ -95,16 +98,23 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
     if (state.open) return state.url ?? 'opening';
   }
   const { monthly } = PRODUCTS[product];
-  if (monthly && subscribed(await accountOf(db, workspaceId))) {
-    logger.info({ workspaceId }, 'Checkout not opened: the workspace has the monthly plan');
-    return 'subscribed';
-  }
+  const hasPlan = async () => {
+    const has = monthly && subscribed(await accountOf(db, workspaceId));
+    if (has) logger.info({ workspaceId }, 'Checkout not opened: the workspace has the monthly plan');
+    return has;
+  };
+  if (await hasPlan()) return 'subscribed';
   const price = await priceOf(ask, logger, product);
-  const customer = await customerOf(db, ask, logger, workspaceId, email);
+  const customer = await customerOf(db, ask, logger, workspaceId, email, now);
   const [checkout] = await db.insert(checkouts).values({ workspaceId, product, startedAt: now }).onConflictDoNothing().returning();
   if (!checkout) {
     logger.info({ workspaceId, product }, 'Checkout not opened: another one for the same product is opening');
     return 'opening';
+  }
+  // Another checkout can have been paid and closed since the plan was looked for; from here on this one is the only one open.
+  if (await hasPlan()) {
+    await close(db, logger, checkout, 'failed', now);
+    return 'subscribed';
   }
   const back = new URL(BILLING_PATH, origin);
   const paid = new URL(back);
@@ -131,6 +141,7 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
     logger.info({ checkoutId: checkout.id, workspaceId, product }, 'Checkout opened');
     return url;
   } catch (err) {
+    logger.error({ err, checkoutId: checkout.id, workspaceId, product }, 'Checkout could not be opened');
     // No one was given its address, so no one can pay it.
     await close(db, logger, checkout, 'failed', now);
     throw err;
@@ -138,7 +149,7 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
 }
 
 /** Settles the checkouts that should be over by now but are still open here, such as one whose message from Stripe never came. */
-export async function settleOldCheckouts(db: Database, ask: AskStripe, logger: Logger, now: Date): Promise<void> {
+export async function settleOldCheckouts(db: Database, ask: AskStripe, logger: Logger, now: Date, signal: AbortSignal): Promise<void> {
   const open = await db.select().from(checkouts).where(and(isNull(checkouts.closedAt), lte(checkouts.startedAt, new Date(now.getTime() - LOST_MS))));
-  await eachAlone(logger, 'settle a checkout', open, checkout => settleCheckout(db, ask, logger, checkout, now));
+  await eachAlone(logger, 'settle a checkout', open, signal, checkout => settleCheckout(db, ask, logger, checkout, now));
 }

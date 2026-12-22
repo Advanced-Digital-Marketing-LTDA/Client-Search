@@ -11,14 +11,13 @@ import { single } from './db/rows.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
-import { creditBalance } from './billing/credits.js';
+import { creditBalance, REPLY_HOLD } from './billing/credits.js';
 import { offer as searchOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */
 export const REPLY_CREDITS = 1;
-/** The reason of a reply idea's charge once it is written, and of the credit held for it until then. */
+/** The reason of a reply idea's charge once it is written. */
 export const REPLY_REASON = 'reply idea';
-export const REPLY_HOLD_REASON = 'reply idea hold';
 /** How long Claude may take to answer someone who waits for it. */
 export const ASSISTANT_TIMEOUT_MS = 60_000;
 /** How long after it was started a reply idea with no text was lost with its server. It is past any answer. */
@@ -80,7 +79,7 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
 
 /** Gives back the given credits held for reply ideas; one whose reply was written is no longer held. Returns their workspaces. */
 async function releaseHeld(tx: Queryable, which: SQL | undefined): Promise<string[]> {
-  const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, REPLY_HOLD_REASON))).returning({ workspaceId: creditEntries.workspaceId });
+  const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, REPLY_HOLD))).returning({ workspaceId: creditEntries.workspaceId });
   return released.map(({ workspaceId }) => workspaceId);
 }
 
@@ -167,7 +166,7 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
         logger.info({ workspaceId, findId, balance }, 'No reply idea: not enough credits');
         return 'no-credits';
       }
-      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD_REASON, createdAt: startedAt }).returning({ id: creditEntries.id })).id;
+      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD, createdAt: startedAt }).returning({ id: creditEntries.id })).id;
     }
     await tx.insert(replyIdeas).values({ workspaceId, findId, startedAt, chargeId });
     return { chargeId, startedAt };

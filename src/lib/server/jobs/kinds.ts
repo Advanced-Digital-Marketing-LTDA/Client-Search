@@ -7,6 +7,7 @@ import { expirePlanCredits } from '../billing/credits.js';
 import { settleOldCheckouts } from '../billing/checkouts.js';
 import { END_BILLING_JOB, endBilling } from '../billing/end.js';
 import { actOnEvent, STRIPE_EVENT_JOB } from '../billing/events.js';
+import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
 import type { Database } from '../db/client.js';
 import { sweepRetention } from '../retention.js';
@@ -24,9 +25,10 @@ const LOST_REPLIES_JOB = 'lost-replies';
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
 
-/** The jobs that take back the plan credits of months that are over, and that settle checkouts Stripe sent no word of. */
+/** The jobs that take back the plan credits of months that are over, and that settle the checkouts and the months of plans Stripe sent no word of. */
 const EXPIRY_JOB = 'plan-credit-expiry';
 const CHECKOUTS_JOB = 'open-checkouts';
+const RENEWALS_JOB = 'late-months';
 
 /** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
 function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
@@ -35,12 +37,16 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
     return stripe;
   };
   return {
-    [CHECKOUTS_JOB]: async (_payload, { logger, now }) => {
+    [CHECKOUTS_JOB]: async (_payload, { logger, now, signal }) => {
       if (stripe === null) logger.debug('No checkouts to settle: this server sells nothing');
-      else await settleOldCheckouts(db, stripe, logger, now);
+      else await settleOldCheckouts(db, stripe, logger, now, signal);
+    },
+    [RENEWALS_JOB]: async (_payload, { logger, now, signal }) => {
+      if (stripe === null) logger.debug('No plans to look up: this server sells nothing');
+      else await settleLateMonths(db, stripe, logger, now, signal);
     },
     [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent(db, ask(), logger, payload, now),
-    [END_BILLING_JOB]: async (payload, { logger }) => endBilling(ask(), logger, payload)
+    [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
   };
 }
 
@@ -48,7 +54,7 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
 export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertSettings, stripe: AskStripe | null): Record<string, JobHandler> {
   return {
     ...billingHandlers(db, stripe),
-    [EXPIRY_JOB]: (_payload, { logger, now }) => expirePlanCredits(db, logger, now),
+    [EXPIRY_JOB]: (_payload, { logger, now, signal }) => expirePlanCredits(db, logger, now, signal),
     retention: async (_payload, { logger, now, signal }) => {
       await sweepRetention(db, logger, now, signal);
     },
@@ -75,5 +81,6 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: ALERTS_JOB, kind: ALERTS_JOB, payload: {}, everySeconds: 60 },
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
-  { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 }
+  { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },
+  { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 }
 ];

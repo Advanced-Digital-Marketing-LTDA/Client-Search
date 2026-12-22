@@ -3,8 +3,9 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { billingAccounts } from '../db/schema.js';
+import { billingAccounts, workspaces } from '../db/schema.js';
 import { creditBalance } from './credits.js';
+import { queueRemoval } from './end.js';
 import type { AskStripe } from './stripe.js';
 
 export type BillingAccount = typeof billingAccounts.$inferSelect;
@@ -29,13 +30,22 @@ export async function waitForCredits(db: Queryable, workspaceId: string): Promis
   return (await accountOf(db, workspaceId))?.subscriptionStatus === 'active' ? 'paid' : 'every';
 }
 
-/** The workspace's customer in Stripe, made when it has none. */
-export async function customerOf(db: Database, ask: AskStripe, logger: Logger, workspaceId: string, email: string): Promise<string> {
+/** The workspace's customer in Stripe, made when it has none. Throws, after logging, when the workspace is deleted meanwhile. */
+export async function customerOf(db: Database, ask: AskStripe, logger: Logger, workspaceId: string, email: string, now: Date): Promise<string> {
   const account = await accountOf(db, workspaceId);
   if (account) return account.customerId;
-  const { id } = await ask(logger, 'make a customer', z.object({ id: z.string().min(1) }), stripe => stripe.customers.create({ email, metadata: { workspace: workspaceId } }));
-  // Two checkouts opened at once each make a customer; both then use the one saved first.
-  await db.insert(billingAccounts).values({ workspaceId, customerId: id }).onConflictDoNothing();
+  const { id } = await ask(logger, 'make a customer', z.object({ id: z.string().min(1) }), stripe => stripe.customers.create({ email, metadata: { workspace: workspaceId } }, { idempotencyKey: `customer:${workspaceId}` }));
+  const kept = await db.transaction(async tx => {
+    // Its deletion waits for this, or was first and found no customer to remove.
+    const [workspace] = await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+    if (workspace) await tx.insert(billingAccounts).values({ workspaceId, customerId: id }).onConflictDoNothing();
+    else await queueRemoval(tx, logger, [id], [], now);
+    return workspace !== undefined;
+  });
+  if (!kept) {
+    logger.error({ workspaceId, customerId: id }, 'Stripe customer made for a workspace deleted meanwhile; its removal is queued');
+    throw new Error(`Workspace ${workspaceId} was deleted while its Stripe customer was made`);
+  }
   const { customerId } = single(await db.select({ customerId: billingAccounts.customerId }).from(billingAccounts).where(eq(billingAccounts.workspaceId, workspaceId)));
   logger.info({ workspaceId, customerId }, 'Stripe customer made');
   return customerId;
@@ -47,30 +57,33 @@ const subscription = z.object({
   customer: z.string().min(1),
   status: z.string().min(1),
   cancel_at: seconds.nullable(),
+  latest_invoice: z.string().nullable(),
   items: z.object({ data: z.array(z.object({ current_period_end: seconds })).min(1) })
 });
 
 /**
  * Brings what is kept of a subscription up to date with Stripe, whichever of its events came first. A subscription of
- * a customer that is no workspace's, such as one of a deleted account, is left alone.
+ * a customer that is no workspace's, such as one of a deleted account, is left alone. Returns its latest invoice, or
+ * null when it has none or is not the workspace's plan.
  */
-export async function syncSubscription(db: Database, ask: AskStripe, logger: Logger, subscriptionId: string): Promise<void> {
+export async function syncSubscription(db: Database, ask: AskStripe, logger: Logger, subscriptionId: string): Promise<string | null> {
   const { customer: customerId } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     // Read again once the row is locked, so of two reads made at once the later is the one kept.
     const [account] = await tx.select().from(billingAccounts).where(eq(billingAccounts.customerId, customerId)).for('update');
     if (!account) {
       logger.info({ subscriptionId, customerId }, 'Subscription left alone: its customer is no workspace’s');
-      return;
+      return null;
     }
-    const { status, cancel_at: endsAt, items } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
+    const { status, cancel_at: endsAt, latest_invoice: invoiceId, items } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
     const { workspaceId } = account;
     if (account.subscriptionId !== null && account.subscriptionId !== subscriptionId && subscribed(account)) {
       const both = !OVER.has(status);
       logger[both ? 'error' : 'info']({ workspaceId, subscriptionId, kept: account.subscriptionId, status }, both ? 'A workspace pays for two monthly plans: cancel one in Stripe' : 'Subscription left alone: the workspace has a newer one');
-      return;
+      return null;
     }
     await tx.update(billingAccounts).set({ subscriptionId, subscriptionStatus: status, renewsAt: items.data[0]!.current_period_end, endsAt }).where(eq(billingAccounts.workspaceId, workspaceId));
     logger.info({ workspaceId, subscriptionId, status, endsAt }, 'Subscription brought up to date');
+    return invoiceId;
   });
 }
