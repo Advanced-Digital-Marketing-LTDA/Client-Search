@@ -105,11 +105,14 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
 
   // A preview needs Claude's key too, and says so where it is asked for.
   await page.getByRole('button', { name: 'Preview this search' }).click();
-  await expect(page.getByRole('group', { name: '5. Preview and rate' }).getByRole('alert')).toHaveText('Save your Anthropic (Claude) key in Provider keys first.');
+  const previewAlert = page.getByRole('group', { name: '5. Preview and rate' }).getByRole('alert');
+  await expect(previewAlert).toHaveText('Save your Anthropic (Claude) key in Provider keys first.');
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
 
   // Claude scores every find, so the search is kept back, as typed, until its key is there.
   await page.getByRole('button', { name: 'Save search' }).click();
+  // The save's answer takes the place of the preview's, which says the same.
+  await expect(previewAlert).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveText('Save your Anthropic (Claude) key in Provider keys first.');
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
   await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).not.toBeChecked();
