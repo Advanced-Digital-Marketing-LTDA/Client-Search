@@ -56,7 +56,7 @@
     return last;
   });
   const expected = $derived.by(() => {
-    if (!shown || !asksTheSame(shown.values, { phrases, exclusions, sites, providers })) return null;
+    if (!shown || !asksTheSame(shown.values, { offer, phrases, exclusions, sites, providers })) return null;
     return expectedFinds({ ...shown.preview, scores: shown.preview.finds.map(find => find.intent) }, Number(minScore));
   });
   /** What one provider takes in a run, or would take if it were picked too. */
