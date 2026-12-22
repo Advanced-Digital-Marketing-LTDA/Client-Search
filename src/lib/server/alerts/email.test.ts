@@ -4,7 +4,8 @@ import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
 import { createUser } from '../auth/users.js';
-import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, sessions, users, workspaceFinds } from '../db/schema.js';
+import type { Queryable } from '../db/client.js';
+import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, users, workspaceFinds } from '../db/schema.js';
 import { ALERTS_JOB, builtInSchedules, jobHandlers } from '../jobs/kinds.js';
 import { failAbandonedJobs, failJob, type ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
@@ -12,7 +13,7 @@ import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { ORIGIN, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { newFind } from '../testing/finds.js';
-import { earlierEachTime } from '../testing/jobs.js';
+import { earlierEachTime, unseen } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { linkIn, startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { found as foundIn, newOwner as newOwnerIn, NO_EMAILS, type FoundFields, type Owned } from '../testing/alerts.js';
@@ -49,19 +50,12 @@ const quiet = () => captureLogs().logger;
 const newOwner = () => newOwnerIn(db);
 
 /** Stores a search that emails its finds on a schedule from `since` on. */
-async function emailing(owner: Owned, schedule: EmailSchedule, since: Date, overrides: Partial<typeof searches.$inferInsert> = {}) {
-  const [search] = await db
+async function emailing(owner: Owned, schedule: EmailSchedule, since: Date, overrides: Partial<typeof searches.$inferInsert> = {}, on: Queryable = db) {
+  const [search] = await on
     .insert(searches)
     .values({ workspaceId: owner.workspaceId, name: 'Pools', offer: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...emailFields(schedule, since), ...overrides })
     .returning();
   return search!;
-}
-
-/** Has a user's notifications sent to a browser they sign in on, until the function it returns signs them out. */
-async function onDevice({ userId }: Owned, now: Date) {
-  const { session } = await createSession(db, quiet(), userId, 'signed_in', now);
-  await saveDevice(db, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
-  return () => db.delete(sessions).where(eq(sessions.id, session.id));
 }
 
 const found = (search: { id: string; workspaceId: string }, at: Date, fields?: FoundFields) => foundIn(db, search, at, fields);
@@ -174,29 +168,30 @@ describe('dispatchAlerts', () => {
     const bad = await emailing(broken, { frequency: '1d', hour: 1, timeZone: 'UTC' }, after(now, -2 * DAY_MS), { emailTimeZone: 'Mars/Olympus' });
     const good = await emailing(fine, { frequency: 'immediate' }, now);
     await found(good, now);
-    // Notifications go out all the same.
-    const pushed = await newOwner();
-    const signedOut = await onDevice(pushed, now);
-    await found((await db.insert(searches).values({ workspaceId: pushed.workspaceId, name: 'Spas', phrases: ['spa'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', notifySince: now }).returning())[0]!, now);
     const logs = captureLogs();
-    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('1 of 3 alerts could not be queued');
-    expect((await notificationsOf(pushed.workspaceId)).map(each => each.channel)).toEqual(['push']);
+    await expect(dispatchAlerts(db, logs.logger, now)).rejects.toThrow('1 of 2 alerts could not be queued');
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Alert could not be queued', channel: 'email', searchId: bad.id, err: expect.objectContaining({ message: expect.stringContaining('not a time zone') }) }));
     expect(await told(fine.workspaceId)).toHaveLength(1);
     await db.delete(searches).where(eq(searches.id, bad.id));
-    await signedOut();
   });
 
-  it('tells of a find both by email and on the devices of its user', async () => {
+  it('tells of a find both by email and on the devices of its user, and on the devices also when an email cannot be queued', async () => {
     const now = nextNow();
-    const owner = await newOwner();
-    const signedOut = await onDevice(owner, now);
-    const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now });
-    const id = await found(search, now);
-    expect(await dispatchAlerts(db, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, finds: 2 });
-    const channels = await db.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, id));
-    expect(channels.map(row => row.channel).sort()).toEqual(['email', 'push']);
-    await signedOut();
+    // The push tests dispatch to every device that is signed in, so they must not see this one.
+    await unseen(db, async tx => {
+      const owner = await newOwnerIn(tx);
+      const { session } = await createSession(tx, quiet(), owner.userId, 'signed_in', now);
+      await saveDevice(tx, quiet(), session, null, newPushBrowser('https://fcm.googleapis.com').subscription, now);
+      const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now }, tx);
+      const channelsOf = async (findId: string) => (await tx.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, findId))).map(row => row.channel).sort();
+      const first = await foundIn(tx, search, now);
+      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, finds: 2 });
+      expect(await channelsOf(first)).toEqual(['email', 'push']);
+      await tx.update(searches).set({ emailFrequency: '1d', emailHour: 1, emailTimeZone: 'Mars/Olympus' }).where(eq(searches.id, search.id));
+      const second = await foundIn(tx, search, now);
+      await expect(dispatchAlerts(tx, quiet(), after(now, HOUR_MS))).rejects.toThrow('1 of 2 alerts could not be queued');
+      expect(await channelsOf(second)).toEqual(['push']);
+    });
   });
 
   it('never records a find in two emails, whatever comes when and however many workers dispatch at once', async () => {

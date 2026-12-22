@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { AlertSettings } from '../alerts/dispatch.js';
 import { pushKeys, type PushSettings } from '../alerts/push.js';
 import { createUser } from '../auth/users.js';
-import type { Database } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { finds, findScores, memberships, workspaceFinds } from '../db/schema.js';
 import { createMailer } from '../mail/mailer.js';
 import { ORIGIN, uniqueEmail } from './auth.js';
@@ -22,7 +22,7 @@ export interface Owned {
   userId: string;
   email: string;
 }
-export async function newOwner(db: Database): Promise<Owned> {
+export async function newOwner(db: Queryable): Promise<Owned> {
   const email = uniqueEmail('alerts');
   const user = await createUser(db, captureLogs().logger, { email, passwordHash: null, verified: true }, new Date());
   const [membership] = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
@@ -38,7 +38,7 @@ export interface FoundFields {
   id?: string;
 }
 /** Gives a workspace a scored find, as a run of its search would. */
-export async function found(db: Database, search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, id }: FoundFields = {}): Promise<string> {
+export async function found(db: Queryable, search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, id }: FoundFields = {}): Promise<string> {
   if (id === undefined) {
     ({ id } = await newFind(db));
     await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
