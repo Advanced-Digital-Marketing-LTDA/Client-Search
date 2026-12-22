@@ -16,6 +16,9 @@ export const ANSWER_TRIES = 3;
 /** Claude is busy, down or cannot be reached: the same task may work later, on any key. */
 export class ClaudeUnavailable extends Error {}
 
+/** Claude takes no more calls on this key for now: the same task may work later, and works now on another key. */
+export class ClaudeLimited extends ClaudeUnavailable {}
+
 /** Claude turned the key down, or its account may not be used: no task works on it until that is put right. */
 export class ClaudeKeyRefused extends Error {}
 
@@ -62,7 +65,7 @@ export function claudeClient(logger: Logger, endpoint: string, apiKey: string): 
 
 /**
  * Asks Claude for one structured answer and checks it against the schema. Throws, after logging, a ClaudeUnavailable
- * when no call got through, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
+ * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
  * task, turned the request down or gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
  */
 export async function askClaude<T>(client: Anthropic, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
@@ -137,6 +140,7 @@ function failureOf(logger: Logger, task: string, err: unknown, signal: AbortSign
   if (err instanceof APIConnectionError) return new ClaudeUnavailable('Claude could not be reached', { cause: err });
   const said = `Claude answered ${status}`;
   if (KEY_REFUSED.has(status)) return new ClaudeKeyRefused(said, { cause: err });
+  if (status === 429) return new ClaudeLimited(said, { cause: err });
   if (REQUEST_REFUSED.has(status)) {
     // Claude read the request and would not take it, which is a fault in what the app sent.
     logger.error({ task, status, type, requestId: requestID }, 'Claude turned a request down');

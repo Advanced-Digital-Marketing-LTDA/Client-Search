@@ -29,7 +29,7 @@ Every minute the worker's `alert-dispatch` job takes each search whose email is 
 The `alert-email` job sends one email to the owner's confirmed address.
 
 - An email the mail server refuses is tried again, 12 times in all over about 5 hours. An email whose job ran out of tries, for this or any other reason, is marked `failed_at` and logged at `error` by the next `alert-dispatch`.
-- `attempted_at` is set just before sending. When a worker stops while sending, or the connection breaks once the message is on its way, the email may have gone out, so it is marked failed and logged at `error` rather than sent twice.
+- `attempted_at` is set just before sending. When a worker stops while sending, or the connection breaks once the message is on its way, the email may have gone out, so it is marked failed and logged at `error` rather than sent twice. If the mail server turns out to have refused it after all, its record is deleted, so its finds go in a later email.
 - For a week after an email failed, the list of searches says it may not have arrived.
 - An email is dropped with its record when its search was meanwhile paused, deleted or told to email nothing, or its finds were hidden.
 

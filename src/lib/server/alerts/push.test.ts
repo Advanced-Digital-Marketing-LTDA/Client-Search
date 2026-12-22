@@ -306,7 +306,7 @@ describe('pushMessage', () => {
     await fc.assert(
       fc.property(fc.array(fc.record({ id: fc.uuid(), title: fc.option(text(2_000)), summary: text(2_000), site: fc.domain(), score: fc.nat({ max: 100 }) }), { minLength: 1, maxLength: 3 }), text(100), (told, name) => {
         const message: PushMessage = pushMessage('tag', { id: 'search', name }, told);
-        return Buffer.byteLength(JSON.stringify(message)) < 3_900;
+        expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
       })
     );
   });
