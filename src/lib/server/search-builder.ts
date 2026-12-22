@@ -9,13 +9,14 @@ import { emailScheduleOf } from './alerts/settings.js';
 import type { Queryable } from './db/client.js';
 import { DEFAULT_MIN_SCORE } from './db/schema.js';
 import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
-import { whyUnread, type FieldErrors } from './forms.js';
+import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
 import { buyerPhrase, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
+import { whyUnread } from './unread.js';
 import type { OwnedWorkspace } from './workspaces.js';
 
 export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '1d': 'Every day', '7d': 'Every week' };
