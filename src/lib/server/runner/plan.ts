@@ -1,0 +1,105 @@
+import { createHash } from 'node:crypto';
+import type { SearchProviderId } from '../search/adapter.js';
+import type { SiteId } from '../search/sites.js';
+import { DAY_MS, HOUR_MS } from '../search/window.js';
+
+const MINUTE_MS = 60_000;
+
+/** How often a search runs, from every 15 minutes to once a week. */
+export const FREQUENCY_MS = { '15m': 15 * MINUTE_MS, '30m': 30 * MINUTE_MS, '1h': HOUR_MS, '3h': 3 * HOUR_MS, '6h': 6 * HOUR_MS, '12h': 12 * HOUR_MS, '1d': DAY_MS, '7d': 7 * DAY_MS } as const;
+export type Frequency = keyof typeof FREQUENCY_MS;
+export const FREQUENCIES = Object.keys(FREQUENCY_MS) as Frequency[];
+
+/** How far back a new search's first run looks. */
+export const LOOK_BACK_MS = { '1h': HOUR_MS, '6h': 6 * HOUR_MS, '24h': DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS } as const;
+export type LookBack = keyof typeof LOOK_BACK_MS;
+export const LOOK_BACKS = Object.keys(LOOK_BACK_MS) as LookBack[];
+
+/** The longest span one run covers. A query whose runs failed or were skipped for longer picks up only this far back. */
+export const LONGEST_CATCH_UP_MS = LOOK_BACK_MS['30d'];
+
+/** Where a search looks on one paid provider: the sites it limits that provider to. */
+export interface SearchRoute {
+  provider: SearchProviderId;
+  sites: SiteId[];
+}
+
+/** Credits a run takes, per call sent and per X post read. */
+export const CREDITS: Record<SearchProviderId, { perCall: number; perPost: number }> = {
+  perplexity: { perCall: 1, perPost: 0 },
+  brightdata: { perCall: 1, perPost: 0 },
+  dataforseo: { perCall: 1, perPost: 0 },
+  parallel: { perCall: 1, perPost: 0 },
+  brave: { perCall: 2, perPost: 0 },
+  tavily: { perCall: 2, perPost: 0 },
+  youcom: { perCall: 2, perPost: 0 },
+  gemini: { perCall: 3, perPost: 0 },
+  exa: { perCall: 3, perPost: 0 },
+  xai: { perCall: 0, perPost: 1 }
+};
+
+/** The credits a finished run takes. */
+export function creditsFor(provider: SearchProviderId, { calls, postsFetched }: { calls: number; postsFetched: number }): number {
+  const { perCall, perPost } = CREDITS[provider];
+  return perCall * calls + perPost * postsFetched;
+}
+
+/**
+ * The fewest credits a run of `calls` calls can take, which a workspace must hold before the run is made for it: every
+ * call, and one X post where posts are charged, since how many a call reads is known only once it answers.
+ */
+export function leastCreditsFor(provider: SearchProviderId, calls: number): number {
+  const { perCall, perPost } = CREDITS[provider];
+  return perCall * calls + perPost;
+}
+
+/** The first time after `now` that a query run every `frequency` is due; every query on the same frequency shares these times. */
+export function nextSlot(now: Date, frequency: Frequency): Date {
+  const every = FREQUENCY_MS[frequency];
+  return new Date((Math.floor(now.getTime() / every) + 1) * every);
+}
+
+/** A phrase as queries compare it: lower case, with single spaces. */
+export const normalPhrase = (phrase: string) => phrase.trim().replace(/\s+/g, ' ').toLowerCase();
+
+const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(values)].sort();
+
+/** What a query asks of a provider, in one form whatever order or case its parts came in. */
+export interface QueryPlan {
+  provider: SearchProviderId;
+  text: string;
+  exclusions: string[];
+  sites: SiteId[];
+  frequency: Frequency;
+}
+
+/** The query one buyer phrase of a search runs on one route. */
+export function queryPlan(phrase: string, exclusions: readonly string[], route: SearchRoute, frequency: Frequency): QueryPlan {
+  return { provider: route.provider, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), frequency };
+}
+
+/**
+ * The key a query is shared by. Searches on the app's keys (`owner` null) share a query when they ask the same thing as
+ * often; a workspace on its own keys keeps its own.
+ */
+export function queryHash(plan: QueryPlan, owner: string | null): string {
+  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency])).digest('hex');
+}
+
+/** Query parameters that only say where a click came from, dropped so one post is stored once. */
+const TRACKING = /^(?:utm_.*|fbclid|gclid|igshid|mc_cid|mc_eid)$/i;
+
+/**
+ * A link as finds keep it: without its fragment or tracking parameters, the rest sorted. Its hash also ignores a
+ * leading `www.`, `http` or `https` and a trailing slash, so the same post found through two links is stored once.
+ */
+export function findLink(link: string): { url: string; urlHash: string } {
+  const url = new URL(link);
+  url.hash = '';
+  for (const name of [...url.searchParams.keys()]) if (TRACKING.test(name)) url.searchParams.delete(name);
+  url.searchParams.sort();
+  const host = url.hostname.replace(/^www\./, '');
+  const path = url.pathname.replace(/\/+$/, '');
+  const key = `${host}${url.port ? `:${url.port}` : ''}${path}${url.search}`;
+  return { url: url.href, urlHash: createHash('sha256').update(key).digest('hex') };
+}

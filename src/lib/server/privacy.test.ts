@@ -7,9 +7,10 @@ import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
-import { accessLogs, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, securityEvents, sessions, totpCredentials, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
+import { saveSearch } from './runner/searches.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
@@ -75,6 +76,16 @@ describe('accountExport', () => {
     ]);
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
+    const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' }, now);
+    // Paused, so the runner's tests, which dispatch every search due by their own dates, leave it alone.
+    await db.update(searches).set({ pausedAt: now }).where(eq(searches.id, searchId));
+    const [saved] = await db.select({ createdAt: searches.createdAt }).from(searches).where(eq(searches.id, searchId));
+    const granted = new Date(now.getTime() - 60_000);
+    await db.insert(creditEntries).values([
+      { workspaceId, amount: 2000, reason: 'monthly plan', createdAt: granted },
+      { workspaceId, amount: -1, reason: 'search run', createdAt: now }
+    ]);
+    await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
     const other = await newUser();
     await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });
     // A paused sign-in is recorded by email alone; it is still about this account, unlike one for another address.
@@ -98,7 +109,13 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now }]
+          searches: [{ name: 'Pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', createdAt: saved!.createdAt, pausedAt: now }],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now }],
+          credits: [
+            { amount: 2000, reason: 'monthly plan', createdAt: granted },
+            { amount: -1, reason: 'search run', createdAt: now }
+          ],
+          usage: [{ day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 }]
         }
       ],
       sessions: [{ stage: 'signed_in', createdAt: now, expiresAt: session.session.expiresAt }],

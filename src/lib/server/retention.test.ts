@@ -15,9 +15,13 @@ import { withOnlyOwnRows } from './testing/jobs.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
+import type { RunnerSettings } from './runner/runs.js';
+import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { createLogger } from './log.js';
 import { FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
+// The retention job calls no provider, so the runner's settings are never read here.
+const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS };
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
@@ -177,14 +181,14 @@ describe('sweepRetention', () => {
     // The schedule is checked on its own, then the sweep runs outside that transaction, which holds the queue tables.
     await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
       for (const schedule of builtInSchedules) await saveSchedule(tx, quiet(), schedule, NOW);
-      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(1);
+      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(builtInSchedules.length);
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
       job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;
       expect(job).toMatchObject({ kind: 'retention', payload: {} });
       expect((await tx.select({ dedupeKey: jobs.dedupeKey }).from(jobs).where(eq(jobs.id, job.id)))[0]!.dedupeKey).toBe(`schedule:retention:${NOW.toISOString()}`);
     });
     const logs = captureLogs();
-    await jobHandlers(db)[job.kind]!(job.payload, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
+    await jobHandlers(db, runner)[job.kind]!(job.payload, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
     expect(await db.select().from(sessions).where(eq(sessions.id, expired.session.id))).toEqual([]);
     expect(logs.lines()[0]).toMatchObject({ msg: 'Retention sweep starting', now: NOW.toISOString() });
   });
@@ -258,7 +262,7 @@ describe('sweepRetention', () => {
   it("stops the worker's sweep when the job's lease runs out", async () => {
     const logs = captureLogs();
     const job = { id: 'lease-test', kind: 'retention', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'retention-test', lockedUntil: NOW };
-    await expect(jobHandlers(db).retention!({}, { job, logger: logs.logger, now: NOW, signal: AbortSignal.abort(new Error('lease ran out')) })).rejects.toThrow('lease ran out');
+    await expect(jobHandlers(db, runner).retention!({}, { job, logger: logs.logger, now: NOW, signal: AbortSignal.abort(new Error('lease ran out')) })).rejects.toThrow('lease ran out');
   });
 });
 

@@ -20,6 +20,8 @@
         <tr><td>Seu e-mail, um hash da sua senha (Argon2id; nunca guardamos a senha em si), se você confirmou o e-mail, e qual versão destes termos você aceitou e quando</td><td>Para criar sua conta e permitir que você entre</td><td>Execução de contrato (art. 7º, V)</td><td>Até você excluir a conta</td></tr>
         <tr><td>Verificação em duas etapas: o segredo do seu app autenticador (criptografado), as chaves públicas das suas passkeys e os nomes que você dá a elas, e hashes dos seus códigos de recuperação</td><td>Para proteger sua conta</td><td>Execução de contrato (art. 7º, V)</td><td>Até você removê-los ou excluir a conta</td></tr>
         <tr><td>Chaves de provedores que você salva, no plano vitalício ou em um servidor próprio: as chaves de serviços de busca e de IA, como Perplexity ou Anthropic, guardadas criptografadas, e quando você salvou cada uma</td><td>Para rodar suas buscas e a IA nas suas próprias contas desses provedores</td><td>Execução de contrato (art. 7º, V)</td><td>Até você removê-las ou excluir a conta</td></tr>
+        <tr><td>Suas buscas salvas: o nome, as frases de quem quer contratar, as frases a deixar de fora, os serviços de busca e os sites que usam, até quando a primeira execução olha para trás e com que frequência rodam</td><td>Para rodar suas buscas</td><td>Execução de contrato (art. 7º, V)</td><td>Até você excluir a busca ou a conta</td></tr>
+        <tr><td>Créditos e uso: cada crédito adicionado ao seu workspace ou descontado dele e, por dia e serviço de busca, as buscas enviadas, os posts do X lidos e os créditos usados</td><td>Para cobrar suas buscas e mostrar o que elas usaram</td><td>Execução de contrato (art. 7º, V)</td><td>Até você excluir a conta</td></tr>
         <tr><td>Sessões: um registro de cada dispositivo em que você está conectado</td><td>Para manter você conectado</td><td>Execução de contrato (art. 7º, V)</td><td>Até você sair ou a sessão expirar, no máximo 30 dias após sua última visita</td></tr>
         <tr><td>Links de acesso, de confirmação de e-mail e de redefinição de senha: seu e-mail e um hash do link</td><td>Para enviar o link que você pediu</td><td>Execução de contrato (art. 7º, V)</td><td>Até o link expirar, de 15 minutos a 24 horas</td></tr>
         <tr><td>Registro de acesso: sua conta, seu endereço IP, a página aberta e o horário, a cada requisição enquanto você está conectado</td><td>Exigido pelo Marco Civil da Internet (Lei 12.965/2014, art. 15)</td><td>Cumprimento de obrigação legal (art. 7º, II)</td><td>6 meses. O registro é sigiloso e só é entregue por ordem judicial.</td></tr>
@@ -31,10 +33,14 @@
   </div>
   <p>Excluímos os dados quando a finalidade é cumprida, como exige a LGPD (arts. 15 e 16). Uma rotina diária exclui sessões e links expirados, contadores de limite e registros com mais de 6 meses.</p>
 
+  <h2>Posts públicos que o ClientSearch encontra</h2>
+  <p>Para cada post, vaga ou trabalho público que um serviço de busca devolve para uma busca, o ClientSearch guarda o link, o site, o título quando houver e a data da publicação. Nunca guarda o texto do post, os comentários nem a página do link, e nunca visita essa página. A base legal é o legítimo interesse (art. 7º, IX), para posts que os autores tornaram públicos (art. 7º, § 4º). Um resultado que nenhum workspace salvou é excluído 90 dias depois de o ClientSearch encontrá-lo, e um hash do link é guardado para que o mesmo post não seja encontrado de novo.</p>
+
   <h2>Quem trata dados para nós</h2>
   <ul>
     <li>{legal.hosting}: hospeda o app e o banco de dados.</li>
     <li>{legal.emailProvider}: entrega os e-mails que enviamos a você.</li>
+    <li>Os serviços de busca em que suas buscas rodam (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily e Exa): recebem as frases, os sites e as datas de cada busca, nunca seu e-mail ou sua conta. No plano vitalício ou em um servidor próprio, são as suas próprias contas nesses serviços.</li>
   </ul>
   <p>Não vendemos seus dados nem os compartilhamos para publicidade. Só os revelamos a autoridades quando a lei ou uma ordem judicial exige.</p>
 

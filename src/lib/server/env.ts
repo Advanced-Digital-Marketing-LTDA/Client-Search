@@ -105,6 +105,13 @@ function checkAppKeys(value: Record<string, unknown>, context: z.RefinementCtx):
   }
 }
 
+/** What reaching the providers needs, on the web server and the worker alike. */
+const providerSettings = {
+  DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
+  PROVIDER_KEY_ENCRYPTION_KEY: encryptionKey,
+  ...appKeyFields
+};
+
 const webSchema = coreSchema
   .extend({
     DATABASE_URL: databaseUrl,
@@ -114,9 +121,7 @@ const webSchema = coreSchema
     ADMIN_EMAILS: adminEmails,
     ADDRESS_HEADER: addressHeader.optional(),
     XFF_DEPTH: forwardedDepth.optional(),
-    DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
-    PROVIDER_KEY_ENCRYPTION_KEY: encryptionKey,
-    ...appKeyFields
+    ...providerSettings
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
@@ -135,13 +140,17 @@ const webSchema = coreSchema
   });
 const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
 const retentionSchema = z.object({ DATABASE_URL: databaseUrl });
-const workerSchema = z.object({
-  DATABASE_URL: databaseUrl,
-  LOG_LEVEL: coreSchema.shape.LOG_LEVEL,
-  // The worker answers its own health check here; the image sets both, as for the web server.
-  HOST: z.string().min(1, 'must name the address to listen on, such as 0.0.0.0').default('0.0.0.0'),
-  PORT: z.coerce.number().int().min(1).max(65_535).default(3000)
-});
+const workerSchema = z
+  .object({
+    DATABASE_URL: databaseUrl,
+    LOG_LEVEL: coreSchema.shape.LOG_LEVEL,
+    // The worker answers its own health check here; the image sets both, as for the web server.
+    HOST: z.string().min(1, 'must name the address to listen on, such as 0.0.0.0').default('0.0.0.0'),
+    PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    ...providerSettings
+  })
+  // Checked even when other settings are bad, so one error still names every bad variable.
+  .superRefine(checkAppKeys, { when: () => true });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;

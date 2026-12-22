@@ -85,6 +85,13 @@
       "when": 1797813757175,
       "tag": "0011_add_provider_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797896325482,
+      "tag": "0012_add_searches_and_runs",
+      "breakpoints": true
     }
   ]
 }
