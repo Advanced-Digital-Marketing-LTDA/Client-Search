@@ -34,10 +34,14 @@ export function workerHealthServer(logger: Logger, lastHeartbeat: () => Date | u
   });
 }
 
-/** The jobs a worker process runs: its handlers, made for its database connection, and its own schedules. */
+/**
+ * The work a worker process does: its job handlers, made for its database connection, its own schedules, and the
+ * listeners that run beside the jobs until the worker stops, such as one reading a live stream.
+ */
 export interface WorkerWork {
   handlers: (db: Database) => Readonly<Record<string, JobHandler>>;
   schedules: readonly Schedule[];
+  listeners: readonly ((db: Database, signal: AbortSignal) => Promise<void>)[];
 }
 
 export interface WorkerProcessEnv {
@@ -46,7 +50,10 @@ export interface WorkerProcessEnv {
   PORT: number;
 }
 
-/** The worker command: answers its health check, runs jobs as the app role until `stop` aborts, then closes everything. */
+/**
+ * The worker command: answers its health check, runs jobs and listeners as the app role until `stop` aborts, then
+ * closes everything. When the job loop or a listener fails, the rest are stopped and the process fails with it.
+ */
 export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, stop: AbortSignal, work: WorkerWork, clock: () => Date): Promise<void> {
   let lastHeartbeat: Date | undefined;
   const health = workerHealthServer(logger, () => lastHeartbeat, clock);
@@ -54,12 +61,33 @@ export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, st
   await once(health, 'listening');
   logger.info({ address: health.address() }, 'Worker health check listening');
   const closeHealth = () => new Promise<void>((resolve, reject) => health.close(err => (err ? reject(err) : resolve())));
-  const { pool, db } = connect(env.DATABASE_URL, logger, { applicationName: 'clientsearch-worker', max: 2 });
+  // The job loop, its heartbeat and each listener can each hold a connection at once.
+  const { pool, db } = connect(env.DATABASE_URL, logger, { applicationName: 'clientsearch-worker', max: 2 + work.listeners.length });
+  const halt = new AbortController();
+  const signal = AbortSignal.any([stop, halt.signal]);
+  const halting = (part: string, task: () => Promise<void>) =>
+    (async () => {
+      await task();
+      if (!signal.aborted) throw new Error(`${part[0]!.toUpperCase()}${part.slice(1)} ended before the worker was stopped`);
+    })().catch((err: unknown) => {
+      if (!halt.signal.aborted) logger.error({ err, part }, 'Worker stopping: part of it failed');
+      halt.abort();
+      throw err;
+    });
+  const everything = async () => {
+    const settled = await Promise.allSettled([
+      halting('job loop', () => runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop: signal, clock, onHeartbeat: at => (lastHeartbeat = at) })),
+      ...work.listeners.map((listen, index) => halting(`listener ${index + 1}`, () => listen(db, signal)))
+    ]);
+    const failures = settled.flatMap(result => (result.status === 'rejected' ? [result.reason as unknown] : []));
+    const [only] = failures;
+    if (failures.length === 1) throw only;
+    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} parts of the worker failed`);
+  };
   await closingAfter(
     env.DATABASE_URL,
     logger,
-    () =>
-      runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop, clock, onHeartbeat: at => (lastHeartbeat = at) }),
+    everything,
     async () => {
       await closeHealth();
       await pool.end();

@@ -1,16 +1,19 @@
 import type { AddressInfo } from 'node:net';
+import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, describe, expect, inject, it } from 'vitest';
 import { appConnection } from '../testing/database.js';
 import { uniqueKind } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { HEARTBEAT_STALE_MS } from './heartbeat.js';
-import { newWorkerId, runWorkerProcess, workerHealthServer } from './process.js';
+import { newWorkerId, runWorkerProcess, workerHealthServer, type WorkerWork } from './process.js';
 import { enqueueJob } from './queue.js';
 
 const observer = appConnection();
 afterAll(() => observer.pool.end());
 
 const NOW = new Date('2033-03-03T03:03:03.000Z');
+/** For workers that record heartbeats: only the health route's tests record them near the present. */
+const PAST = new Date('2003-03-03T03:03:03.000Z');
 let close: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await close?.();
@@ -90,7 +93,8 @@ describe('runWorkerProcess', () => {
     const running = new Promise(resolve => (ran = resolve));
     const worker = runWorkerProcess({ DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 }, logs.logger, stop.signal, {
       handlers: () => ({ [kind]: async payload => ran(payload) }),
-      schedules: []
+      schedules: [],
+      listeners: []
     }, clock);
     expect(await running).toEqual({ n: 1 });
     const listening = logs.lines().find(line => line.msg === 'Worker health check listening') as { level: number; address: AddressInfo };
@@ -104,5 +108,83 @@ describe('runWorkerProcess', () => {
     await worker;
     await expect(fetch(url)).rejects.toThrow();
     expect(logs.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
+  });
+
+  it('runs its listeners beside the jobs until stopped, and stops everything and fails when one fails', async () => {
+    const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
+    const logs = captureLogs('worker');
+    const stop = new AbortController();
+    const heard: string[] = [];
+    const listener = async (db: Parameters<WorkerWork['listeners'][number]>[0], signal: AbortSignal) => {
+      heard.push(String((await db.execute<{ one: number }>(sql`select 1 as one`)).rows[0]!.one));
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      heard.push('stopped');
+    };
+    const worker = runWorkerProcess(env, logs.logger, stop.signal, { handlers: () => ({}), schedules: [], listeners: [listener] }, () => PAST);
+    await expect.poll(() => heard).toEqual(['1']);
+    stop.abort();
+    await worker;
+    expect(heard).toEqual(['1', 'stopped']);
+
+    const failing = captureLogs('worker');
+    const broken = new Error('stream gone');
+    let loopStopped = false;
+    const failed = runWorkerProcess(
+      env,
+      failing.logger,
+      new AbortController().signal,
+      {
+        handlers: () => ({}),
+        schedules: [],
+        listeners: [
+          async () => {
+            throw broken;
+          },
+          async (_db, signal) => {
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            loopStopped = true;
+          }
+        ]
+      },
+      () => PAST
+    );
+    await expect(failed).rejects.toBe(broken);
+    expect(loopStopped).toBe(true);
+    expect(failing.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Worker stopping: part of it failed', part: 'listener 1', err: expect.objectContaining({ message: 'stream gone' }) }));
+    expect(failing.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
+  });
+
+  it('fails when a listener ends before the worker is stopped, and when its job loop fails, naming the part', async () => {
+    const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
+    const ended = captureLogs('worker');
+    let stopped = false;
+    const untilStopped = async (_db: unknown, signal: AbortSignal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      stopped = true;
+    };
+    const early = runWorkerProcess(env, ended.logger, new AbortController().signal, { handlers: () => ({}), schedules: [], listeners: [untilStopped, async () => {}] }, () => PAST);
+    await expect(early).rejects.toThrow('Listener 2 ended before the worker was stopped');
+    expect(stopped).toBe(true);
+    expect(ended.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Worker stopping: part of it failed', part: 'listener 2' }));
+
+    const loopFailed = captureLogs('worker');
+    stopped = false;
+    const broken = new Error('handlers gone');
+    const failed = runWorkerProcess(
+      env,
+      loopFailed.logger,
+      new AbortController().signal,
+      {
+        handlers: () => {
+          throw broken;
+        },
+        schedules: [],
+        listeners: [untilStopped]
+      },
+      () => PAST
+    );
+    await expect(failed).rejects.toBe(broken);
+    expect(stopped).toBe(true);
+    expect(loopFailed.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Worker stopping: part of it failed', part: 'job loop', err: expect.objectContaining({ message: 'handlers gone' }) }));
   });
 });

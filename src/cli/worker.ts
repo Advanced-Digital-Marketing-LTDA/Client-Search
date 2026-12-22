@@ -4,7 +4,9 @@ import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
 import { runWorkerProcess } from '#lib/server/jobs/process.js';
 import { createLogger, installProcessHandlers } from '#lib/server/log.js';
 import { keySettingsOf } from '#lib/server/providers/keys.js';
+import { listenToBluesky, LIVE_SETTINGS } from '#lib/server/runner/live.js';
 import { SEARCH_ENDPOINTS } from '#lib/server/search/adapter.js';
+import { SOURCE_ENDPOINTS } from '#lib/server/sources/source.js';
 
 const logger = createLogger('worker');
 installProcessHandlers({ logger });
@@ -17,6 +19,14 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
-  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS };
-  return runWorkerProcess(env, logger, stop.signal, { handlers: db => jobHandlers(db, runner), schedules: builtInSchedules }, () => new Date());
+  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS };
+  const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, mode: runner.keys.mode };
+  const clock = () => new Date();
+  return runWorkerProcess(
+    env,
+    logger,
+    stop.signal,
+    { handlers: db => jobHandlers(db, runner), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
+    clock
+  );
 });

@@ -1,6 +1,6 @@
 # Free sources
 
-Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search will read them (`src/lib/server/sources`). This module reads them and returns finds; the search runner (CSEARCH-8) will queue them, and until then nothing calls them. A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
+Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search will read them (`src/lib/server/sources`). This module reads them and returns finds; the search runner calls them ([Runs](#runs)). A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
 
 | Source | How it is read | What counts as a find |
 | --- | --- | --- |
@@ -34,6 +34,13 @@ The instances are those whose `timelines_access.hashtag_feeds` setting is `publi
 - **Bad events.** An event that is not a Jetstream message, a commit or a post is logged as `Bluesky event left out` with the reason, and the stream goes on. Only readable events count as a connection bringing something, for the wait before reconnecting.
 - **Failures.** The listener stops, logs `Bluesky stream failed` at `error` and throws a `JetstreamStopped` when `onPost` throws, when 100 events in a row cannot be read (the stream's format is not the one documented), or when more than 1,000 events wait to be handled behind a slow `onPost`. Its `cursor` is the last event handled, to start again from, and its `cause` is the failure. It throws at once, so a handler that hangs is reported, even when a handler for an earlier event is still running; a listener started again from the cursor can then hand that event on while the first handler runs, so `onPost` must also be safe to run twice at the same time.
 - **Stopping.** The signal closes the stream. The listener waits for the handler that is running before it resolves, so the cursor covers every post handed on; a handler that never settles keeps it from resolving.
+
+## Runs
+
+Every buyer phrase of a saved search is also a query on each free source, shared by every workspace that asks the same thing, whatever its plan (`freeQueryPlan()` in `src/lib/server/runner/plan.ts`). A phrase must hold a word, so a search with a phrase made only of signs is refused when it is saved.
+
+- **Hacker News and Mastodon** run as `search-run` jobs every 15 minutes, the same way as paid queries ([SEARCH.md](SEARCH.md#runs)), with the same first run over each search's look-back. They take no credits and add nothing to `usage_days`, so every workspace with a search on the query gets the run, whatever its balance. A run whose source named parts in `failures` still finishes and stores what it found; it records `Left unread:` and those parts in its `error`, logged at `warn` as `Run finished with part of its source unread`, and the next run starts after it.
+- **Bluesky** is never dispatched. The worker listens to Jetstream all the time (`listenToBluesky()` in `src/lib/server/runner/live.ts`) and gives each new post to every workspace with a search it matches that is not paused, as a find with the site `bluesky`. It reads the searches again once a minute, so a new search is matched within a minute of being saved; posts from before that are not looked for. It saves the cursor of the last event it handled in `stream_cursors` every 5 seconds and when it stops, and starts again from there. When the stream fails, `Bluesky listener stopped on a failure; it listens again after a wait` is logged at `error`, and it listens again from the failure's cursor 30 seconds later. After 5 failures in a row on the same event, such as a post it cannot store, it logs `Bluesky listener gave up: it failed on the same event again and again` and fails, and so does the worker. Any other failure, such as the database not answering, stops the worker ([WORKER.md](WORKER.md#how-it-works)).
 
 ## Tests
 

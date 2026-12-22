@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
+import type { FreeSourceId } from '../sources/source.js';
 import type { SiteId } from '../search/sites.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 
@@ -23,6 +24,17 @@ export interface SearchRoute {
   provider: SearchProviderId;
   sites: SiteId[];
 }
+
+/** The free sources every search reads: they need no key, cost no credits and are shared by every workspace. */
+export const FREE_SOURCES = ['hackernews', 'mastodon', 'bluesky'] as const satisfies readonly FreeSourceId[];
+/** How often the free sources a query reads in runs are read, whatever the search's own frequency. */
+export const FREE_FREQUENCY: Frequency = '15m';
+/** Bluesky is read live from its stream, not in runs. */
+export const LIVE_SOURCE = 'bluesky' satisfies FreeSourceId;
+
+/** What a query asks: a paid provider or a free source. */
+export type QueryProvider = SearchProviderId | FreeSourceId;
+export const isFreeSource = (provider: QueryProvider): provider is FreeSourceId => (FREE_SOURCES as readonly string[]).includes(provider);
 
 /** Credits a run takes, per call sent and per X post read. */
 export const CREDITS: Record<SearchProviderId, { perCall: number; perPost: number }> = {
@@ -67,17 +79,20 @@ const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(val
 
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {
-  provider: SearchProviderId;
+  provider: QueryProvider;
   text: string;
   exclusions: string[];
   sites: SiteId[];
   frequency: Frequency;
 }
 
-/** The query one buyer phrase of a search runs on one route. */
-export function queryPlan(phrase: string, exclusions: readonly string[], route: SearchRoute, frequency: Frequency): QueryPlan {
+/** The query one buyer phrase of a search runs on one route, or on a free source, which has no sites to pick. */
+export function queryPlan(phrase: string, exclusions: readonly string[], route: { provider: QueryProvider; sites: readonly SiteId[] }, frequency: Frequency): QueryPlan {
   return { provider: route.provider, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), frequency };
 }
+
+/** The query one buyer phrase of a search runs on a free source, every `FREE_FREQUENCY`. */
+export const freeQueryPlan = (phrase: string, exclusions: readonly string[], source: FreeSourceId): QueryPlan => queryPlan(phrase, exclusions, { provider: source, sites: [] }, FREE_FREQUENCY);
 
 /**
  * The key a query is shared by. Searches on the app's keys (`owner` null) share a query when they ask the same thing as

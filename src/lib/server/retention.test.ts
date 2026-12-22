@@ -17,11 +17,12 @@ import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
 import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
+import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { createLogger } from './log.js';
 import { FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 // The retention job calls no provider, so the runner's settings are never read here.
-const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS };
+const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS };
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 

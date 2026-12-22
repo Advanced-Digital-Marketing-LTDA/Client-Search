@@ -3,6 +3,35 @@ import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 
+export const JETSTREAM_COMMIT = 'network.bsky.jetstream.subscribeEvents#commit';
+/** When the stand-in's posts were seen, in the stream's own format. */
+export const JETSTREAM_TIME = '2026-12-21T15:29:59.123456Z';
+
+/** A frame with every field the live stream sent on 21 Dec 2026, in its order, with text of a test's own. */
+export const jetstreamPost = (seq: number, overrides: object = {}, text = `need a pool builder ${seq}`) => ({
+  $type: 'message',
+  payload: {
+    $type: JETSTREAM_COMMIT,
+    cid: 'bafyreigwnxqttkhzha2ig4io6wwht3qiugtor4ruglceyfdbnyq53a55fe',
+    collection: 'app.bsky.feed.post',
+    did: 'did:plc:7e6kocyzb77xkncplrkoojej',
+    operation: 'create',
+    record: {
+      $type: 'app.bsky.feed.post',
+      createdAt: '2020-01-01T00:00:00Z',
+      langs: ['en'],
+      reply: { parent: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' }, root: { cid: 'bafyreihbq2gu', uri: 'at://did:plc:cgqo6kkdm5piftbuyky7vqzm/app.bsky.feed.post/3n5737rcwf22e' } },
+      text
+    },
+    rev: '3msx2efqjtc27',
+    rkey: `3msx${seq}`,
+    seq,
+    time: JETSTREAM_TIME,
+    witnessedAt: JETSTREAM_TIME,
+    ...overrides
+  }
+});
+
 export interface StandInConnection {
   query: URLSearchParams;
   protocol: string;

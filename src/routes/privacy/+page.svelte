@@ -34,13 +34,14 @@
   <p>We delete data once its purpose is met, as the LGPD requires (arts. 15 and 16). A daily job deletes expired sessions and links, rate-limit counters, and log entries older than 6 months.</p>
 
   <h2>Public posts ClientSearch finds</h2>
-  <p>For each public post, job or gig a search service returns for a search, ClientSearch keeps its link, its site, its title when it has one and the date it was posted. It never keeps the post’s text, its comments or the page it links to, and never visits that page. The legal basis is legitimate interest (art. 7, IX), for posts their authors made public (art. 7, §4). A find no workspace saved is deleted 90 days after ClientSearch found it, and a hash of its link is kept so the same post is not found again.</p>
+  <p>For each public post, job or gig a search service returns for a search, and each post on Hacker News, Mastodon or Bluesky that holds a search’s phrase, ClientSearch keeps its link, its site, its title when it has one and the date it was posted. It never keeps the post’s text, its comments or the page it links to, and never visits that page. The legal basis is legitimate interest (art. 7, IX), for posts their authors made public (art. 7, §4). A find no workspace saved is deleted 90 days after ClientSearch found it, and a hash of its link is kept so the same post is not found again.</p>
 
   <h2>Who processes data for us</h2>
   <ul>
     <li>{legal.hosting}: hosts the app and its database.</li>
     <li>{legal.emailProvider}: delivers the emails we send you.</li>
     <li>The search services your searches run on (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily and Exa): receive each search’s phrases, sites and dates, never your email or account. On the lifetime plan or a self-hosted server, these are your own accounts with them.</li>
+    <li>Algolia, which runs the Hacker News search: receives each search’s phrases and dates, never your email or account. Mastodon servers and Bluesky receive nothing from your searches: ClientSearch reads their public posts and matches them itself.</li>
   </ul>
   <p>We do not sell your data or share it for advertising. We disclose it to authorities only when the law or a court order requires it.</p>
 

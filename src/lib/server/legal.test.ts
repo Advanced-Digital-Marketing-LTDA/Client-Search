@@ -81,8 +81,9 @@ describe('hasAcceptedCurrentTerms', () => {
   });
 
   it('dates the version, so a change is easy to see', () => {
-    expect(LEGAL_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(new Date(`${LEGAL_VERSION}T00:00:00Z`).toISOString().slice(0, 10)).toBe(LEGAL_VERSION);
+    const [, date] = /^(\d{4}-\d{2}-\d{2})(?:\.[2-9])?$/.exec(LEGAL_VERSION) ?? [];
+    expect(date).toBeDefined();
+    expect(new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10)).toBe(date);
   });
 });
 
