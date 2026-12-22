@@ -18,8 +18,10 @@ const WILDCARD = 'https://*.';
 /** Whether an address is on one of these push services: on its origin, or on a subdomain of one written with a star. */
 export function onPushService(endpoint: string, services: readonly string[]): boolean {
   const url = URL.parse(endpoint);
-  if (url === null || url.username !== '' || url.password !== '') return false;
-  return services.some(service => (service.startsWith(WILDCARD) ? url.protocol === 'https:' && url.port === '' && url.hostname.endsWith(service.slice(WILDCARD.length - 1)) : url.origin === service));
+  if (url?.username !== '' || url.password !== '') return false;
+  // On https and its usual port, the origin is the host with nothing after it.
+  const isHttps = url.origin === `https://${url.hostname}`;
+  return services.some(service => (service.startsWith(WILDCARD) ? isHttps && url.hostname.endsWith(service.slice(WILDCARD.length - 1)) : url.origin === service));
 }
 
 const bytes = (length: number) => z.string().refine(value => /^[A-Za-z0-9_-]+$/.test(value) && Buffer.from(value, 'base64url').length === length, { abort: true });
@@ -43,8 +45,9 @@ const SYSTEMS = [['Android', 'Android'], ['iPhone', 'iPhone'], ['iPad', 'iPad'],
 /** What a list of devices calls a browser, from how it names itself: Chrome on Android. */
 export function deviceName(userAgent: string | null): string {
   const named = (list: readonly (readonly [string, string])[]) => list.find(([part]) => userAgent?.includes(part))?.[1];
-  const [browser, system] = [named(BROWSERS), named(SYSTEMS)];
-  return `${browser ?? 'Browser'}${system === undefined ? '' : ` on ${system}`}`;
+  const browser = named(BROWSERS) ?? 'Browser';
+  const system = named(SYSTEMS);
+  return system === undefined ? browser : `${browser} on ${system}`;
 }
 
 /** Turns on notifications for the browser a session is signed in on, in place of any it had. */

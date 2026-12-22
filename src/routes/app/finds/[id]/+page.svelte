@@ -3,6 +3,7 @@
   import FindFacts from '#lib/components/FindFacts.svelte';
   import FindProgress from '#lib/components/FindProgress.svelte';
   import FindReply from '#lib/components/FindReply.svelte';
+  import RelevantChoice from '#lib/components/RelevantChoice.svelte';
   import { DONE } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
 
@@ -27,10 +28,9 @@
       </form>
     </div>
     {#if find.search}
-      <form method="POST" class="actions" {@attach submitting(on => (busy = on), error => (broken = error))}>
+      <form method="POST" class="stack" {@attach submitting(on => (busy = on), error => (broken = error))}>
         <span id="relevant">Is this what {find.search} looks for?</span>
-        <button formaction="?/relevant" disabled={busy} aria-pressed={find.relevant === true} aria-describedby="relevant">Relevant</button>
-        <button formaction="?/irrelevant" disabled={busy} aria-pressed={find.relevant === false} aria-describedby="relevant">Not relevant</button>
+        <RelevantChoice labelledby="relevant" relevant={find.relevant} button={relevant => ({ formaction: relevant ? '?/relevant' : '?/irrelevant', disabled: busy })} />
       </form>
     {/if}
   </section>
@@ -48,5 +48,4 @@
 <style>
   h1 { font-size: 1.5rem; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-  #relevant { flex-basis: 100%; }
 </style>

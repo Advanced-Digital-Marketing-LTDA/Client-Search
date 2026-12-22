@@ -260,6 +260,34 @@ describe('sendTelegram', () => {
       expect(telegram.sent()).toEqual([]);
     }));
 
+  it('says nothing of an earlier message given up on a chat that was connected since', async () => {
+    const reconnect = ({ tx, owner }: Queued) => tx.update(telegramChats).set({ createdAt: after(NOW, 1) }).where(eq(telegramChats.userId, owner.userId));
+    await queued([{}], async all => {
+      await reconnect(all);
+      await all.tx.update(notifications).set({ attemptedAt: NOW }).where(eq(notifications.id, all.id));
+      await all.send({ now: after(NOW, HOUR_MS) });
+      expect(await all.stored()).toMatchObject({ failedAt: after(NOW, HOUR_MS) });
+      expect(await chatOf(all.tx, all.owner)).toMatchObject({ failedAt: null, endedAt: null });
+    });
+    await queued([{}], async all => {
+      await reconnect(all);
+      await all.tx.update(jobs).set({ status: 'failed', finishedAt: NOW }).where(eq(jobs.dedupeKey, `${TELEGRAM_JOB}:${all.id}`));
+      await dispatchTelegrams(all.tx, quiet(), after(NOW, HOUR_MS));
+      expect(await all.stored()).toMatchObject({ failedAt: after(NOW, HOUR_MS) });
+      expect(await chatOf(all.tx, all.owner)).toMatchObject({ failedAt: null, endedAt: null });
+    });
+  });
+
+  it('does not end a chat that its user connected again while a message to it was on its way', () =>
+    queued([{}], async ({ tx, owner, send }) => {
+      service.answer(botPath('sendMessage'), { status: 403, body: { ok: false, description: 'Forbidden: bot was blocked by the user' }, delayMs: 300 });
+      const sending = send();
+      await expect.poll(telegram.sent).toHaveLength(1);
+      await tx.update(telegramChats).set({ createdAt: after(NOW, 1) }).where(eq(telegramChats.userId, owner.userId));
+      expect((await sending).thrown).toMatchObject({ status: 403 });
+      expect(await chatOf(tx, owner)).toMatchObject({ failedAt: null, endedAt: null });
+    }));
+
   it('does not send again what Telegram may have taken', () =>
     queued([{}], async ({ tx, owner, send, stored }) => {
       service.answer(botPath('sendMessage'), { status: 403, body: 'broken' });

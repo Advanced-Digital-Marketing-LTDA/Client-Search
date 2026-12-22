@@ -41,6 +41,39 @@ function neverConnected(cause: unknown): boolean {
 
 const refusal = z.object({ ok: z.literal(false), description: z.string() });
 
+/** What Telegram answered, as JSON. */
+async function bodyOf(logger: Logger, method: string, response: Response): Promise<unknown> {
+  const { status } = response;
+  try {
+    return JSON.parse(await response.text());
+  } catch (error) {
+    // The parser's own error quotes the answer, which may hold what people wrote to the bot.
+    const err = error instanceof SyntaxError ? new Error('not JSON') : error;
+    logger.warn({ method, status, err }, 'Telegram’s answer could not be read');
+    throw new TelegramRefused(`Telegram’s answer ${status} could not be read`, true, { status, cause: err });
+  }
+}
+
+/** The result in Telegram's answer. Throws, after logging, when it is a refusal or does not fit. */
+async function resultOf<Result extends z.ZodType>(logger: Logger, method: string, response: Response, result: Result): Promise<z.infer<Result>> {
+  const { ok, status } = response;
+  const body = await bodyOf(logger, method, response);
+  if (!ok) {
+    const refused = refusal.safeParse(body);
+    const description = refused.data?.description;
+    logger.warn({ method, status, description }, 'Telegram refused a request');
+    throw new TelegramRefused(`Telegram answered ${status}`, !refused.success || status >= 500, { status, description });
+  }
+  try {
+    const answer = result.parse(z.object({ ok: z.literal(true), result: z.unknown() }).parse(body).result);
+    logger.debug({ method, status }, 'Telegram request answered');
+    return answer;
+  } catch (err) {
+    logger.warn({ method, status, reason: whyUnread(err) }, 'Telegram’s answer does not fit');
+    throw new TelegramRefused('Telegram’s answer does not fit', true, { status, cause: err });
+  }
+}
+
 /**
  * Sends one request of a bot and returns its result. The address holds the bot's token, so it is never logged. Throws a
  * TelegramRefused, after logging, when Telegram cannot be reached, refuses it or answers what does not fit `result`.
@@ -58,28 +91,5 @@ export async function callBot<Result extends z.ZodType>(logger: Logger, { endpoi
     logger.warn({ method, err }, 'Telegram could not be reached');
     throw new TelegramRefused('Telegram could not be reached', !(err instanceof Error && neverConnected(err.cause)), { cause: err });
   }
-  const { ok, status } = response;
-  let body: unknown;
-  try {
-    body = JSON.parse(await response.text());
-  } catch (thrown) {
-    // The parser's own error quotes the answer, which may hold what people wrote to the bot.
-    const err = thrown instanceof SyntaxError ? new Error('not JSON') : thrown;
-    logger.warn({ method, status, err }, 'Telegram’s answer could not be read');
-    throw new TelegramRefused(`Telegram’s answer ${status} could not be read`, true, { status, cause: err });
-  }
-  if (!ok) {
-    const refused = refusal.safeParse(body);
-    const description = refused.data?.description;
-    logger.warn({ method, status, description }, 'Telegram refused a request');
-    throw new TelegramRefused(`Telegram answered ${status}`, !refused.success || status >= 500, { status, description });
-  }
-  try {
-    const answer = result.parse(z.object({ ok: z.literal(true), result: z.unknown() }).parse(body).result);
-    logger.debug({ method, status }, 'Telegram request answered');
-    return answer;
-  } catch (err) {
-    logger.warn({ method, status, reason: whyUnread(err) }, 'Telegram’s answer does not fit');
-    throw new TelegramRefused('Telegram’s answer does not fit', true, { status, cause: err });
-  }
+  return resultOf(logger, method, response, result);
 }

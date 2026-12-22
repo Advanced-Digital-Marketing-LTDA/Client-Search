@@ -32,7 +32,10 @@ export function answerAsTelegram(service: SearchStandIn, path = ''): TestBot {
     return { body: { ok: true, result: waiting.slice(0, limit) } };
   });
   service.respond(botPath('sendMessage', path), () => ({ body: { ok: true, result: { message_id: 7 } } }));
-  const say: TestBot['say'] = (text, { id, type = 'private' }) => waiting.push({ update_id: (last += 1), message: { message_id: last, date: 0, text, chat: { id, type } } });
+  const say: TestBot['say'] = (text, { id, type = 'private' }) => {
+    last += 1;
+    waiting.push({ update_id: last, message: { message_id: last, date: 0, text, chat: { id, type } } });
+  };
   return {
     bot: { endpoint: `${service.origin}${path}`, token: TEST_BOT_TOKEN },
     say,
