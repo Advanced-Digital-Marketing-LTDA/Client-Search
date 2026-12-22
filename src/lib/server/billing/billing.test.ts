@@ -13,7 +13,7 @@ import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { answerAsStripe, signedEvent, TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
-import { accountOf, syncSubscription, waitForCredits } from './accounts.js';
+import { accountOf, CUSTOMERS_JOB, syncSubscription, waitForCredits } from './accounts.js';
 import { checkoutOf, settleCheckout, startCheckout, type Checkout } from './checkouts.js';
 import { creditBalance, creditsLeft, grantPack, grantsOf } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
@@ -165,6 +165,45 @@ describe('startCheckout', () => {
     const queued = (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(failure!.customerId))!;
     await work(END_BILLING_JOB, queued.payload);
     expect(stripe.customers.get(failure!.customerId)?.deleted).toBe(true);
+  });
+
+  /** Has Stripe make a workspace's customer for a server that stops before it records it, and returns that customer's id and the job left to find it. */
+  async function strayCustomer() {
+    const { id: workspaceId } = await newWorkspace(db);
+    const stopping: AskStripe = async (logger, what, answer, call) => {
+      const answered = await ask(logger, what, answer, call);
+      if (what === 'make a customer') throw new Error('the server stopped');
+      return answered;
+    };
+    const now = new Date();
+    await expect(startCheckout(db, stopping, quiet(), ORIGIN, { workspaceId, email: 'buyer@clientsearch.example' }, 'credits_1500', now)).rejects.toThrow('the server stopped');
+    expect(await accountOf(db, workspaceId)).toBeNull();
+    const [customer, ...others] = [...stripe.customers.values()].filter(each => each.metadata.workspace === workspaceId);
+    expect(others).toEqual([]);
+    const job = (await db.select().from(jobs).where(eq(jobs.kind, CUSTOMERS_JOB))).find(({ payload }) => (payload as { workspaceId: string }).workspaceId === workspaceId)!;
+    // Stripe can take an hour to find what it just made.
+    expect(job.runAt.getTime() - now.getTime()).toBeGreaterThan(60 * MINUTE_MS);
+    return { workspaceId, customerId: customer!.id, job };
+  }
+  const removalOf = async (customerId: string) => (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(customerId));
+
+  it('finds the customer a server that stopped did not record, and records it', async () => {
+    const { workspaceId, customerId, job } = await strayCustomer();
+    for (let time = 0; time < 2; time += 1) await work(CUSTOMERS_JOB, job.payload);
+    expect(await accountOf(db, workspaceId)).toMatchObject({ customerId, subscriptionId: null });
+    expect(await removalOf(customerId)).toBeUndefined();
+  });
+
+  it('has a customer no server recorded removed when its workspace was deleted since, or has another one', async () => {
+    const deleted = await strayCustomer();
+    await db.delete(workspaces).where(eq(workspaces.id, deleted.workspaceId));
+    const replaced = await strayCustomer();
+    await db.insert(billingAccounts).values({ workspaceId: replaced.workspaceId, customerId: `cus_${randomUUID()}` });
+    for (const { customerId, job } of [deleted, replaced]) {
+      await work(CUSTOMERS_JOB, job.payload);
+      expect(await removalOf(customerId)).toBeDefined();
+      expect((await accountOf(db, (job.payload as { workspaceId: string }).workspaceId))?.customerId).not.toBe(customerId);
+    }
   });
 
   it('opens one checkout when the button is pressed twice at once', async () => {

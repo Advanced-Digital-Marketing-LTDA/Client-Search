@@ -1,4 +1,5 @@
 import { email, signInByLink } from './accounts.js';
+import { overdraw } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 // Only the hosted service sells anything, so this runs against a second app, in that mode.
@@ -30,4 +31,16 @@ test('buy a credit pack and then the monthly plan at Stripe, and come back to th
   // Coming back to the page a payment ended on adds nothing more.
   await page.reload();
   await expect(page.getByText('3,500 credits left')).toBeVisible();
+});
+
+test('credits used beyond what a workspace had come off the next ones it gets', async ({ page }) => {
+  const user = email('overdrawn');
+  await signInByLink(page, user, 'new account');
+  await overdraw(user, 12);
+  await page.goto('/settings/billing');
+  await expect(page.getByText(/^0 credits left$/)).toBeVisible();
+  await expect(page.getByText('Your last searches used 12 more than you had. They come off the next credits you get.')).toBeVisible();
+  await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
+  await page.getByRole('button', { name: 'Pay', exact: true }).click();
+  await expect(page.getByText('1,488 credits left')).toBeVisible();
 });

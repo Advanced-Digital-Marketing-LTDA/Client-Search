@@ -4,7 +4,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -38,6 +38,13 @@ export async function giveReply(email: string, link: string, text: string): Prom
     const [find] = await db.select({ findId: finds.id }).from(finds).where(eq(finds.url, link));
     if (!find) throw new Error(`No find has the link ${link}`);
     await db.insert(replyIdeas).values({ ...owned, ...find, text, startedAt: new Date(), writtenAt: new Date() });
+  });
+}
+
+/** Takes more credits from a user's workspace than it has, as a run that found more than it set credits aside for does. */
+export async function overdraw(email: string, credits: number): Promise<void> {
+  await inWorkspaceOf(email, async (db, owned) => {
+    await db.insert(creditEntries).values({ ...owned, amount: -credits, reason: 'search run' });
   });
 }
 

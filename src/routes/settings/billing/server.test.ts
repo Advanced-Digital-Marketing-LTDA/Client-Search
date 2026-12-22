@@ -34,7 +34,7 @@ async function press(action: 'buy' | 'manage', user: Owned | undefined, form: Re
   Object.assign(event.locals, { log: logs.logger });
   return outcomeOf(() => actions[action]!(event as never));
 }
-const open = async (user: Owned | undefined, search = '') => outcomeOf(async () => load((await webEvent(app.connection, `${PATH}${search}`, { token: user && (await tokenOf(user)) })) as never));
+const open = (user: Owned | undefined, search = '') => outcomeOf(async () => load((await webEvent(app.connection, `${PATH}${search}`, { token: user && (await tokenOf(user)) })) as never));
 const page = async (user: Owned, search = '') => {
   const shown = await open(user, search);
   if (!('data' in shown)) throw new Error(`The page did not open: ${JSON.stringify(shown)}`);
