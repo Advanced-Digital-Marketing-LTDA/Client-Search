@@ -194,7 +194,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       logger.warn({ queryId: query.id, uris }, 'Bluesky posts dropped: no search on their query can take them');
       return [];
     }
-    const { stored, given, expired, limited } = await scoreFound(db, { logger, signal: stop, claude: settings.claude }, matches.map(match => match.found), recipients, finds => db.transaction(tx => deliver(tx, finds, clock())));
+    const { stored, given, expired, limited } = await scoreFound(db, { logger, signal: stop, claude: settings.claude, store: finds => db.transaction(tx => deliver(tx, finds, clock())) }, matches.map(match => match.found), recipients);
     logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired, limited }, 'Bluesky posts given out');
     return limited;
   };

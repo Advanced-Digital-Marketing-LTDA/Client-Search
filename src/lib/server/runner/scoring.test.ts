@@ -35,10 +35,11 @@ const newRecipient = async (overrides: Partial<Recipient> = {}, offer?: string |
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
 const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = []) => {
-  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin }, posts, recipients, async group => {
+  const store = async (group: readonly ScoredFind[]) => {
     groups.push([...group]);
     return { stored: group.length, given: group.flatMap(find => find.scores).length, expired: 0 };
-  });
+  };
+  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, store }, posts, recipients);
   return { ...scored, finds: groups.flat(), groups };
 };
 const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoring(posts, recipients, logs) });

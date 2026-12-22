@@ -55,6 +55,8 @@ export interface ScoringContext {
   signal: AbortSignal;
   /** Where Claude is called. */
   claude: string;
+  /** Stores a group of scored finds and gives them to their workspaces. */
+  store: (finds: readonly ScoredFind[]) => Promise<Given>;
 }
 
 /** What a search's posts are scored by. */
@@ -210,12 +212,12 @@ async function scoreOne({ logger, signal, scorers, leftOut, counts }: Scoring, {
 
 /**
  * Has Claude score each post for each workspace that does not have it yet, by that workspace's search and on the key
- * its plan uses, and hands the scored finds to `store` a group at a time, so what was scored before a failure is kept
+ * its plan uses, and hands the scored finds to the context's `store` a group at a time, so what was scored before a failure is kept
  * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a
  * workspace whose own key Claude turns down or limits, so it never holds up the others. When Claude is down, or limits
  * or turns down the app's key, it throws, so the caller tries again.
  */
-export async function scoreFound(db: Database, context: ScoringContext, found: readonly FoundPost[], recipients: readonly Recipient[], store: (finds: readonly ScoredFind[]) => Promise<Given>): Promise<Scored> {
+export async function scoreFound(db: Database, context: ScoringContext, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<Scored> {
   const { logger } = context;
   const { posts, expired, repeated, tasks } = await toScore(db, found, recipients);
   const scorers: Scoring['scorers'] = new Map();
@@ -230,7 +232,7 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
       await eachAtOnce(group, SCORING_AT_ONCE, task => scoreOne(scoring, task));
       const scored = [...new Set(group.map(task => task.find))].filter(find => find.scores.length > 0);
       if (scored.length === 0) continue;
-      const kept = await store(scored);
+      const kept = await context.store(scored);
       for (const count of ['stored', 'given', 'expired'] as const) given[count] += kept[count];
     }
   } catch (err) {

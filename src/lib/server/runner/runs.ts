@@ -433,7 +433,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
   }
   try {
     const { found, ...called } = await callQuery(db, settings, { logger, signal, now }, query, run, first.workspaceId);
-    const scored = await scoreFound(db, { logger, signal, claude: settings.claude }, found, recipients, finds => db.transaction(tx => giveGroup(tx, attempt, finds)));
+    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, store: finds => db.transaction(tx => giveGroup(tx, attempt, finds)) }, found, recipients);
     checkLeftOut(scored, recipients.length, last);
     await db.transaction(tx => endRun(tx, { ...attempt, recipients, scored, ...called }));
   } catch (err) {
@@ -508,8 +508,9 @@ async function giveGroup(tx: Queryable, attempt: Attempt, scored: readonly Score
 /** Throws when a run has to be made again for the workspaces it left out: with nobody it could be scored for, or while there are attempts left for those Claude limits. */
 function checkLeftOut({ turnedDown, limited }: Scored, recipients: number, last: boolean): void {
   if (turnedDown.length === recipients) throw new Error('Claude turned down the key of every workspace the run is for');
+  if (limited.length === 0) return;
   const nobody = turnedDown.length + limited.length === recipients;
-  if (limited.length > 0 && (nobody || !last)) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
+  if (nobody || !last) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
 }
 
 /** Takes a run's credits from each workspace it was for and counts its usage. Free sources take no credits and make no paid calls, so they count none. */
