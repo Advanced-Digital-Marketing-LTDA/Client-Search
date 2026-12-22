@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { ANSWER_TRIES, askClaude, CALL_RETRIES, claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable, type ClaudeTask } from './claude.js';
+import { ANSWER_TRIES, askClaude, CALL_RETRIES, claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable, type ClaudeTask } from './claude.js';
 import { forClaude } from './strip.js';
 
 let standIn: SearchStandIn;
@@ -63,13 +63,13 @@ describe('askClaude', () => {
   });
 
   it.each([
-    [429, 'rate_limit_error'],
-    [500, 'api_error'],
-    [529, 'overloaded_error']
-  ])('fails as unavailable, logged with the status, when every call is answered %i', async (status, type) => {
+    [429, 'rate_limit_error', ClaudeLimited],
+    [500, 'api_error', ClaudeUnavailable],
+    [529, 'overloaded_error', ClaudeUnavailable]
+  ])('fails as unavailable, or limited on this key, logged with the status, when every call is answered %i', async (status, type, failure) => {
     for (let n = 0; n <= CALL_RETRIES; n += 1) standIn.answer(MESSAGES_PATH, busy(status, type));
     const { done, logs } = ask();
-    await expect(done).rejects.toMatchObject({ constructor: ClaudeUnavailable, message: `Claude answered ${status}`, cause: expect.anything() });
+    await expect(done).rejects.toMatchObject({ constructor: failure, message: `Claude answered ${status}`, cause: expect.anything() });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Claude call failed', task: 'mood reading', status, type, err: expect.anything() }));
   });
 
