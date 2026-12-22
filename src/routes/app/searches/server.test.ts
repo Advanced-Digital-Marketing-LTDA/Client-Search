@@ -313,6 +313,29 @@ describe('editing a search', () => {
   });
 });
 
+describe('notifying of new finds', () => {
+  it('starts when it is turned on, goes on from then through other edits, and stops when it is turned off', async () => {
+    const user = await newUser();
+    const row = await saved(user, fields({ notify: true }));
+    const since = row.notifySince!;
+    expect(since).toEqual(new Date());
+    const change = async (values: SearchValues) => {
+      expect(await ask(editActions.save, user, { id: row.id, form: pairs(values) })).toEqual(TO_LIST);
+      const [search] = (await ask(loadList, user) as { data: { searches: { notifies: boolean }[] } }).data.searches;
+      return { since: (await storedSearches(user))[0]!.notifySince, shown: search!.notifies, ticked: builderIn(await ask(loadEdit, user, { id: row.id })).values.notify };
+    };
+    const later = new Date(since.getTime() + 60_000);
+    vi.setSystemTime(later);
+    try {
+      expect(await change(fields({ name: 'Spas', notify: true }))).toEqual({ since, shown: true, ticked: true });
+      expect(await change(fields())).toEqual({ since: null, shown: false, ticked: false });
+      expect(await change(fields({ notify: true }))).toEqual({ since: later, shown: true, ticked: true });
+    } finally {
+      vi.setSystemTime(since);
+    }
+  });
+});
+
 describe('the list of searches', () => {
   it('shows the workspace’s own searches in the order they were saved, with the credits each takes', async () => {
     const [user, other] = [await newUser(), await newUser()];

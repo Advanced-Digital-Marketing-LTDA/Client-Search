@@ -118,9 +118,10 @@ jobs:
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "alter user postgres password 'postgres'"
-      - name: Make one-off encryption keys for authenticator apps and provider keys
+      - name: Make one-off keys for authenticator apps, notifications and provider keys
         run: |
           echo "TOTP_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+          echo "PUSH_PRIVATE_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
           echo "PROVIDER_KEY_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - name: Build production image
         run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t clientsearch .
@@ -133,9 +134,9 @@ jobs:
           docker run --rm --network host -e MIGRATION_DATABASE_URL clientsearch node build/cli/migrate.js
       - name: Check container
         run: |
-          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
+          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
-          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch
+          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
       - name: Log a refused cross-site form post
         run: |
@@ -148,7 +149,7 @@ jobs:
           set +e
           # Port 1 refuses every connection, so the role and the random password are never checked.
           password=$(openssl rand -hex 16)
-          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY -e "DATABASE_URL=postgres://clientsearch_app:${password}@127.0.0.1:1/clientsearch?sslmode=disable" clientsearch > startup.log 2>&1
+          timeout 30 docker run --rm --network host -e HOST=127.0.0.1 -e PORT=4331 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY -e "DATABASE_URL=postgres://clientsearch_app:${password}@127.0.0.1:1/clientsearch?sslmode=disable" clientsearch > startup.log 2>&1
           status=$?
           cat startup.log
           if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then echo "The server did not exit with an error (status $status)"; exit 1; fi

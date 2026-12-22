@@ -158,7 +158,7 @@ export async function webEvent(connection: Connection, path: string, { method = 
 }
 
 /** A session token for a user at the given stage. */
-export async function tokenFor(connection: Connection, user: User, stage: SessionStage = 'signed_in'): Promise<string> {
+export async function tokenFor(connection: Connection, user: Pick<User, 'id'>, stage: SessionStage = 'signed_in'): Promise<string> {
   return (await createSession(connection.db, captureLogs().logger, user.id, stage, new Date())).token;
 }
 

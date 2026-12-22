@@ -1,8 +1,14 @@
-# Email alerts
+# Alerts
 
-A search can email its workspace's owner the finds it brings. It emails none until the user turns it on in the search builder. Emails take no credits. The code is in `src/lib/server/alerts`, and the email itself in `src/lib/server/mail/finds.ts`.
+A search can tell its workspace's owner of the finds it brings, by email and by notifications on their phones and computers. Neither takes credits. The code is in `src/lib/server/alerts`, and the email itself in `src/lib/server/mail/finds.ts`.
+
+## Which finds
+
+Both channels tell of finds that search brought its workspace first, that reach its lowest score, came since the channel was turned on, and that the user has not opened, marked or saved. `notification_finds` holds one row for each find and channel in a workspace, so no find is in two emails, or in two notifications, even when several searches match it. A paused search sends nothing; what it had waiting goes out once it runs again.
 
 ## When emails come
+
+A search emails nothing until the user turns it on in the search builder.
 
 | Setting | What arrives |
 | --- | --- |
@@ -12,12 +18,11 @@ A search can email its workspace's owner the finds it brings. It emails none unt
 
 Daily and weekly emails follow the clocks of the time zone (`schedule.ts`): an hour the clocks skip becomes the moment after the skip, and an hour they show twice counts the first time.
 
-- **Which finds.** An email holds finds that search brought its workspace first, that reach its lowest score, came since its emails were turned on or resumed, and that the user has not opened, marked or saved. With none, no email is sent. It lists up to 25, best scores first, and links to the inbox for the rest.
-- **Once.** `notification_finds` holds one row for each find and channel in a workspace, so no find is in two emails, even when several searches match it.
-- **Pausing.** On the list of searches the user pauses and resumes a search's emails apart from the search. Once resumed, it emails only finds that come from then on; earlier ones it had not emailed yet stay in the inbox. A paused search sends no emails either; those it had waiting go out once it runs again.
+- **Length.** An email lists up to 25 finds, best scores first, and links to the inbox for the rest. With no finds, none is sent.
+- **Pausing.** On the list of searches the user pauses and resumes a search's emails apart from the search. Once resumed, it emails only finds that come from then on; earlier ones it had not emailed yet stay in the inbox.
 - **Editing.** Changing a search keeps an email that is already due; the new schedule counts after it.
 
-## Sending
+## Sending emails
 
 Every minute the worker's `alert-dispatch` job takes each search whose email is due (`searches.email_next_at`), records its email in `notifications` with the finds in it, queues an `alert-email` job and moves the search to its next time, in one transaction. A search that fails is logged, the others go on, and the job then fails so the queue records it.
 
@@ -27,6 +32,17 @@ The `alert-email` job sends one email to the owner's confirmed address.
 - `attempted_at` is set just before sending. When a worker stops while sending, or the connection breaks once the message is on its way, the email may have gone out, so it is marked failed and logged at `error` rather than sent twice.
 - For a week after an email failed, the list of searches says it may not have arrived.
 - An email is dropped with its record when its search was meanwhile paused, deleted or told to email nothing, or its finds were hidden.
+
+## Notifications
+
+A new search notifies the owner's devices unless they untick "Notify my devices" (`searches.notify_since`). Each phone or computer is turned on once, under Settings, Notifications, with web push: the browser signs up at its maker's push service, and the page saves its address there and its keys in `push_devices`. On an iPhone or iPad this works only from the Home Screen, which the page explains.
+
+- **Sign-in.** A device belongs to the session it was turned on in, so signing out, an expired session or a deleted account takes it out of the list. A browser that another account turns on moves to that account.
+- **Push services.** The worker sends only to the services of Google, Mozilla, Microsoft and Apple (`PUSH_SERVICES`). Any other address is refused when a device is turned on.
+- **When.** The `alert-dispatch` job runs every minute. A search with finds waiting sends one notification: the find itself, or how many there are and the best one. A device hears of no find from before the user's first device was turned on.
+- **Sending.** One `alert-push` job for each device encrypts the notification for that browser and signs it with `PUSH_PRIVATE_KEY`. One that fails is tried 5 times in all over about 10 minutes, and logged at `error` each time. One that arrives twice shows once, by its tag. The push service keeps it for a device that is off for a day.
+- **Problems.** The notifications page says when the last one to a device could not be delivered (`failed_at`), or that a browser stopped taking them (`ended_at`, once its service answers 404 or 410) and has to be turned on again.
+- **On the device.** `src/service-worker` shows the notification and opens the find, or the inbox for several, when it is pressed. It stores no page.
 
 ## Links in the emails
 

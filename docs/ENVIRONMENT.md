@@ -24,7 +24,7 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 ## Worker
 
-The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches and emails what they find, so it needs the same provider and mail settings as the web server.
+The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches and sends the alerts of what they find, so it needs the same provider, mail and notification settings as the web server.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
 | `ORIGIN` | Yes | The same value as the web server's. The emails of new finds link to it. |
 | `SMTP_URL`, `EMAIL_FROM` | Yes | The same values as the web server's ([Sign-in and email](#sign-in-and-email)), for the emails of new finds ([ALERTS.md](ALERTS.md)). |
+| `PUSH_PRIVATE_KEY` | Yes | The same value as the web server's ([Notifications](#notifications)). With another value, push services refuse every notification. |
 | `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
 | The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |
@@ -50,6 +51,14 @@ The web server reads these. Sign-in links, email confirmations and password rese
 | `ADMIN_EMAILS` | Yes | Comma-separated emails of the operators, such as `owner@example.com,ops@example.com`. These accounts must turn on an authenticator app or a passkey before they can use the app. |
 
 Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
+
+## Notifications
+
+The web server and the worker read this. Notifications also need the app on `https`; browsers make an exception only for `localhost`.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `PUSH_PRIVATE_KEY` | Yes | 32 random bytes in base64: the key that signs the notifications of new finds on phones and computers ([ALERTS.md](ALERTS.md#notifications)). Make one with `openssl rand -base64 32`; the public key is worked out from it. Changing it stops notifications on every device until its user turns them on again, so keep it with the database backups. Push services also get the address in `EMAIL_FROM`, to reach the operator. |
 
 ## Deployment mode and provider keys
 

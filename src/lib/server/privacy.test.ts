@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as fc from 'fast-check';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { saveDevice } from './alerts/devices.js';
 import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
@@ -18,6 +19,7 @@ import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
 import { newFind, newWorkspace } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
+import { newPushBrowser } from './testing/push-browser.js';
 import { linkIn, startMailCatcher, type MailCatcher } from './testing/mail-catcher.js';
 
 const connection = appConnection();
@@ -80,7 +82,7 @@ describe('accountExport', () => {
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
     const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }] }, now);
     // Paused, so the runner's tests, which dispatch every search due by their own dates, leave it alone.
-    const emails = { emailFrequency: '7d', emailHour: 9, emailWeekday: 1, emailTimeZone: 'UTC', emailSince: now, emailPausedAt: now } as const;
+    const emails = { emailFrequency: '7d', emailHour: 9, emailWeekday: 1, emailTimeZone: 'UTC', emailSince: now, emailPausedAt: now, notifySince: now } as const;
     await db.update(searches).set({ pausedAt: now, ...emails, emailNextAt: now }).where(eq(searches.id, searchId));
     const [saved] = await db.select({ createdAt: searches.createdAt }).from(searches).where(eq(searches.id, searchId));
     const unscored = await newFind(db);
@@ -100,12 +102,16 @@ describe('accountExport', () => {
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
     const emailed = new Date(now.getTime() - 1_000);
-    const emailTo = async (to: string, sentAt: Date | null) => {
-      const [notification] = await db.insert(notifications).values({ workspaceId: to, channel: 'email', attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
-      await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel: 'email', notificationId: notification!.id });
+    const tell = async (to: string, channel: 'email' | 'push', sentAt: Date) => {
+      const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
+      await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel, notificationId: notification!.id });
     };
-    await emailTo(workspaceId, emailed);
-    await emailTo(elsewhere, now);
+    await tell(workspaceId, 'email', emailed);
+    await tell(workspaceId, 'push', used);
+    await tell(elsewhere, 'email', now);
+    await tell(elsewhere, 'push', now);
+    const { subscription } = newPushBrowser('https://fcm.googleapis.com');
+    await saveDevice(db, captureLogs().logger, session.session, 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', subscription, now);
     const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };
     await saveBusiness(db, captureLogs().logger, workspaceId, business, now);
     await saveBusiness(db, captureLogs().logger, elsewhere, { ...business, industry: 'Theirs' }, now);
@@ -141,7 +147,7 @@ describe('accountExport', () => {
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', createdAt: granted },
@@ -151,6 +157,7 @@ describe('accountExport', () => {
         }
       ],
       sessions: [{ stage: 'signed_in', createdAt: now, expiresAt: session.session.expiresAt }],
+      notificationDevices: [{ name: 'Firefox on Linux', createdAt: now, failedAt: null, endedAt: null }],
       twoFactor: { authenticatorApp: { confirmedAt: now, createdAt: now }, passkeys: [{ name: 'Laptop', transports: ['internal'], createdAt: now, lastUsedAt: used }], recoveryCodes: { unused: 1, used: 1 } },
       securityLog: [
         { event: 'terms_accepted', succeeded: true, email: null, ip: CONTEXT.ip, userAgent: CONTEXT.userAgent, details: { version: LEGAL_VERSION }, createdAt: now },
@@ -170,6 +177,8 @@ describe('accountExport', () => {
       Buffer.from('public').toString('base64'),
       '203.0.113.10',
       other.email,
+      subscription.endpoint,
+      ...Object.values(subscription.keys),
       session.token,
       session.session.id,
       Buffer.from('totp-secret-bytes').toString('base64'),
@@ -249,7 +258,7 @@ describe('accountExport', () => {
   it('gives an account with no workspace an empty list, and says whether it has a password', async () => {
     const user = await createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', verified: true }, new Date());
     await db.delete(workspaces).where(eq(workspaces.id, await workspaceOf(user)));
-    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
+    expect(await accountExport(deps(), user)).toMatchObject({ account: { hasPassword: true }, workspaces: [], sessions: [], notificationDevices: [], securityLog: [], accessLog: [], twoFactor: { recoveryCodes: { unused: 0, used: 0 } } });
   });
 });
 
