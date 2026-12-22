@@ -25,6 +25,8 @@ export const LIMITS = {
   drafts: { name: 'drafts', max: 20, windowMs: 60 * MINUTE },
   /** Previews of a search one user asks for. */
   previews: { name: 'previews', max: 10, windowMs: 60 * MINUTE },
+  /** Reply ideas one user asks for. */
+  replies: { name: 'replies', max: 30, windowMs: 60 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 

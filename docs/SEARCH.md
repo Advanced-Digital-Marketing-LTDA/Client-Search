@@ -56,6 +56,8 @@ A refused call (any status that is not OK), a body that stops arriving, a body t
 - **Lists.** The inbox holds every find that is not hidden, the newest posts first. The others hold the new, contacted, won, lost or hidden finds, and the saved ones, the last saved first. Each can be narrowed by kind, lowest score and search.
 - **Lowest score.** Unless the user picks a score, a find shows when it reaches its search's `min_score`, or 70 once that search is deleted. A find the user saved or marked as contacted, won, lost or hidden shows whatever it scored.
 - **Where a find stands.** `workspace_finds.status` starts at `new` and becomes `opened` when the user opens the find's page. The user sets the rest there, with notes and the value won. A hidden find keeps where it stood in `status_before_hidden`, and goes back there when it is unhidden. ClientSearch does not record that a user follows the link to the post.
+- **Relevant or not.** On a find's page the user marks it for the search that brought it, which scores its later finds by the mark ([SCORING.md](SCORING.md)). Once that search is deleted there is nothing to mark.
+- **Reply idea.** A button on a find's page asks for one ([SCORING.md](SCORING.md#reply-ideas)). It then stays there, with the links to past work from the business profile beside it for the user to add.
 - **Saved finds.** Saving sets `workspace_finds.saved_at`, which keeps the find from the 90-day cleanup until the user unsaves it.
 
 ## Building a search

@@ -1,13 +1,13 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
-import { ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeDeclined } from './ai/claude.js';
 import { appServices } from './app.js';
-import { ASSISTANT_TIMEOUT_MS, draftFor } from './assistant.js';
+import { draftFor } from './assistant.js';
 import { signedIn } from './auth/requests.js';
+import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
 import { webDatabase } from './db/web.js';
 import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
 import { PREVIEW_TIMEOUT_MS, previewSearch, PreviewTooLate } from './preview.js';
-import { UnreadableKey } from './providers/keys.js';
 import { NoProviderKey, saveSearch, updateSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
@@ -26,10 +26,6 @@ export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId:
   return { builder };
 }
 
-/** How a workspace gets a key it is missing: by saving it, or, where the app's keys run its plan, only by waiting for the app to have it. */
-const missingKeys = (workspace: OwnedWorkspace, names: readonly string[]) =>
-  takesCredits(appServices().keys, workspace) ? `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} not available yet.` : `Save your ${names.join(' and ')} ${names.length === 1 ? 'key' : 'keys'} in Provider keys first.`;
-
 /** Fills the builder's phrases and exclusions with ones Claude drafts from the offer, for the user to edit. Saves nothing. */
 export async function draftAction(event: Event) {
   const { user } = signedIn(event);
@@ -45,11 +41,9 @@ export async function draftAction(event: Event) {
   }
   const wait = await refusal(event, [[LIMITS.drafts, user.id]]);
   if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
-  const { keys, claude } = appServices();
-  const context = { db: webDatabase().db, logger: event.locals.log, keys, claude, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: event.request.signal, clock: () => new Date() };
   const tried = marked && checked.ok ? { phrases: checked.search.phrases, examples: checked.search.examples ?? [] } : null;
   try {
-    const draft = await draftFor(context, workspace.id, values.offer, tried);
+    const draft = await draftFor(assistantContext(event), workspace.id, values.offer, tried);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
     if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values);
     return { drafted: true, values: withDraft(values, draft) };
@@ -58,12 +52,10 @@ export async function draftAction(event: Event) {
   }
 }
 
-/** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
+/** The builder's failure for a failed ask of Claude the user can do something about; any other error is thrown on. */
 function claudeFailure(err: unknown, workspace: OwnedWorkspace, values: SearchValues, field: string, whenDown: string): BuilderFailure {
-  if (err instanceof ClaudeUnavailable) return builderError(503, field, `Claude is busy or down. ${whenDown}`, values);
-  const badKey = err instanceof ClaudeKeyRefused || err instanceof UnreadableKey;
-  if (badKey && !takesCredits(appServices().keys, workspace)) return builderError(409, field, 'Your Claude key does not work. Save it again in Provider keys.', values);
-  throw err;
+  const { status, message } = claudeProblem(err, workspace, whenDown);
+  return builderError(status, field, message, values);
 }
 
 /** The search the form describes and what was typed, or the failure that names each bad field, logged. */

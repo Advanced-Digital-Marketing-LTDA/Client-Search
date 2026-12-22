@@ -1,9 +1,16 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
+import { appServices } from './app.js';
+import { REPLY_CREDITS, replyIdea } from './assistant.js';
+import { signedIn } from './auth/requests.js';
+import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
 import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import { formError } from './forms.js';
-import { keepFind, markFind, unhideFind } from './finds.js';
+import { keepFind, markFind, searchThatFound, unhideFind } from './finds.js';
+import { limitForm, LIMITS } from './limits.js';
+import { rateFind } from './runner/scoring.js';
+import { takesCredits } from './search-builder.js';
 import { ownWorkspace } from './workspaces.js';
 
 /** A change to one find of a workspace; false when the workspace has no such find. */
@@ -18,9 +25,47 @@ export const FIND_BUTTONS = {
 } satisfies Record<string, FindChange>;
 export type FindButton = keyof typeof FIND_BUTTONS;
 
+const GONE = 'That find is not there any more.';
+
 /** Makes a change to a find of the signed-in user's own workspace, named as `did` for the page to say what was done. */
-export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange) {
+export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange, gone = GONE) {
   const workspace = await ownWorkspace(event, 'finds');
-  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) return formError(404, 'That find is not there any more.');
+  if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) return formError(404, gone);
   return { did };
+}
+
+/** Marks a find relevant or not to the search that brought it, which scores its later finds by it. */
+export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, relevant: boolean) {
+  const rate: FindChange = async (db, logger, workspaceId, findId, now) => {
+    const searchId = await searchThatFound(db, logger, workspaceId, findId);
+    return searchId !== null && rateFind(db, logger, workspaceId, { searchId, findId, relevant }, now);
+  };
+  return changeFind(event, findId, relevant ? 'relevant' : 'irrelevant', rate, 'That find, or the search that brought it, is not there any more.');
+}
+
+/** Has Claude write a reply idea to a find of the signed-in user's own workspace, or gives the one it wrote before. */
+export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>, findId: string) {
+  const { user } = signedIn(event);
+  const workspace = await ownWorkspace(event, 'finds');
+  const limited = await limitForm(event, [[LIMITS.replies, user.id]]);
+  if (limited) return limited;
+  try {
+    const idea = await replyIdea(assistantContext(event), workspace.id, findId);
+    if (typeof idea === 'object') return { reply: idea.text };
+    switch (idea) {
+      case 'missing':
+        return formError(404, GONE);
+      case 'writing':
+        return formError(409, 'This reply idea is already being written. Reload the page in a minute.');
+      case 'no-key':
+        return formError(409, missingKeys(workspace, ['Claude']));
+      case 'no-credits':
+        return formError(409, `You have no credits left. A reply idea takes ${REPLY_CREDITS}.`);
+      case 'declined':
+        return formError(422, `Claude could not write a reply idea for this find.${takesCredits(appServices().keys, workspace) ? ' No credit was taken.' : ''}`);
+    }
+  } catch (err) {
+    const { status, message } = claudeProblem(err, workspace, 'Try again in a minute.');
+    return formError(status, message);
+  }
 }

@@ -1,25 +1,35 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ClaudeKeyRefused } from '#lib/server/ai/claude.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
-import { finds, findScores, memberships, searches, workspaceFinds } from '#lib/server/db/schema.js';
+import { creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
+import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { sweepRetention } from '#lib/server/retention.js';
+import { creditBalance } from '#lib/server/runner/runs.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { newFind } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
-import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
+import { outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
 import type { FindType } from '#lib/server/ai/find-types.js';
 import { actions as listActions, load as loadList } from './+page.server.js';
 import { actions as findActions, load as loadFind } from './finds/[id]/+page.server.js';
 
 let app: WebApp;
+let claude: SearchStandIn;
 beforeAll(async () => {
-  app = await startWebApp();
+  claude = await startSearchStandIn();
+  app = await startWebApp({ ANTHROPIC_API_KEY: 'claude-app' }, { claude: claude.origin });
 });
-afterAll(() => app.close());
+afterAll(async () => {
+  await app.close();
+  await claude.close();
+});
 
 const DAY = 86_400_000;
 const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
@@ -328,6 +338,147 @@ describe('a find’s page', () => {
     await expect(open(undefined, id)).rejects.toThrow(SIGNED_OUT);
     await expect(mark(undefined, id, form)).rejects.toThrow(SIGNED_OUT);
     expect(await stored(owner, id)).toMatchObject({ status: 'new' });
+  });
+});
+
+describe('marking a find relevant or not', () => {
+  const ratingsOf = async (user: User) => db().select({ searchId: findRatings.searchId, findId: findRatings.findId, relevant: findRatings.relevant }).from(findRatings).where(eq(findRatings.workspaceId, await workspaceIdOf(user)));
+  const markOf = async (user: User, id: string) => ((await ask(loadFind, user, { id })) as { data: { find: { relevant: boolean | null } } }).data.find.relevant;
+  const SEARCH_GONE = { failure: { status: 404, data: { errors: { form: 'That find, or the search that brought it, is not there any more.' }, values: {} } } };
+
+  it('marks it for the search that brought it, in its own workspace alone, and lets the user change their mind', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const [searchId] = [await addSearch(user), await addSearch(user, 'Spas')];
+    const id = await addFind(user, { searchId });
+    await share(id, other);
+    expect(await markOf(user, id)).toBeNull();
+    expect(await ask(findActions.relevant, user, { id, form: {} })).toEqual({ data: { did: 'relevant' } });
+    expect(await markOf(user, id)).toBe(true);
+    expect(await ask(findActions.irrelevant, user, { id, form: {} })).toEqual({ data: { did: 'irrelevant' } });
+    expect(await markOf(user, id)).toBe(false);
+    expect(await ratingsOf(user)).toEqual([{ searchId, findId: id, relevant: false }]);
+    expect(await markOf(other, id)).toBeNull();
+  });
+
+  it('is refused once its search is deleted, for another workspace’s find, and to a member and signed out', async () => {
+    const owner = await newUser();
+    const searchId = await addSearch(owner);
+    const id = await addFind(owner, { searchId });
+    const orphan = await addFind(owner);
+    const [stranger, member] = [await newUser(), await memberOf(owner)];
+    for (const action of [findActions.relevant, findActions.irrelevant]) {
+      expect(await ask(action, owner, { id: orphan, form: {} })).toEqual(SEARCH_GONE);
+      expect(await ask(action, stranger, { id, form: {} })).toEqual(SEARCH_GONE);
+      expect(await ask(action, member, { id, form: {} })).toEqual(NOT_OWNER);
+      await expect(ask(action, undefined, { id, form: {} })).rejects.toThrow(SIGNED_OUT);
+    }
+    expect(await ratingsOf(owner)).toEqual([]);
+  });
+});
+
+describe('a find’s reply idea', () => {
+  const REPLY = 'Ask each builder who pulls the permit.';
+  const reply = (user: User | undefined, id: string) => ask(findActions.reply, user, { id, form: {} });
+  const refused = (status: number, message: string) => ({ failure: { status, data: { errors: { form: message }, values: {} } } });
+  const failing = (status: number, type: string) => claude.answer(MESSAGES_PATH, { status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type, message: 'No.' } } });
+  const pageOf = async (user: User, id: string) => ((await ask(loadFind, user, { id })) as { data: { find: { reply: string | null }; pastWork: string[] | null; replyCredits: number } }).data;
+  const balanceOf = async (user: User) => creditBalance(db(), await workspaceIdOf(user));
+  const grant = async (user: User, amount: number) => db().insert(creditEntries).values({ workspaceId: await workspaceIdOf(user), amount, reason: 'test grant' });
+  /** A user whose workspace runs on its own keys, with a Claude key sealed by the given one. */
+  const lifetimeUser = async (sealKey?: Buffer) => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, workspaceId));
+    if (sealKey) await saveProviderKey(db(), quiet(), sealKey, workspaceId, 'anthropic', { apiKey: 'own-key' }, new Date());
+    return user;
+  };
+
+  it('is written once for 1 credit and stays on the page, with the links to the user’s past work beside it', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    const id = await addFind(user);
+    await share(id, other);
+    await grant(user, 3);
+    const portfolio = ['https://pools.example/work'];
+    await saveBusiness(db(), quiet(), await workspaceIdOf(user), { industry: 'Pools', services: 'Gunite pools', rates: null, area: null, portfolio }, new Date());
+    expect(await pageOf(user, id)).toMatchObject({ find: { reply: null }, pastWork: portfolio, replyCredits: 1 });
+    claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
+    const before = claude.received().length;
+    expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
+    expect(claudeRequest(claude.received().at(-1)!).input).toMatchObject({ title: 'Need a pool builder', summary: 'Wants a pool.' });
+    expect(await pageOf(user, id)).toMatchObject({ find: { reply: REPLY }, pastWork: portfolio });
+    // A second tab that still shows the button gets the same one.
+    expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
+    expect(claude.received()).toHaveLength(before + 1);
+    expect(await balanceOf(user)).toBe(2);
+    expect(await pageOf(other, id)).toMatchObject({ find: { reply: null }, pastWork: null });
+  });
+
+  it('takes no credits on the user’s own Claude key', async () => {
+    const user = await lifetimeUser(TEST_PROVIDER_KEY_ENCRYPTION_KEY);
+    const id = await addFind(user);
+    expect(await pageOf(user, id)).toMatchObject({ replyCredits: 0 });
+    claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
+    expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
+    expect(claude.received().at(-1)!.headers.authorization).toBe('Bearer own-key');
+    expect(await balanceOf(user)).toBe(0);
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await reply(user, await addFind(user))).toEqual(refused(422, 'Claude could not write a reply idea for this find.'));
+  });
+
+  it('is given up, and its credit given back, when the user leaves before Claude answers', async () => {
+    const user = await newUser();
+    const id = await addFind(user);
+    await grant(user, 1);
+    const before = claude.received().length;
+    claude.answer(MESSAGES_PATH, { ...claudeAnswer({ reply: REPLY }), delayMs: 2_000 });
+    const leaving = new AbortController();
+    const event = await webEvent(app.connection, '/app', { method: 'POST', token: await tokenFor(app.connection, user), form: {} });
+    Object.assign(event, { params: { id }, request: new Request(event.request, { signal: leaving.signal }) });
+    const asked = expect(outcomeOf(() => (findActions.reply as Run)(event as never))).rejects.toThrow();
+    await vi.waitFor(() => expect(claude.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+    leaving.abort();
+    await asked;
+    expect(await balanceOf(user)).toBe(1);
+    expect(await pageOf(user, id)).toMatchObject({ find: { reply: null } });
+  });
+
+  it('says why there is none, and takes no credit for it', async () => {
+    const user = await newUser();
+    const id = await addFind(user);
+    const before = claude.received().length;
+    expect(await reply(user, id)).toEqual(refused(409, 'You have no credits left. A reply idea takes 1.'));
+    const keyless = await lifetimeUser();
+    expect(await reply(keyless, await addFind(keyless))).toEqual(refused(409, 'Save your Claude key in Provider keys first.'));
+    const resealed = await lifetimeUser(randomBytes(32));
+    expect(await reply(resealed, await addFind(resealed))).toEqual(refused(409, 'Your Claude key does not work. Save it again in Provider keys.'));
+    expect(claude.received()).toHaveLength(before);
+
+    await grant(user, 1);
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await reply(user, id)).toEqual(refused(422, 'Claude could not write a reply idea for this find. No credit was taken.'));
+    failing(529, 'overloaded_error');
+    expect(await reply(user, id)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute.'));
+    // The user can do nothing about the app's own key, so that is an error of the app.
+    failing(401, 'authentication_error');
+    await expect(reply(user, id)).rejects.toThrow(ClaudeKeyRefused);
+    expect(await balanceOf(user)).toBe(1);
+    expect(await pageOf(user, id)).toMatchObject({ find: { reply: null } });
+
+    await db().insert(replyIdeas).values({ workspaceId: await workspaceIdOf(user), findId: id, startedAt: new Date() });
+    expect(await reply(user, id)).toEqual(refused(409, 'This reply idea is already being written. Reload the page in a minute.'));
+  });
+
+  it('is refused for another workspace’s find, one that is gone, a member and a signed-out caller', async () => {
+    const owner = await newUser();
+    const id = await addFind(owner);
+    const [stranger, member] = [await newUser(), await memberOf(owner)];
+    const before = claude.received().length;
+    expect(await reply(stranger, id)).toEqual(GONE);
+    expect(await reply(owner, randomUUID())).toEqual(GONE);
+    expect(await reply(owner, 'first')).toEqual(NOT_FOUND);
+    expect(await reply(member, id)).toEqual(NOT_OWNER);
+    await expect(reply(undefined, id)).rejects.toThrow(SIGNED_OUT);
+    expect(claude.received()).toHaveLength(before);
   });
 });
 

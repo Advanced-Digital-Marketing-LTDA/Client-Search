@@ -156,7 +156,10 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
     const lost = await dropUnwritten(tx, and(mine, lte(replyIdeas.startedAt, lostStart(startedAt))));
     if (lost.length > 0) logger.warn({ workspaceId, findId }, 'Reply idea was lost while it was written; it is written again');
     const [earlier] = await tx.select({ text: replyIdeas.text }).from(replyIdeas).where(mine);
-    if (earlier) return earlier.text === null ? 'writing' : { text: earlier.text };
+    if (earlier) {
+      logger.debug({ workspaceId, findId, written: earlier.text !== null }, 'Reply idea not started: an earlier ask came first');
+      return earlier.text === null ? 'writing' : { text: earlier.text };
+    }
     let chargeId: string | null = null;
     if (claude.source === 'app') {
       const balance = await creditBalance(tx, workspaceId);

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { FIND_TYPES } from './ai/find-types.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { DEFAULT_MIN_SCORE, finds, findScores, findStatus, searches, workspaceFinds } from './db/schema.js';
+import { DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
 
 export type FindStatus = (typeof findStatus.enumValues)[number];
 
@@ -87,18 +87,28 @@ function changed(logger: Logger, workspaceId: string, findId: string, change: st
   return rows.length > 0;
 }
 
-/** A workspace's find with its user's notes, marked as opened when it was new, or null when the workspace has no such find. */
+/** A workspace's find with its user's notes, their mark for the search that brought it and its reply idea, marked as opened when it was new, or null when the workspace has no such find. */
 export async function openFind(db: Database, logger: Logger, workspaceId: string, findId: string, now: Date) {
   const opened = await db.update(workspaceFinds).set({ status: 'opened', updatedAt: now }).where(and(isOf(workspaceId, findId), eq(workspaceFinds.status, 'new'))).returning({ findId: workspaceFinds.findId });
   const [find] = await db
-    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents })
+    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents, relevant: findRatings.relevant, reply: replyIdeas.text })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
     .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
+    .leftJoin(findRatings, and(eq(findRatings.searchId, workspaceFinds.searchId), eq(findRatings.findId, workspaceFinds.findId)))
+    .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
     .where(isOf(workspaceId, findId));
   logger.debug({ workspaceId, findId, found: find !== undefined, wasNew: opened.length > 0 }, 'Find opened');
   return find ?? null;
+}
+
+/** The search that brought a workspace's find, or null when either is gone. */
+export async function searchThatFound(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<string | null> {
+  const [find] = await db.select({ searchId: workspaceFinds.searchId }).from(workspaceFinds).where(isOf(workspaceId, findId));
+  const searchId = find?.searchId ?? null;
+  logger.debug({ workspaceId, findId, searchId }, 'Search of a find read');
+  return searchId;
 }
 
 /** Saves a workspace's find, which keeps it for good, or unsaves it. Saving one again keeps when it was saved. False when the workspace has no such find. */

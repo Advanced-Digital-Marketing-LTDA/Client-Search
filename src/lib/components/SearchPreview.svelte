@@ -34,5 +34,4 @@
   li p { margin: 0; }
   .bar { justify-content: flex-start; }
   a { overflow-wrap: anywhere; }
-  button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
 </style>

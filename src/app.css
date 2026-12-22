@@ -37,6 +37,7 @@ main { max-width: 64rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
   background: var(--surface); color: var(--text); font: inherit; cursor: pointer; text-decoration: none;
 }
 .button.primary, button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
 button:disabled { cursor: wait; opacity: .7; }
 input, select, textarea {
   font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);

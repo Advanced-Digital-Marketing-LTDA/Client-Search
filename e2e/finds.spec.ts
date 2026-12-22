@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { email, signInByLink } from './accounts.js';
-import { giveFinds } from './finds.js';
+import { giveFinds, giveReply } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 const titles = (page: Page) => page.getByRole('list').getByRole('heading', { level: 2 });
@@ -50,6 +50,15 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(post).toHaveURL(postLink!);
   await post.close();
 
+  // One mark takes the place of the other.
+  const [relevant, irrelevant] = [page.getByRole('button', { name: 'Relevant', exact: true }), page.getByRole('button', { name: 'Not relevant' })];
+  await relevant.click();
+  await expect(relevant).toHaveAttribute('aria-pressed', 'true');
+  await irrelevant.click();
+  await expect(page.getByRole('status')).toHaveText('Marked not relevant. Pools scores its next finds by it.');
+  await expect(irrelevant).toHaveAttribute('aria-pressed', 'true');
+  await expect(relevant).toHaveAttribute('aria-pressed', 'false');
+
   await page.getByLabel('Where it stands').selectOption('Won');
   await page.getByLabel('Notes').fill('Signed on Monday');
   await page.getByLabel('Value won').fill('12,500');
@@ -66,9 +75,40 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(page.getByLabel('Value won')).toHaveValue('$12,500');
 });
 
+test('a reply idea shows on the find’s page with the links to past work, and stays there', async ({ page }) => {
+  const address = email('finds-reply');
+  await signInByLink(page, address, 'new account');
+  const [link] = await giveFinds(address, ['Pool builder wanted']);
+  await page.goto('/settings/business');
+  await page.getByLabel('Industry').fill('Pools');
+  await page.getByLabel(/^Services/).fill('Gunite pools');
+  await page.getByLabel(/past work/i).fill('https://pools.example/work');
+  await page.getByRole('button', { name: 'Save business profile' }).click();
+  await expect(page.getByRole('status')).toBeVisible();
+  await page.goto('/app');
+  await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Reply idea' });
+  const button = card.getByRole('button', { name: 'Write a reply idea' });
+  await expect(button).toBeVisible();
+  await giveReply(address, link!, 'Ask who pulls the permit.');
+  // What is typed below, and the focus on it, are left alone when the reply comes.
+  await page.route('**/app/finds/*?/reply', async route => {
+    await page.getByLabel('Notes').pressSequentially('Called');
+    await route.continue();
+  });
+  await button.click();
+  await expect(card.getByText('Ask who pulls the permit.')).toBeVisible();
+  await expect(card.getByRole('link', { name: 'https://pools.example/work' })).toHaveAttribute('href', 'https://pools.example/work');
+  await expect(button).toBeHidden();
+  await expect(page.getByLabel('Notes')).toBeFocused();
+  await expect(page.getByLabel('Notes')).toHaveValue('Called');
+  await page.reload();
+  await expect(card.getByText('Ask who pulls the permit.')).toBeVisible();
+});
+
 test.describe('a refused change', () => {
-  // A value that is not an amount answers 400.
-  test.use({ allowedStatuses: [400] });
+  // A value that is not an amount answers 400, and a reply idea without a Claude key 409.
+  test.use({ allowedStatuses: [400, 409] });
 
   test('to a find says what is wrong with the field and keeps what was typed', async ({ page }) => {
     const address = email('finds-refused');
@@ -84,5 +124,40 @@ test.describe('a refused change', () => {
     await expect(page.getByRole('button', { name: 'Unsave this find' })).toBeVisible();
     await expect(page.getByLabel('Notes')).toHaveValue('Called twice');
     await expect(page.getByLabel('Value won')).toHaveValue('a lot');
+  });
+
+  test('to a reply idea says why in its own card, leaves the other forms their answers, and does not call back who left', async ({ page }) => {
+    const address = email('finds-late');
+    await signInByLink(page, address, 'new account');
+    await giveFinds(address, ['Pool builder wanted']);
+    await page.reload();
+    await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+    const card = page.getByRole('region', { name: 'Reply idea' });
+    let answer!: () => void;
+    const hold = () => new Promise<void>(resolve => (answer = resolve));
+    let held = hold();
+    await page.route('**/app/finds/*?/reply', async route => {
+      await held;
+      await route.continue();
+    });
+    await card.getByRole('button', { name: 'Write a reply idea' }).click();
+    await expect(card.getByRole('button', { name: 'Writing the reply idea…' })).toBeDisabled();
+    await page.getByLabel('Value won').fill('a lot');
+    await page.getByRole('button', { name: 'Save your progress' }).click();
+    const wrong = 'Use an amount in dollars, such as 1,200 or 1200.50.';
+    await expect(page.getByLabel('Value won')).toHaveAccessibleDescription(wrong);
+    answer();
+    await expect(card.getByRole('alert')).toHaveText('Save your Claude key in Provider keys first.');
+    await expect(page.getByLabel('Value won')).toHaveAccessibleDescription(wrong);
+
+    held = hold();
+    await card.getByRole('button', { name: 'Write a reply idea' }).click();
+    await page.getByRole('link', { name: 'Back to your finds' }).click();
+    await expect(page.getByRole('heading', { name: 'Pool builder wanted' })).toBeVisible();
+    const late = page.waitForResponse(/\/reply$/);
+    answer();
+    await late;
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(/\/app$/);
   });
 });

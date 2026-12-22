@@ -49,7 +49,7 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Reply ideas
 
-`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written on the first ask and kept in `reply_ideas`, deleted with the workspace's find.
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
 
 - **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.
