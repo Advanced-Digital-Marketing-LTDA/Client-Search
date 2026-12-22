@@ -161,7 +161,7 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 /** Replaces a workspace's search with another, keeping what it found, its queries that stay the same and whether it or its emails are paused. Returns false when the workspace has no such search. Throws as `saveSearch` does. */
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
-  return db.transaction(async tx => {
+  const found = await db.transaction(async tx => {
     const { email, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
     const { emailNextAt, ...emails } = emailFields(email, now);
@@ -169,8 +169,9 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     else Object.assign(emails, { emailNextAt });
     const updated = await tx.update(searches).set({ ...fields, ...emails }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys, workspaceId, await checkKeys(tx, logger, keys, workspaceId, search), searchId, search, now);
-    return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
+    return updated.length > 0;
   });
+  return changed(logger, workspaceId, searchId, 'replaced', found);
 }
 
 /** Pauses a workspace's search, or lets it run again. Returns false when the workspace has no such search. */

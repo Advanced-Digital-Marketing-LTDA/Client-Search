@@ -186,12 +186,24 @@ async function sendOnce(db: Database, mailer: AlertSettings['mailer'], mail: Mai
       logger.error({ err, notificationId, workspaceId }, 'Email alert given up: it may have arrived, so it is not sent again');
       return false;
     }
-    await db.update(notifications).set({ attemptedAt: null }).where(isThis);
+    const waiting = await db.update(notifications).set({ attemptedAt: null }).where(and(isThis, isNull(notifications.failedAt))).returning({ id: notifications.id });
+    if (waiting.length === 0) {
+      // Another worker gave it up meanwhile, so no job is left to try it again.
+      await db.delete(notifications).where(isThis);
+      logger.error({ err, notificationId, workspaceId }, 'Email alert dropped: the mail server refused it after it was given up, so its finds can be emailed again');
+      return false;
+    }
     logger.error({ err, notificationId, workspaceId, attempt: job.attempt }, 'Email alert not sent: the mail server refused it');
     throw err;
   }
   await db.update(notifications).set({ sentAt: now, failedAt: null }).where(isThis);
   return true;
+}
+
+/** What an email says of its search: its name, and the key its links carry. */
+function linkedSearch({ id, name, emailKey }: typeof searches.$inferSelect) {
+  if (emailKey === null) throw new Error(`Search ${id} has no key for the links in its emails, so none can be sent`);
+  return { id, name, emailKey };
 }
 
 /**
@@ -213,19 +225,18 @@ export async function sendAlert(db: Database, { mailer, origin }: AlertSettings,
     logger.info({ notificationId }, 'Email alert not sent: its workspace was deleted or its finds expired');
     return;
   }
-  const { notification, search } = email;
+  const { notification } = email;
   const { workspaceId } = notification;
   if (await isOver(db, logger, notification, now)) return;
+  const search = email.wanted ? email.search : null;
   const told = await findsToldBy(db, notification);
-  if (!search || !email.wanted || told.length === 0) {
+  if (!search || told.length === 0) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed');
     return;
   }
-  const { id: searchId, name, emailKey } = search;
-  if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails, so notification ${notificationId} cannot be sent`);
-  const mail = findsMessage(await ownersEmail(db, notification), origin, { id: searchId, name, emailKey }, told, now);
-  if (await sendOnce(db, mailer, mail, notification, context)) logger.info({ notificationId, workspaceId, searchId, finds: told.length }, 'Email alert sent');
+  const mail = findsMessage(await ownersEmail(db, notification), origin, linkedSearch(search), told, now);
+  if (await sendOnce(db, mailer, mail, notification, context)) logger.info({ notificationId, workspaceId, searchId: search.id, finds: told.length }, 'Email alert sent');
 }
 
 /** The searches of a workspace with an email of finds that could not be sent in the last week, and when the newest failed. */

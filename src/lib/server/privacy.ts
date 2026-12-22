@@ -40,6 +40,41 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspaceId: string): Omit<T, 'workspaceId'>[] =>
   rows.filter(row => row.workspaceId === workspaceId).map(({ workspaceId: _workspace, ...rest }) => rest);
 
+/** The finds of the given workspaces, each with its score and reply idea. */
+const findsOf = (db: Queryable, workspaceIds: string[]) =>
+  db
+    .select({
+      workspaceId: workspaceFinds.workspaceId,
+      url: finds.url,
+      site: finds.site,
+      title: finds.title,
+      snippet: finds.snippet,
+      publishedAt: finds.publishedAt,
+      firstSeenAt: finds.firstSeenAt,
+      status: workspaceFinds.status,
+      statusBeforeHidden: workspaceFinds.statusBeforeHidden,
+      notes: workspaceFinds.notes,
+      valueWonCents: workspaceFinds.valueWonCents,
+      savedAt: workspaceFinds.savedAt,
+      type: findScores.type,
+      intent: findScores.intent,
+      summary: findScores.summary,
+      location: findScores.location,
+      budget: findScores.budget,
+      scoredAt: findScores.scoredAt,
+      replyIdea: replyIdeas.text,
+      replyIdeaWrittenAt: replyIdeas.writtenAt,
+      emailedAt: notifications.sentAt
+    })
+    .from(workspaceFinds)
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
+    .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
+    .leftJoin(notificationFinds, and(eq(notificationFinds.workspaceId, workspaceFinds.workspaceId), eq(notificationFinds.findId, workspaceFinds.findId), eq(notificationFinds.channel, 'email')))
+    .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
+    .where(inArray(workspaceFinds.workspaceId, workspaceIds))
+    .orderBy(asc(finds.firstSeenAt));
+
 /** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
@@ -49,38 +84,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(eq(memberships.userId, user.id))
     .orderBy(asc(workspaces.createdAt));
   const workspaceIds = workspaceRows.map(row => row.id);
-  const findRows = await db
-        .select({
-          workspaceId: workspaceFinds.workspaceId,
-          url: finds.url,
-          site: finds.site,
-          title: finds.title,
-          snippet: finds.snippet,
-          publishedAt: finds.publishedAt,
-          firstSeenAt: finds.firstSeenAt,
-          status: workspaceFinds.status,
-          statusBeforeHidden: workspaceFinds.statusBeforeHidden,
-          notes: workspaceFinds.notes,
-          valueWonCents: workspaceFinds.valueWonCents,
-          savedAt: workspaceFinds.savedAt,
-          type: findScores.type,
-          intent: findScores.intent,
-          summary: findScores.summary,
-          location: findScores.location,
-          budget: findScores.budget,
-          scoredAt: findScores.scoredAt,
-          replyIdea: replyIdeas.text,
-          replyIdeaWrittenAt: replyIdeas.writtenAt,
-          emailedAt: notifications.sentAt
-        })
-        .from(workspaceFinds)
-        .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
-        .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
-        .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
-        .leftJoin(notificationFinds, and(eq(notificationFinds.workspaceId, workspaceFinds.workspaceId), eq(notificationFinds.findId, workspaceFinds.findId), eq(notificationFinds.channel, 'email')))
-        .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
-        .where(inArray(workspaceFinds.workspaceId, workspaceIds))
-        .orderBy(asc(finds.firstSeenAt));
+  const findRows = await findsOf(db, workspaceIds);
   const ratingRows = await db
     .select({ workspaceId: findRatings.workspaceId, search: searches.name, url: finds.url, relevant: findRatings.relevant, ratedAt: findRatings.ratedAt })
     .from(findRatings)
