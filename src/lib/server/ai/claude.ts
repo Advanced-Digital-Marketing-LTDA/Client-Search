@@ -2,7 +2,7 @@ import Anthropic, { APIConnectionError, APIError } from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import type { Stripped } from './strip.js';
+import type { ContactFree, Stripped } from './strip.js';
 
 /** Where Claude is called. Production uses this; tests point it at a local stand-in. */
 export const CLAUDE_ENDPOINT = 'https://api.anthropic.com';
@@ -26,8 +26,8 @@ export class ClaudeDeclined extends Error {}
 const KEY_REFUSED = new Set<unknown>([401, 402, 403]);
 const REQUEST_REFUSED = new Set<unknown>([400, 413, 422]);
 
-/** What a task may send Claude: every text in it has been through `forClaude` or `withoutContacts`. */
-export type Shareable = Stripped | number | boolean | null | readonly Shareable[] | { readonly [field: string]: Shareable };
+/** What a task may send Claude: every text in it has been through `forClaude`, or through `withoutContacts` where `Text` allows it. */
+export type Shareable<Text extends ContactFree = Stripped> = Text | number | boolean | null | readonly Shareable<Text>[] | { readonly [field: string]: Shareable<Text> };
 
 export interface ClaudeTask<T> {
   /** What the task is, as errors and logs name it. */
@@ -36,8 +36,9 @@ export interface ClaudeTask<T> {
   effort: 'low' | 'medium' | 'high';
   maxTokens: number;
   instructions: string;
-  /** What many calls in a row share, sent before the input so Claude can cache it. */
-  context: Shareable;
+  /** What many calls in a row share, sent before the input so Claude can cache it. It may hold what a user wrote of their own business. */
+  context: Shareable<ContactFree>;
+  /** What the call is about, which others wrote. */
   input: Shareable;
   answer: z.ZodType<T>;
 }
