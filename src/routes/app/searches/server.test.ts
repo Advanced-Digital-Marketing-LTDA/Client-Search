@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { memberships, searches, workspaces } from '#lib/server/db/schema.js';
@@ -56,7 +56,7 @@ const memberOf = async (owner: User) => {
 
 const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', ...overrides });
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : [[name, value] as [string, string]]));
-const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user)));
+const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
 
 type Handler = (event: never) => unknown;
 interface Asked {
@@ -216,7 +216,6 @@ describe('the list of searches', () => {
     const [user, other] = [await newUser(), await newUser()];
     await saved(other);
     const first = await saved(user);
-    vi.setSystemTime(Date.now() + 1_000);
     const second = await saved(user, fields({ name: 'Spas', phrases: `hot tub ${randomWord()}`, frequency: '1d' }));
     await ask(listActions.pause, user, { form: { search: second.id } });
     expect(await listOf(user)).toEqual([
