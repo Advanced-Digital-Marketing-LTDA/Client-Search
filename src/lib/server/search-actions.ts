@@ -33,8 +33,11 @@ export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId:
 }
 
 /** How a workspace gets a key it is missing: by saving it, or, where the app's keys run its plan, only by waiting for the app to have it. */
-const missingKeys = (workspace: OwnedWorkspace, names: readonly string[]) =>
-  takesCredits(appServices().keys, workspace) ? `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} not available yet.` : `Save your ${names.join(' and ')} ${names.length === 1 ? 'key' : 'keys'} in Provider keys first.`;
+function missingKeys(workspace: OwnedWorkspace, names: readonly string[]): string {
+  const named = names.join(' and ');
+  const [be, key] = names.length === 1 ? ['is', 'key'] : ['are', 'keys'];
+  return takesCredits(appServices().keys, workspace) ? `${named} ${be} not available yet.` : `Save your ${named} ${key} in Provider keys first.`;
+}
 
 /** Fills the builder's phrases and exclusions with ones Claude drafts from the offer, for the user to edit. Saves nothing. */
 export async function draftAction(event: Event) {
