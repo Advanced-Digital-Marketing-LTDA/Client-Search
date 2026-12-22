@@ -229,6 +229,30 @@ describe('replyIdea', () => {
     expect(await creditBalance(db, workspaceId)).toBe(0);
   });
 
+  it('starts a lost reply again while the worker gives its credit back, without either blocking the other', async () => {
+    const { workspaceId, findId } = await scoredFind();
+    const [hold] = await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: 'reply idea hold', createdAt: NOW }).returning({ id: creditEntries.id });
+    await db.insert(replyIdeas).values({ workspaceId, findId, startedAt: NOW, chargeId: hold!.id });
+    const [asker, worker] = [appConnection('assistant-reclaim-ask'), appConnection('assistant-reclaim-worker')];
+    const later = new Date(NOW.getTime() + REPLY_LOST_MS);
+    answerReply();
+    try {
+      // Both wait for the row this transaction holds, the ask first.
+      const both = await db.transaction(async tx => {
+        await tx.select().from(replyIdeas).where(eq(replyIdeas.findId, findId)).for('update');
+        const asked = replyIdea(contextOf({ db: asker.db, clock: () => later }), workspaceId, findId);
+        await expect.poll(() => sessionsWaitingForLock(db, 'assistant-reclaim-ask', replyIdeas), { timeout: 5_000 }).toBe(1);
+        const dropped = dropLostReplies(worker.db, captureLogs().logger, later);
+        await expect.poll(() => sessionsWaitingForLock(db, 'assistant-reclaim-worker', creditEntries), { timeout: 5_000 }).toBe(1);
+        return { settled: Promise.allSettled([asked, dropped]) };
+      });
+      expect(await both.settled).toEqual([{ status: 'fulfilled', value: { text: REPLY } }, { status: 'fulfilled', value: undefined }]);
+    } finally {
+      await Promise.all([asker.pool.end(), worker.pool.end()]);
+    }
+    expect(await creditBalance(db, workspaceId)).toBe(4);
+  });
+
   it('gives a reply whose find was deleted meanwhile, without keeping it, and gives the credit back when there is none', async () => {
     for (const written of [true, false]) {
       const { workspaceId, findId } = await scoredFind();
