@@ -2,7 +2,7 @@ import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Queryable } from '../db/client.js';
-import { billingAccounts, checkouts } from '../db/schema.js';
+import { billingAccounts, checkouts, workspaces } from '../db/schema.js';
 import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { AskStripe } from './stripe.js';
@@ -16,6 +16,8 @@ const payload = z.object({ customerIds: z.array(z.string().min(1)), sessionIds: 
 
 /** Queues the removal from Stripe of workspaces about to be deleted, in the transaction that deletes them. */
 export async function queueEndOfBilling(tx: Queryable, logger: Logger, workspaceIds: readonly string[], now: Date): Promise<void> {
+  // A customer being recorded for one of them meanwhile is waited for, so it is removed too.
+  await tx.select({ id: workspaces.id }).from(workspaces).where(inArray(workspaces.id, [...workspaceIds])).orderBy(workspaces.id).for('update');
   const accounts = await tx.select({ customerId: billingAccounts.customerId }).from(billingAccounts).where(inArray(billingAccounts.workspaceId, [...workspaceIds]));
   // One that never went to the checkout is not known to Stripe.
   if (accounts.length === 0) return;

@@ -138,7 +138,7 @@ describe('buying', () => {
     const { lookupKey } = PRODUCTS.credits_10000;
     const right = stripe.prices.get(lookupKey)!;
     stripe.prices.set(lookupKey, { ...right, unit_amount: 1 });
-    expect(await press('buy', user, { product: 'credits_10000' })).toEqual(refused(502, FAILED));
+    expect(await press('buy', user, { product: 'credits_10000' })).toEqual(refused(502, 'This is not for sale right now, and this try charged nothing.'));
     stripe.prices.set(lookupKey, right);
   });
 });

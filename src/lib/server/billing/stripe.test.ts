@@ -64,7 +64,9 @@ describe('stripeAt', () => {
 
   it('fails when nothing answers at its address, and passes on an error that is not Stripe’s', async () => {
     await failed(makeCustomer(captureLogs(), stripeAt('http://127.0.0.1:2', TEST_STRIPE_KEY)));
-    await expect(ask(captureLogs().logger, 'break', z.unknown(), () => Promise.reject(new RangeError('ours')))).rejects.toThrow(RangeError);
+    const logs = captureLogs();
+    await expect(ask(logs.logger, 'break', z.unknown(), () => Promise.reject(new RangeError('ours')))).rejects.toThrow(RangeError);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, what: 'break', err: expect.objectContaining({ type: 'RangeError' }) }));
   });
 });
 

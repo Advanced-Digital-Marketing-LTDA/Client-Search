@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, checkouts, creditEntries, jobs, workspaces } from '../db/schema.js';
@@ -9,12 +9,13 @@ import { NO_EMAILS } from '../testing/alerts.js';
 import { ORIGIN } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { givePlan, newWorkspace } from '../testing/finds.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { answerAsStripe, signedEvent, TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
 import { accountOf, syncSubscription, waitForCredits } from './accounts.js';
 import { checkoutOf, settleCheckout, startCheckout, type Checkout } from './checkouts.js';
-import { creditBalance, creditsLeft, grantPack } from './credits.js';
+import { creditBalance, creditsLeft, grantPack, grantsOf } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { receiveEvent, STRIPE_EVENT_JOB } from './events.js';
 import { settleInvoice } from './invoices.js';
@@ -171,7 +172,9 @@ describe('startCheckout', () => {
     const before = stripe.sessions.size;
     const both = await Promise.all([start(id, 'credits_1500'), start(id, 'credits_1500')]);
     expect(stripe.sessions.size).toBe(before + 1);
-    expect(both.filter(each => each instanceof URL).length).toBeGreaterThanOrEqual(1);
+    // The other press gets the same address, or is told the checkout is still opening.
+    const [address] = [...stripe.sessions.values()].slice(-1);
+    expect(new Set(both.map(String))).toEqual(both.includes('opening') ? new Set([address!.url, 'opening']) : new Set([address!.url]));
     expect(await checkoutsOf(id)).toHaveLength(1);
     expect(await db.select().from(billingAccounts).where(eq(billingAccounts.workspaceId, id))).toHaveLength(1);
   });
@@ -379,10 +382,15 @@ describe('syncSubscription', () => {
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second, status: 'active' });
     expect(errorsIn(logs)).toEqual([]);
     // Two plans that both go on is money taken twice, which only a person can put right.
-    const { id: third } = stripe.subscribe(customer).subscription;
-    await syncSubscription(db, ask, logs.logger, third);
+    const { subscription: third, invoice } = stripe.subscribe(customer);
+    await syncSubscription(db, ask, logs.logger, third.id);
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second });
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, subscriptionId: third, kept: second })]);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, subscriptionId: third.id, kept: second })]);
+    // Its month was paid for, so it is given all the same, once.
+    const months = async () => (await grantsOf(db, workspaceId)).length;
+    const before = await months();
+    for (let time = 0; time < 2; time += 1) await work(STRIPE_EVENT_JOB, { type: 'invoice.paid', id: invoice.id });
+    expect(await months()).toBe(before + 1);
   });
 
   it('leaves alone a subscription of a customer it does not know', async () => {
@@ -436,7 +444,9 @@ describe('Stripe’s events', () => {
     Object.assign(stripe.sessions.get(sessionId)!, { status: 'expired', url: null });
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.expired', id: sessionId });
     expect((await checkoutOf(db, workspaceId, checkout.id))!.outcome).toBe('expired');
+    const before = [await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))];
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.completed', id: 'cs_of_another_app' });
+    expect([await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))]).toEqual(before);
   });
 
   it('ends a plan Stripe says is over', async () => {
@@ -485,6 +495,24 @@ describe('Stripe’s events', () => {
 });
 
 describe('the end of a workspace’s billing', () => {
+  it('waits for a customer being recorded for the workspace, so that one is removed from Stripe too', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const customerId = `cus_${randomUUID()}`;
+    const deleting = appConnection('clientsearch-billing-end');
+    let ending!: Promise<void>;
+    let ended = false;
+    await db.transaction(async tx => {
+      await tx.select().from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+      ending = deleting.db.transaction(inner => queueEndOfBilling(inner, quiet(), [workspaceId], new Date())).finally(() => (ended = true));
+      await expect.poll(async () => ended || (await sessionsWaitingForLock(db, 'clientsearch-billing-end', workspaces)) === 1, { timeout: 4000 }).toBe(true);
+      await tx.insert(billingAccounts).values({ workspaceId, customerId });
+    });
+    await ending;
+    await deleting.pool.end();
+    const queued = await db.select({ payload: jobs.payload }).from(jobs).where(eq(jobs.kind, END_BILLING_JOB));
+    expect(queued).toContainEqual({ payload: expect.objectContaining({ customerIds: [customerId] }) });
+  });
+
   const endOf = async (workspaceId: string) => {
     const customerId = (await accountOf(db, workspaceId))?.customerId;
     await queueEndOfBilling(db, quiet(), [workspaceId], new Date());

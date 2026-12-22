@@ -41,7 +41,10 @@ export function stripeAt(endpoint: string, secretKey: string): AskStripe {
     try {
       answered = await ask(stripe);
     } catch (err) {
-      if (!(err instanceof Stripe.errors.StripeError)) throw err;
+      if (!(err instanceof Stripe.errors.StripeError)) {
+        logger.error({ err, what }, 'Stripe could not be asked');
+        throw err;
+      }
       // Its message can quote what was sent, such as an email address. The request id finds it all in Stripe's own log.
       const { type, code, param, statusCode, requestId } = err;
       logger.error({ what, type, code, param, status: statusCode, stripeRequestId: requestId }, 'Stripe did not do what it was asked');

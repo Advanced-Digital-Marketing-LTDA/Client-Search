@@ -83,6 +83,8 @@ async function toStripe(event: RequestEvent, step: (billing: Billing, workspace:
   } catch (err) {
     if (!(err instanceof StripeFailed || err instanceof PriceUnfit)) throw err;
     log.error({ err, workspaceId: workspace.id }, 'Stripe’s page could not be opened');
+    // Trying again does not help until the price in Stripe is put right.
+    if (err instanceof PriceUnfit) return formError(502, 'This is not for sale right now, and this try charged nothing.');
     return formError(502, 'Stripe did not open its page, and this try charged nothing. Try again in a minute.');
   }
   if (next instanceof URL) redirect(303, next, { external: true });

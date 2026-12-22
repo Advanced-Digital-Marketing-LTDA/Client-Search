@@ -39,6 +39,11 @@ async function charges(db: Queryable, workspaceId: string): Promise<{ charged: n
 
 const expiring = (...which: (SQL | undefined)[]) => and(isNotNull(creditEntries.expiresAt), isNull(creditEntries.expiredAt), ...which);
 
+/** Which of a workspace's charged credits a month paid for, as a stretch of their running total. */
+type Paid = { from: number; to: number };
+/** How many of the credits charged since a month was granted, at `since` of the running total, other months paid for. */
+const paidByOthers = (since: number, others: readonly Paid[]) => others.reduce((sum, { from, to }) => sum + Math.max(0, to - Math.max(from, since)), 0);
+
 /**
  * The months whose plan credits have not been taken back, soonest to run out first, and what was used of each and is
  * left. Charges come off them in that order. They are counted from the total, not by date: a run is charged as of its
@@ -48,14 +53,17 @@ async function monthsOf(db: Queryable, workspaceId: string) {
   const grants = await db.select().from(creditEntries).where(expiring(eq(creditEntries.workspaceId, workspaceId))).orderBy(asc(creditEntries.expiresAt), asc(creditEntries.id));
   const { charged, held } = await charges(db, workspaceId);
   let there = (await creditBalance(db, workspaceId)) + held;
-  let shared = 0;
+  const others: Paid[] = [];
   const months = grants.map(grant => {
-    const used = Math.min(grant.amount, Math.max(0, charged - grant.chargedBefore! - shared));
+    const chargedBefore = grant.chargedBefore!;
+    const from = chargedBefore + paidByOthers(chargedBefore, others);
+    const used = Math.min(grant.amount, Math.max(0, charged - from));
+    const paid = { from, to: from + used };
     // A balance an X search took below nothing leaves less than was granted.
     const left = Math.max(0, Math.min(grant.amount - used, there));
-    shared += used;
+    others.push(paid);
     there -= left;
-    return { ...grant, expiresAt: grant.expiresAt!, used, left };
+    return { ...grant, chargedBefore, expiresAt: grant.expiresAt!, paid, left };
   });
   return { months, held };
 }
@@ -73,12 +81,15 @@ async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: D
     logger.info({ workspaceId, held }, 'Plan credits not taken back yet: some are held');
     return;
   }
-  for (const { id, used, left } of ended) {
+  for (const { id, left } of ended) {
     if (left > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -left, reason: EXPIRED_REASON, createdAt: now });
     await tx.update(creditEntries).set({ expiredAt: now }).where(eq(creditEntries.id, id));
-    // What this month paid for is not taken off the others too.
-    if (used > 0) await tx.update(creditEntries).set({ chargedBefore: sql`${creditEntries.chargedBefore} + ${used}` }).where(expiring(eq(creditEntries.workspaceId, workspaceId)));
     logger.info({ workspaceId, grantId: id, expired: left }, 'Plan credits of a month that is over taken back');
+  }
+  // What the months that ended paid for is not taken off the others too.
+  const paid = ended.map(month => month.paid);
+  for (const { id, chargedBefore } of months.filter(month => !ended.includes(month))) {
+    await tx.update(creditEntries).set({ chargedBefore: chargedBefore + paidByOthers(chargedBefore, paid) }).where(eq(creditEntries.id, id));
   }
 }
 
