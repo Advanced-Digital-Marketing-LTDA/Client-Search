@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Session } from '../auth/sessions.js';
-import type { Database, Queryable } from '../db/client.js';
+import type { Queryable } from '../db/client.js';
 import { pushDevices, sessions } from '../db/schema.js';
 
 /**
@@ -48,7 +48,7 @@ export function deviceName(userAgent: string | null): string {
 }
 
 /** Turns on notifications for the browser a session is signed in on, in place of any it had. */
-export async function saveDevice(db: Database, logger: Logger, session: Pick<Session, 'id' | 'userId'>, userAgent: string | null, { endpoint, keys }: PushSubscription, now: Date): Promise<void> {
+export async function saveDevice(db: Queryable, logger: Logger, session: Pick<Session, 'id' | 'userId'>, userAgent: string | null, { endpoint, keys }: PushSubscription, now: Date): Promise<void> {
   const name = deviceName(userAgent);
   await db.transaction(async tx => {
     // A browser keeps one address, so one that another account left on moves to this sign-in.
