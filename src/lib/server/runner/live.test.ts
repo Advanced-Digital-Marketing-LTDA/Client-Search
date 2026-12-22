@@ -311,7 +311,8 @@ describe('listenToBluesky', () => {
     const connection = await standIn.connection();
     for (let n = 0; n < 4; n += 1) connection.send(jetstreamPost(seq + n, {}, `${phrase} ${n}`));
     const waiting = () => listening.logs.lines().filter(line => line.msg === 'Bluesky post not given out; it is tried again after a wait').map(line => Number(line.waiting));
-    await expect.poll(() => waiting().length, { timeout: 5_000 }).toBeGreaterThan(5);
+    // The first post is tried many times before the second is read, so only tries with both waiting count.
+    await expect.poll(() => waiting().filter(posts => posts >= 2).length, { timeout: 5_000 }).toBeGreaterThan(5);
     expect(Math.max(...waiting())).toBe(2);
     answerScores(claude);
     await expect.poll(async () => (await findsOf(workspaceId)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([0, 1, 2, 3].map(n => postUrl(seq + n)));
