@@ -15,8 +15,9 @@ import { offer as searchOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */
 export const REPLY_CREDITS = 1;
-/** The reason of a reply idea's charge. */
+/** The reason of a reply idea's charge once it is written, and of the credit held for it until then. */
 export const REPLY_REASON = 'reply idea';
+export const REPLY_HOLD_REASON = 'reply idea hold';
 /** How long Claude may take to answer someone who waits for it. */
 export const ASSISTANT_TIMEOUT_MS = 60_000;
 /** How long after it was started a reply idea with no text was lost with its server. It is past any answer. */
@@ -28,10 +29,10 @@ export interface AssistantContext {
   keys: KeySettings;
   /** Where Claude is called. */
   claude: string;
-  /** How long Claude may take, in milliseconds. */
+  /** How long Claude may take, in milliseconds. For a reply idea it is under `REPLY_LOST_MS`. */
   timeoutMs: number;
   signal: AbortSignal;
-  now: Date;
+  clock: () => Date;
 }
 
 /** Claude on the key the workspace's plan uses, or null, after logging, when it has none. */
@@ -75,20 +76,35 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
   }
 }
 
+/** Gives back the given credits held for reply ideas; one whose reply was written is no longer held. Returns their workspaces. */
+async function releaseHeld(tx: Queryable, which: SQL | undefined): Promise<string[]> {
+  const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, REPLY_HOLD_REASON))).returning({ workspaceId: creditEntries.workspaceId });
+  return released.map(({ workspaceId }) => workspaceId);
+}
+
 /** Deletes the given reply ideas that have no text and gives back what they took. Returns their finds. */
 async function dropUnwritten(tx: Queryable, which: SQL | undefined): Promise<string[]> {
   const dropped = await tx.delete(replyIdeas).where(and(which, isNull(replyIdeas.text))).returning({ findId: replyIdeas.findId, chargeId: replyIdeas.chargeId });
   const charges = dropped.flatMap(({ chargeId }) => (chargeId === null ? [] : [chargeId]));
-  if (charges.length > 0) await tx.delete(creditEntries).where(inArray(creditEntries.id, charges));
+  if (charges.length > 0) await releaseHeld(tx, inArray(creditEntries.id, charges));
   return dropped.map(({ findId }) => findId);
 }
 
-const lostBy = (now: Date) => lte(replyIdeas.startedAt, new Date(now.getTime() - REPLY_LOST_MS));
+/** The start of a reply idea that was lost by now. */
+const lostStart = (now: Date) => new Date(now.getTime() - REPLY_LOST_MS);
 
-/** Gives back the credits of reply ideas whose server stopped while it wrote them. The worker runs it. */
+/**
+ * Drops the reply ideas whose server stopped while it wrote them and gives back every credit held for one, also when
+ * its find, and the reply idea with it, was deleted since. The worker runs it.
+ */
 export async function dropLostReplies(db: Database, logger: Logger, now: Date): Promise<void> {
-  const lost = await db.transaction(tx => dropUnwritten(tx, lostBy(now)));
-  if (lost.length > 0) logger.warn({ findIds: lost }, 'Reply ideas were lost while they were written; their credits are given back');
+  const lost = lostStart(now);
+  const { findIds, workspaceIds } = await db.transaction(async tx => {
+    // The holds go first, for a reply that is being stored settles its hold before it is written.
+    const workspaceIds = await releaseHeld(tx, lte(creditEntries.createdAt, lost));
+    return { workspaceIds, findIds: await dropUnwritten(tx, lte(replyIdeas.startedAt, lost)) };
+  });
+  if (findIds.length + workspaceIds.length > 0) logger.warn({ findIds, workspaceIds }, 'Reply ideas were lost while they were written; their credits are given back');
   else logger.debug('No reply ideas were lost');
 }
 
@@ -97,12 +113,14 @@ export type ReplyIdea = { text: string } | 'writing' | 'missing' | 'no-key' | 'n
 
 /**
  * The reply idea of a workspace's find, written on the first ask and kept, so later asks cost nothing. On the app's
- * keys it takes one credit, charged in the transaction that records it, before Claude is called, and given back when
- * Claude writes none or its server stops first. Throws, after logging, when Claude is busy, down or turns down the
+ * keys it takes one credit, held in the transaction that records it, before Claude is called, charged with the text,
+ * and given back when Claude writes none or its server stops first. Throws, after logging, when Claude is busy, down or turns down the
  * key, and when the workspace's own key cannot be read.
  */
 export async function replyIdea(context: AssistantContext, workspaceId: string, findId: string): Promise<ReplyIdea> {
-  const { db, logger, now } = context;
+  const { db, logger, clock } = context;
+  if (context.timeoutMs >= REPLY_LOST_MS) throw new RangeError(`A reply idea may not wait ${context.timeoutMs} ms: it counts as lost after ${REPLY_LOST_MS} ms`);
+  const now = clock();
   const missing = () => {
     logger.debug({ workspaceId, findId }, 'No reply idea: the workspace has no such find');
     return 'missing' as const;
@@ -127,7 +145,7 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
     await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
     const [kept] = await tx.select({ findId: findScores.findId }).from(findScores).where(scored).for('key share');
     if (!kept) return missing();
-    const lost = await dropUnwritten(tx, and(mine, lostBy(now)));
+    const lost = await dropUnwritten(tx, and(mine, lte(replyIdeas.startedAt, lostStart(now))));
     if (lost.length > 0) logger.warn({ workspaceId, findId }, 'Reply idea was lost while it was written; it is written again');
     const [earlier] = await tx.select({ text: replyIdeas.text }).from(replyIdeas).where(mine);
     if (earlier) return earlier.text === null ? 'writing' : { text: earlier.text };
@@ -138,7 +156,7 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
         logger.info({ workspaceId, findId, balance }, 'No reply idea: not enough credits');
         return 'no-credits';
       }
-      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_REASON, createdAt: now }).returning({ id: creditEntries.id })).id;
+      chargeId = single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD_REASON, createdAt: now }).returning({ id: creditEntries.id })).id;
     }
     await tx.insert(replyIdeas).values({ workspaceId, findId, startedAt: now, chargeId });
     return { chargeId };
@@ -150,7 +168,10 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   const attempt = and(mine, eq(replyIdeas.startedAt, now), isNull(replyIdeas.text));
   try {
     const text = await inTime(context, signal => writeReply(claude.client, logger, signal, find.offer, find));
-    const kept = await db.update(replyIdeas).set({ text, writtenAt: now }).where(attempt).returning({ findId: replyIdeas.findId });
+    const kept = await db.transaction(async tx => {
+      if (chargeId !== null) await tx.update(creditEntries).set({ reason: REPLY_REASON }).where(eq(creditEntries.id, chargeId));
+      return tx.update(replyIdeas).set({ text, writtenAt: clock() }).where(attempt).returning({ findId: replyIdeas.findId });
+    });
     if (kept.length === 0) logger.warn({ workspaceId, findId }, 'Reply idea not kept: its find was deleted, or a later ask took it over');
     else logger.debug({ workspaceId, findId }, 'Reply idea written');
     return { text };
@@ -158,13 +179,13 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
     logger.warn({ workspaceId, findId, err }, 'Reply idea not written');
     try {
       await db.transaction(async tx => {
-        await tx.delete(replyIdeas).where(attempt);
         // By its own id, since the row is gone when its find was deleted meanwhile.
-        if (chargeId !== null) await tx.delete(creditEntries).where(eq(creditEntries.id, chargeId));
+        if (chargeId !== null) await releaseHeld(tx, eq(creditEntries.id, chargeId));
+        await tx.delete(replyIdeas).where(attempt);
       });
     } catch (cause) {
       logger.error({ workspaceId, findId, chargeId, err: cause }, 'Reply idea’s credit not given back; the worker gives it back');
-      throw cause;
+      throw new AggregateError([err, cause], 'The reply idea was not written and its credit was not given back');
     }
     if (err instanceof ClaudeDeclined) return 'declined';
     throw err;

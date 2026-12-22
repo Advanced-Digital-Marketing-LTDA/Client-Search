@@ -318,6 +318,51 @@ describe('listenToBluesky', () => {
     expect(await savedCursor()).toBe(seq + 3);
   });
 
+  it('takes a post once when the stream runs over and sends it again while it waits for room', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 9_200_000 + Math.floor(Math.random() * 1_000_000);
+    claude.respond(MESSAGES_PATH, () => ({ status: 529, headers: { 'x-should-retry': 'false' }, body: {} }));
+    const listening = listen(settingsOf({ mostWaiting: 1 }));
+    let connection = await standIn.connection();
+    const matching = () => [0, 1, 2].forEach(n => connection.send(jetstreamPost(seq + n, {}, `${phrase} ${n}`)));
+    // The second post waits for room while the stream runs over, twice.
+    for (let run = 0; run < 2; run += 1) {
+      matching();
+      await expect.poll(() => listening.logs.lines().some(line => line.waiting === 1), { timeout: 5_000 }).toBe(true);
+      for (let n = 0; n <= MAX_PENDING; n += 1) connection.send(jetstreamPost(seq + 3 + n, {}, 'nothing to see'));
+      connection = await standIn.connection();
+      expect(connection.query.get('cursor')).toBe(String(seq));
+    }
+    matching();
+    answerScores(claude);
+    await expect.poll(async () => (await findsOf(workspaceId)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([0, 1, 2].map(n => postUrl(seq + n)));
+    listening.stop.abort();
+    await listening.done;
+    const givenOut = listening.logs.lines().filter(line => line.msg === 'Bluesky posts given out').flatMap(line => line.uris as string[]);
+    expect(givenOut.map(uri => uri.split('/').at(-1))).toEqual([0, 1, 2].map(n => `3msx${seq + n}`));
+  });
+
+  it('warns of a post it drops because no search on its query can take it any more', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    const searchId = await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 9_300_000 + Math.floor(Math.random() * 1_000_000);
+    const listening = listen(settingsOf({ reloadMs: 60_000 }));
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq, {}, phrase));
+    await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
+    await db.update(searches).set({ pausedAt: new Date() }).where(eq(searches.id, searchId));
+    connection.send(jetstreamPost(seq + 1, {}, phrase));
+    const dropped = () => listening.logs.lines().filter(line => line.msg === 'Bluesky posts dropped: no search on their query can take them');
+    await expect.poll(dropped, { timeout: 5_000 }).toHaveLength(1);
+    expect(dropped()[0]).toMatchObject({ level: 40, uris: [expect.stringMatching(new RegExp(`/3msx${seq + 1}$`))] });
+    listening.stop.abort();
+    await listening.done;
+    expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
   it('stops at once when told to while Claude scores a post, which it reads again when it next starts', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();

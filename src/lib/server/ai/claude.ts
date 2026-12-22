@@ -114,8 +114,12 @@ async function send<T>(client: Anthropic, logger: Logger, signal: AbortSignal, t
   } catch (err) {
     // The parser's own error quotes what it could not read, so only the reason is kept.
     if (err instanceof SyntaxError) throw notAMessage(logger, task.name, 'not JSON');
-    if (!(err instanceof APIError) || signal.aborted) {
-      logger.warn({ task: task.name, stopped: signal.aborted, err }, 'Claude call stopped');
+    if (signal.aborted) {
+      logger.warn({ task: task.name, err }, 'Claude call stopped');
+      throw err;
+    }
+    if (!(err instanceof APIError)) {
+      logger.error({ task: task.name, err }, 'Claude call broke');
       throw err;
     }
     const { status, type, requestID } = err;

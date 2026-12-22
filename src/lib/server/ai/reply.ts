@@ -5,7 +5,7 @@ import { askClaude } from './claude.js';
 import type { Score } from './score.js';
 import { forClaude } from './strip.js';
 
-/** The longest reply idea, in characters. */
+/** The longest reply idea kept, in characters. The prompt asks for fewer, so one a little over is still kept. */
 export const REPLY_LIMIT = 1_200;
 
 const reply = z.object({
