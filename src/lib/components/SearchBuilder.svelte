@@ -4,7 +4,7 @@
   import EstimateCard from '#lib/components/EstimateCard.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
-  import { asksTheSame, expectedFinds, monthlyEstimate } from '#lib/search/estimate.js';
+  import { asksTheSame, expectedFinds, monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
   import type { SiteId } from '#lib/search/sites.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
@@ -46,16 +46,17 @@
     if (form?.drafted && sent === 'draft' && !busy) phrasesBox.focus();
   });
   const errors = $derived(form?.errors ?? {});
-  const phraseCount = $derived(phrasesIn(phrases).length);
+  const phraseList = $derived(phrasesIn(phrases));
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
-  const estimateOf = (picked: readonly string[]) =>
-    monthlyEstimate({
-      phrases: phraseCount,
-      everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
-      providers: builder.providers.filter(provider => picked.includes(provider.id)),
-      sites: sites as SiteId[]
-    });
+  /** The search as an estimate counts it, on these engines. */
+  const searchOn = (picked: readonly string[]) => ({
+    everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
+    providers: builder.providers.filter(provider => picked.includes(provider.id)),
+    sites: sites as SiteId[]
+  });
+  const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phraseList.length });
   const estimate = $derived(estimateOf(providers));
+  const queries = $derived(queryCredits({ ...searchOn(providers), phrases: phraseList, exclusions: phrasesIn(exclusions) }));
   // The last preview stays on the page through a later draft or a refused save, since a workspace may have only one.
   let last: { preview: Preview; values: SearchValues } | undefined;
   const shown = $derived.by(() => {
@@ -108,7 +109,7 @@
     {@render errorOf('draft')}
     {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
-    <p class="muted" id="phrases-hint">{phraseCount} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
     {@render errorOf('phrases')}
     <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions')}></textarea></label>
     {@render errorOf('exclusions')}
@@ -198,7 +199,7 @@
 
   {#if builder.saved}<p class="muted">Phrases, platforms or a schedule you change start with a first search over the look-back again.</p>{/if}
 
-  <EstimateCard {estimate} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
+  <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
   {@render errorOf('form')}
   <BrokenForm error={broken} />

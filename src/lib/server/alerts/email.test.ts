@@ -202,7 +202,7 @@ describe('dispatchAlerts', () => {
         expect((await told(owner.workspaceId)).flat().sort()).toEqual(all.sort());
         await db.delete(searches).where(inArray(searches.id, both.map(search => search.id)));
       }),
-      { numRuns: 6 }
+      { numRuns: 25 }
     );
   });
 });
@@ -259,7 +259,7 @@ describe('sendAlert', () => {
       const settings = { ...alerts, mailer: createMailer(cutting.url, 'alerts@clientsearch.example', quiet()) };
       const logs = captureLogs();
       await send(id, now, { settings, logs });
-      expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Email alert given up: the connection failed after the mail server had it, so it may have arrived and is not sent again', notificationId: id });
+      expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Email alert given up: it may have arrived, so it is not sent again', notificationId: id });
       await send(id, now, { settings, attempt: 2 });
       expect(cutting.messages()).toHaveLength(1);
       expect(await one(owner)).toMatchObject({ attemptedAt: now, sentAt: null, failedAt: now });
@@ -267,6 +267,14 @@ describe('sendAlert', () => {
     } finally {
       await cutting.close();
     }
+  });
+
+  it('gives up on an email whose sending broke in a way it does not know, since it may have arrived, and logs why', async () => {
+    const { owner, now, id } = await queued();
+    const logs = captureLogs();
+    await send(id, now, { settings: { ...alerts, mailer: { send: () => Promise.reject(new TypeError('broken')) } }, logs });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Email alert given up: it may have arrived, so it is not sent again', notificationId: id, workspaceId: owner.workspaceId, err: { type: 'TypeError', message: 'broken' } });
+    expect(await one(owner)).toMatchObject({ attemptedAt: now, sentAt: null, failedAt: now });
   });
 
   it('does not send again what a worker that stopped may have sent, and says so', async () => {
@@ -319,7 +327,7 @@ describe('sendAlert', () => {
     expect(logs.lines()).toMatchObject([{ level: 30, msg: 'Email alert not sent: its workspace was deleted or its finds expired' }]);
     const { owner, now, id } = await queued();
     await db.update(users).set({ emailVerifiedAt: null }).where(eq(users.email, owner.email));
-    await expect(send(id, now)).rejects.toThrow('A statement that must return a row returned none');
+    await expect(send(id, now)).rejects.toThrow(`Workspace ${owner.workspaceId} has no owner with a confirmed address, so notification ${id} cannot be sent`);
     expect(await one(owner)).toMatchObject({ attemptedAt: null, failedAt: null });
     expect(mailsTo(owner.email)).toEqual([]);
   });
@@ -432,9 +440,9 @@ describe('pausing and turning off', () => {
     const owner = await newOwner();
     const search = await emailing(owner, DAILY, now, { emailPausedAt: now });
     const looked = { id: search.id, workspaceId: owner.workspaceId, name: 'Pools' };
-    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: true, pausedAt: now });
+    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: true, anyOn: true, pausedAt: now });
     await stopEmails(db, quiet(), owner.workspaceId);
-    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: false, pausedAt: null });
+    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: false, anyOn: false, pausedAt: null });
     expect(await searchOfEmailKey(db, quiet(), randomUUID())).toBeNull();
   });
 });

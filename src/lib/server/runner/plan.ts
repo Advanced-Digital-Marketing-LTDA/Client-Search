@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { FreeSourceId } from '../sources/source.js';
-import { normalPhrase } from '../../search/phrases.js';
+import { normalPhrase, sortedUnique } from '../../search/phrases.js';
 import type { SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 
@@ -71,9 +71,6 @@ export function nextSlot(now: Date, frequency: Frequency): Date {
   const every = FREQUENCY_MS[frequency];
   return new Date((Math.floor(now.getTime() / every) + 1) * every);
 }
-
-// By code unit, as a hash needs, whatever the server's locale.
-const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(values)].sort((a, b) => Number(a > b) - Number(a < b));
 
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {

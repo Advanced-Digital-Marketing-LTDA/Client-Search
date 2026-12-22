@@ -15,7 +15,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   const { token } = linkToken(url);
   const key = linkForm.safeParse({ token });
   const search = key.success ? await searchOfEmailKey(webDatabase().db, locals.log, key.data.token) : null;
-  return { token, stop: url.searchParams.get('do') === 'stop', search: search && { name: search.name, on: search.on, paused: search.pausedAt !== null }, noSuchLink: NO_SUCH_LINK };
+  return { token, stop: url.searchParams.get('do') === 'stop', search: search && { name: search.name, on: search.on, paused: search.pausedAt !== null, anyOn: search.anyOn }, noSuchLink: NO_SUCH_LINK };
 };
 
 /** Does one thing with the search whose emails carry the link, without signing in: only that email's reader has it. */
@@ -31,10 +31,7 @@ async function change<T>(event: RequestEvent, make: (search: { id: string; works
 
 export const actions: Actions = {
   pause: event =>
-    change(event, async ({ id, workspaceId }) => {
-      await pauseEmails(webDatabase().db, event.locals.log, workspaceId, id, true, new Date());
-      return { paused: true };
-    }),
+    change(event, async ({ id, workspaceId }) => ({ paused: await pauseEmails(webDatabase().db, event.locals.log, workspaceId, id, true, new Date()) })),
   stop: event =>
     change(event, async ({ workspaceId }) => {
       await stopEmails(webDatabase().db, event.locals.log, workspaceId);

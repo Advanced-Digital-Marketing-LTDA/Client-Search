@@ -1,4 +1,5 @@
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, exists, isNotNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { searches } from '../db/schema.js';
@@ -26,7 +27,7 @@ export function emailScheduleOf(search: Pick<EmailFields, 'emailFrequency' | 'em
   return emailSchedule.parse({ frequency: search.emailFrequency, hour: search.emailHour, weekday: search.emailWeekday, timeZone: search.emailTimeZone });
 }
 
-/** Pauses the emails of a workspace's search, or resumes them for the finds that come from `now` on. Returns false when the workspace has no such search or it emails no finds. */
+/** Pauses the emails of a workspace's search, or resumes them for the finds that come from `now` on; the inbox keeps the earlier ones. Returns false when the workspace has no such search or it emails no finds. */
 export async function pauseEmails(db: Database, logger: Logger, workspaceId: string, searchId: string, pause: boolean, now: Date): Promise<boolean> {
   return db.transaction(async tx => {
     const [search] = await tx
@@ -36,7 +37,7 @@ export async function pauseEmails(db: Database, logger: Logger, workspaceId: str
       .for('update');
     const schedule = search ? emailScheduleOf(search) : null;
     const found = search !== undefined && schedule !== null;
-    // Emails that are not paused have finds waiting, which resuming them again must not drop.
+    // Resuming emails that are not paused changes nothing, as the finds that wait would be dropped.
     if (found && pause !== (search.emailPausedAt !== null)) await tx.update(searches).set(pause ? { emailPausedAt: now } : { ...emailFields(schedule, now), emailPausedAt: null }).where(eq(searches.id, searchId));
     logger.debug({ workspaceId, searchId, pause, found }, 'Email alerts of a search paused or resumed');
     return found;
@@ -54,9 +55,13 @@ export async function stopEmails(db: Queryable, logger: Logger, workspaceId: str
   return stopped.length;
 }
 
-/** The search whose emails carry this key in their links, or null when there is none, such as once it is deleted. */
+/** The search whose emails carry this key in their links, and whether any search of its workspace sends emails. Null when there is none, such as once it is deleted. */
 export async function searchOfEmailKey(db: Queryable, logger: Logger, key: string) {
-  const [search] = await db.select({ id: searches.id, workspaceId: searches.workspaceId, name: searches.name, on: isNotNull(searches.emailFrequency).mapWith(Boolean), pausedAt: searches.emailPausedAt }).from(searches).where(eq(searches.emailKey, key));
+  const all = alias(searches, 'all_searches');
+  const [search] = await db
+    .select({ id: searches.id, workspaceId: searches.workspaceId, name: searches.name, on: isNotNull(searches.emailFrequency).mapWith(Boolean), pausedAt: searches.emailPausedAt, anyOn: exists(db.select({ id: all.id }).from(all).where(and(eq(all.workspaceId, searches.workspaceId), isNotNull(all.emailFrequency)))).mapWith(Boolean) })
+    .from(searches)
+    .where(eq(searches.emailKey, key));
   logger.debug({ searchId: search?.id ?? null }, 'Link of an email alert looked up');
   return search ?? null;
 }

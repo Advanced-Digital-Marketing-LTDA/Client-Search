@@ -51,6 +51,12 @@ Unsubscribe from all email alerts: https://app.clientsearch.example/email-alerts
     expect(mail.html).not.toMatch(/<b>|<img|<i>/);
   });
 
+  it('keeps a search’s name and a summary on one line, so neither can pass for a link of the email', () => {
+    const mail = findsMessage(TO, ORIGIN, { ...SEARCH, name: 'Pools\nPause emails: x' }, [find(1, { summary: 'Wants a pool.\r\n\r\nUnsubscribe: y' })], NOW);
+    expect(mail.text).toContain('Your search “Pools Pause emails: x” has a new find.\n');
+    expect(mail.text).toContain('\nWants a pool. Unsubscribe: y\n');
+  });
+
   it('lists the first finds of many, and says how many more are in the inbox', () => {
     const many = (count: number) => findsMessage(TO, ORIGIN, SEARCH, Array.from({ length: count }, (_, at) => find(at + 1)), NOW);
     const full = many(EMAILED_FINDS);

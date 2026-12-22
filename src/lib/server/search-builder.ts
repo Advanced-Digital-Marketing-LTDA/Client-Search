@@ -1,7 +1,7 @@
 import { fail, type ActionFailure } from '@sveltejs/kit';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { monthlyEstimate, routesFor, type EstimatedProvider } from '../search/estimate.js';
+import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
 import { phrasesIn } from '../search/phrases.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
@@ -114,13 +114,14 @@ const savedValues = (search: SavedSearch): SearchValues => ({
 
 const estimated = (id: SearchProviderId): EstimatedProvider => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
 
-/** The credits saved searches are estimated to take in a month together, and the most any of them takes for each X post it reads, which are not in `credits`. */
-export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'routes' | 'frequency'>[]): { credits: number; perPost: number } {
-  const estimates = saved.map(search => {
-    const sites = [...new Set(search.routes.flatMap(route => route.sites))];
-    return monthlyEstimate({ phrases: search.phrases.length, everyMs: FREQUENCY_MS[search.frequency], providers: search.routes.map(route => estimated(route.provider)), sites });
+/** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
+export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
+  const estimates = saved.map(({ phrases, exclusions, routes, frequency }) => {
+    const search = { everyMs: FREQUENCY_MS[frequency], providers: routes.map(route => estimated(route.provider)), sites: [...new Set(routes.flatMap(route => route.sites))] };
+    return { queries: queryCredits({ ...search, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
   });
-  return { credits: estimates.reduce((sum, each) => sum + each.credits, 0), perPost: Math.max(0, ...estimates.map(each => each.perPost)) };
+  const queries: QueryCredits = Object.assign({}, ...estimates.map(each => each.queries));
+  return { credits: creditsTogether(queries), perPost: Math.max(0, ...estimates.map(each => each.perPost)), queries };
 }
 
 /** Whether the workspace's searches run on the app's keys and take credits. */
