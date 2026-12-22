@@ -4,7 +4,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -47,6 +47,13 @@ const sessionsOf = (db: Database, email: string) => db.select({ id: sessions.id 
 export async function endDevices(email: string): Promise<void> {
   await inWorkspaceOf(email, async db => {
     await db.update(pushDevices).set({ endedAt: new Date() }).where(inArray(pushDevices.sessionId, sessionsOf(db, email)));
+  });
+}
+
+/** Ends a user's chat with the Telegram bot, as Telegram does when they block it. */
+export async function endChat(email: string): Promise<void> {
+  await inWorkspaceOf(email, async db => {
+    await db.update(telegramChats).set({ endedAt: new Date() }).where(inArray(telegramChats.userId, db.select({ id: users.id }).from(users).where(eq(users.email, email))));
   });
 }
 

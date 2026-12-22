@@ -67,7 +67,10 @@ async function connectChat(db: Queryable, logger: Logger, update: unknown, now: 
   const { text, chat } = started.data.message;
   return db.transaction(async tx => {
     const [link] = await tx.delete(telegramLinks).where(working(text.slice('/start '.length), now)).returning({ userId: telegramLinks.userId });
-    if (!link) return false;
+    if (!link) {
+      logger.warn('Telegram chat not connected: its link was used, replaced or is over');
+      return false;
+    }
     const connected = { chatId: chat.id, createdAt: now, failedAt: null, endedAt: null };
     await tx.insert(telegramChats).values({ ...link, ...connected }).onConflictDoUpdate({ target: telegramChats.userId, set: connected });
     logger.info(link, 'Telegram chat connected');

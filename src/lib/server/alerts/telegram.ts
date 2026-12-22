@@ -21,16 +21,6 @@ export const LISTED_FINDS = 5;
 const LISTED_TITLE = 120;
 const LONGEST_TEXT = 500;
 
-export const TELEGRAMS: SendOnce = {
-  channel: 'telegram',
-  job: TELEGRAM_JOB,
-  label: 'Telegram alert',
-  taker: 'Telegram',
-  dropped: 'its search is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
-  wanted: notifying,
-  notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived
-};
-
 /** The chats that take messages, by the workspace their users own. */
 const liveChats = (db: Queryable) =>
   db
@@ -40,9 +30,31 @@ const liveChats = (db: Queryable) =>
     .where(isNull(telegramChats.endedAt))
     .as('live_chats');
 
+type LiveChat = Awaited<ReturnType<typeof chatOfWorkspace>>;
 const chatOfWorkspace = async (db: Queryable, workspaceId: string) => {
   const live = liveChats(db);
   return (await db.select().from(live).where(eq(live.workspaceId, workspaceId)))[0];
+};
+
+/** Notes on a user's chat how a message to it went, unless they connected another since. */
+const mark = (db: Queryable, { userId, chatId }: { userId: string; chatId: number }, fields: { failedAt?: Date | null; endedAt?: Date }) =>
+  db
+    .update(telegramChats)
+    .set(fields)
+    .where(and(eq(telegramChats.userId, userId), eq(telegramChats.chatId, chatId)));
+
+export const TELEGRAMS: SendOnce = {
+  channel: 'telegram',
+  job: TELEGRAM_JOB,
+  label: 'Telegram alert',
+  taker: 'Telegram',
+  dropped: 'its search is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
+  wanted: notifying,
+  notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived,
+  gaveUp: async (db, workspaceId, now) => {
+    const chat = await chatOfWorkspace(db, workspaceId);
+    if (chat) await mark(db, chat, { failedAt: now });
+  }
 };
 
 /** The searches that notify, of owners with a chat. */
@@ -88,22 +100,26 @@ export function telegramText(origin: string, search: { id: string; name: string 
 /** Whether a refusal says that a chat takes no more messages of the bot: its user blocked it or left Telegram, or the bot was changed. */
 const isGone = (err: unknown): boolean => err instanceof TelegramRefused && !err.mayHaveArrived && (err.status === 403 || (err.status === 400 && /chat not found/i.test(err.description ?? '')));
 
-/** Sends one recorded message to the chat of the workspace's owner. */
+/** Sends one recorded message to the chat of the workspace's owner, unless they connected it after the message was made. */
 export async function sendTelegram(db: Queryable, settings: TelegramSettings, origin: string, payload: unknown, context: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
   const { logger, now } = context;
-  await sendMessage(db, TELEGRAMS, payload, context, async ({ id: notificationId, workspaceId, search, told }) => {
+  let arrivedAt: LiveChat | undefined;
+  await sendMessage(db, TELEGRAMS, payload, context, async ({ id: notificationId, workspaceId, createdAt, search, told }) => {
     const chat = await chatOfWorkspace(db, workspaceId);
-    if (!chat) return null;
-    const { userId, chatId } = chat;
-    const mark = (fields: { failedAt?: Date | null; endedAt?: Date }) => db.update(telegramChats).set(fields).where(eq(telegramChats.userId, userId));
+    if (!chat || chat.createdAt > createdAt) return null;
     /** Shows the user that a message did not come. The queue tries it again, which drops it when their chat is gone. */
     const failing = async <Result>(work: () => Promise<Result>): Promise<Result> => {
       try {
         return await work();
       } catch (err) {
         const gone = isGone(err);
-        await mark(gone ? { endedAt: now } : { failedAt: now });
-        logger.warn({ err, notificationId, userId, gone }, 'Telegram chat marked: its user is told that an alert did not come');
+        logger.warn({ err, notificationId, userId: chat.userId, gone }, 'Telegram alert did not come, which its user is told');
+        try {
+          await mark(db, chat, gone ? { endedAt: now } : { failedAt: now });
+        } catch (markErr) {
+          // What Telegram answered decides whether the message is sent again, so that error goes on.
+          logger.error({ err: markErr, notificationId, userId: chat.userId }, 'Telegram chat not marked, so its user is not told');
+        }
         throw err;
       }
     };
@@ -113,8 +129,10 @@ export async function sendTelegram(db: Queryable, settings: TelegramSettings, or
       return found;
     });
     return async () => {
-      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chatId, text: telegramText(origin, search, told), link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
-      await mark({ failedAt: null });
+      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chat.chatId, text: telegramText(origin, search, told), link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
+      arrivedAt = chat;
     };
   });
+  // Only once the message is recorded as sent, so an error here never makes it look as if it had not come.
+  if (arrivedAt) await mark(db, arrivedAt, { failedAt: null });
 }

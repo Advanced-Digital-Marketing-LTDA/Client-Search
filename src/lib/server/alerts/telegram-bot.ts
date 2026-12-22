@@ -32,9 +32,12 @@ export class TelegramRefused extends Error {
 
 /** A bot token as @BotFather gives it. Its characters also keep it within its part of the address. */
 const TOKEN = /^\d+:[\w-]+$/;
-/** What goes wrong before a request leaves this machine. */
-const NEVER_LEFT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
-const neverLeft = (err: unknown) => err instanceof Error && NEVER_LEFT.has(String((err.cause as { code?: unknown } | undefined)?.code));
+/** Whether what broke a request did so before it was connected, so none of it left. A name with several addresses fails with an error for each. */
+function neverConnected(cause: unknown): boolean {
+  if (cause instanceof AggregateError) return cause.errors.every(neverConnected);
+  const { code, syscall } = (cause ?? {}) as { code?: unknown; syscall?: unknown };
+  return syscall === 'connect' || syscall === 'getaddrinfo' || code === 'UND_ERR_CONNECT_TIMEOUT';
+}
 
 const refusal = z.object({ ok: z.literal(false), description: z.string() });
 
@@ -53,13 +56,15 @@ export async function callBot<Result extends z.ZodType>(logger: Logger, { endpoi
     response = await fetch(new URL(`/bot${token}/${method}`, endpoint), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(parameters), redirect: 'manual', signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS) });
   } catch (err) {
     logger.warn({ method, err }, 'Telegram could not be reached');
-    throw new TelegramRefused('Telegram could not be reached', !neverLeft(err), { cause: err });
+    throw new TelegramRefused('Telegram could not be reached', !(err instanceof Error && neverConnected(err.cause)), { cause: err });
   }
   const { ok, status } = response;
   let body: unknown;
   try {
     body = JSON.parse(await response.text());
-  } catch (err) {
+  } catch (thrown) {
+    // The parser's own error quotes the answer, which may hold what people wrote to the bot.
+    const err = thrown instanceof SyntaxError ? new Error('not JSON') : thrown;
     logger.warn({ method, status, err }, 'Telegram’s answer could not be read');
     throw new TelegramRefused(`Telegram’s answer ${status} could not be read`, true, { status, cause: err });
   }
@@ -67,7 +72,7 @@ export async function callBot<Result extends z.ZodType>(logger: Logger, { endpoi
     const refused = refusal.safeParse(body);
     const description = refused.data?.description;
     logger.warn({ method, status, description }, 'Telegram refused a request');
-    throw new TelegramRefused(`Telegram answered ${status}`, !refused.success, { status, description });
+    throw new TelegramRefused(`Telegram answered ${status}`, !refused.success || status >= 500, { status, description });
   }
   try {
     const answer = result.parse(z.object({ ok: z.literal(true), result: z.unknown() }).parse(body).result);

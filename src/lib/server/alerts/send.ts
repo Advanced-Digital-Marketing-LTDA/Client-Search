@@ -26,6 +26,8 @@ export interface SendOnce {
   wanted: SQL | undefined;
   /** Whether an error says for certain that a message did not go out. */
   notSent: (err: unknown) => boolean;
+  /** Shows the user of a workspace that a message was given up, on a channel whose page does not read that from the message. */
+  gaveUp?: (db: Queryable, workspaceId: string, now: Date) => Promise<unknown>;
 }
 
 /** Records a message that tells of these finds of a search and queues its sending. */
@@ -36,14 +38,17 @@ export async function queueMessage(tx: Queryable, logger: Logger, { channel, job
 }
 
 /** Records as failed the messages whose job ran out of tries, however it ended. */
-export async function recordFailed(db: Queryable, logger: Logger, { channel, job, label }: SendOnce, now: Date): Promise<void> {
+export async function recordFailed(db: Queryable, logger: Logger, { channel, job, label, gaveUp }: SendOnce, now: Date): Promise<void> {
   const failed = await db
     .update(notifications)
     .set({ failedAt: now })
     .from(jobs)
     .where(and(eq(notifications.channel, channel), isNull(notifications.sentAt), isNull(notifications.failedAt), eq(jobs.dedupeKey, sql`${`${job}:`} || ${notifications.id}`), eq(jobs.status, 'failed')))
     .returning({ notificationId: notifications.id, workspaceId: notifications.workspaceId, jobId: jobs.id });
-  for (const message of failed) logger.error(message, `${label} failed: its job ran out of tries`);
+  for (const message of failed) {
+    logger.error(message, `${label} failed: its job ran out of tries`);
+    await gaveUp?.(db, message.workspaceId, now);
+  }
 }
 
 const payloadOf = z.object({ notificationId: z.uuid() });
@@ -63,6 +68,7 @@ const stillTold = (db: Queryable, notificationId: string, channel: AlertChannel)
 export interface DueMessage {
   id: string;
   workspaceId: string;
+  createdAt: Date;
   search: typeof searches.$inferSelect;
   told: Awaited<ReturnType<typeof stillTold>>;
 }
@@ -74,7 +80,7 @@ export interface DueMessage {
  * arrived, so it is not sent again, and is recorded as failed. `ready` makes the message before it counts as tried and
  * returns what sends it, or null when there is nobody to send it to any more, which drops it too.
  */
-export async function sendMessage(db: Queryable, { channel, label, taker, dropped, wanted, notSent }: SendOnce, payload: unknown, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>, ready: (message: DueMessage) => Promise<(() => Promise<void>) | null>): Promise<void> {
+export async function sendMessage(db: Queryable, { channel, label, taker, dropped, wanted, notSent, gaveUp }: SendOnce, payload: unknown, { job, logger, now }: Pick<JobContext, 'job' | 'logger' | 'now'>, ready: (message: DueMessage) => Promise<(() => Promise<void>) | null>): Promise<void> {
   const { notificationId } = payloadOf.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
@@ -95,10 +101,11 @@ export async function sendMessage(db: Queryable, { channel, label, taker, droppe
   if (notification.attemptedAt !== null) {
     await db.update(notifications).set({ failedAt: now }).where(and(isThis, isNull(notifications.sentAt)));
     logger.error({ notificationId, workspaceId, attemptedAt: notification.attemptedAt }, `${label} given up: a worker stopped while sending it, so it may have arrived and is not sent again`);
+    await gaveUp?.(db, workspaceId, now);
     return;
   }
   const told = await stillTold(db, notificationId, channel);
-  const send = search && row.wanted && told.length > 0 ? await ready({ id: notificationId, workspaceId, search, told }) : null;
+  const send = search && row.wanted && told.length > 0 ? await ready({ id: notificationId, workspaceId, createdAt: notification.createdAt, search, told }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, `${label} dropped: ${dropped}`);

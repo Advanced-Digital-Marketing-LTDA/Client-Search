@@ -92,6 +92,7 @@ describe('dispatchTelegrams', () => {
       const logs = captureLogs();
       await dispatchTelegrams(tx, logs.logger, after(NOW, 60_000));
       expect(await messagesOf(tx, owner.workspaceId)).toMatchObject([{ sentAt: null, failedAt: after(NOW, 60_000) }]);
+      expect(await chatOf(tx, owner)).toMatchObject({ failedAt: after(NOW, 60_000), endedAt: null });
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Telegram alert failed: its job ran out of tries', notificationId: message!.id }));
     }));
 
@@ -227,6 +228,38 @@ describe('sendTelegram', () => {
       });
   });
 
+  it('sends each owner only their own finds, and ends only the chat that Telegram says is gone', () =>
+    queued([{ title: 'First owner’s' }], async ({ tx, owner, send }) => {
+      const other = await connected(tx, { chatId: 43 });
+      await found(tx, other.search, NOW, { title: 'Second owner’s' });
+      await dispatchTelegrams(tx, quiet(), NOW);
+      const [theirs] = await messagesOf(tx, other.owner.workspaceId);
+      await sendTelegram(tx, settings, ORIGIN, { notificationId: theirs!.id }, { job: { attempt: 1 } as ClaimedJob, logger: quiet(), now: NOW });
+      expect(telegram.sent()).toMatchObject([{ chat_id: 43, text: expect.stringMatching(/^Second owner’s\n/) }]);
+      service.answer(botPath('sendMessage'), { status: 403, body: { ok: false, description: 'Forbidden: bot was blocked by the user' } });
+      await send();
+      expect(telegram.sent().at(-1)).toMatchObject({ chat_id: 42, text: expect.stringMatching(/^First owner’s\n/) });
+      expect([await chatOf(tx, owner), await chatOf(tx, other.owner)]).toMatchObject([{ endedAt: NOW }, { failedAt: null, endedAt: null }]);
+    }));
+
+  it('sends no message to a chat that was connected after it was queued', () =>
+    queued([{}], async ({ tx, owner, send, stored }) => {
+      await tx.update(telegramChats).set({ chatId: 44, createdAt: after(NOW, 1) }).where(eq(telegramChats.userId, owner.userId));
+      expect((await send({ now: after(NOW, 60_000) })).thrown).toBeUndefined();
+      expect(await stored()).toBeUndefined();
+      expect(telegram.sent()).toEqual([]);
+    }));
+
+  it('tells the user of a message given up because its worker stopped while sending it', () =>
+    queued([{}], async ({ tx, owner, id, send, stored }) => {
+      await tx.update(notifications).set({ attemptedAt: NOW }).where(eq(notifications.id, id));
+      const later = after(NOW, HOUR_MS);
+      await send({ now: later });
+      expect(await stored()).toMatchObject({ sentAt: null, failedAt: later });
+      expect(await chatOf(tx, owner)).toMatchObject({ failedAt: later, endedAt: null });
+      expect(telegram.sent()).toEqual([]);
+    }));
+
   it('does not send again what Telegram may have taken', () =>
     queued([{}], async ({ tx, owner, send, stored }) => {
       service.answer(botPath('sendMessage'), { status: 403, body: 'broken' });
@@ -277,11 +310,13 @@ describe('telegramText', () => {
   });
 
   it('stays within what Telegram takes, whatever the finds say', () => {
-    const long = fc.string({ unit: fc.constantFrom('a', ' ', '\n', '🏊'), minLength: 1, maxLength: 3_000 });
+    const long = fc.string({ unit: fc.constantFrom('a', ' ', '\n', '🏊'), minLength: 1, maxLength: 3_000, size: 'max' });
     fc.assert(
-      fc.property(fc.array(fc.record({ title: fc.option(long), summary: long, site: fc.string({ unit: fc.constant('s'), maxLength: 253 }) }), { minLength: 1, maxLength: 12 }), fc.string({ unit: fc.constantFrom('n', '🏊'), minLength: 1, maxLength: 100 }), (told, name) => {
+      fc.property(fc.array(fc.record({ title: fc.option(long), summary: long, site: fc.string({ unit: fc.constant('s'), maxLength: 253, size: 'max' }) }), { minLength: 1, maxLength: 12, size: 'max' }), fc.string({ unit: fc.constantFrom('n', '🏊'), minLength: 1, maxLength: 100, size: 'max' }), (told, name) => {
         expect(telegramText(ORIGIN, { id: randomUUID(), name }, told.map((each, at) => find(at, each))).length).toBeLessThanOrEqual(4_096);
-      })
+      }),
+      // Such long texts take minutes to shrink.
+      { endOnFailure: true }
     );
   });
 });

@@ -40,6 +40,7 @@ describe('callBot', () => {
 
   it.each<[string, Answer, { mayHaveArrived: boolean; status: number; description?: string }]>([
     ['a refusal, which says that nothing was sent', { status: 403, body: { ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' } }, { mayHaveArrived: false, status: 403, description: 'Forbidden: bot was blocked by the user' }],
+    ['a refusal by a server of Telegram’s that broke, which may have sent it before', { status: 502, body: { ok: false, error_code: 502, description: 'Bad Gateway' } }, { mayHaveArrived: true, status: 502, description: 'Bad Gateway' }],
     ['an error that is not Telegram’s own', { status: 502, body: { error: 'bad gateway' } }, { mayHaveArrived: true, status: 502 }],
     ['an error page', { status: 502, body: '<html>' }, { mayHaveArrived: true, status: 502 }],
     ['an answer that breaks off', { cutBody: true }, { mayHaveArrived: true, status: 200 }],
@@ -55,7 +56,9 @@ describe('callBot', () => {
   });
 
   it('knows that nothing was sent when no connection was made, and that it may have been when one broke', async () => {
-    expect(await refusalOf(call({ endpoint: await goneAddress() }))).toMatchObject({ mayHaveArrived: false, status: undefined });
+    const gone = await goneAddress();
+    // Refused at one address, refused at each address of a name, and a name that has none.
+    for (const endpoint of [gone, gone.replace('127.0.0.1', 'localhost'), 'http://nowhere.invalid']) expect(await refusalOf(call({ endpoint })), endpoint).toMatchObject({ mayHaveArrived: false, status: undefined });
     const breaking = await startSearchStandIn();
     breaking.answer(botPath('sendMessage'), { delayMs: 60_000 });
     const broken = refusalOf(call({ endpoint: breaking.origin }));
@@ -69,6 +72,14 @@ describe('callBot', () => {
     const before = service.received().length;
     expect(await refusalOf(call({ token }))).toMatchObject({ mayHaveArrived: false, status: 401 });
     expect(service.received()).toHaveLength(before);
+  });
+
+  it('never logs what an answer that cannot be read says', async () => {
+    service.answer(botPath('sendMessage'), { body: 'secret words' });
+    const err = await refusalOf(call());
+    logs.logger.error({ err }, 'Failed');
+    expect(logs.raw()).toContain('not JSON');
+    expect(logs.raw()).not.toContain('secret');
   });
 
   it('never logs the token, whatever goes wrong', async () => {

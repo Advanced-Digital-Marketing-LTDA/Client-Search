@@ -400,6 +400,9 @@ describe('emails whose job failed', () => {
     expect(await shown(after(later, 7 * DAY_MS))).toEqual(new Map([[search.id, later]]));
     expect(await shown(after(later, 7 * DAY_MS + 1))).toEqual(new Map());
     expect(await shown(later, (await newOwner()).workspaceId)).toEqual(new Map());
+    // An alert that failed on another channel is no failed email.
+    await db.update(notifications).set({ channel: 'telegram' }).where(eq(notifications.id, stopping.id));
+    expect(await shown(later)).toEqual(new Map([[search.id, now]]));
   });
 });
 

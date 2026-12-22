@@ -1,4 +1,4 @@
-import type { RequestEvent } from '@sveltejs/kit';
+import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { devicesOf, onPushService, pushSubscription, removeDevice, saveDevice, type PushSubscription } from '#lib/server/alerts/devices.js';
 import { TelegramRefused, type Bot } from '#lib/server/alerts/telegram-bot.js';
@@ -78,15 +78,16 @@ async function withBot<Result>(event: RequestEvent, step: (bot: Bot) => Promise<
   }
 }
 
+const LINK_OVER = 410;
 const shown = (link: TelegramLink) => ({ ...link, address: addressOf(link) });
 
 export const actions: Actions = {
   connect: event => withBot(event, async bot => ({ link: shown(await newLink(webDatabase().db, event.locals.log, bot, signedIn(event).user.id, new Date())), waiting: false })),
-  check: event =>
-    withBot(event, async bot => {
+  check: async event => {
+    const form = await readForm(event.request, telegramLink, ['code']);
+    const result = await withBot(event, async bot => {
       const { db } = webDatabase();
       const { user } = signedIn(event);
-      const form = await readForm(event.request, telegramLink, ['code']);
       if (!form.ok) {
         event.locals.log.warn({ userId: user.id, fields: Object.keys(form.failure.data.errors) }, 'Telegram chat not looked for: the form does not fit');
         return form.failure;
@@ -95,8 +96,12 @@ export const actions: Actions = {
       await takeStarts(db, event.locals.log, bot, now);
       if (await linkWaits(db, event.locals.log, user.id, form.data.code, now)) return { link: shown(form.data), waiting: true };
       const chat = await chatOf(db, event.locals.log, user.id);
-      return chat && chat.endedAt === null ? { connected: true } : formError(410, `That link does not work any more. Each one works once, for ${LINK_MINUTES} minutes. Connect Telegram again.`);
-    }),
+      return chat && chat.endedAt === null ? { connected: true } : formError(LINK_OVER, `That link does not work any more. Each one works once, for ${LINK_MINUTES} minutes. Connect Telegram again.`);
+    });
+    // Any other failure leaves the link working, so the page goes on showing it.
+    if (form.ok && 'status' in result && result.status !== LINK_OVER) return fail(result.status, { ...result.data, link: shown(form.data), waiting: false });
+    return result;
+  },
   disconnect: async event => {
     if (!(await removeChat(webDatabase().db, event.locals.log, signedIn(event).user.id))) return formError(404, 'Telegram is not connected any more.');
     return { disconnected: true };

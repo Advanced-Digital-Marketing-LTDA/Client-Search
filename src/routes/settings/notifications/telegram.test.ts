@@ -84,18 +84,19 @@ describe('Telegram on the notifications page', () => {
   });
 
   it('says what to do about the user’s own bot', async () => {
-    const answers: [Answer, unknown][] = [
+    const answers: [Answer, { failure: { status: number; data: object } }][] = [
       [{ status: 401, body: { ok: false, description: 'Unauthorized' } }, refused(422, 'Telegram does not know this bot token. Copy it again from @BotFather and save it under Provider keys.')],
       [{ status: 404, body: { ok: false, description: 'Not Found' } }, refused(422, 'Telegram does not know this bot token. Copy it again from @BotFather and save it under Provider keys.')],
       [{ status: 409, body: { ok: false, description: 'Conflict: can’t use getUpdates method while webhook is active' } }, refused(409, 'Another program reads this bot’s messages. Stop it, or make a new bot for ClientSearch and save its token under Provider keys.')],
       [{ status: 500, body: 'broken' }, refused(502, 'Telegram did not answer as it should. Try again in a few minutes.')]
     ];
     const user = await owner();
-    const { bot, code } = await connect(user);
+    const { bot, code, address } = await connect(user);
     for (const [answer, expected] of answers) {
       service.answer(botPath('getUpdates'), answer);
       const { outcome, logs } = await send('check', user, { bot, code });
-      expect(outcome).toEqual(expected);
+      // The link still works, so the page goes on showing it.
+      expect(outcome).toEqual({ failure: { ...expected.failure, data: { ...expected.failure.data, link: { bot, code, address }, waiting: false } } });
       expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Telegram not connected: its bot could not be used', status: answer.status, workspaceId: user.workspaceId });
     }
     expect((await send('connect', await owner('not-a-token'))).outcome).toEqual(answers[0]![1]);

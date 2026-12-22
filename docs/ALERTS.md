@@ -52,7 +52,7 @@ A bot sends new finds to the owner's own chat with it, for the same searches tha
 - **One reader.** Telegram gives a bot's messages to one program. A bot that has a webhook, or that another program reads, cannot connect chats; the page says so for a self-hosted bot.
 - **When.** The `alert-dispatch` job runs every minute. A search with finds waiting sends one message: the find itself, or the best 5 with a link to the inbox for the rest. A chat hears of no find from before it was connected.
 - **Sending.** An `alert-telegram` job sends each message as emails are sent: tried 12 times in all over about 5 hours when Telegram refuses it, and never sent again when it may have arrived.
-- **Problems.** The notifications page says when the last message could not be delivered (`failed_at`), or that the chat takes no more (`ended_at`), as after its user blocked the bot. It then has to be connected again.
+- **Problems.** The notifications page says when the last message could not be delivered (`failed_at`), or that the chat takes no more (`ended_at`), as after its user blocked the bot. It then has to be connected again. A message that waited to be sent again when a chat was connected is dropped.
 
 ## Links in the emails
 

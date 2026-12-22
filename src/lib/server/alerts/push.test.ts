@@ -302,12 +302,14 @@ describe('pushMessage', () => {
   });
 
   it('always fits in what a push service takes, whatever the finds and the search are called', async () => {
-    const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength });
+    const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength, size: 'max' });
     await fc.assert(
       fc.property(fc.array(fc.record({ id: fc.uuid(), title: fc.option(text(2_000)), summary: text(2_000), site: fc.domain(), score: fc.nat({ max: 100 }) }), { minLength: 1, maxLength: 3 }), text(100), (told, name) => {
         const message: PushMessage = pushMessage('tag', { id: 'search', name }, told);
         return Buffer.byteLength(JSON.stringify(message)) < 3_900;
-      })
+      }),
+      // Such long texts take minutes to shrink.
+      { endOnFailure: true }
     );
   });
 });

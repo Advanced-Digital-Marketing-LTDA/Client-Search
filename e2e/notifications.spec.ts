@@ -5,7 +5,7 @@ import { newPushBrowser } from '../src/lib/server/testing/push-browser.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { TEST_BOT_TOKEN } from '../src/lib/server/testing/telegram.js';
 import { email, signInByLink } from './accounts.js';
-import { endDevices, giveFinds, moveDevices, sendAlerts } from './finds.js';
+import { endChat, endDevices, giveFinds, moveDevices, sendAlerts } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 /** Stands in for the push service of the browser under test, which has none, by signing it up at an address there. Like a browser, it takes a new key only once an earlier sign-up is over. */
@@ -143,8 +143,9 @@ test('a browser whose user refuses notifications says so and stays off', async (
   await expect(page.getByRole('region', { name: 'Devices with notifications on' })).toContainText('None yet.');
 });
 
-test('connect Telegram with a bot of one’s own, then disconnect it', async ({ page, request }) => {
-  await signInByLink(page, email('telegram'), 'new account');
+test('connect Telegram with a bot of one’s own, again after its chat ended, then disconnect it', async ({ page, request }) => {
+  const user = email('telegram');
+  await signInByLink(page, user, 'new account');
   await page.goto('/settings/notifications');
   const telegram = page.getByRole('region', { name: 'Telegram' });
   await telegram.getByRole('link', { name: 'Provider keys' }).click();
@@ -152,19 +153,33 @@ test('connect Telegram with a bot of one’s own, then disconnect it', async ({ 
   await page.getByRole('button', { name: 'Save Telegram key' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved the Telegram key.');
   await page.goto('/settings/notifications');
-  await telegram.getByRole('button', { name: 'Connect Telegram' }).click();
-  const link = telegram.getByRole('link', { name: 'Open @finds_test_bot in Telegram' });
-  const start = new URL((await link.getAttribute('href'))!);
-  expect(`${start.origin}${start.pathname}`).toBe('https://t.me/finds_test_bot');
   const done = telegram.getByRole('button', { name: 'I pressed Start in Telegram' });
+  const connect = telegram.getByRole('button', { name: 'Connect Telegram', exact: true });
+  /** Asks for a link and presses Start in Telegram. */
+  const start = async () => {
+    await connect.click();
+    const link = new URL((await telegram.getByRole('link', { name: 'Open @finds_test_bot in Telegram' }).getAttribute('href'))!);
+    expect(`${link.origin}${link.pathname}`).toBe('https://t.me/finds_test_bot');
+    await request.post(`http://127.0.0.1:${process.env.E2E_OUTSIDE_PORT}/telegram/start`, { data: link.searchParams.get('start')!, headers: { 'content-type': 'text/plain' } });
+  };
+  await connect.click();
   await done.click();
   await expect(telegram.getByRole('status')).toHaveText('Your chat has not reached us yet. Open Telegram, press Start and try again.');
-  await request.post(`http://127.0.0.1:${process.env.E2E_OUTSIDE_PORT}/telegram/start`, { data: start.searchParams.get('start')!, headers: { 'content-type': 'text/plain' } });
+  await page.reload();
+  await start();
   await done.click();
   await expect(telegram.getByRole('status')).toHaveText('Connected. New finds come to your chat with the bot.');
-  await page.reload();
-  await expect(telegram).toContainText('Connected since');
+  await expect(connect).toHaveCount(0);
+
+  await endChat(user);
+  await page.goto('/settings/notifications');
+  await expect(telegram).toContainText('Your chat stopped taking messages on');
+  await start();
+  await done.click();
+  await expect(telegram.getByRole('status')).toHaveText('Connected. New finds come to your chat with the bot.');
+  await expect(telegram).not.toContainText('stopped taking messages');
+
   await telegram.getByRole('button', { name: 'Disconnect Telegram' }).click();
   await expect(telegram.getByRole('status')).toHaveText('Disconnected.');
-  await expect(telegram.getByRole('button', { name: 'Connect Telegram' })).toBeVisible();
+  await expect(connect).toBeVisible();
 });

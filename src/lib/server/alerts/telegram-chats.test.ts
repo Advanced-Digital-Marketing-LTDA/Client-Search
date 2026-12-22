@@ -45,6 +45,7 @@ describe('connecting a chat', () => {
     expect(await linkWaits(db, quiet(), user, link.code, minutesOn(1))).toBe(false);
     expect(telegram.unread()).toBe(0);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Messages to the Telegram bot read', updates: 2, connected: 1 }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Telegram chat not connected: its link was used, replaced or is over' }));
     expect(logs.raw()).not.toMatch(new RegExp(`${link.code}|${chat}`));
   });
 
