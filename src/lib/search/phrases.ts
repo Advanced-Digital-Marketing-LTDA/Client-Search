@@ -10,3 +10,6 @@ export function phrasesIn(text: string): string[] {
   }
   return [...phrases.values()];
 }
+
+/** Values without repeats in one order, by code unit, which is the same on every server and in every browser. */
+export const sortedUnique = <T extends string>(values: readonly T[]) => [...new Set(values)].sort((a, b) => Number(a > b) - Number(a < b));
