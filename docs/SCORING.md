@@ -1,0 +1,36 @@
+# Scoring
+
+Claude reads each new find once, on the worker, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
+
+## What a find gets
+
+One row per workspace and find in `find_scores`, deleted with the workspace's find:
+
+- **type**: `request` (someone asks for the work done), `job`, `gig`, `discussion` or `seller`.
+- **intent**: 0 to 100, how likely the writer is to hire for what the search offers.
+- **summary**: one or two sentences in English.
+- **location** and **budget**, as the post gives them, or null.
+
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its buyer phrases and the latest 20 finds its user marked relevant or not (`find_ratings`, written by `rateFind()`). A find a workspace already has, and a link that expired, are not scored again.
+
+## What Claude is sent
+
+Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. `askClaude()` takes only text that has been through it, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
+
+The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. They run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+
+## When it fails
+
+| What happened | What follows |
+| --- | --- |
+| Claude is busy (429), down (5xx) or cannot be reached | The call is sent 4 more times after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
+| Claude turns down the app's key (401, 402 or 403) | The same, without sending the call again. |
+| Claude turns down a workspace's own key | That workspace is left out, logged at `error` as `Workspace left out: Claude turned down its own key`. When that leaves a run with nobody, the run fails, so its span is searched again. |
+| Claude refuses a post, turns the request down (400, 413 or 422), or gives no usable answer in 3 tries | That find is left out for that workspace, logged at `warn` as `Find left out: Claude could not score it`; a request turned down is also logged at `error`. A run whose every new find was left out this way takes no credits. |
+| A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
+
+A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` with the workspaces.
+
+## Tests
+
+`src/lib/server/testing/claude-stand-in.ts` writes answers in the Messages API's documented shape for the real HTTP server in `search-stand-in.ts`, which the Anthropic SDK calls in tests.

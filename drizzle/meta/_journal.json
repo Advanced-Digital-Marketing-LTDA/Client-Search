@@ -99,6 +99,13 @@
       "when": 1797938724050,
       "tag": "0013_add_stream_cursors",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797946789874,
+      "tag": "0014_add_find_scores",
+      "breakpoints": true
     }
   ]
 }

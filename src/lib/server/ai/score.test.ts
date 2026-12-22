@@ -1,0 +1,61 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
+import { captureLogs } from '../testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import { claudeClient, ClaudeDeclined } from './claude.js';
+import { scorePost, sharedBrief, type PostText, type ScoringBrief } from './score.js';
+
+let standIn: SearchStandIn;
+beforeAll(async () => {
+  standIn = await startSearchStandIn();
+});
+afterAll(() => standIn.close());
+
+const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
+const brief: ScoringBrief = {
+  offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
+  phrases: ['need a pool builder'],
+  examples: [
+    { title: 'Pool quote? Ask for Dave', summary: 'Wants a quote, call 512-555-0147.', relevant: true },
+    { title: null, summary: 'Sells pumps.', relevant: false }
+  ]
+};
+const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
+const scored = (output: unknown, tries = 1) => {
+  for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
+  const { logger } = captureLogs();
+  return scorePost(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, sharedBrief(brief), post);
+};
+
+describe('scorePost', () => {
+  it('sends the search and the post with every contact detail and name taken out, and returns the score', async () => {
+    expect(await scored(good)).toEqual(good);
+    const asked = claudeRequest(standIn.received().at(-1)!);
+    expect(asked.model).toBe('claude-haiku-5-5');
+    expect(asked.context).toEqual({
+      offer: 'I’m [name] ([email]). Custom pools in Austin',
+      phrases: ['need a pool builder'],
+      examples: [
+        { title: 'Pool quote? Ask for [name]', summary: 'Wants a quote, call [phone].', relevant: true },
+        { title: null, summary: 'Sells pumps.', relevant: false }
+      ]
+    });
+    expect(asked.input).toEqual({ title: 'Contact [name] about a pool', text: 'Email [email] or [username]. Budget $50,000 in Austin, Texas' });
+  });
+
+  it('takes the ends of the scale and a post that gives no place or budget', async () => {
+    for (const intent of [0, 100]) expect(await scored({ ...good, intent, location: null, budget: null })).toEqual({ ...good, intent, location: null, budget: null });
+  });
+
+  it.each([
+    ['a score off the scale', { ...good, intent: 101 }],
+    ['a score below it', { ...good, intent: -1 }],
+    ['part of a point', { ...good, intent: 50.5 }],
+    ['a label it does not have', { ...good, type: 'spam' }],
+    ['a blank summary', { ...good, summary: '  ' }],
+    ['a summary as long as a post', { ...good, summary: 'a'.repeat(401) }],
+    ['a missing field', { type: 'job', intent: 5, summary: 'A job.' }]
+  ])('never takes %s', async (_what, output) => {
+    await expect(scored(output, 3)).rejects.toBeInstanceOf(ClaudeDeclined);
+  });
+});

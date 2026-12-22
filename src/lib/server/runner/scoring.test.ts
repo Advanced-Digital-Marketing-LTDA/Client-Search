@@ -1,0 +1,242 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import * as fc from 'fast-check';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
+import type { Score } from '../ai/score.js';
+import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
+import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
+import { appConnection } from '../testing/database.js';
+import { newWorkspace } from '../testing/finds.js';
+import { captureLogs } from '../testing/log-capture.js';
+import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
+import { findLink } from './plan.js';
+import { deliver, type Recipient } from './runs.js';
+import { EXAMPLES_LIMIT, rateFind, scoreFound, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
+
+const { db, pool } = appConnection();
+let claude: SearchStandIn;
+beforeAll(async () => {
+  claude = await startSearchStandIn();
+});
+beforeEach(() => answerScores(claude));
+afterAll(async () => {
+  await claude.close();
+  await pool.end();
+});
+
+const NOW = new Date('2026-12-22T12:00:00.000Z');
+const newSearch = async (workspaceId: string, offer: string | null = 'Custom pools in Austin') =>
+  (await db.insert(searches).values({ workspaceId, name: 'Pools', offer, phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
+const newRecipient = async (overrides: Partial<Recipient> = {}, offer?: string | null): Promise<Recipient> => {
+  const { id: workspaceId } = await newWorkspace(db);
+  return { workspaceId, searchId: await newSearch(workspaceId, offer), charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
+};
+const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
+const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin }, posts, recipients) });
+/** How many calls since `before` were made on the workspace's key; calls another test gave up on may still arrive. */
+const callsOn = (recipient: Recipient, before: number) => claude.received().slice(before).filter(request => keyOf(request) === recipient.claudeKey).length;
+const keyOf = (request: Received) => String(request.headers.authorization).replace('Bearer ', '');
+const refusedKey = { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } };
+const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind => {
+  const { snippet: _snippet, ...kept } = post;
+  return { ...kept, urlHash: findLink(post.url).urlHash, scores };
+};
+const give = (recipient: Recipient, post: FoundPost, score: Score = PLAIN_SCORE) => deliver(db, [scoredFind(post, [{ recipient, score }])], NOW);
+const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
+
+describe('scoreFound', () => {
+  it('scores each post for each workspace by its own search, on its own key', async () => {
+    const [pools, decks] = [await newRecipient({}, 'Custom pools'), await newRecipient({}, null)];
+    claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, intent: claudeRequest(request).context.offer === 'Custom pools' ? 90 : 10 }));
+    const posts = [newPost({ snippet: 'Call Dave at 512-555-0147' }), newPost({ title: null })];
+    const before = claude.received().length;
+    const { done, logs } = run(posts, [pools, decks]);
+    const scored = await done;
+    expect(scored).toMatchObject({ repeated: 0, expired: 0, declined: 0, turnedDown: [] });
+    expect(scored.finds.map(find => find.url)).toEqual(posts.map(post => post.url));
+    for (const find of scored.finds) {
+      expect(find).not.toHaveProperty('snippet');
+      expect(new Map(find.scores.map(({ recipient, score }) => [recipient.workspaceId, score.intent]))).toEqual(new Map([[pools.workspaceId, 90], [decks.workspaceId, 10]]));
+    }
+    const calls = claude.received().slice(before);
+    expect(calls).toHaveLength(4);
+    for (const call of calls) expect(claudeRequest(call).context).toEqual({ offer: keyOf(call) === pools.claudeKey ? 'Custom pools' : null, phrases: ['need a pool builder'], examples: [] });
+    expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', finds: 2, scored: 4 }));
+    for (const secret of ['555-0147', pools.claudeKey, decks.claudeKey]) expect(logs.raw()).not.toContain(secret);
+  });
+
+  it('scores a link found twice once, and never one that expired or that every workspace already has', async () => {
+    const [first, second] = [await newRecipient(), await newRecipient()];
+    const [fresh, expired, held, half] = [newPost(), newPost(), newPost(), newPost()];
+    await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
+    for (const [recipient, post] of [[first, held], [second, held], [first, half]] as const) await give(recipient, post);
+    const before = claude.received().length;
+    const scored = await run([fresh, { ...fresh, title: 'Again' }, expired, held, half], [first, second]).done;
+    expect(scored).toMatchObject({ repeated: 1, expired: 1, declined: 0 });
+    expect(scored.finds.map(find => [find.url, find.title, find.scores.map(each => each.recipient.workspaceId).sort()])).toEqual([
+      [fresh.url, 'Need a pool', [first.workspaceId, second.workspaceId].sort()],
+      [half.url, 'Need a pool', [second.workspaceId]]
+    ]);
+    expect(claude.received()).toHaveLength(before + 3);
+  });
+
+  it('leaves out, logged, only the post Claude refuses to score', async () => {
+    const recipient = await newRecipient();
+    const [bad, good] = [newPost({ title: 'bad' }), newPost()];
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'bad' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
+    const { done, logs } = run([bad, good], [recipient]);
+    const scored = await done;
+    expect(scored.declined).toBe(1);
+    expect(scored.finds.map(find => find.url)).toEqual([good.url]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out: Claude could not score it', workspaceId: recipient.workspaceId, searchId: recipient.searchId, site: 'reddit', urlHash: findLink(bad.url).urlHash, err: expect.anything() }));
+  });
+
+  it('leaves out of a shared search a workspace whose own key Claude turns down, logged once, and scores for the rest', async () => {
+    const [refused, fine] = [await newRecipient({ ownClaudeKey: true }), await newRecipient()];
+    claude.respond(MESSAGES_PATH, request => (keyOf(request) === refused.claudeKey ? refusedKey : claudeAnswer(PLAIN_SCORE)));
+    const posts = Array.from({ length: SCORING_AT_ONCE * 3 }, () => newPost());
+    const before = claude.received().length;
+    const { done, logs } = run(posts, [refused, fine]);
+    const scored = await done;
+    expect(scored.turnedDown).toEqual([refused.workspaceId]);
+    expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual(posts.map(() => [fine.workspaceId]));
+    expect(logs.lines().filter(line => line.msg === 'Workspace left out: Claude turned down its own key')).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
+    // Once a key is turned down, no further call is made on it.
+    expect(callsOn(refused, before)).toBeLessThan(SCORING_AT_ONCE);
+  });
+
+  it.each([
+    ['the app’s key is turned down', false, refusedKey, ClaudeKeyRefused],
+    ['Claude is down, even on a workspace’s own key', true, down, ClaudeUnavailable],
+    ['Claude is busy, even on a workspace’s own key', true, { ...down, status: 429 }, ClaudeUnavailable]
+  ])('fails, and stops calling, when %s', async (_when, ownClaudeKey, answer, failure) => {
+    const recipient = await newRecipient({ ownClaudeKey });
+    claude.respond(MESSAGES_PATH, () => answer);
+    const before = claude.received().length;
+    const { done, logs } = run(Array.from({ length: SCORING_AT_ONCE * 3 }, () => newPost()), [recipient]);
+    await expect(done).rejects.toBeInstanceOf(failure);
+    expect(callsOn(recipient, before)).toBeLessThanOrEqual(SCORING_AT_ONCE);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Scoring stopped', err: expect.anything() }));
+  });
+
+  it('gives up the calls still going once one fails, rather than sending them again', async () => {
+    const recipient = await newRecipient();
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'bad' ? { ...refusedKey, delayMs: 100 } : { ...down, headers: { 'retry-after-ms': '200' } }));
+    const before = claude.received().length;
+    await expect(run([newPost({ title: 'bad' }), newPost(), newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeKeyRefused);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(callsOn(recipient, before)).toBe(3);
+  });
+
+  it('scores at most so many posts at once', async () => {
+    const recipient = await newRecipient();
+    claude.respond(MESSAGES_PATH, () => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: 500 }));
+    const before = claude.received().length;
+    const { done } = run(Array.from({ length: SCORING_AT_ONCE + 4 }, () => newPost()), [recipient]);
+    await expect.poll(() => callsOn(recipient, before), { interval: 5 }).toBe(SCORING_AT_ONCE);
+    // The next post waits for one of them to be answered.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(callsOn(recipient, before)).toBe(SCORING_AT_ONCE);
+    expect((await done).finds).toHaveLength(SCORING_AT_ONCE + 4);
+  });
+
+  it('accounts for every distinct post, whatever Claude does with each', async () => {
+    const recipient = await newRecipient();
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.constantFrom('scored', 'refused', 'expired', 'held', 'twice'), { maxLength: 8 }), async fates => {
+        answerScores(claude);
+        claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'refused' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
+        const posts = fates.map(fate => newPost({ title: fate }));
+        for (const post of posts) {
+          if (post.title === 'expired') await db.insert(expiredFinds).values({ urlHash: findLink(post.url).urlHash, expiredAt: NOW });
+          if (post.title === 'held') await give(recipient, post);
+        }
+        const count = (...wanted: string[]) => fates.filter(fate => wanted.includes(fate)).length;
+        const scored = await run([...posts, ...posts.filter(post => post.title === 'twice')], [recipient]).done;
+        expect([scored.finds.length, scored.declined, scored.expired, scored.repeated]).toEqual([count('scored', 'twice'), count('refused'), count('expired'), count('held')]);
+      }),
+      { numRuns: 15 }
+    );
+  });
+});
+
+describe('deliver', () => {
+  it('keeps each workspace’s score with its find, and never one that expired or that it got meanwhile', async () => {
+    const [first, second] = [await newRecipient(), await newRecipient()];
+    const [post, expired] = [newPost({ published: { at: NOW, precision: 'time' } }), newPost()];
+    await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
+    const mine: Score = { type: 'gig', intent: 71, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000' };
+    expect(await deliver(db, [scoredFind(post, [{ recipient: first, score: mine }, { recipient: second, score: PLAIN_SCORE }]), scoredFind(expired, [{ recipient: first, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
+    expect(await give(first, post, { ...mine, intent: 1 })).toEqual({ stored: 1, given: 0, expired: 0 });
+    const findId = await findIdOf(post);
+    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, first.workspaceId))).toEqual([{ workspaceId: first.workspaceId, findId, ...mine, scoredAt: NOW }]);
+    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, second.workspaceId))).toEqual([{ workspaceId: second.workspaceId, findId, ...PLAIN_SCORE, scoredAt: NOW }]);
+    expect(await rateFind(db, captureLogs().logger, first.workspaceId, { searchId: first.searchId, findId, relevant: true }, NOW)).toBe(true);
+    // A score and its rating go with their workspace's find.
+    await db.delete(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, first.workspaceId), eq(workspaceFinds.findId, findId)));
+    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, first.workspaceId))).toEqual([]);
+    expect(await db.select().from(findRatings).where(eq(findRatings.workspaceId, first.workspaceId))).toEqual([]);
+  });
+});
+
+describe('rateFind', () => {
+  const rate = (workspaceId: string, searchId: string, findId: string, relevant: boolean, at = NOW, logs = captureLogs()) => rateFind(db, logs.logger, workspaceId, { searchId, findId, relevant }, at);
+
+  it('has the search’s later posts scored by its latest marks, newest first', async () => {
+    const recipient = await newRecipient();
+    const count = EXAMPLES_LIMIT + 2;
+    for (let n = 0; n < count; n += 1) {
+      const post = newPost({ title: `Post ${n}` });
+      await give(recipient, post, { ...PLAIN_SCORE, summary: `Summary ${n}` });
+      expect(await rate(recipient.workspaceId, recipient.searchId, await findIdOf(post), false, new Date(NOW.getTime() + n))).toBe(true);
+      // The user changes their mind about the last one.
+      if (n === count - 1) await rate(recipient.workspaceId, recipient.searchId, await findIdOf(post), true, new Date(NOW.getTime() + count));
+    }
+    await run([newPost()], [recipient]).done;
+    const { examples } = claudeRequest(claude.received().at(-1)!).context;
+    expect(examples).toEqual(Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: `Post ${count - 1 - n}`, summary: `Summary ${count - 1 - n}`, relevant: n === 0 })));
+  });
+
+  it('has a search’s posts scored by its own marks alone, on its own workspace’s summaries', async () => {
+    const [mine, other] = [await newRecipient(), await newRecipient()];
+    const sibling: Recipient = { ...mine, searchId: await newSearch(mine.workspaceId) };
+    const [shared, own] = [newPost({ title: 'Shared' }), newPost({ title: 'Own' })];
+    await give(mine, shared, { ...PLAIN_SCORE, summary: 'Mine' });
+    await give(other, shared, { ...PLAIN_SCORE, summary: 'Theirs' });
+    await give(mine, own, { ...PLAIN_SCORE, summary: 'Sibling' });
+    await rate(mine.workspaceId, mine.searchId, await findIdOf(shared), true);
+    await rate(other.workspaceId, other.searchId, await findIdOf(shared), false, new Date(NOW.getTime() + 1));
+    await rate(mine.workspaceId, sibling.searchId, await findIdOf(own), false, new Date(NOW.getTime() + 2));
+    for (const [recipient, examples] of [
+      [mine, [{ title: 'Shared', summary: 'Mine', relevant: true }]],
+      [other, [{ title: 'Shared', summary: 'Theirs', relevant: false }]],
+      [sibling, [{ title: 'Own', summary: 'Sibling', relevant: false }]]
+    ] as const) {
+      await run([newPost()], [recipient]).done;
+      expect(claudeRequest(claude.received().at(-1)!).context.examples).toEqual(examples);
+    }
+  });
+
+  it('rates nothing for another workspace’s search or find, or a find with no score', async () => {
+    const [mine, other] = [await newRecipient(), await newRecipient()];
+    const [post, theirs, unscored] = [newPost(), newPost(), newPost()];
+    await give(mine, post);
+    await give(other, theirs);
+    await deliver(db, [scoredFind(unscored, [])], NOW);
+    await db.insert(workspaceFinds).values({ workspaceId: mine.workspaceId, findId: await findIdOf(unscored) });
+    for (const [workspaceId, searchId, found] of [
+      [mine.workspaceId, other.searchId, post],
+      [mine.workspaceId, mine.searchId, theirs],
+      [other.workspaceId, mine.searchId, post],
+      [mine.workspaceId, mine.searchId, unscored]
+    ] as const) {
+      const logs = captureLogs();
+      expect(await rate(workspaceId, searchId, await findIdOf(found), true, NOW, logs)).toBe(false);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Find not rated: the workspace has no such search or find', workspaceId }));
+    }
+    for (const { searchId } of [mine, other]) expect(await db.select().from(findRatings).where(eq(findRatings.searchId, searchId))).toEqual([]);
+  });
+});

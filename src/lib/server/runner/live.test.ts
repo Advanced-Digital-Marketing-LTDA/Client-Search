@@ -1,34 +1,42 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { finds, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
+import { finds, findScores, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
 import type { KeySettings } from '../providers/keys.js';
-import { MAX_UNREADABLE } from '../sources/jetstream.js';
+import { MAX_PENDING, MAX_UNREADABLE } from '../sources/jetstream.js';
 import { appConnection, ownerConnection } from '../testing/database.js';
+import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
+import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
+import { randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { BLUESKY_STREAM, listenToBluesky, type LiveSettings } from './live.js';
+import { findLink } from './plan.js';
 import { deliver } from './runs.js';
 import { saveSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
 let standIn: JetstreamStandIn;
+let claude: SearchStandIn;
 beforeAll(async () => {
   standIn = await startJetstreamStandIn();
+  claude = await startSearchStandIn();
+  answerScores(claude);
 });
 afterAll(async () => {
   await standIn.close();
+  await claude.close();
   await pool.end();
 });
 
-const keys: KeySettings = { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' } }, sealKey: randomBytes(32) };
-const settingsOf = (overrides: Partial<LiveSettings> = {}): LiveSettings => ({ endpoint: standIn.endpoint, mode: 'hosted', retry: { firstMs: 10, maxMs: 40 }, idleMs: 5_000, restartMs: 10, giveUpAfter: 3, reloadMs: 0, saveMs: 0, ...overrides });
+const keys: KeySettings = { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: randomBytes(32) };
+const settingsOf = (overrides: Partial<LiveSettings> = {}): LiveSettings => ({ endpoint: standIn.endpoint, keys, claude: claude.origin, retry: { firstMs: 10, maxMs: 40 }, idleMs: 5_000, restartMs: 10, giveUpAfter: 3, mostWaiting: 100, reloadMs: 0, saveMs: 0, ...overrides });
 /** After every date the runner's tests dispatch at, so they never reach these searches' queries and first runs. */
 const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
-const newPhrase = () => `need a deck builder ${randomUUID().slice(0, 8)}`;
-const search = (phrase: string): NewSearch => ({ name: 'Deck leads', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
+const newPhrase = () => `need a deck builder ${randomWord()}`;
+const search = (phrase: string): NewSearch => ({ name: 'Deck leads', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
 const newWorkspace = async () => (await db.insert(workspaces).values({ name: 'Live test' }).returning({ id: workspaces.id }))[0]!.id;
 const findsOf = (workspaceId: string) =>
   db
@@ -80,7 +88,7 @@ describe('listenToBluesky', () => {
     expect(await findsOf(alsoMatched)).toEqual([expect.objectContaining({ url: postUrl(1), searchId: alsoMatchedSearch })]);
     expect(await findsOf(other)).toEqual([expect.objectContaining({ url: postUrl(3), searchId: otherSearch })]);
     expect(await findsOf(paused)).toEqual([]);
-    expect(first.logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Bluesky post found', uri: 'at://did:plc:7e6kocyzb77xkncplrkoojej/app.bsky.feed.post/3msx1', recipients: 2, given: 2 }));
+    expect(first.logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Bluesky posts given out', uris: ['at://did:plc:7e6kocyzb77xkncplrkoojej/app.bsky.feed.post/3msx1'], recipients: 2, given: 2 }));
     first.stop.abort();
     await first.done;
     expect(await savedCursor()).toBe(3);
@@ -151,28 +159,21 @@ describe('listenToBluesky', () => {
     await listening.done;
   });
 
-  it('passes over a post it fails to store again and again while its database answers, and stores the next one', async () => {
+  it('leaves out, alone, a post it fails to store again and again while its database answers', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
     await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const seq = 5_000_000 + Math.floor(Math.random() * 1_000_000);
     await refusing(seq, async () => {
       const listening = listen(settingsOf());
-      let connection = await standIn.connection();
-      connection.send(jetstreamPost(seq - 1, {}, phrase));
-      for (let failure = 1; failure <= 3; failure += 1) {
-        connection.send(jetstreamPost(seq, {}, `${phrase} again`));
-        connection = await standIn.connection();
-      }
-      // Its place is saved past the post, which Jetstream still sends again, as it does every event at the cursor.
-      expect(connection.query.get('cursor')).toBe(String(seq));
-      expect(await savedCursor()).toBe(seq);
-      connection.send(jetstreamPost(seq, {}, `${phrase} again`));
-      connection.send(jetstreamPost(seq + 1, {}, `${phrase} at last`));
+      const connection = await standIn.connection();
+      for (const each of [seq - 1, seq, seq + 1]) connection.send(jetstreamPost(each, {}, `${phrase} ${each}`));
       await expect.poll(async () => (await findsOf(workspaceId)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([postUrl(seq - 1), postUrl(seq + 1)]);
       expect(listening.logs.lines().filter(line => line.msg === 'Bluesky post left out: it failed again and again')).toEqual([expect.objectContaining({ level: 50, seq, failures: 3, uri: expect.stringContaining(String(seq)), err: expect.anything() })]);
+      expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky post not given out; it is tried again after a wait', seq, failures: 2, err: expect.anything() }));
       listening.stop.abort();
       await listening.done;
+      expect(await savedCursor()).toBe(seq + 1);
     });
   });
 
@@ -180,44 +181,37 @@ describe('listenToBluesky', () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
     await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    await db.delete(streamCursors).where(eq(streamCursors.stream, BLUESKY_STREAM));
     const own = appConnection();
-    const listening = listen(settingsOf({ reloadMs: 60_000 }), () => new Date(), own.db);
+    const listening = listen(settingsOf({ reloadMs: 60_000, saveMs: 60_000 }), () => new Date(), own.db);
     const connection = await standIn.connection();
     connection.send(jetstreamPost(30, {}, phrase));
     await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
     // Its database is gone, so the next post it matches cannot be stored.
     await own.pool.end();
     connection.send(jetstreamPost(31, {}, `${phrase} again`));
-    for (let restart = 1; restart < 3; restart += 1) {
-      const again = await standIn.connection();
-      expect(again.query.get('cursor')).toBe('30');
-      again.send(jetstreamPost(31, {}, `${phrase} again`));
-    }
     await expect(listening.done).rejects.toThrow(/stream_cursors/);
-    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it could not save its place past a post it failed on', cursor: 30, seq: 31, failures: 3 }));
-    expect(listening.logs.lines().filter(line => line.msg === 'Bluesky listener stopped on a failure; it listens again after a wait')).toHaveLength(2);
+    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it could not save its place past a post it failed on', seq: 31, failures: 3 }));
+    expect(listening.logs.lines().filter(line => line.msg === 'Bluesky post not given out; it is tried again after a wait')).toHaveLength(2);
     expect(await findsOf(workspaceId)).toHaveLength(1);
+    expect(await savedCursor()).toBeNull();
   });
 
-  it('starts again at the first post when it fails on that one, with no place saved yet', async () => {
+  it('starts again at the first post when reading it fails, with no place saved yet', async () => {
     await db.delete(streamCursors).where(eq(streamCursors.stream, BLUESKY_STREAM));
-    const workspaceId = await newWorkspace();
-    const phrase = newPhrase();
-    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const seq = 6_000_000 + Math.floor(Math.random() * 1_000_000);
-    await refusing(seq, async allow => {
-      const listening = listen(settingsOf());
-      const connection = await standIn.connection();
-      expect(connection.query.get('cursor')).toBeNull();
-      connection.send(jetstreamPost(seq, {}, phrase));
+    const own = appConnection();
+    const listening = listen(settingsOf(), () => new Date(), own.db);
+    const first = await standIn.connection();
+    expect(first.query.get('cursor')).toBeNull();
+    await own.pool.end();
+    first.send(jetstreamPost(seq, {}, 'anything'));
+    for (let failure = 2; failure <= 3; failure += 1) {
       const again = await standIn.connection();
       expect(again.query.get('cursor')).toBe(String(seq));
-      await allow();
-      again.send(jetstreamPost(seq, {}, phrase));
-      await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
-      listening.stop.abort();
-      await listening.done;
-    });
+      again.send(jetstreamPost(seq, {}, 'anything'));
+    }
+    await expect(listening.done).rejects.toThrow('Bluesky stream failed');
   });
 
   it('gives up when the stream itself keeps failing on the same event, with no post to leave out', async () => {
@@ -240,16 +234,116 @@ describe('listenToBluesky', () => {
     const connection = await standIn.connection();
     // The same find, stored but not committed, holds the listener's insert until its query is cancelled.
     await db.transaction(async tx => {
-      await deliver(tx, [{ url: postUrl(40), title: null, published: { at: new Date(), precision: 'time' }, site: 'bluesky' }], [], new Date());
+      await deliver(tx, [{ url: postUrl(40), urlHash: findLink(postUrl(40)).urlHash, title: null, published: { at: new Date(), precision: 'time' }, site: 'bluesky', scores: [] }], new Date());
       connection.send(jetstreamPost(40, {}, phrase));
       await expect.poll(() => sessionsWaitingForLock(db, name, finds), { timeout: 5_000 }).toBe(1);
       listening.stop.abort();
       await tx.execute(sql`select pg_cancel_backend(pid) from pg_stat_activity where application_name = ${name}`);
       await listening.done;
     });
-    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener stopped on a failure; it listens again after a wait' }));
+    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Bluesky listener stopped while it gave out a post, which it reads again when it next starts', seq: 40, err: expect.anything() }));
     expect(listening.logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Bluesky listener stopped' });
     expect(await findsOf(workspaceId)).toEqual([]);
     await own.pool.end();
+  });
+
+  it.each([
+    ['is down', { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }],
+    ['turns down the app’s key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }]
+  ])('keeps a post waiting while Claude %s, however long, its place before it, and gives it with its score once Claude answers', async (_what, away) => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 7_000_000 + Math.floor(Math.random() * 1_000_000);
+    claude.respond(MESSAGES_PATH, () => away);
+    const listening = listen(settingsOf({ giveUpAfter: 2 }));
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq, {}, `${phrase} in Denver`));
+    connection.send(jetstreamPost(seq + 1, {}, 'nothing to see'));
+    const waits = () => listening.logs.lines().filter(line => line.msg === 'Bluesky post not given out; it is tried again after a wait');
+    // More failures than a post at fault is given.
+    await expect.poll(() => waits().length, { timeout: 5_000 }).toBeGreaterThan(4);
+    expect(waits().at(-1)).toMatchObject({ level: 50, seq, waiting: 1, failures: 0 });
+    expect(await savedCursor()).toBe(seq);
+    claude.respond(MESSAGES_PATH, () => claudeAnswer({ type: 'gig', intent: 64, summary: 'Wants a deck.', location: null, budget: null }));
+    await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
+    answerScores(claude);
+    expect(await db.select({ type: findScores.type, intent: findScores.intent }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ type: 'gig', intent: 64 }]);
+    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
+    listening.stop.abort();
+    await listening.done;
+    expect(await savedCursor()).toBe(seq + 1);
+  });
+
+  it('reads on while Claude takes its time, however many posts come', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 9_000_000 + Math.floor(Math.random() * 1_000_000);
+    const before = claude.received().length;
+    claude.answer(MESSAGES_PATH, { ...claudeAnswer(PLAIN_SCORE), delayMs: 1_500 });
+    const listening = listen(settingsOf({ reloadMs: 60_000, saveMs: 60_000 }));
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq, {}, phrase));
+    await expect.poll(() => claude.received().length, { timeout: 5_000 }).toBe(before + 1);
+    // Twice as many as may wait to be read, in halves, so only a held-up reader runs over.
+    for (const half of [0, 1]) {
+      for (let n = 1; n <= MAX_PENDING; n += 1) connection.send(jetstreamPost(seq + half * MAX_PENDING + n, {}, 'nothing to see'));
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    expect(await findsOf(workspaceId)).toEqual([]);
+    await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
+    listening.stop.abort();
+    await listening.done;
+    expect(await savedCursor()).toBe(seq + 2 * MAX_PENDING);
+    expect(listening.logs.lines().filter(line => Number(line.level) >= 40)).toEqual([]);
+  });
+
+  it('reads no further while as many posts wait as may, and gives each once there is room', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 9_100_000 + Math.floor(Math.random() * 1_000_000);
+    claude.respond(MESSAGES_PATH, () => ({ status: 529, headers: { 'x-should-retry': 'false' }, body: {} }));
+    const listening = listen(settingsOf({ mostWaiting: 2 }));
+    const connection = await standIn.connection();
+    for (let n = 0; n < 4; n += 1) connection.send(jetstreamPost(seq + n, {}, `${phrase} ${n}`));
+    const waiting = () => listening.logs.lines().filter(line => line.msg === 'Bluesky post not given out; it is tried again after a wait').map(line => Number(line.waiting));
+    await expect.poll(() => waiting().length, { timeout: 5_000 }).toBeGreaterThan(5);
+    expect(Math.max(...waiting())).toBe(2);
+    answerScores(claude);
+    await expect.poll(async () => (await findsOf(workspaceId)).map(find => find.url).sort(), { timeout: 5_000 }).toEqual([0, 1, 2, 3].map(n => postUrl(seq + n)));
+    listening.stop.abort();
+    await listening.done;
+    expect(await savedCursor()).toBe(seq + 3);
+  });
+
+  it('stops at once when told to while Claude scores a post, which it reads again when it next starts', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const seq = 8_000_000 + Math.floor(Math.random() * 1_000_000);
+    const listening = listen(settingsOf());
+    const connection = await standIn.connection();
+    connection.send(jetstreamPost(seq - 1, {}, 'nothing to see'));
+    await expect.poll(savedCursor, { timeout: 5_000 }).toBe(seq - 1);
+    claude.answer(MESSAGES_PATH, { ...claudeAnswer(PLAIN_SCORE), delayMs: 10_000 });
+    const before = claude.received().length;
+    connection.send(jetstreamPost(seq, {}, phrase));
+    await expect.poll(() => claude.received().length, { timeout: 5_000 }).toBe(before + 1);
+    const asked = performance.now();
+    listening.stop.abort();
+    await listening.done;
+    expect(performance.now() - asked).toBeLessThan(5_000);
+    expect(await savedCursor()).toBe(seq);
+    expect(await findsOf(workspaceId)).toEqual([]);
+    // Jetstream sends the post at the cursor again.
+    const next = listen(settingsOf());
+    const again = await standIn.connection();
+    expect(again.query.get('cursor')).toBe(String(seq));
+    again.send(jetstreamPost(seq, {}, phrase));
+    await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
+    next.stop.abort();
+    await next.done;
   });
 });

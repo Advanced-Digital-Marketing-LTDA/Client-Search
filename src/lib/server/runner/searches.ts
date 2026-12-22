@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Database } from '../db/client.js';
 import { queries, searches, searchQueries, workspaces } from '../db/schema.js';
 import { providerKeyStatus, type KeySettings } from '../providers/keys.js';
-import { keySourceFor, PROVIDERS } from '../providers/registry.js';
+import { keySourceFor, PROVIDERS, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
@@ -21,10 +21,14 @@ const route = z
     if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `${PROVIDERS[value.provider].name} does not search ${unsearched.map(site => SITES[site].name).join(', ')}` });
   });
 
-/** A search as a workspace saves it: at least one buyer phrase, and at least one provider with the sites it searches there. */
+/** The longest offer a search may give, in characters. */
+export const OFFER_LIMIT = 500;
+
+/** A search as a workspace saves it: what it is for, at least one buyer phrase, and at least one provider with the sites it searches there. */
 export const newSearch = z
   .object({
     name: z.string().trim().min(1).max(100),
+    offer: z.string().trim().min(1).max(OFFER_LIMIT),
     // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
     phrases: z.array(queryFields.text.refine(holdsWord, { message: 'must hold a word' })).min(1).max(10),
     exclusions: queryFields.exclusions,
@@ -39,7 +43,7 @@ export type NewSearch = z.input<typeof newSearch>;
  * Saves a search and links it to a query for each of its buyer phrases on each of its providers and each free source,
  * sharing a query another search on the app's keys, or any search on a free source, already runs. Its links' first
  * runs look back over its look-back; the worker makes them. Bluesky is read live, so its links have no first run. The caller has checked that the user may change this workspace. Throws, after logging, when the search is not
- * valid or a provider it uses has no key this workspace can use.
+ * valid, or when a provider it uses, or Claude, which scores its finds, has no key this workspace can use.
  */
 export async function saveSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, input: NewSearch, now: Date): Promise<string> {
   const parsed = newSearch.safeParse(input);
@@ -56,7 +60,8 @@ export async function saveSearch(db: Database, logger: Logger, keys: KeySettings
       throw new Error(`Search refused: workspace ${workspaceId} does not exist`);
     }
     const status = await providerKeyStatus(tx, logger, keys, workspaceId);
-    const keyless = search.routes.filter(each => !status.find(key => key.provider === each.provider)?.on).map(each => PROVIDERS[each.provider].name);
+    const needed: ProviderId[] = [...search.routes.map(each => each.provider), 'anthropic'];
+    const keyless = needed.filter(provider => !status.find(key => key.provider === provider)?.on).map(provider => PROVIDERS[provider].name);
     if (keyless.length > 0) {
       logger.warn({ workspaceId, keyless }, 'Search refused: a provider has no key');
       throw new Error(`Search for workspace ${workspaceId} refused: no key is there for ${keyless.join(', ')}`);

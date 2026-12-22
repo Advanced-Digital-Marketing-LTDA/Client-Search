@@ -7,7 +7,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, creditEntries, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -62,12 +62,26 @@ export async function accountExport(deps: AuthDeps, user: User) {
           status: workspaceFinds.status,
           notes: workspaceFinds.notes,
           valueWonCents: workspaceFinds.valueWonCents,
-          savedAt: workspaceFinds.savedAt
+          savedAt: workspaceFinds.savedAt,
+          type: findScores.type,
+          intent: findScores.intent,
+          summary: findScores.summary,
+          location: findScores.location,
+          budget: findScores.budget,
+          scoredAt: findScores.scoredAt
         })
         .from(workspaceFinds)
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+        .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
         .where(inArray(workspaceFinds.workspaceId, workspaceIds))
         .orderBy(asc(finds.firstSeenAt));
+  const ratingRows = await db
+    .select({ workspaceId: findRatings.workspaceId, search: searches.name, url: finds.url, relevant: findRatings.relevant, ratedAt: findRatings.ratedAt })
+    .from(findRatings)
+    .innerJoin(searches, eq(searches.id, findRatings.searchId))
+    .innerJoin(finds, eq(finds.id, findRatings.findId))
+    .where(inArray(findRatings.workspaceId, workspaceIds))
+    .orderBy(asc(findRatings.ratedAt));
   // Which providers each workspace saved a key for, and when; never the keys themselves.
   const keyRows = await db
     .select({ workspaceId: providerKeys.workspaceId, provider: providerKeys.provider, savedAt: providerKeys.savedAt })
@@ -75,7 +89,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
     .from(searches)
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
@@ -114,6 +128,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       providerKeys: rowsOf(keyRows, workspace.id),
       searches: rowsOf(searchRows, workspace.id),
       finds: rowsOf(findRows, workspace.id),
+      ratings: rowsOf(ratingRows, workspace.id),
       credits: rowsOf(creditRows, workspace.id),
       usage: rowsOf(usageRows, workspace.id)
     })),

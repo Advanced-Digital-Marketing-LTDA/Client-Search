@@ -12,7 +12,7 @@ import { users } from './db/schema.js';
  * every language: every user then accepts again before going on. A second change on the same day adds a suffix, such
  * as 2026-12-20.2, since only a new value asks users again.
  */
-export const LEGAL_VERSION = '2026-12-22.2';
+export const LEGAL_VERSION = '2026-12-22.3';
 
 /** One line of plain text, such as the company's name or address. */
 const line = z
