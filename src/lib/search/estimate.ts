@@ -57,9 +57,9 @@ interface Asked {
 
 /** Whether two searches ask their engines for the same posts, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
-  const phrases = (text: string) => phrasesIn(text).map(normalPhrase).toSorted();
-  const asked = (search: Asked) => JSON.stringify([phrases(search.phrases), phrases(search.exclusions), search.sites.toSorted(), search.providers.toSorted()]);
-  return asked(one) === asked(other);
+  const lists = (search: Asked) => [...[search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const others = lists(other);
+  return lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */
