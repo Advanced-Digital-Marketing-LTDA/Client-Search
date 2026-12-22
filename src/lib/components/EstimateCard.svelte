@@ -1,12 +1,12 @@
 <script lang="ts">
   import { monthlyBill, PLAN_CREDITS } from '#lib/pricing.js';
-  import type { Estimate } from '#lib/search/estimate.js';
+  import { creditsTogether, type Estimate, type QueryCredits } from '#lib/search/estimate.js';
 
-  let { estimate, names, takesCredits, others }: { estimate: Estimate; names: Record<string, string>; takesCredits: boolean; others: Pick<Estimate, 'credits' | 'perPost'> } = $props();
+  let { estimate, queries, names, takesCredits, others }: { estimate: Estimate; queries: QueryCredits; names: Record<string, string>; takesCredits: boolean; others: Pick<Estimate, 'credits' | 'perPost'> & { queries: QueryCredits } } = $props();
 
   const whole = (value: number) => Math.round(value).toLocaleString('en');
   const dollars = (cents: number) => (cents / 100).toLocaleString('en', { style: 'currency', currency: 'USD' });
-  const bill = $derived(monthlyBill(estimate.credits + others.credits));
+  const bill = $derived(monthlyBill(creditsTogether(queries, others.queries)));
   const perPost = $derived(Math.max(estimate.perPost, others.perPost));
 </script>
 

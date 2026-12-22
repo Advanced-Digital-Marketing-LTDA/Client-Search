@@ -58,7 +58,7 @@ The pages under `/app/searches` list a workspace's searches and build, edit, pau
 - **Lowest score.** `searches.min_score`, 0 to 100, 70 unless changed.
 - **Editing.** `updateSearch()` replaces every setting. A query that stays the same goes on where it was. A changed one gets a first run over the look-back, or from where the query it replaces left off when that is earlier, at most 30 days back (`search_queries.left_off_at`). One no longer asked is unlinked. A paused search stays paused. What a deleted search found stays.
 
-The estimate (`src/lib/search/estimate.ts`) is worked out in the browser as the fields change, for a month of 30 days: runs, paid searches (runs × phrases × the calls each engine needs for its platforms), and credits, or searches on each of the workspace's own keys. Over the monthly plan's credits, counting the workspace's other searches that are not paused, it shows the credit packs that cover the rest for the least money (`src/lib/pricing.ts`). X posts read are not in it, since no one knows how many before a run; the card says what each takes.
+The estimate (`src/lib/search/estimate.ts`) is worked out in the browser as the fields change, for a month of 30 days: runs, paid searches (runs × phrases × the calls each engine needs for its platforms), and credits, or searches on each of the workspace's own keys. Over the monthly plan's credits, counting the workspace's other searches that are not paused, and a query they share with this one once, as runs charge it, it shows the credit packs that cover the rest for the least money (`src/lib/pricing.ts`). X posts read are not in it, since no one knows how many before a run; the card says what each takes.
 
 ## Runs
 

@@ -1,3 +1,4 @@
+import { normalPhrase, sortedUnique } from './phrases.js';
 import { siteGroups, type SiteId, type SiteLimits } from './sites.js';
 
 /** The days a month of an estimate has. */
@@ -57,3 +58,24 @@ export function monthlyEstimate(search: { phrases: number; everyMs: number; prov
     providers
   };
 }
+
+/** The credits each query of a search takes in a month. */
+export type QueryCredits = Record<string, number>;
+
+/**
+ * What a search's queries take in a month, each under what it asks. A workspace's searches that ask the same thing of
+ * the same provider as often share one query, which takes its credits once.
+ */
+export function queryCredits(search: { phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): QueryCredits {
+  const { phrases, everyMs, providers } = search;
+  const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
+  return Object.fromEntries(
+    routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
+      const credits = (MONTH_MS / everyMs) * provider.perCall * siteGroups(provider, sites).length;
+      return phrases.map(phrase => [JSON.stringify([provider.id, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
+    })
+  );
+}
+
+/** The credits searches take together, with a query they share counted once. */
+export const creditsTogether = (...searches: readonly QueryCredits[]) => Object.values<number>(Object.assign({}, ...searches)).reduce((sum, credits) => sum + credits, 0);
