@@ -10,7 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, billingAccounts, checkouts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, checkouts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -126,7 +126,7 @@ describe('accountExport', () => {
       { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
       { workspaceId, amount: -1, reason: 'search run', createdAt: now }
     ]);
-    const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, createdAt: granted };
+    const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
     await db.insert(billingAccounts).values([
       { workspaceId, ...billing },
       { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }
@@ -135,6 +135,11 @@ describe('accountExport', () => {
     await db.insert(checkouts).values([
       { workspaceId, ...bought },
       { workspaceId: elsewhere, product: 'monthly', startedAt: granted }
+    ]);
+    const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
+    await db.insert(topUps).values([
+      { workspaceId, ...toppedUp },
+      { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }
     ]);
     await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
     const other = await newUser();
@@ -171,6 +176,7 @@ describe('accountExport', () => {
           ],
           billing,
           checkouts: [bought],
+          automaticTopUps: [toppedUp],
           usage: [{ day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 }]
         }
       ],
@@ -211,7 +217,7 @@ describe('accountExport', () => {
     // A member's export holds the workspace, but not the business profile, plan and checkouts, which only its owner sees.
     await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
     const members = await accountExport(deps(captureLogs(), now), other);
-    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], searches: [{ name: 'Pools' }] });
+    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }] });
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

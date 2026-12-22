@@ -6,7 +6,7 @@ const hosted = process.env.HOSTED_APP_URL;
 if (!hosted) throw new Error('Set HOSTED_APP_URL to an app running with DEPLOYMENT_MODE=hosted, for example http://localhost:4333');
 test.use({ baseURL: hosted });
 
-test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, and come back to each', async ({ page }) => {
+test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, turn automatic top-up on and off, and come back to each', async ({ page, browserProblems }) => {
   await signInByLink(page, email('buyer'), 'new account');
   await page.getByRole('link', { name: 'Plan and credits' }).click();
   await expect(page).toHaveURL(/\/settings\/billing$/);
@@ -29,6 +29,22 @@ test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, 
   await expect(page.getByRole('button', { name: /^Get the monthly plan/ })).toHaveCount(0);
   // Coming back to the page a payment ended on adds nothing more.
   await page.reload();
+  await expect(page.getByText('3,500 credits left')).toBeVisible();
+
+  await page.getByLabel('Pack to buy').selectOption('5,000 credits for $31.99');
+  await page.getByLabel('When fewer credits are left than').fill('6000');
+  await page.getByRole('button', { name: 'Turn on automatic top-up' }).click();
+  await expect(page.getByText('Type 5,000 or less, the credits in the pack.')).toBeVisible();
+  // The browser reports the refused form as a failed request.
+  browserProblems.length = 0;
+  await expect(page.getByLabel('Pack to buy')).toHaveValue('credits_5000');
+  await page.getByLabel('When fewer credits are left than').fill('300');
+  await page.getByRole('button', { name: 'Turn on automatic top-up' }).click();
+  await page.getByRole('button', { name: 'Pay', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Your card is saved.');
+  await expect(page.getByText('On. When you have fewer than 300 credits, we charge your card $31.99 for 5,000 more, at most 3 times a month.')).toBeVisible();
+  await page.getByRole('button', { name: 'Turn off automatic top-up' }).click();
+  await expect(page.getByRole('button', { name: 'Turn on automatic top-up' })).toBeVisible();
   await expect(page.getByText('3,500 credits left')).toBeVisible();
 
   await page.getByRole('button', { name: 'Get the lifetime plan for $72.99' }).click();

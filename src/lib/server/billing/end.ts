@@ -31,10 +31,10 @@ export async function queueEnd(db: Queryable, logger: Logger, ending: z.input<ty
 
 /** Closes a checkout, so it can't be paid any more. */
 async function expireCheckout(ask: AskStripe, logger: Logger, sessionId: string): Promise<void> {
-  const session = z.object({ status: z.string() });
-  const { status } = await ask(logger, 'read a checkout', session, stripe => stripe.checkout.sessions.retrieve(sessionId));
+  const session = z.object({ status: z.string(), payment_status: z.string() });
+  const { status, payment_status: payment } = await ask(logger, 'read a checkout', session, stripe => stripe.checkout.sessions.retrieve(sessionId));
   if (status === 'open') await ask(logger, 'close a checkout', session, stripe => stripe.checkout.sessions.expire(sessionId));
-  if (status === 'complete') logger.error({ sessionId }, 'A checkout was paid before it could be closed: refund it in Stripe');
+  if (status === 'complete' && payment === 'paid') logger.error({ sessionId }, 'A checkout was paid before it could be closed: refund it in Stripe');
   else logger.info({ sessionId, was: status }, 'Checkout ended');
 }
 

@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { LIFETIME_CENTS, PACKS, PLAN_CENTS, PLAN_CREDITS } from '../../pricing.js';
 import type { AskStripe } from './stripe.js';
 
-export type ProductId = 'monthly' | 'lifetime' | `credits_${(typeof PACKS)[number]['credits']}`;
+export type PackId = `credits_${(typeof PACKS)[number]['credits']}`;
+export type ProductId = 'monthly' | 'lifetime' | PackId;
+/** What a checkout is for: a product, or saving the card automatic top-up charges, which costs nothing. */
+export type Purchase = ProductId | 'card';
 
 export interface Product {
   /** The lookup key of its price in Stripe. */
@@ -18,9 +21,12 @@ export interface Product {
 export const PRODUCTS = {
   monthly: { lookupKey: 'clientsearch_monthly', cents: PLAN_CENTS, credits: PLAN_CREDITS, kind: 'monthly' },
   lifetime: { lookupKey: 'clientsearch_lifetime', cents: LIFETIME_CENTS, credits: 0, kind: 'lifetime' },
-  ...(Object.fromEntries(PACKS.map(({ credits, cents }) => [`credits_${credits}`, { lookupKey: `clientsearch_credits_${credits}`, cents, credits, kind: 'pack' }])) as Record<Exclude<ProductId, 'monthly' | 'lifetime'>, Product>)
+  ...(Object.fromEntries(PACKS.map(({ credits, cents }) => [`credits_${credits}`, { lookupKey: `clientsearch_credits_${credits}`, cents, credits, kind: 'pack' }])) as Record<PackId, Product>)
 } as const satisfies Record<ProductId, Product>;
 export const PRODUCT_IDS = Object.keys(PRODUCTS) as [ProductId, ...ProductId[]];
+export const PACK_IDS = PRODUCT_IDS.filter(id => PRODUCTS[id].kind === 'pack') as [PackId, ...PackId[]];
+
+export const kindOf = (purchase: Purchase) => (purchase === 'card' ? 'card' : PRODUCTS[purchase].kind);
 
 const prices = z.object({
   data: z.array(z.object({ id: z.string().min(1), currency: z.string(), unit_amount: z.int().nullable(), recurring: z.object({ interval: z.string(), interval_count: z.int() }).nullable() }))

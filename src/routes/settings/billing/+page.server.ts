@@ -4,13 +4,15 @@ import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { accountOf, subscribed, waitForCredits } from '#lib/server/billing/accounts.js';
 import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
-import { creditsLeft, grantsOf } from '#lib/server/billing/credits.js';
+import { creditsLeft, grantsOf, lockCredits } from '#lib/server/billing/credits.js';
 import { placesFor } from '#lib/server/billing/lifetime.js';
 import { openPortal } from '#lib/server/billing/portal.js';
-import { PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
+import { PACK_IDS, PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
 import { StripeFailed } from '#lib/server/billing/stripe.js';
+import { saveTopUp } from '#lib/server/billing/top-up-settings.js';
+import { stopTopUps, topUpOf } from '#lib/server/billing/top-ups.js';
 import { webDatabase } from '#lib/server/db/web.js';
-import { formError, readForm } from '#lib/server/forms.js';
+import { fieldError, formError, readForm, type FormFailure } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { LIMITS, limitForm, limitRequest } from '#lib/server/limits.js';
 import { ownWorkspace, type OwnedWorkspace } from '#lib/server/workspaces.js';
@@ -18,8 +20,8 @@ import type { Actions, PageServerLoad } from './$types';
 
 type Billing = NonNullable<ReturnType<typeof appServices>['billing']>;
 
-/** How the checkout the user comes back from went, after giving the workspace what it paid for. Null when the page was opened without one. */
-async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | NonNullable<Checkout['outcome']> | null> {
+/** How the checkout the user comes back from went, after giving the workspace what it paid for, or whether it saved their card. Null when the page was opened without one. */
+async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | 'card' | 'no-card' | NonNullable<Checkout['outcome']> | null> {
   const { log } = event.locals;
   const id = event.url.searchParams.get(CHECKOUT_PARAM);
   if (id === null) return null;
@@ -31,11 +33,13 @@ async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedW
   await limitRequest(event, [[LIMITS.billing, signedIn(event).user.id]]);
   try {
     const state = await settleCheckout(webDatabase().db, ask, log, checkout, new Date());
-    return state.open ? 'open' : state.outcome;
+    const outcome = state.open ? 'open' : state.outcome;
+    if (checkout.product === 'card') return outcome === 'paid' ? 'card' : 'no-card';
+    return outcome;
   } catch (err) {
     if (!(err instanceof StripeFailed)) throw err;
     log.error({ err, checkoutId: checkout.id }, 'Checkout come back from could not be looked up');
-    return 'unknown';
+    return checkout.product === 'card' ? 'no-card' : 'unknown';
   }
 }
 
@@ -60,6 +64,7 @@ export const load: PageServerLoad = async event => {
       customer: account !== null,
       credits,
       wait: await waitForCredits(db, workspace.id),
+      topUp: await topUpOf(db, account, new Date()),
       grants,
       ...(await placesFor(db, workspace.id)),
       products: PRODUCT_IDS.map(id => ({ id, credits: PRODUCTS[id].credits, cents: PRODUCTS[id].cents, kind: PRODUCTS[id].kind }))
@@ -67,6 +72,11 @@ export const load: PageServerLoad = async event => {
   };
 };
 
+const topUpForm = z.object({
+  pack: z.enum(PACK_IDS, 'Pick a pack.'),
+  below: z.coerce.number('Type a number of credits.').int('Type a whole number.').min(1, 'Type at least 1.'),
+  most: z.coerce.number('Type a number of packs.').int('Type a whole number.').min(1, 'Type at least 1.').max(30, 'Type 30 or less.')
+});
 const buyForm = z.object({ product: z.enum(PRODUCT_IDS, 'Pick a plan or a pack.') });
 
 /** Why a checkout was not opened. */
@@ -77,8 +87,8 @@ const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
   opening: 'A checkout for this is opening already. Try again in five minutes.'
 };
 
-/** Runs a step that sends the workspace's owner to one of Stripe's pages, or says why it could not. */
-async function toStripe(event: RequestEvent, step: (billing: Billing, workspace: OwnedWorkspace) => Promise<URL | ReturnType<typeof formError>>) {
+/** Runs a step on the billing of the workspace of its owner, who goes on to the page of Stripe's it returns, or says why it could not. */
+async function toStripe(event: RequestEvent, step: (billing: Billing, workspace: OwnedWorkspace) => Promise<URL | FormFailure | { saved: true }>) {
   const { log } = event.locals;
   const { billing } = appServices();
   if (billing === null) {
@@ -111,6 +121,33 @@ export const actions: Actions = {
       const { email } = signedIn(event).user;
       const started = await startCheckout(webDatabase().db, ask, event.locals.log, appServices().origin, { workspaceId: workspace.id, email }, form.data.product, new Date());
       return started instanceof URL ? started : formError(409, NOT_OPENED[started]);
+    }),
+  topUp: event =>
+    toStripe(event, async ({ ask }, workspace) => {
+      const { log } = event.locals;
+      const form = await readForm(event.request, topUpForm);
+      if (!form.ok) {
+        log.warn({ workspaceId: workspace.id, fields: Object.keys(form.failure.data.errors) }, 'Automatic top-up not set: the form is not valid');
+        return form.failure;
+      }
+      const { pack, below, most } = form.data;
+      const { credits } = PRODUCTS[pack];
+      if (below > credits) {
+        log.warn({ workspaceId: workspace.id, pack, below }, 'Automatic top-up not set: one pack would not bring the credits back up');
+        return fieldError(400, 'below', `Type ${credits.toLocaleString('en')} or less, the credits in the pack.`, { pack, below: String(below), most: String(most) });
+      }
+      const { email } = signedIn(event).user;
+      const saved = await saveTopUp(webDatabase().db, ask, log, appServices().origin, { workspaceId: workspace.id, email }, form.data, new Date());
+      if (saved === 'on') return { saved: true };
+      return saved instanceof URL ? saved : formError(409, NOT_OPENED[saved]);
+    }),
+  stopTopUp: event =>
+    toStripe(event, async (_billing, workspace) => {
+      await webDatabase().db.transaction(async tx => {
+        await lockCredits(tx, workspace.id);
+        await stopTopUps(tx, event.locals.log, workspace.id, 'its user turned it off');
+      });
+      return { saved: true };
     }),
   manage: event =>
     toStripe(event, async ({ ask }, workspace) => {

@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, billingAccounts, businessProfiles, checkouts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, businessProfiles, checkouts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -100,7 +100,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .innerJoin(finds, eq(finds.id, findRatings.findId))
     .where(inArray(findRatings.workspaceId, workspaceIds))
     .orderBy(asc(findRatings.ratedAt));
-  // Only its owner sees a workspace's business profile, plan and checkouts.
+  // Only its owner sees a workspace's business profile, plan and purchases.
   const ownedIds = workspaceRows.filter(({ role }) => role === 'owner').map(({ id }) => id);
   const businessRows = await db
     .select({ workspaceId: businessProfiles.workspaceId, industry: businessProfiles.industry, services: businessProfiles.services, rates: businessProfiles.rates, area: businessProfiles.area, portfolio: businessProfiles.portfolio, updatedAt: businessProfiles.updatedAt })
@@ -128,6 +128,11 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .from(checkouts)
     .where(inArray(checkouts.workspaceId, ownedIds))
     .orderBy(asc(checkouts.startedAt));
+  const topUpRows = await db
+    .select({ workspaceId: topUps.workspaceId, pack: topUps.pack, startedAt: topUps.startedAt, outcome: topUps.outcome, closedAt: topUps.closedAt })
+    .from(topUps)
+    .where(inArray(topUps.workspaceId, ownedIds))
+    .orderBy(asc(topUps.startedAt));
   const usageRows = await db
     .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
     .from(usageDays)
@@ -163,6 +168,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       ratings: rowsOf(ratingRows, workspace.id),
       billing: rowsOf(billingRows, workspace.id)[0] ?? null,
       checkouts: rowsOf(checkoutRows, workspace.id),
+      automaticTopUps: rowsOf(topUpRows, workspace.id),
       credits: rowsOf(creditRows, workspace.id),
       usage: rowsOf(usageRows, workspace.id)
     })),

@@ -1,0 +1,30 @@
+import { eq } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import type { Database } from '../db/client.js';
+import { single } from '../db/rows.js';
+import { billingAccounts } from '../db/schema.js';
+import { isLifetime } from '../providers/keys.js';
+import { customerOf } from './accounts.js';
+import { startCheckout, type CheckoutStart } from './checkouts.js';
+import { lockCredits } from './credits.js';
+import type { AskStripe } from './stripe.js';
+import { cardRefusedAt, savedCard, startTopUps, type TopUpSettings } from './top-ups.js';
+
+/**
+ * Sets automatic top-up for a workspace and turns it on. With no card kept in Stripe, or one that was refused, it returns
+ * the address of Stripe's page to save one, and is on once that is done.
+ */
+export async function saveTopUp(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, { pack, below, most }: TopUpSettings, now: Date): Promise<'on' | CheckoutStart> {
+  const { workspaceId, email } = buyer;
+  if (await isLifetime(db, logger, workspaceId)) return 'lifetime';
+  const customerId = await customerOf(db, ask, logger, workspaceId, email, now);
+  const { since } = single(await db.update(billingAccounts).set({ topUpPack: pack, topUpBelow: below, topUpMost: most }).where(eq(billingAccounts.workspaceId, workspaceId)).returning({ since: billingAccounts.topUpSince }));
+  logger.info({ workspaceId, pack, below, most, on: since !== null }, 'Automatic top-up set');
+  if (since !== null) return 'on';
+  if ((await cardRefusedAt(db, workspaceId)) !== null || (await savedCard(ask, logger, customerId)).card === null) return startCheckout(db, ask, logger, origin, buyer, 'card', now);
+  await db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    await startTopUps(tx, logger, workspaceId, now);
+  });
+  return 'on';
+}

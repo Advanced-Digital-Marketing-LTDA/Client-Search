@@ -11,8 +11,9 @@ import { grantPack, lockCredits, SOURCES } from './credits.js';
 import { queueEnd } from './end.js';
 import { settleInvoice } from './invoices.js';
 import { freePlace, holdPlace, startLifetime } from './lifetime.js';
-import { priceOf, PRODUCTS, type ProductId } from './products.js';
+import { kindOf, priceOf, PRODUCTS, type Purchase } from './products.js';
 import { StripeFailed, type AskStripe } from './stripe.js';
+import { startTopUps } from './top-ups.js';
 
 export type Checkout = typeof checkouts.$inferSelect;
 
@@ -34,7 +35,8 @@ const session = z.object({
   payment_status: z.string(),
   url: address.nullable(),
   subscription: z.string().nullable(),
-  invoice: z.string().nullable()
+  invoice: z.string().nullable(),
+  setup_intent: z.string().nullable()
 });
 
 /** How a checkout stands: still open to pay, at its address in Stripe when it has one, or how it ended. */
@@ -59,6 +61,14 @@ async function close(db: Database, logger: Logger, checkout: Checkout, outcome: 
   return { open: false, outcome };
 }
 
+/** Has Stripe charge the card saved in a checkout from now on. */
+async function keepCard(db: Database, ask: AskStripe, logger: Logger, workspaceId: string, setupId: string): Promise<void> {
+  const { payment_method: card } = await ask(logger, 'read a saved card', z.object({ payment_method: z.string().min(1) }), stripe => stripe.setupIntents.retrieve(setupId));
+  const account = await accountOf(db, workspaceId);
+  if (account === null) return logger.info({ workspaceId }, 'Saved card left alone: its workspace was deleted');
+  await ask(logger, 'keep a card', z.object({ id: z.string() }), stripe => stripe.customers.update(account.customerId, { invoice_settings: { default_payment_method: card } }));
+}
+
 /**
  * Looks up in Stripe how a checkout went and gives its workspace what it paid for. Stripe's message, the user coming
  * back and the worker all call it, in any order and at once: what a payment bought is given once.
@@ -78,6 +88,11 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
     logger.error({ checkoutId, workspaceId, payment }, 'Checkout complete but not paid');
     throw new StripeFailed(`Checkout ${checkoutId} is complete but not paid`, undefined);
   }
+  if (product === 'card') {
+    if (paid.setup_intent === null) throw new Error(`Checkout ${checkoutId} saved no card`);
+    await keepCard(db, ask, logger, workspaceId, paid.setup_intent);
+    return close(db, logger, checkout, 'paid', now, tx => startTopUps(tx, logger, workspaceId, now));
+  }
   const { kind, credits } = PRODUCTS[product];
   if (kind === 'lifetime') return close(db, logger, checkout, 'paid', now, tx => startLifetime(tx, logger, workspaceId, now));
   if (kind === 'monthly') {
@@ -92,30 +107,33 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
   return close(db, logger, checkout, 'paid', now, tx => grantPack(tx, logger, { workspaceId, credits, source: SOURCES.checkout(sessionId) }, now));
 }
 
+/** What Stripe calls a checkout for each kind of purchase. */
+const MODES = { monthly: 'subscription', lifetime: 'payment', pack: 'payment', card: 'setup' } as const;
+
 export type CheckoutStart = URL | 'subscribed' | 'lifetime' | 'sold-out' | 'opening';
 
 /**
- * Opens Stripe's checkout for a product, or the one the workspace already has open for it, and returns its address.
+ * Opens Stripe's checkout for a product, or to save a card, or the one the workspace already has open for it, and returns its address.
  * A workspace with a monthly plan cannot buy another, and one with the lifetime plan nothing at all. A checkout for the
  * lifetime plan holds a place while it is open. It is recorded before Stripe is asked for it. Throws, after
  * logging, a StripeFailed or a PriceUnfit when Stripe does not open it.
  */
-export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: ProductId, now: Date): Promise<CheckoutStart> {
+export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: Purchase, now: Date): Promise<CheckoutStart> {
   const { workspaceId, email } = buyer;
   const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
   if (earlier) {
     const state = await settleCheckout(db, ask, logger, earlier, now);
     if (state.open) return state.url ?? 'opening';
   }
-  const monthly = PRODUCTS[product].kind === 'monthly';
+  const kind = kindOf(product);
   const refusal = async (on: Queryable) => {
-    const plan = (await isLifetime(on, logger, workspaceId)) ? 'lifetime' : monthly && subscribed(await accountOf(on, workspaceId)) ? 'subscribed' : null;
+    const plan = (await isLifetime(on, logger, workspaceId)) ? 'lifetime' : kind === 'monthly' && subscribed(await accountOf(on, workspaceId)) ? 'subscribed' : null;
     if (plan) logger.info({ workspaceId, product, plan }, 'Checkout not opened: the workspace has a plan');
     return plan;
   };
   const before = await refusal(db);
   if (before) return before;
-  const price = await priceOf(ask, logger, product);
+  const items = product === 'card' ? {} : { line_items: [{ price: await priceOf(ask, logger, product), quantity: 1 }] };
   const customer = await customerOf(db, ask, logger, workspaceId, email, now);
   const checkout = await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
@@ -138,10 +156,10 @@ export async function startCheckout(db: Database, ask: AskStripe, logger: Logger
     const { id: sessionId, url } = await ask(logger, 'open a checkout', opened, stripe =>
       stripe.checkout.sessions.create(
         {
-          mode: monthly ? 'subscription' : 'payment',
+          mode: MODES[kind],
           customer,
           client_reference_id: checkout.id,
-          line_items: [{ price, quantity: 1 }],
+          ...items,
           // A card pays at once, so no checkout is complete before its money is there.
           allowed_payment_method_types: ['card'],
           success_url: paid.toString(),

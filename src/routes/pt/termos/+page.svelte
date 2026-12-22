@@ -32,6 +32,7 @@
 
   <h2>5. Planos e créditos</h2>
   <p>No serviço hospedado, as ideias de resposta e as buscas nas nossas próprias contas de provedores usam créditos. O plano mensal custa {price(PLAN_CENTS)} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
+  <p>Você pode ligar a recarga automática em <a href="/settings/billing">Plano e créditos</a>. Com ela, você nos autoriza a cobrar do cartão que salvou no Stripe o pacote que escolheu cada vez que seus créditos ficarem abaixo do número que você definiu, no máximo tantas vezes por mês do calendário quantas você definiu. Ela custa o mesmo que esse pacote custa quando você mesmo o compra. Ela para quando você a desliga, quando seu cartão é recusado, quando reembolsamos um pagamento de créditos, quando você compra um plano vitalício e quando você exclui sua conta.</p>
   <p>Cada mês começa com {planCredits} créditos do plano: os que você não usou no mês anterior expiram. Os créditos de um pacote nunca expiram. Os créditos do seu plano são usados antes deles.</p>
   <p>Enquanto seu workspace não tem créditos, as buscas dele em serviços de busca pagos esperam. Se também não houver um plano pago, todas as buscas dele esperam.</p>
   <p>O plano mensal é renovado a cada mês até você cancelar, o que pode ser feito a qualquer momento em <a href="/settings/billing">Plano e créditos</a>. Ele então vale até o fim do mês que você pagou. Quando você exclui sua conta, o plano termina na hora e os créditos que restam são perdidos.</p>

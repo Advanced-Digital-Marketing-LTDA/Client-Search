@@ -32,6 +32,7 @@
 
   <h2>5. Plans and credits</h2>
   <p>On the hosted service, reply ideas and searches on our own provider accounts use credits. The monthly plan costs {dollars(PLAN_CENTS)} a month and gives you {planCredits} credits for each month you pay for. You pay for a credit pack once.</p>
+  <p>You can turn on automatic top-up in <a href="/settings/billing">Plan and credits</a>. You then let us charge the card you saved at Stripe for the pack you picked each time your credits fall below the number you set, and at most as many times a calendar month as you set. It costs what that pack costs when you buy it yourself. It stops when you turn it off, when your card is refused, when we refund a payment for credits, when you buy a lifetime plan and when you delete your account.</p>
   <p>Each month starts at {planCredits} plan credits: the ones you did not use the month before expire. Credits from a pack never expire. Your plan credits are used before them.</p>
   <p>While your workspace has no credits, its searches on paid search services wait. Without a paid plan too, all of its searches wait.</p>
   <p>The monthly plan renews each month until you cancel it, which you can do at any time in <a href="/settings/billing">Plan and credits</a>. It then lasts until the end of the month you paid for. When you delete your account, the plan ends at once and the credits you have left are gone.</p>

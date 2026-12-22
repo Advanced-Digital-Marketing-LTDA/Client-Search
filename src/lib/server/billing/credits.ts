@@ -86,7 +86,7 @@ async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: D
 }
 
 /** How a payment is named where what it bought is kept. */
-export const SOURCES = { checkout: (sessionId: string) => `checkout:${sessionId}`, invoice: (invoiceId: string) => `invoice:${invoiceId}` };
+export const SOURCES = { checkout: (sessionId: string) => `checkout:${sessionId}`, invoice: (invoiceId: string) => `invoice:${invoiceId}`, payment: (paymentId: string) => `payment:${paymentId}` };
 
 /** What a payment bought. */
 interface Bought {

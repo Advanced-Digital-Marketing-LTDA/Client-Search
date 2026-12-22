@@ -5,7 +5,7 @@ import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
-import type { ProductId } from '../billing/products.js';
+import type { PackId, Purchase } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
@@ -734,14 +734,23 @@ export const billingAccounts = pgTable(
     renewsAt: timestamp('renews_at', { withTimezone: true }),
     /** When the plan ends, once its user canceled it. */
     endsAt: timestamp('ends_at', { withTimezone: true }),
+    /** The pack automatic top-up buys, the credits it buys it below, and how many it buys a month at most, as the user last set them. */
+    topUpPack: text('top_up_pack').$type<PackId>(),
+    topUpBelow: integer('top_up_below'),
+    topUpMost: integer('top_up_most'),
+    /** Since when automatic top-up is on; null while it is off. */
+    topUpSince: timestamp('top_up_since', { withTimezone: true }),
     createdAt: createdAt()
   },
-  table => [check('billing_accounts_subscription_whole', sql`(${table.subscriptionId} is null) = (${table.subscriptionStatus} is null) and (${table.subscriptionId} is null) = (${table.renewsAt} is null)`)]
+  table => [
+    check('billing_accounts_subscription_whole', sql`(${table.subscriptionId} is null) = (${table.subscriptionStatus} is null) and (${table.subscriptionId} is null) = (${table.renewsAt} is null)`),
+    check('billing_accounts_top_up_whole', sql`(${table.topUpPack} is null) = (${table.topUpBelow} is null) and (${table.topUpPack} is null) = (${table.topUpMost} is null) and (${table.topUpSince} is null or ${table.topUpPack} is not null)`)
+  ]
 );
 
 export const checkoutOutcome = pgEnum('checkout_outcome', ['paid', 'expired', 'failed', 'refunded']);
 
-/** A visit to Stripe's checkout to buy one product, recorded before Stripe is asked for it. A workspace has at most one open for each product. */
+/** A visit to Stripe's checkout to buy one product or to save a card, recorded before Stripe is asked for it. A workspace has at most one open for each product. */
 export const checkouts = pgTable(
   'checkouts',
   {
@@ -749,7 +758,7 @@ export const checkouts = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    product: text('product').$type<ProductId>().notNull(),
+    product: text('product').$type<Purchase>().notNull(),
     /** Stripe's id for it; null until Stripe gave one. */
     sessionId: text('session_id').unique(),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
@@ -760,6 +769,27 @@ export const checkouts = pgTable(
     index('checkouts_workspace_id_idx').on(table.workspaceId),
     uniqueIndex('checkouts_one_open').on(table.workspaceId, table.product).where(sql`${table.closedAt} is null`),
     check('checkouts_closed_with_outcome', sql`(${table.outcome} is null) = (${table.closedAt} is null)`)
+  ]
+);
+
+/** A pack automatic top-up buys with the workspace's saved card, recorded before Stripe is asked to charge it. A workspace has at most one going. */
+export const topUps = pgTable(
+  'top_ups',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    pack: text('pack').$type<PackId>().notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    /** Expired when it was not needed any more before the card was charged. */
+    outcome: checkoutOutcome('outcome'),
+    closedAt: timestamp('closed_at', { withTimezone: true })
+  },
+  table => [
+    index('top_ups_workspace_id_idx').on(table.workspaceId, table.startedAt),
+    uniqueIndex('top_ups_one_open').on(table.workspaceId).where(sql`${table.closedAt} is null`),
+    check('top_ups_closed_with_outcome', sql`(${table.outcome} is null) = (${table.closedAt} is null)`)
   ]
 );
 
