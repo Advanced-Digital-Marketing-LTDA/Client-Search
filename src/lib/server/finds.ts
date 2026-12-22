@@ -142,6 +142,9 @@ export const NOTES_LIMIT = 5_000;
 /** The most a find may bring in, in dollars. */
 export const MOST_WON = 20_000_000;
 
+/** An amount in dollars as people write it. */
+const DOLLARS = /^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
+
 /** What the form on a find's page must hold. */
 export const findForm = z.object({
   status: z.enum(['opened', 'contacted', 'won', 'lost', 'hidden'], 'Pick where it stands.'),
@@ -155,7 +158,7 @@ export const findForm = z.object({
   value: z
     .string()
     .trim()
-    .regex(/^(?:\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?)?$/, 'Use an amount in dollars, such as 1,200 or 1200.50.')
+    .refine(text => text === '' || DOLLARS.test(text), 'Use an amount in dollars, such as 1,200 or 1200.50.')
     .transform(text => (text === '' ? null : Math.round(Number(text.replace(/[$,]/g, '')) * 100)))
     .refine(cents => cents === null || cents <= MOST_WON * 100, `Use $${MOST_WON.toLocaleString('en')} or less.`)
 });

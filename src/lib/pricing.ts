@@ -26,7 +26,7 @@ export function packsFor(credits: number): { packs: { pack: CreditPack; count: n
       return { packs: PACKS.map((pack, at) => ({ pack, count: counts[at]! })).filter(each => each.count > 0), cents: PACKS.reduce((sum, pack, at) => sum + pack.cents * counts[at]!, 0) };
     })
   );
-  return choices.sort((one, other) => one.cents - other.cents)[0]!;
+  return choices.toSorted((one, other) => one.cents - other.cents)[0]!;
 }
 
 /** What a month of `credits` takes beyond the monthly plan: the credits over it or left in it, and the packs that cover what is over. */

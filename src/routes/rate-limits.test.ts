@@ -214,11 +214,11 @@ describe('second-factor limit per account', () => {
 });
 
 describe('phrase draft limit', () => {
-  it('limits the drafts one account asks for, whatever its address, and asks Claude for none past it', async () => {
+  it('limits the drafts one account asks for, whatever its address', async () => {
     const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
     const form = { name: '', offer: 'Custom pools', phrases: '', exclusions: '', lookBack: '7d', frequency: '1d', minScore: '70', examples: '[]' };
     const failed = (status: number, draft: string) => ({ failure: { status, data: { errors: { draft }, values: { ...form, sites: [], providers: [] } } } });
-    // The app has no Claude key here, which a refused draft never gets to say.
+    // The app has no Claude key here, which a draft within the limit is told and one past it is not.
     await expectLimited(LIMITS.drafts, user.id, newSearch.draft!, '/app/searches/new?/draft', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Claude is not available yet.')), message => failed(429, message));
   });
 });

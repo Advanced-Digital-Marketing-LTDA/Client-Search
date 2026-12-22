@@ -12,7 +12,9 @@ const INVISIBLE = /\p{Cf}/gu;
 const PROFILE_HOSTS = 'instagram|facebook|fb|linkedin|tiktok|threads|twitter|x|github|reddit|telegram|t|wa|discord|linktr|calendly';
 const LINK = new RegExp(String.raw`\b(?:https?:\/\/|www\.)\S+|\b(?:${PROFILE_HOSTS})\.(?:com|net|me|gg|ee)\/\S+`, 'gi');
 const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,5}/gu;
-const SPELLED_EMAIL = /[\w.%+-]{1,64}(?:\s?[([{]\s?at\s?[)\]}]\s?[\w-]{1,63}(?:(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?|\sdot\s)[\w-]{2,63}){1,4}|\sat\s[\w-]{1,63}(?:\sdot\s[\w-]{2,63}){1,4})/gi;
+/** A word in brackets, as in "ana (at) studio [dot] com". */
+const bracketed = (word: string) => String.raw`\s?[([{]\s?${word}\s?[)\]}]\s?`;
+const SPELLED_EMAIL = new RegExp(String.raw`[\w.%+-]{1,64}(?:${bracketed('at')}[\w-]{1,63}(?:(?:\.|${bracketed('dot')}|\sdot\s)[\w-]{2,63}){1,4}|\sat\s[\w-]{1,63}(?:\sdot\s[\w-]{2,63}){1,4})`, 'gi');
 const HANDLE = /(?<![\p{L}\p{N}])(?:@[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]{0,62}[\p{L}\p{N}_])?|\/?u\/[\w-]{2,30})/giu;
 const NAMED_HANDLE = /\b(instagram|insta|ig|telegram|tg|whatsapp|snapchat|snap|discord|skype|signal)(\s?[:=]\s?)(?!\[)\S{2,64}/gi;
 
@@ -47,11 +49,14 @@ function isPhone(match: string, before: string): boolean {
   const groups = match.match(/\d+/g)!;
   if (groups.length === 1) return !CURRENCY_BEFORE.test(before) && (match.length >= 10 || Number(match) % 1000 !== 0);
   // An area code, an exchange and a line, whatever stands before them.
-  if (/ 3 3 4$/.test(['', ...groups.map(group => group.length)].join(' '))) return true;
+  if (['', ...groups.map(group => group.length)].join(' ').endsWith(' 3 3 4')) return true;
   return !groups.every(group => Number(group) % 50 === 0 && !group.startsWith('0')) && !groups.every(group => YEAR.test(group));
 }
 
-const CUE = /\b([Mm]y name is|[Nn]ame'?s|[Pp]osted by|[Ww]ritten by|[Aa]sk for|[Rr]egards|[Ss]incerely|[Cc]heers|[Mm]eu nome é|[Mm]e chamo|[Aa]tenciosamente|Mr|Mrs|Ms|Dr)([.,:;!]?\s+)\p{Lu}[\p{L}'’-]+(?:[ ]\p{Lu}[\p{L}'’-]+){0,2}/gu;
+const CUES = "[Mm]y name is|[Nn]ame'?s|[Pp]osted by|[Ww]ritten by|[Aa]sk for|[Rr]egards|[Ss]incerely|[Cc]heers|[Mm]eu nome é|[Mm]e chamo|[Aa]tenciosamente|Mr|Mrs|Ms|Dr";
+const NAME = String.raw`\p{Lu}[\p{L}'’-]+`;
+/** A name of up to three words after words that introduce one. */
+const CUE = new RegExp(String.raw`\b(${CUES})([.,:;!]?\s+)${NAME}(?: ${NAME}){0,2}`, 'gu');
 /** The US states' codes, but for the ones that are also words, such as OK. */
 const STATE_CODES = new Set('AL AK AZ AR CA CO CT DE FL GA ID IL IA KS KY LA MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split(' '));
 

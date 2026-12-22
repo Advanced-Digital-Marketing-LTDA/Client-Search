@@ -1,5 +1,6 @@
 <script lang="ts">
   import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import RefusedFields from '#lib/components/RefusedFields.svelte';
   import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   let { data, form } = $props();
@@ -27,7 +28,7 @@
       {#if rows > 0}<textarea {name} {rows} {...limits} {...describedBy(name)} value={values[name]}></textarea>{:else}<input {name} {...limits} {...describedBy(name)} value={values[name]} />{/if}
     </label>
     <p class="muted" id="{name}-hint">{hint}</p>
-    {#if errors[name]}<p class="error" id="{name}-error" role="alert">{errors[name]}</p>{/if}
+    {#if errors[name]}<p class="error" id="{name}-error">{errors[name]}</p>{/if}
   </div>
 {/snippet}
 
@@ -41,6 +42,7 @@
   {:else}
     <p>Claude reads this when it drafts your search phrases, scores what your searches find and writes reply ideas.</p>
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
+    <RefusedFields {errors} besides={['form']} refused="Your business profile was not saved" />
     <BrokenForm error={broken} />
     {#if form?.saved && !broken}<p class="success" role="status">Saved. <a href="/app/searches/new">Build a search</a></p>{/if}
     {#if form?.deleted && !broken}<p class="success" role="status">Deleted. Your searches now run on their offers alone.</p>{/if}
