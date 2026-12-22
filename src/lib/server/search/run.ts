@@ -63,13 +63,13 @@ export interface SearchOutcome {
 }
 
 /**
- * The calls a search takes on a provider: its sites' filters in groups as large as one call takes, by domain where the
- * provider takes no paths, and one call with no site filter when the open web is picked.
+ * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
+ * by domain where the provider takes no paths, and one call with no site filter when the open web is picked.
  */
-export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
+export function siteGroups(adapter: SearchAdapter, sites: readonly SiteId[]): SiteFilter[][] {
   const filters: SiteFilter[] = [];
   const seen = new Set<string>();
-  for (const filter of query.sites.flatMap(id => SITES[id].filters)) {
+  for (const filter of sites.flatMap(id => SITES[id].filters)) {
     const kept = adapter.paths ? filter : { domain: filter.domain, path: null };
     const key = JSON.stringify([kept.domain, kept.path]);
     if (seen.has(key)) continue;
@@ -79,8 +79,19 @@ export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof se
   const size = adapter.sitesPerCall ?? filters.length;
   const groups: SiteFilter[][] = [];
   for (let start = 0; start < filters.length; start += size) groups.push(filters.slice(start, start + size));
-  if (query.sites.includes('web')) groups.push([]);
-  return groups.map(group => ({ text: query.text, exclusions: query.exclusions, filters: group, window }));
+  if (sites.includes('web')) groups.push([]);
+  return groups;
+}
+
+/** The calls a search takes on a provider, one for each of its site groups. */
+export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
+  return siteGroups(adapter, query.sites).map(group => ({ text: query.text, exclusions: query.exclusions, filters: group, window }));
+}
+
+/** The picked sites a provider does not search; none when it searches all of them. */
+export function unsearchedSites(provider: SearchProviderId, sites: readonly SiteId[]): SiteId[] {
+  const only = ADAPTERS[provider].sites;
+  return only === null ? [] : sites.filter(site => !only.includes(site));
 }
 
 /** Whether the result's title or snippet holds any of the phrases, in any case. */
@@ -90,11 +101,10 @@ export const mentions = (found: Pick<Found, 'title' | 'snippet'>, phrases: reado
 type ValidQuery = z.output<typeof searchQuery>;
 
 /** Why the provider cannot run this query, or null when it can. */
-function refusalOf(adapter: SearchAdapter, query: ValidQuery, now: Date): string | null {
+function refusalOf(provider: SearchProviderId, query: ValidQuery, now: Date): string | null {
   const span = spanRefusal(query, now);
   if (span !== null) return span;
-  const only = adapter.sites;
-  const unsearched = only === null ? [] : query.sites.filter(site => !only.includes(site));
+  const unsearched = unsearchedSites(provider, query.sites);
   return unsearched.length > 0 ? `it does not search ${unsearched.map(site => SITES[site].name).join(', ')}` : null;
 }
 
@@ -123,7 +133,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
   if (!parsed.success) return fail(z.prettifyError(parsed.error));
   const query = parsed.data;
   const adapter = ADAPTERS[provider];
-  const refused = refusalOf(adapter, query, context.now);
+  const refused = refusalOf(provider, query, context.now);
   if (refused !== null) fail(refused);
   const key = await resolveProviderKey(context.db, logger, context.keys, workspaceId, provider);
   if (key === null) return fail('no key is there');

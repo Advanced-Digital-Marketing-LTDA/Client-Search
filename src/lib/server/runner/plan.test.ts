@@ -1,0 +1,108 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import type { SearchProviderId } from '../search/adapter.js';
+import { SITE_IDS } from '../search/sites.js';
+import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, nextSlot, queryHash, queryPlan } from './plan.js';
+
+const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
+const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('2100-01-01T00:00:00Z'), noInvalidDate: true });
+const word = fc.stringMatching(/^[a-z]{1,8}$/);
+
+describe('creditsFor', () => {
+  it('takes the scope’s credits per call, and one per X post on xAI', () => {
+    const perCall: Record<SearchProviderId, number> = { perplexity: 1, brightdata: 1, dataforseo: 1, parallel: 1, brave: 2, tavily: 2, youcom: 2, gemini: 3, exa: 3, xai: 0 };
+    fc.assert(
+      fc.property(fc.constantFrom(...providers), fc.nat(50), fc.nat(500), (provider, calls, postsFetched) => {
+        expect(creditsFor(provider, { calls, postsFetched })).toBe(perCall[provider] * calls + (provider === 'xai' ? postsFetched : 0));
+      })
+    );
+  });
+
+  it('asks a workspace to hold every call’s credits, and one X post more on xAI, before a run is made for it', () => {
+    expect(leastCreditsFor('gemini', 4)).toBe(12);
+    expect(leastCreditsFor('perplexity', 1)).toBe(1);
+    expect(leastCreditsFor('xai', 1)).toBe(1);
+    expect(leastCreditsFor('xai', 3)).toBe(1);
+  });
+});
+
+describe('nextSlot', () => {
+  it('is the first time after now on the frequency’s grid, so every query on one frequency runs together', () => {
+    fc.assert(
+      fc.property(time, fc.constantFrom(...FREQUENCIES), (now, frequency) => {
+        const slot = nextSlot(now, frequency).getTime();
+        const every = FREQUENCY_MS[frequency];
+        expect(slot % every).toBe(0);
+        expect(slot).toBeGreaterThan(now.getTime());
+        expect(slot - now.getTime()).toBeLessThanOrEqual(every);
+      })
+    );
+    expect(nextSlot(new Date('2026-12-21T15:00:00Z'), '15m')).toEqual(new Date('2026-12-21T15:15:00Z'));
+    expect(nextSlot(new Date('2026-12-21T15:14:59.999Z'), '15m')).toEqual(new Date('2026-12-21T15:15:00Z'));
+    expect(nextSlot(new Date('2026-12-21T15:00:00Z'), '1d')).toEqual(new Date('2026-12-22T00:00:00Z'));
+  });
+});
+
+describe('queryPlan and queryHash', () => {
+  const route = fc.record({ provider: fc.constantFrom(...providers), sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }) });
+  const exclusions = fc.array(word, { maxLength: 4 });
+
+  it('shares a query whatever the case, spacing and order of what it asks', () => {
+    fc.assert(
+      fc.property(fc.array(word, { minLength: 1, maxLength: 4 }), exclusions, route, fc.constantFrom(...FREQUENCIES), (words, left, each, frequency) => {
+        const plain = queryPlan(words.join(' '), left, each, frequency);
+        const messy = queryPlan(`  ${words.join('   ').toUpperCase()} `, [...left].reverse().map(phrase => ` ${phrase.toUpperCase()}`).concat(left), { ...each, sites: [...each.sites].reverse() }, frequency);
+        expect(messy).toEqual(plain);
+        expect(queryHash(messy, null)).toBe(queryHash(plain, null));
+        expect(queryHash(plain, null)).toMatch(/^[0-9a-f]{64}$/);
+      })
+    );
+  });
+
+  it('sorts the phrases to leave out and the sites by code unit', () => {
+    expect(queryPlan('x', ['zebra', 'Apple', 'mango'], { provider: 'perplexity', sites: ['web', 'reddit', 'jobBoards'] }, '1h')).toMatchObject({ exclusions: ['apple', 'mango', 'zebra'], sites: ['jobBoards', 'reddit', 'web'] });
+  });
+
+  it('keeps apart queries that ask another thing, on another provider, as often, or for a workspace on its own keys', () => {
+    const plan = queryPlan('need a pool builder', ['for hire'], { provider: 'perplexity', sites: ['reddit'] }, '1h');
+    const hashes = [
+      queryHash(plan, null),
+      queryHash({ ...plan, text: 'need a pool cleaner' }, null),
+      queryHash({ ...plan, exclusions: [] }, null),
+      queryHash({ ...plan, sites: ['reddit', 'web'] }, null),
+      queryHash({ ...plan, provider: 'brave' }, null),
+      queryHash({ ...plan, frequency: '15m' }, null),
+      queryHash(plan, '0b9f6a52-7c1c-4f39-9a57-4a3a8f0d5e11'),
+      queryHash(plan, '5d2b1c33-1e0a-4a7b-8f0e-2b6f9c4d7a10')
+    ];
+    expect(new Set(hashes).size).toBe(hashes.length);
+  });
+});
+
+describe('findLink', () => {
+  it('drops the fragment and tracking parameters and sorts the rest', () => {
+    expect(findLink('https://www.reddit.com/r/pools/comments/a/?utm_source=x&b=2&a=1&fbclid=z#reply')).toEqual({
+      url: 'https://www.reddit.com/r/pools/comments/a/?a=1&b=2',
+      urlHash: findLink('https://reddit.com/r/pools/comments/a?b=2&a=1').urlHash
+    });
+    expect(findLink('https://example.com/post?ref=abc').url).toBe('https://example.com/post?ref=abc');
+  });
+
+  it('stores one post once, through www or not, http or https, and with or without a trailing slash', () => {
+    const host = fc.stringMatching(/^[a-z]{1,10}\.(com|net)$/);
+    const path = fc.array(word, { maxLength: 3 }).map(parts => parts.join('/'));
+    fc.assert(
+      fc.property(host, path, fc.boolean(), fc.boolean(), fc.boolean(), (name, rest, www, secure, slash) => {
+        const link = `${secure ? 'https' : 'http'}://${www ? 'www.' : ''}${name}/${rest}${slash && rest ? '/' : ''}`;
+        const { url, urlHash } = findLink(link);
+        expect(urlHash).toBe(findLink(`https://${name}/${rest}`).urlHash);
+        expect(findLink(url)).toEqual({ url, urlHash });
+      })
+    );
+  });
+
+  it('keeps apart posts on other paths, sites and query values', () => {
+    const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
+    expect(new Set(hashes).size).toBe(hashes.length);
+  });
+});

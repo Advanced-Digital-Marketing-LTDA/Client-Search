@@ -24,7 +24,7 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 ## Worker
 
-The worker reads only these. It refuses to start, naming every bad variable, when one is invalid.
+The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches, so it needs the same provider settings as the web server.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
@@ -32,6 +32,9 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `LOG_LEVEL` | No | As for the web server. Unset means `debug`. |
 | `HOST` | No | Where the worker answers its health check. The image sets `0.0.0.0`. |
 | `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
+| `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
+| `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
+| The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider. |
 
 ## Sign-in and email
 
@@ -48,9 +51,9 @@ Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made
 
 ## Deployment mode and provider keys
 
-The web server reads these. `DEPLOYMENT_MODE` decides whose keys each search and AI call uses:
+The web server and the worker read these. `DEPLOYMENT_MODE` decides whose keys each search and AI call uses, and whether searches take credits:
 
-- `hosted`: the ClientSearch service. Workspaces on a hosted plan use the app's own keys below and pay in credits. Lifetime workspaces use the keys they save under Settings, Provider keys, except for Telegram alerts, which stay on the app's bot.
+- `hosted`: the ClientSearch service. Workspaces on a hosted plan use the app's own keys below and pay in credits ([SEARCH.md](SEARCH.md#credits)). Lifetime workspaces use the keys they save under Settings, Provider keys, except for Telegram alerts, which stay on the app's bot.
 - `self-hosted`: a server someone runs for themselves. Every workspace uses the keys it saves under Settings, Provider keys, Telegram included, and the app keys below are refused.
 
 A source turns on once the key it needs is there, and stays off without one.
@@ -60,7 +63,7 @@ A source turns on once the key it needs is there, and stays off without one.
 | `DEPLOYMENT_MODE` | Yes | `hosted` or `self-hosted`, as above. |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | 32 random bytes in base64 that encrypt the provider keys workspaces save. Make one with `openssl rand -base64 32`; it must differ from `TOTP_ENCRYPTION_KEY`. Changing it makes every saved key unreadable, and each search that needs one then fails with an error naming this variable, so keep it with the database backups. |
 
-The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is optional; leave out a provider to keep its source off. At startup the server logs a warning naming every provider left out. Paste each value as the provider's dashboard shows it, with no spaces.
+The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is optional; leave out a provider to keep its source off. At startup the web server and the worker each log a warning naming every provider left out. Paste each value as the provider's dashboard shows it, with no spaces.
 
 | Variable | Provider | What it turns on |
 | --- | --- | --- |

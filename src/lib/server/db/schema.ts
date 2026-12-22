@@ -1,6 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
-import { bigint, boolean, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { SearchProviderId } from '../search/adapter.js';
+import type { SiteId } from '../search/sites.js';
+import { FREQUENCIES, LOOK_BACKS, type SearchRoute } from '../runner/plan.js';
+import { bigint, boolean, check, customType, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -23,8 +26,10 @@ export const finds = pgTable(
     url: text('url').notNull(),
     urlHash: text('url_hash').notNull().unique(),
     site: text('site').notNull(),
-    title: text('title').notNull(),
-    snippet: text('snippet').notNull(),
+    /** Null for a post with no title of its own, such as a Mastodon or Bluesky post. */
+    title: text('title'),
+    /** Never written: a post's text is read once for scoring and never stored. No release before this column became nullable stored finds. */
+    snippet: text('snippet'),
     publishedAt: timestamp('published_at', { withTimezone: true }),
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -50,6 +55,8 @@ export const workspaceFinds = pgTable(
     notes: text('notes'),
     valueWonCents: integer('value_won_cents'),
     savedAt: timestamp('saved_at', { withTimezone: true }),
+    /** The search that brought the find to this workspace first; null once that search is deleted. */
+    searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -373,4 +380,138 @@ export const providerKeys = pgTable(
     savedAt: timestamp('saved_at', { withTimezone: true }).notNull()
   },
   table => [primaryKey({ columns: [table.workspaceId, table.provider] })]
+);
+
+export const lookBack = pgEnum('look_back', LOOK_BACKS);
+export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
+
+/**
+ * A workspace's saved search: the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
+ * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs
+ * pick up from the last.
+ */
+export const searches = pgTable(
+  'searches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    phrases: text('phrases').array().notNull(),
+    exclusions: text('exclusions').array().notNull(),
+    routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
+    lookBack: lookBack('look_back').notNull(),
+    frequency: searchFrequency('frequency').notNull(),
+    createdAt: createdAt(),
+    pausedAt: timestamp('paused_at', { withTimezone: true })
+  },
+  table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
+);
+
+/**
+ * One provider call plan, run on a schedule. Searches that ask the same thing of the same provider as often share it
+ * by `hash` when they run on the app's keys (`workspace_id` null); a workspace on its own keys has its own. Each run
+ * covers the time from `covered_until` to its slot.
+ */
+export const queries = pgTable(
+  'queries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    hash: text('hash').notNull().unique(),
+    workspaceId: uuid('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
+    provider: text('provider').$type<SearchProviderId>().notNull(),
+    text: text('text').notNull(),
+    exclusions: text('exclusions').array().notNull(),
+    sites: text('sites').array().$type<SiteId[]>().notNull(),
+    frequency: searchFrequency('frequency').notNull(),
+    createdAt: createdAt(),
+    coveredUntil: timestamp('covered_until', { withTimezone: true }).notNull(),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull()
+  },
+  table => [index('queries_next_run_at_idx').on(table.nextRunAt), check('queries_hash_is_sha256', sql`${table.hash} ~ '^[0-9a-f]{64}$'`)]
+);
+
+/** Which queries each search runs. A link's own first run looks back over the search's look-back, once. */
+export const searchQueries = pgTable(
+  'search_queries',
+  {
+    searchId: uuid('search_id')
+      .notNull()
+      .references(() => searches.id, { onDelete: 'cascade' }),
+    queryId: uuid('query_id')
+      .notNull()
+      .references(() => queries.id, { onDelete: 'cascade' }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull(),
+    backfilledAt: timestamp('backfilled_at', { withTimezone: true })
+  },
+  table => [primaryKey({ columns: [table.searchId, table.queryId] }), index('search_queries_query_id_idx').on(table.queryId)]
+);
+
+/** A run is skipped when no search on it can take its results, such as when none has the credits. */
+export const runStatus = pgEnum('run_status', ['started', 'done', 'failed', 'skipped']);
+
+/**
+ * One run of a query, recorded before the provider is called, so a run a worker lost is still on record. A first run
+ * is for one search (`search_id`); a scheduled run is for every search on the query. Each searches from `since` up to
+ * the time it is made, which `until` holds once it is done.
+ */
+export const queryRuns = pgTable(
+  'query_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    queryId: uuid('query_id')
+      .notNull()
+      .references(() => queries.id, { onDelete: 'cascade' }),
+    searchId: uuid('search_id').references(() => searches.id, { onDelete: 'cascade' }),
+    since: timestamp('since', { withTimezone: true }).notNull(),
+    until: timestamp('until', { withTimezone: true }).notNull(),
+    status: runStatus('status').notNull().default('started'),
+    calls: integer('calls'),
+    postsFetched: integer('posts_fetched'),
+    finds: integer('finds'),
+    error: text('error'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true })
+  },
+  table => [
+    index('query_runs_query_id_idx').on(table.queryId, table.startedAt),
+    check('query_runs_span', sql`${table.since} < ${table.until}`),
+    check('query_runs_finished_when_ended', sql`(${table.status} = 'started') = (${table.finishedAt} is null)`)
+  ]
+);
+
+/** A change to a workspace's credits: a grant is positive, a charge for a run negative. The balance is their sum. */
+export const creditEntries = pgTable(
+  'credit_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    amount: integer('amount').notNull(),
+    reason: text('reason').notNull(),
+    runId: uuid('run_id').references(() => queryRuns.id, { onDelete: 'set null' }),
+    createdAt: createdAt()
+  },
+  table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
+);
+
+/** Paid search calls, X posts read and credits charged, per workspace, provider and UTC day. */
+export const usageDays = pgTable(
+  'usage_days',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    day: date('day', { mode: 'string' }).notNull(),
+    provider: text('provider').$type<SearchProviderId>().notNull(),
+    calls: integer('calls').notNull(),
+    postsFetched: integer('posts_fetched').notNull(),
+    credits: integer('credits').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.day, table.provider] }),
+    check('usage_days_not_negative', sql`${table.calls} >= 0 and ${table.postsFetched} >= 0 and ${table.credits} >= 0`)
+  ]
 );

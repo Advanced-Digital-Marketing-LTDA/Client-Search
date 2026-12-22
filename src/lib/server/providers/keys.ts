@@ -4,13 +4,24 @@ import { z } from 'zod';
 import { open, seal } from '../auth/secret-box.js';
 import type { Queryable } from '../db/client.js';
 import { providerKeys, workspaces } from '../db/schema.js';
-import { credentialValue, keySourceFor, PROVIDER_IDS, PROVIDERS, type Credentials, type DeploymentMode, type KeySource, type ProviderId } from './registry.js';
+import { appKeysOf, credentialValue, keySourceFor, PROVIDER_IDS, PROVIDERS, type Credentials, type DeploymentMode, type KeySource, type ProviderId } from './registry.js';
 
 /** What deciding on a key needs: where the app runs, its own keys on the hosted service, and the key that seals saved ones. */
 export interface KeySettings {
   mode: DeploymentMode;
   appKeys: Partial<Record<ProviderId, Credentials>>;
   sealKey: Buffer;
+}
+
+/** The validated settings a process that reaches providers reads: the web server's and the worker's. */
+export type ProviderEnv = Readonly<Record<string, unknown>> & { DEPLOYMENT_MODE: DeploymentMode; PROVIDER_KEY_ENCRYPTION_KEY: Buffer };
+
+/** The key settings from the environment. Warns when the hosted service lacks an app key, which keeps that provider off. */
+export function keySettingsOf(env: ProviderEnv, logger: Logger): KeySettings {
+  const keys: KeySettings = { mode: env.DEPLOYMENT_MODE, appKeys: appKeysOf(env), sealKey: env.PROVIDER_KEY_ENCRYPTION_KEY };
+  const withoutAppKey = PROVIDER_IDS.filter(provider => !(provider in keys.appKeys));
+  if (keys.mode === 'hosted' && withoutAppKey.length > 0) logger.warn({ providers: withoutAppKey }, 'Hosted providers with no app key stay off for every workspace not on the lifetime plan');
+  return keys;
 }
 
 export interface ResolvedKey {

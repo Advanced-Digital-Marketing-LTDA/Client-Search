@@ -262,19 +262,31 @@ describe('database URLs', () => {
 });
 
 describe('loadWorkerEnv', () => {
-  it('reads the database, log level and health check address, listening where the image says by default', () => {
-    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, SMTP_URL: db.SMTP_URL })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000 });
-    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: '4331' })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: 4331 });
-    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '65535' }).PORT).toBe(65_535);
-    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '1' }).PORT).toBe(1);
+  const providers = { DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY };
+  const parsedProviders = { DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY };
+
+  it('reads the database, log level, health check address and provider settings, listening where the image says by default', () => {
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, SMTP_URL: db.SMTP_URL, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: '4331', ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'warn', HOST: '127.0.0.1', PORT: 4331, ...parsedProviders });
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '65535', ...providers }).PORT).toBe(65_535);
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '1', ...providers }).PORT).toBe(1);
+    expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, PERPLEXITY_API_KEY: 'pplx-app' }).PERPLEXITY_API_KEY).toBe('pplx-app');
   });
 
   it('names every bad setting at once', () => {
-    expect(() => loadWorkerEnv({ DATABASE_URL: 'postgres://a:p@db/x?sslmode=require', LOG_LEVEL: 'loud', HOST: '', PORT: '65536' })).toThrow(
+    expect(() => loadWorkerEnv({ DATABASE_URL: 'postgres://a:p@db/x?sslmode=require', LOG_LEVEL: 'loud', HOST: '', PORT: '65536', ...providers })).toThrow(
       /^Invalid environment: DATABASE_URL: .*; LOG_LEVEL: .*; HOST: must name the address to listen on, such as 0\.0\.0\.0; PORT: /
     );
-    for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port })).toThrow(/^Invalid environment: PORT: /);
-    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: /);
+    for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port, ...providers })).toThrow(/^Invalid environment: PORT: /);
+    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
+  });
+
+  it('checks the app keys as the web server does', () => {
+    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow('Invalid environment: BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY, or both left unset');
+    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, DEPLOYMENT_MODE: 'self-hosted', PERPLEXITY_API_KEY: 'pplx-app' })).toThrow(
+      'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
+    );
+    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '0', ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow(/PORT: .*BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY/);
   });
 });
 

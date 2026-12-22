@@ -20,6 +20,8 @@
         <tr><td>Your email address, a hash of your password (Argon2id; we never store the password itself), whether you confirmed your email, and which version of these terms you accepted and when</td><td>To give you an account and sign you in</td><td>Performance of a contract (art. 7, V)</td><td>Until you delete your account</td></tr>
         <tr><td>Two-factor sign-in: your authenticator-app secret (encrypted), your passkeys’ public keys and the names you give them, and hashes of your recovery codes</td><td>To protect your account</td><td>Performance of a contract (art. 7, V)</td><td>Until you remove them or delete your account</td></tr>
         <tr><td>Provider keys you save, on the lifetime plan or a self-hosted server: the keys for search and AI services such as Perplexity or Anthropic, stored encrypted, and when you saved each</td><td>To run your searches and AI on your own provider accounts</td><td>Performance of a contract (art. 7, V)</td><td>Until you remove them or delete your account</td></tr>
+        <tr><td>Your saved searches: their names, the phrases of people looking to hire, the phrases to leave out, the search services and sites they use, how far back their first run looks and how often they run</td><td>To run your searches</td><td>Performance of a contract (art. 7, V)</td><td>Until you delete the search or your account</td></tr>
+        <tr><td>Credits and usage: each credit added to or taken from your workspace, and for each day and search service, the searches sent, the X posts read and the credits used</td><td>To charge for your searches and show you what they used</td><td>Performance of a contract (art. 7, V)</td><td>Until you delete your account</td></tr>
         <tr><td>Sessions: a record of each device you are signed in on</td><td>To keep you signed in</td><td>Performance of a contract (art. 7, V)</td><td>Until you sign out or the session expires, at most 30 days after your last visit</td></tr>
         <tr><td>Sign-in, email confirmation and password reset links: your email address and a hash of the link</td><td>To send you the link you asked for</td><td>Performance of a contract (art. 7, V)</td><td>Until the link expires, after 15 minutes to 24 hours</td></tr>
         <tr><td>Access log: your account, your IP address, the page you opened and the time, for each request while you are signed in</td><td>The Marco Civil da Internet (Law 12.965/2014, art. 15) requires it</td><td>Legal obligation (art. 7, II)</td><td>6 months. The log is confidential and released only by court order.</td></tr>
@@ -31,10 +33,14 @@
   </div>
   <p>We delete data once its purpose is met, as the LGPD requires (arts. 15 and 16). A daily job deletes expired sessions and links, rate-limit counters, and log entries older than 6 months.</p>
 
+  <h2>Public posts ClientSearch finds</h2>
+  <p>For each public post, job or gig a search service returns for a search, ClientSearch keeps its link, its site, its title when it has one and the date it was posted. It never keeps the post’s text, its comments or the page it links to, and never visits that page. The legal basis is legitimate interest (art. 7, IX), for posts their authors made public (art. 7, §4). A find no workspace saved is deleted 90 days after ClientSearch found it, and a hash of its link is kept so the same post is not found again.</p>
+
   <h2>Who processes data for us</h2>
   <ul>
     <li>{legal.hosting}: hosts the app and its database.</li>
     <li>{legal.emailProvider}: delivers the emails we send you.</li>
+    <li>The search services your searches run on (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily and Exa): receive each search’s phrases, sites and dates, never your email or account. On the lifetime plan or a self-hosted server, these are your own accounts with them.</li>
   </ul>
   <p>We do not sell your data or share it for advertising. We disclose it to authorities only when the law or a court order requires it.</p>
 

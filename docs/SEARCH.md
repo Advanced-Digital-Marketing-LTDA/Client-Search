@@ -49,6 +49,29 @@ Gemini gives each source as a link through Google's redirect (`vertexaisearch.cl
 
 A refused call (any status that is not OK), a body that stops arriving, a body that is not JSON, or a body that does not fit the provider's documented shape fails the search. So do a DataForSEO status other than 20000, an xAI answer whose status is not `completed`, and a Gemini answer that stopped for any reason other than `STOP`. The status is checked before the body is read, and a refused call's body is read only for the log. The log line names the provider, the status and the body, or the provider's own message for a DataForSEO or xAI status; the error names only the status, so a provider's own words never reach a page. The `Search stopped` line says how many calls had begun. Calls never follow a redirect, so a key in a request's headers cannot go to another host. A single result that does not fit is left out, and the count is logged at `warn`.
 
+## Runs
+
+Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves a workspace's search and links it to one query for each of its buyer phrases on each of its providers. A query is what one provider call plan asks: the phrase, the phrases to leave out and the sites, in lower case with single spaces, and how often it runs. Searches on the app's keys that ask the same thing as often share one query by its hash, so the provider is asked once for all of them. A lifetime workspace and every workspace on a self-hosted server keep their own queries, on their own keys.
+
+- **Times.** Every query on one frequency (every 15 or 30 minutes, every 1, 3, 6 or 12 hours, daily or weekly) is due at the same times, whole intervals from midnight UTC: hourly runs come on the hour, daily ones at midnight UTC and weekly ones on Thursdays at midnight UTC. Every minute the worker's `search-dispatch` job records a run for each due query in `query_runs`, before any provider is called, and queues a `search-run` job for it in the same transaction.
+- **Spans.** A query's run searches from where its last finished run left off (`covered_until`) up to the time the run is made, so a failed or skipped run's span is picked up by the next one, at most 30 days back. A query with a run still going waits for it. A search link's first run looks back over the search's look-back and is the search's own: its finds and charge go to that search's workspace only.
+- **Finds.** A run stores each find once by its link, without the fragment or tracking parameters; its hash also ignores `www.`, the scheme and a trailing slash. It keeps the link, site, title and date, never the text. A link whose find the retention sweep deleted (`expired_finds`) is not stored again. Each workspace on the query gets the find once, marked with its first search on the query.
+- **Who gets a run.** A run is for each workspace with a search on the query that is not paused. A workspace whose run takes credits and that holds fewer than the run's fewest is left out, logged at `info`. A query no workspace can take a run of moves to its next time without one; a queued run left with no workspace is marked `skipped`. A query no search uses any more is deleted at the next dispatch.
+- **Failures.** A failed call fails the run's attempt, logged at `warn`, and the queue tries it again; on its last of 3 attempts the run is marked `failed` with the error, and no credits are taken. A run whose job failed for good without marking it is marked `failed` by the next dispatch, logged at `error`. A first run that failed is queued again by the first dispatch a run of its query's frequency after it failed, such as an hour later for an hourly search. One query that cannot be dispatched is logged and the others go on; the dispatch job then fails, so the queue records it.
+
+## Credits
+
+Searches on the app's keys, on the hosted service, take credits once their run finishes; the lifetime plan and self-hosted servers take none. Each workspace a shared run is for is charged the run's full credits, the same as running it alone. Each charge is a row in `credit_entries`, and a workspace's balance is the sum of its rows. `usage_days` adds up each workspace's calls, X posts read and credits per UTC day and provider, on every plan.
+
+| Provider | Credits |
+| --- | --- |
+| Perplexity, Bright Data, DataForSEO, Parallel | 1 a call |
+| Brave, Tavily, You.com | 2 a call |
+| Gemini, Exa | 3 a call |
+| xAI | 1 for each X post read |
+
+A workspace must hold a run's credits for every call, and one X post on xAI, before a run is made for it. Just before it calls the provider, the run locks the workspace and sets those credits aside as a `search run hold` row, so two runs made at the same time cannot spend the same credits. When the run finishes, the hold becomes its charge; when an attempt fails or is lost, the hold is given back. How many posts an xAI call reads is known only once it answers, so an xAI run can take a balance below zero.
+
 ## Tests
 
 `src/lib/server/testing/search-stand-in.ts` is a real HTTP server on the test machine that stands in for the providers. Tests queue the answer for each provider's endpoint, written from the provider's documented response, and read back what was sent.
