@@ -8,8 +8,7 @@ import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import type { KeySettings } from '../providers/keys.js';
 import { keySourceFor } from '../providers/registry.js';
-import type { SearchEndpoints } from '../search/adapter.js';
-import type { Found } from '../search/adapter.js';
+import type { Found, SearchEndpoints } from '../search/adapter.js';
 import { ADAPTERS, searchProvider, siteGroups } from '../search/run.js';
 import type { SiteId } from '../search/sites.js';
 import { isoDay } from '../search/window.js';
@@ -77,6 +76,28 @@ export async function creditBalance(db: Queryable, workspaceId: string): Promise
   return value;
 }
 
+/** A run whose fewest credits are set aside before it calls its provider, adding each hold's id to `ids`. */
+interface Hold {
+  runId: string;
+  now: Date;
+  ids: string[];
+}
+
+/** Whether the workspace holds the run's fewest credits, which are then set aside when there is a run to hold for. */
+async function setAside(db: Queryable, logger: Logger, queryId: string, workspaceId: string, least: number, hold: Hold | null): Promise<boolean> {
+  const balance = await creditBalance(db, workspaceId);
+  if (balance < least) {
+    logger.info({ queryId, workspaceId, balance, least }, 'Run left out a workspace: not enough credits');
+    return false;
+  }
+  if (hold !== null) {
+    const [held] = await db.insert(creditEntries).values({ workspaceId, amount: -least, reason: HOLD_REASON, runId: hold.runId, createdAt: hold.now }).returning({ id: creditEntries.id });
+    if (!held) throw new Error('insert returned no hold');
+    hold.ids.push(held.id);
+  }
+  return true;
+}
+
 /**
  * The workspaces a run of the query is for: each with a search on it that is not paused, or only `searchId`'s for a
  * first run. A workspace whose run takes credits and that holds fewer than the run's fewest is left out, and so is a
@@ -84,7 +105,7 @@ export async function creditBalance(db: Queryable, workspaceId: string): Promise
  * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
  * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
  */
-export async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mode'], query: Query, searchId: string | null, hold: { runId: string; now: Date; ids: string[] } | null = null): Promise<Recipient[]> {
+export async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mode'], query: Query, searchId: string | null, hold: Hold | null = null): Promise<Recipient[]> {
   const linked = await db
     .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt })
     .from(searchQueries)
@@ -116,18 +137,7 @@ export async function recipientsOf(db: Queryable, logger: Logger, mode: KeySetti
       continue;
     }
     const charged = mode === 'hosted' && source === 'app';
-    if (charged) {
-      const balance = await creditBalance(db, link.workspaceId);
-      if (balance < least) {
-        logger.info({ queryId: query.id, workspaceId: link.workspaceId, balance, least }, 'Run left out a workspace: not enough credits');
-        continue;
-      }
-      if (hold !== null) {
-        const [held] = await db.insert(creditEntries).values({ workspaceId: link.workspaceId, amount: -least, reason: HOLD_REASON, runId: hold.runId, createdAt: hold.now }).returning({ id: creditEntries.id });
-        if (!held) throw new Error('insert returned no hold');
-        hold.ids.push(held.id);
-      }
-    }
+    if (charged && !(await setAside(db, logger, query.id, link.workspaceId, least, hold))) continue;
     recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, charged });
   }
   return recipients;

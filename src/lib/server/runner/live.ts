@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
 import { queries, searches, searchQueries, streamCursors } from '../db/schema.js';
 import type { KeySettings } from '../providers/keys.js';
-import { blueskyFind, JetstreamStopped, listenToJetstream, type BlueskyPost } from '../sources/jetstream.js';
+import { blueskyFind, JetstreamStopped, listenToJetstream, waitFor, type BlueskyPost } from '../sources/jetstream.js';
 import { LIVE_SOURCE } from './plan.js';
 import { deliver, recipientsOf } from './runs.js';
 
@@ -33,7 +33,7 @@ export const LIVE_SETTINGS: Omit<LiveSettings, 'endpoint' | 'mode'> = { retry: {
 type Query = typeof queries.$inferSelect;
 
 /** The Bluesky queries at least one search that is not paused runs. */
-async function liveQueries(db: Database): Promise<Query[]> {
+function liveQueries(db: Database): Promise<Query[]> {
   return db
     .select()
     .from(queries)
@@ -62,12 +62,6 @@ async function savePlace(db: Database, logger: Logger, cursor: number, now: Date
   await saveCursor(db, cursor, now);
   logger.debug({ cursor }, 'Bluesky place saved');
 }
-
-/** Resolves after `ms`, or as soon as the signal stops the listener. */
-const waitFor = (ms: number, signal: AbortSignal) => {
-  const either = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
-  return new Promise<void>(resolve => either.addEventListener('abort', () => resolve(), { once: true }));
-};
 
 /**
  * Reads Bluesky's live stream until the signal stops it, and gives each new post to every workspace with a search

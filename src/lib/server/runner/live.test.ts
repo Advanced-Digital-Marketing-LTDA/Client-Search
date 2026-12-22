@@ -1,13 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { finds, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
 import type { KeySettings } from '../providers/keys.js';
 import { JetstreamStopped, MAX_UNREADABLE } from '../sources/jetstream.js';
 import { appConnection } from '../testing/database.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { BLUESKY_STREAM, listenToBluesky, type LiveSettings } from './live.js';
+import { deliver } from './runs.js';
 import { saveSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -22,6 +24,8 @@ afterAll(async () => {
 
 const keys: KeySettings = { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' } }, sealKey: randomBytes(32) };
 const settingsOf = (overrides: Partial<LiveSettings> = {}): LiveSettings => ({ endpoint: standIn.endpoint, mode: 'hosted', retry: { firstMs: 10, maxMs: 40 }, idleMs: 5_000, restartMs: 10, giveUpAfter: 3, reloadMs: 0, saveMs: 0, ...overrides });
+/** After every date the runner's tests dispatch at, so they never reach these searches' queries and first runs. */
+const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomUUID().slice(0, 8)}`;
 const search = (phrase: string): NewSearch => ({ name: 'Deck leads', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
@@ -46,11 +50,11 @@ describe('listenToBluesky', () => {
     await db.delete(streamCursors).where(eq(streamCursors.stream, BLUESKY_STREAM));
     const [matched, alsoMatched, paused, other] = [await newWorkspace(), await newWorkspace(), await newWorkspace(), await newWorkspace()];
     const [phrase, otherPhrase] = [newPhrase(), newPhrase()];
-    const matchedSearch = await saveSearch(db, captureLogs().logger, keys, matched, search(phrase), new Date());
-    const alsoMatchedSearch = await saveSearch(db, captureLogs().logger, keys, alsoMatched, search(phrase), new Date());
-    const pausedSearch = await saveSearch(db, captureLogs().logger, keys, paused, search(phrase), new Date());
+    const matchedSearch = await saveSearch(db, captureLogs().logger, keys, matched, search(phrase), SAVED_AT);
+    const alsoMatchedSearch = await saveSearch(db, captureLogs().logger, keys, alsoMatched, search(phrase), SAVED_AT);
+    const pausedSearch = await saveSearch(db, captureLogs().logger, keys, paused, search(phrase), SAVED_AT);
     await db.update(searches).set({ pausedAt: new Date() }).where(eq(searches.id, pausedSearch));
-    const otherSearch = await saveSearch(db, captureLogs().logger, keys, other, search(otherPhrase), new Date());
+    const otherSearch = await saveSearch(db, captureLogs().logger, keys, other, search(otherPhrase), SAVED_AT);
     const first = listen(settingsOf());
     const connection = await standIn.connection();
     expect(connection.query.get('cursor')).toBeNull();
@@ -86,14 +90,14 @@ describe('listenToBluesky', () => {
     const clock = () => now;
     const [early, late] = [await newWorkspace(), await newWorkspace()];
     const [earlyPhrase, latePhrase] = [newPhrase(), newPhrase()];
-    await saveSearch(db, captureLogs().logger, keys, early, search(earlyPhrase), now);
+    await saveSearch(db, captureLogs().logger, keys, early, search(earlyPhrase), SAVED_AT);
     const listening = listen(settingsOf({ reloadMs: 60_000, saveMs: 5_000 }), clock);
     const connection = await standIn.connection();
     connection.send(jetstreamPost(10, {}, earlyPhrase));
     await expect.poll(() => findsOf(early), { timeout: 5_000 }).toHaveLength(1);
     expect(await savedCursor()).toBeNull();
     // Saved after the searches were read, so it is matched only once they are read again.
-    await saveSearch(db, captureLogs().logger, keys, late, search(latePhrase), now);
+    await saveSearch(db, captureLogs().logger, keys, late, search(latePhrase), SAVED_AT);
     connection.send(jetstreamPost(11, {}, latePhrase));
     connection.send(jetstreamPost(12, {}, `${earlyPhrase} twice`));
     await expect.poll(() => findsOf(early), { timeout: 5_000 }).toHaveLength(2);
@@ -110,7 +114,7 @@ describe('listenToBluesky', () => {
   it('logs a failure of the stream and listens again from the last event it read', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
-    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), new Date());
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const listening = listen(settingsOf());
     const connection = await standIn.connection();
     connection.send(jetstreamPost(20, {}, phrase));
@@ -127,7 +131,7 @@ describe('listenToBluesky', () => {
   it('gives up, failing the worker, once it fails again and again on the same post, without passing that post', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
-    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), new Date());
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const own = appConnection();
     const listening = listen(settingsOf({ reloadMs: 60_000 }), () => new Date(), own.db);
     const connection = await standIn.connection();
@@ -145,5 +149,28 @@ describe('listenToBluesky', () => {
     expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener gave up: it failed on the same event again and again', cursor: 30, failures: 3 }));
     expect(listening.logs.lines().filter(line => line.msg === 'Bluesky listener stopped on a failure; it listens again after a wait')).toHaveLength(2);
     expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
+  it('stops when told to while a post it is storing fails, rather than waiting to listen again', async () => {
+    const workspaceId = await newWorkspace();
+    const phrase = newPhrase();
+    await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
+    const name = `live-stop-${randomUUID().slice(0, 8)}`;
+    const own = appConnection(name);
+    const listening = listen(settingsOf(), () => new Date(), own.db);
+    const connection = await standIn.connection();
+    // The same find, stored but not committed, holds the listener's insert until its query is cancelled.
+    await db.transaction(async tx => {
+      await deliver(tx, [{ url: postUrl(40), title: null, published: { at: new Date(), precision: 'time' }, site: 'bluesky' }], [], new Date());
+      connection.send(jetstreamPost(40, {}, phrase));
+      await expect.poll(() => sessionsWaitingForLock(db, name, finds), { timeout: 5_000 }).toBe(1);
+      listening.stop.abort();
+      await tx.execute(sql`select pg_cancel_backend(pid) from pg_stat_activity where application_name = ${name}`);
+      await listening.done;
+    });
+    expect(listening.logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Bluesky listener stopped on a failure; it listens again after a wait' }));
+    expect(listening.logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Bluesky listener stopped' });
+    expect(await findsOf(workspaceId)).toEqual([]);
+    await own.pool.end();
   });
 });
