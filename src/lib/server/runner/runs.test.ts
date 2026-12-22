@@ -865,6 +865,29 @@ describe('shared queries', () => {
     }
   });
 
+  it('gives the other workspaces of a shared run its finds when one of them is deleted while it calls', async () => {
+    const now = nextNow();
+    const [leaving, staying] = [await newWorkspace(), await newWorkspace()];
+    const shared = search({ offer: `Pools ${randomWord()}` });
+    const searchIds: string[] = [];
+    for (const workspaceId of [leaving, staying]) {
+      await grant(workspaceId, 5);
+      searchIds.push(await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, shared, new Date(now.getTime() - HOUR_MS)));
+    }
+    const [query] = await queriesOf(searchIds[1]!);
+    const [run] = await db.insert(queryRuns).values({ queryId: query!.id, searchId: null, since: new Date(now.getTime() - HOUR_MS), until: now, startedAt: now }).returning();
+    const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
+    standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(url), delayMs: 400 });
+    const before = standIn.received().length;
+    const running = runOnce(runnerOf('hosted'), run!.id, now);
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+    await db.delete(workspaces).where(eq(workspaces.id, leaving));
+    expect(await running).toMatchObject({ status: 'done', finds: 1 });
+    expect(await findsOf(leaving)).toEqual([]);
+    expect(await findsOf(staying)).toMatchObject([{ url, searchId: searchIds[1] }]);
+    expect(await creditBalance(db, staying)).toBe(4);
+  });
+
   it('gives back only the credits its own attempt set aside when it fails, not those of an attempt that took over', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
