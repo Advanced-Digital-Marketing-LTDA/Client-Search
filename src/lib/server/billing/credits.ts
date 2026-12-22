@@ -60,10 +60,20 @@ async function monthsOf(db: Queryable, workspaceId: string) {
   return { months, held };
 }
 
-/** Takes back what is left of a workspace's plan credits of the months that ran out by `end`. The caller has locked its credits. */
-async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: Date, end: (expiresAt: Date) => boolean): Promise<void> {
-  const { months } = await monthsOf(tx, workspaceId);
-  for (const { id, used, left } of months.filter(month => end(month.expiresAt))) {
+/**
+ * Takes back what is left of a workspace's plan credits of the months that are `over`. While it holds credits those
+ * months only run out now: the worker takes them back once it is known what the run or reply idea that holds them took.
+ * The caller has locked its credits.
+ */
+async function expire(tx: Queryable, logger: Logger, workspaceId: string, now: Date, over: (expiresAt: Date) => boolean): Promise<void> {
+  const { months, held } = await monthsOf(tx, workspaceId);
+  const ended = months.filter(month => over(month.expiresAt));
+  if (held > 0 && ended.length > 0) {
+    await tx.update(creditEntries).set({ expiresAt: sql`least(${creditEntries.expiresAt}, ${now})` }).where(inArray(creditEntries.id, ended.map(({ id }) => id)));
+    logger.info({ workspaceId, held }, 'Plan credits not taken back yet: some are held');
+    return;
+  }
+  for (const { id, used, left } of ended) {
     if (left > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -left, reason: EXPIRED_REASON, createdAt: now });
     await tx.update(creditEntries).set({ expiredAt: now }).where(eq(creditEntries.id, id));
     // What this month paid for is not taken off the others too.
@@ -99,19 +109,13 @@ export const grantPack = (tx: Queryable, logger: Logger, pack: Bought, now: Date
 export const grantMonth = (db: Database, logger: Logger, month: Bought, expiresAt: Date, now: Date): Promise<void> =>
   db.transaction(tx => grant(tx, logger, month, PLAN_REASON, expiresAt, now, () => expire(tx, logger, month.workspaceId, now, end => end < expiresAt)));
 
-/**
- * Takes back what is left of every month's plan credits that ran out by now. A workspace with credits held waits for the
- * next time, when it is known what the run or reply idea that holds them took. One workspace that fails does not stop
- * the others.
- */
+/** Takes back what is left of every month's plan credits that ran out by now. One workspace that fails does not stop the others. */
 export async function expirePlanCredits(db: Database, logger: Logger, now: Date, signal: AbortSignal): Promise<void> {
   const due = await db.selectDistinct({ workspaceId: creditEntries.workspaceId }).from(creditEntries).where(expiring(lte(creditEntries.expiresAt, now)));
   await eachAlone(logger, 'expire plan credits', due, signal, ({ workspaceId }) =>
     db.transaction(async tx => {
       await lockCredits(tx, workspaceId);
-      const { held } = await charges(tx, workspaceId);
-      if (held > 0) logger.info({ workspaceId, held }, 'Plan credits not taken back yet: some are held');
-      else await expire(tx, logger, workspaceId, now, end => end <= now);
+      await expire(tx, logger, workspaceId, now, end => end <= now);
     })
   );
 }

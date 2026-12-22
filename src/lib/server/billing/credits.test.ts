@@ -66,7 +66,9 @@ describe('credits', () => {
             if (each.kind === 'month' || each.kind === 'late') {
               const end = each.kind === 'late' ? day + 20 : day + 40;
               await grantMonth(tx, quiet(), bought(id, each.credits), at(end), now);
-              months = [...months.filter(month => month.end >= end), { end, left: each.credits }].sort((one, other) => one.end - other.end);
+              // While a run holds credits, the months before this one are over but not taken back yet.
+            const before = months.filter(month => month.end < end).map(month => ({ ...month, end: Math.min(month.end, day) }));
+            months = [...(holds.length > 0 ? before : []), ...months.filter(month => month.end >= end), { end, left: each.credits }].sort((one, other) => one.end - other.end);
             } else if (each.kind === 'pack') {
               await tx.transaction(inner => grantPack(inner, quiet(), bought(id, each.credits), now));
               pack += each.credits;
@@ -155,6 +157,19 @@ describe('credits', () => {
       await tx.delete(creditEntries).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.reason, 'reply idea hold')));
       await expirePlanCredits(tx, quiet(), at(300), going);
       expect(await creditBalance(tx, id)).toBe(0);
+    });
+  });
+
+  it('lets a run that is on when the next month is paid take the month before’s credits', async () => {
+    await unseen(db, async tx => {
+      const { id } = await newWorkspace(tx);
+      await grantMonth(tx, quiet(), bought(id, 500), at(331), at(300));
+      const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -10, reason: 'search run hold', createdAt: at(330) }).returning({ id: creditEntries.id });
+      await grantMonth(tx, quiet(), bought(id, 500), at(361), at(330));
+      await tx.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
+      await spend(id, 40, at(330), tx);
+      await expirePlanCredits(tx, quiet(), at(330), going);
+      expect(await creditsLeft(tx, id)).toEqual({ total: 500, plan: 500 });
     });
   });
 
