@@ -59,5 +59,5 @@
 <style>
   .actions { justify-content: flex-start; }
   .actions p { margin: 0; }
-  h2, .button { overflow-wrap: anywhere; }
+  h2, .button, button { overflow-wrap: anywhere; }
 </style>

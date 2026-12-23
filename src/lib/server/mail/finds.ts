@@ -30,8 +30,8 @@ export function alertLink(origin: string, { emailKey, what }: { emailKey: string
   return url.href;
 }
 
-/** Text on one line, so no title, summary or name can pass for lines of the email. */
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** Text on one line and without control characters, so no title, summary or name can pass for lines of the email. */
+const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
 /** A title cut short for a subject. */
 function short(title: string): string {
@@ -44,8 +44,18 @@ export const titleOf = (find: Pick<EmailedFind, 'title' | 'summary'>) => oneLine
 /** The page of a find in the app. */
 export const pageLink = (origin: string, find: { id: string }) => new URL(`/app/finds/${find.id}`, origin).href;
 /** Where the app lists what a message tells of: a client's tasks, or the inbox with only a search's finds. */
-export const listPath = ({ id, client }: Pick<Sender, 'id' | 'client'>) => (client ? `/app/clients/${id}` : `/app?${new URLSearchParams({ search: id })}`);
-export const listLink = (origin: string, from: Pick<Sender, 'id' | 'client'>) => new URL(listPath(from), origin).href;
+function listUrl(origin: string, { id, client }: Pick<Sender, 'id' | 'client'>): URL {
+  if (client) return new URL(encodeURIComponent(id), new URL('/app/clients/', origin));
+  const inbox = new URL('/app', origin);
+  inbox.searchParams.set('search', id);
+  return inbox;
+}
+export const listLink = (origin: string, from: Pick<Sender, 'id' | 'client'>) => listUrl(origin, from).href;
+/** The same place without the app's address, for a notification, which opens it in the app it came from. */
+export function listPath(from: Pick<Sender, 'id' | 'client'>): string {
+  const { pathname, search } = listUrl('https://app.invalid', from);
+  return pathname + search;
+}
 const facts = (find: EmailedFind, now: Date) => [`Score ${find.score}`, KIND_NAMES[find.kind], find.site, find.publishedAt ? `posted ${ago(find.publishedAt, now)}` : `found ${ago(find.foundAt, now)}`].join(' · ');
 
 /** What an email calls itself, says first, says of the list it links to, and calls the link that stops others like it. */

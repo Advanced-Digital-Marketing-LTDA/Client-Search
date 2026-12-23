@@ -104,7 +104,7 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
   let messages = 0;
   if (notify) {
     messages += (await queueTaskPush(tx, logger, teller, findIds, now)) + (await queueTaskTelegram(tx, logger, teller, findIds, now));
-    if (messages === 0) logger.warn({ clientId, day, tasks: findIds.length }, 'Sales tasks notified no one: the client’s owner has no device or Telegram chat that takes notifications');
+    if (messages === 0) logger.warn({ clientId, day, tasks: findIds.length }, 'Sales tasks sent to no device or Telegram chat: the client’s owner has none that takes notifications');
   }
   if (email) {
     await queueMessage(tx, logger, EMAILS, teller, findIds, now);
