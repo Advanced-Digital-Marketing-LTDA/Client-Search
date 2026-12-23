@@ -57,9 +57,9 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
     },
     [TOP_UPS_JOB]: async (_payload, { logger, now, signal }) => {
       if (stripe === null) logger.debug('No credits to top up: this server sells nothing');
-      else await topUpCredits(db, stripe, logger, now, signal);
+      else await topUpCredits({ db, ask: stripe, logger, now }, signal);
     },
-    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent(db, ask(), logger, payload, now),
+    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent({ db, ask: ask(), logger, now }, payload),
     [CUSTOMERS_JOB]: async (payload, { logger, now, signal }) => settleStrayCustomers(db, ask(), logger, payload, now, signal),
     [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
   };

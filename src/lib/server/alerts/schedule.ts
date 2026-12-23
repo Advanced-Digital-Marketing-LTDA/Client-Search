@@ -14,8 +14,14 @@ export const HOURS = Array.from({ length: 24 }, (_, hour) => new Date(Date.UTC(2
 /** The time zones a user picks from. */
 export const TIME_ZONES = ['UTC', ...Intl.supportedValuesOf('timeZone')];
 
+/** An hour of the day in a time zone. */
+export interface Clock {
+  hour: number;
+  timeZone: string;
+}
+
 /** An hour in a time zone as people read it. */
-export const hourText = (hour: number, timeZone: string) => `${HOURS[hour]} (${timeZone.replaceAll('_', ' ')})`;
+export const hourText = ({ hour, timeZone }: Clock) => `${HOURS[hour]} (${timeZone.replaceAll('_', ' ')})`;
 
 /** Whether a time zone goes by a name such as America/Sao_Paulo. */
 export function isTimeZone(name: string): boolean {
@@ -50,7 +56,7 @@ export const dayAt = (at: Date, timeZone: string) => new Date(clockTime(at, time
 const offsetAt = (at: number, timeZone: string) => clockTime(new Date(at), timeZone) - at;
 
 /** When the clocks of a zone show this time: the first time when they show it twice, and just after they skip it when they never do. */
-function whenClocksShow(clock: number, timeZone: string): Date {
+function whenClocksShow(clock: number, { timeZone }: Pick<Clock, 'timeZone'>): Date {
   const [before, after] = [offsetAt(clock - DAY_MS, timeZone), offsetAt(clock + DAY_MS, timeZone)];
   const [first, last] = [clock - before, clock - after];
   // On a day the clocks changed earlier, only the new offset shows it.
@@ -67,7 +73,7 @@ export function nextEmailAt(now: Date, schedule: EmailSchedule): Date {
   for (let days = 0; ; days += 1) {
     const clock = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + days, hour);
     if (schedule.frequency === '7d' && new Date(clock).getUTCDay() !== schedule.weekday) continue;
-    const at = whenClocksShow(clock, timeZone);
+    const at = whenClocksShow(clock, schedule);
     if (at > now) return at;
   }
 }

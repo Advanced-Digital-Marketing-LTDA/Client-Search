@@ -55,7 +55,7 @@ export async function stopClientEmails(db: Queryable, logger: Logger, workspaceI
 }
 
 /** Turns off the emails of every search and client of a workspace, and returns how many sent any. */
-export async function stopEmails(db: Database, logger: Logger, workspaceId: string): Promise<number> {
+export function stopEmails(db: Database, logger: Logger, workspaceId: string): Promise<number> {
   return db.transaction(async tx => {
     // Clients before searches, the order everything that locks both takes them in.
     const quietClients = await tx

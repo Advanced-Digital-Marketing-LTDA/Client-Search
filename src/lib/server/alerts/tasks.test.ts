@@ -2,9 +2,10 @@ import { and, eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
+import { saveClient } from '../clients.js';
 import { setRatio, setStealth } from '../communities.js';
 import type { Queryable } from '../db/client.js';
-import { clientDays, clients, clientTasks, jobs, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
+import { clientDays, clients, clientTasks, findStatus, jobs, MOST_TASKS, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
 import { TASK_POSTS_JOB, TASK_POSTS_WAIT_MS } from '../ordinary.js';
@@ -61,7 +62,7 @@ const messagesOf = (tx: Queryable, workspaceId: string) => tx.select().from(noti
 // Dispatching reaches every client whose tasks are due, so each test runs in a transaction that is undone.
 describe('dispatchTasks', () => {
   it('never picks a find twice, nor more a day than asked for, nor a worse one before a better one', async () => {
-    const step = fc.record({ scores: fc.array(fc.integer({ min: 60, max: 100 }), { maxLength: 4 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: 3 }), runs: fc.integer({ min: 1, max: 2 }) });
+    const step = fc.record({ scores: fc.array(fc.integer({ min: 60, max: 100 }), { maxLength: 8 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: MOST_TASKS }), runs: fc.integer({ min: 1, max: 2 }) });
     await fc.assert(
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), steps =>
         unseen(db, async tx => {
@@ -99,7 +100,7 @@ describe('dispatchTasks', () => {
       const good = [await found(tx, search, oldest, { score: 80 }), await found(tx, search, after(NINE, -1), { score: 95 })].sort();
       await found(tx, search, after(oldest, -1));
       await found(tx, search, oldest, { score: 79 });
-      await found(tx, search, oldest, { status: 'opened' });
+      for (const status of findStatus.enumValues.filter(each => each !== 'new')) await found(tx, search, oldest, { status });
       await found(tx, search, oldest, { savedAt: oldest });
       for (const not of [await searchFor(tx, client, { pausedAt: oldest }), await searchFor(tx, other), await searchFor(tx, { ...client, id: null })]) await found(tx, not, oldest);
       const told = await found(tx, search, oldest);
@@ -121,6 +122,40 @@ describe('dispatchTasks', () => {
       expect(await daysOf(tx, other.id)).toEqual([]);
     }));
 
+  it('picks the newest of finds that score the same', () =>
+    unseen(db, async tx => {
+      const client = await newClient(tx, await newOwner(tx));
+      const search = await searchFor(tx, client);
+      const [, newest, newer] = [await found(tx, search, after(NINE, -3 * HOUR_MS)), await found(tx, search, after(NINE, -HOUR_MS)), await found(tx, search, after(NINE, -2 * HOUR_MS))];
+      await dispatchTasks(tx, quiet(), NINE);
+      expect(await tasksOf(tx, client.id, '2026-12-22')).toEqual([newest, newer].sort());
+    }));
+
+  it('only moves on to later days, however its hour and time zone are changed', async () => {
+    const zone = fc.constantFrom('Pacific/Auckland', 'Australia/Sydney', 'UTC', 'America/New_York', 'Pacific/Honolulu');
+    const step = fc.record({ hour: fc.integer({ min: 0, max: 23 }), timeZone: zone, waitHours: fc.integer({ min: 1, max: 40 }) });
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 2, maxLength: 8 }), steps =>
+        unseen(db, async tx => {
+          const { workspaceId } = await newOwner(tx);
+          const client = await newClient(tx, { workspaceId });
+          let now = NINE;
+          let days: string[] = [];
+          for (const { hour, timeZone, waitHours } of steps) {
+            await dispatchTasks(tx, quiet(), now);
+            const had = (await daysOf(tx, client.id)).map(({ day }) => day);
+            expect(had.length - days.length).toBeLessThanOrEqual(1);
+            expect(had.slice(0, days.length)).toEqual(days);
+            days = had;
+            await saveClient({ db: tx as typeof db, logger: quiet(), now }, { workspaceId, clientId: client.id }, { name: 'Acme', tasksPerDay: 1, hour, timeZone, notify: false, email: false, searchIds: [], hadIds: [] });
+            now = after(now, waitHours * HOUR_MS);
+          }
+        })
+      ),
+      { numRuns: 40 }
+    );
+  }, 60_000);
+
   it('waits for the client’s hour, then picks once for that day on its clocks, also when the hour is changed or the worker was down', () =>
     unseen(db, async tx => {
       const client = await newClient(tx, await newOwner(tx), { tasksPerDay: 1, hour: 23, timeZone: 'America/Sao_Paulo', nextAt: new Date('2026-12-23T02:00:00.000Z') });
@@ -133,7 +168,9 @@ describe('dispatchTasks', () => {
       expect(await tasksOf(tx, client.id, '2026-12-22')).toHaveLength(1);
       expect(await nextOf(tx, client.id)).toEqual(new Date('2026-12-24T02:00:00.000Z'));
       // Down over two days, it picks for the last alone.
-      expect(await at('2026-12-25T12:00:00.000Z')).toMatchObject({ due: 1, finds: 1 });
+      const late = captureLogs();
+      expect(await dispatchTasks(tx, late.logger, new Date('2026-12-25T12:00:00.000Z'))).toMatchObject({ due: 1, finds: 1 });
+      expect(late.lines().filter(({ level }) => level === 40)).toEqual([expect.objectContaining({ clientId: client.id, from: '2026-12-24T02:00:00.000Z', to: '2026-12-25T02:00:00.000Z' })]);
       expect((await daysOf(tx, client.id)).map(({ day }) => day)).toEqual(['2026-12-22', '2026-12-24']);
       // Its hour moved within a day it had its tasks.
       await tx.update(clients).set({ hour: 23, nextAt: new Date('2026-12-25T02:30:00.000Z') }).where(eq(clients.id, client.id));
@@ -179,13 +216,13 @@ describe('dispatchTasks', () => {
       const { workspaceId } = owner;
       const search = await searchFor(tx, await newClient(tx, owner, { tasksPerDay: 4 }));
       const [pools, onX] = [await joinAt(tx, workspaceId), await joinAt(tx, workspaceId, 'https://x.com/ana/status/1')];
-      await setRatio(tx, quiet(), workspaceId, onX, 2);
+      await setRatio(tx, quiet(), { workspaceId, communityId: onX, ratio: 2 });
       const add = async (communityId: string | null) => tx.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.findId, await found(tx, search, after(NINE, -1))));
       const queued = async () => (await tx.select({ payload: jobs.payload, runAt: jobs.runAt }).from(jobs).where(eq(jobs.kind, TASK_POSTS_JOB))).map(({ payload, runAt }) => ({ ...(payload as { workspaceId: string; communityId: string; needed: number }), runAt })).filter(job => job.workspaceId === workspaceId);
       await add(pools);
       await dispatchTasks(tx, quiet(), NINE);
       expect(await queued()).toEqual([]);
-      await setStealth(tx, quiet(), workspaceId, true, NINE);
+      await setStealth({ db: tx, logger: quiet(), now: NINE }, workspaceId, true);
       for (const community of [pools, pools, onX, null]) await add(community);
       const next = after(NINE, DAY_MS);
       const other = await searchFor(tx, await newClient(tx, owner, { name: 'Best', nextAt: next }));
@@ -270,7 +307,7 @@ describe('the message of a client’s tasks', () => {
     await told({}, async ({ tx, owner, tasks, phone, send }) => {
       const communityId = await joinAt(tx, owner.workspaceId);
       await tx.update(workspaceFinds).set({ communityId }).where(inArray(workspaceFinds.findId, tasks));
-      await setStealth(tx, quiet(), owner.workspaceId, true, NINE);
+      await setStealth({ db: tx, logger: quiet(), now: NINE }, owner.workspaceId, true);
       const before = service.received().length;
       await send();
       const FIRST = 'Stealth mode: do 9 ordinary interactions in r/pools before your next sales reply there.';
@@ -296,7 +333,9 @@ describe('the message of a client’s tasks', () => {
       const owner = await newOwner(tx);
       const client = await newClient(tx, owner, { notify: true });
       await found(tx, await searchFor(tx, client), after(NINE, -1));
-      expect(await dispatchTasks(tx, quiet(), NINE)).toEqual({ due: 1, messages: 0, finds: 1, failures: [] });
+      const logs = captureLogs();
+      expect(await dispatchTasks(tx, logs.logger, NINE)).toEqual({ due: 1, messages: 0, finds: 1, failures: [] });
+      expect(logs.lines().filter(({ level }) => level === 40)).toEqual([expect.objectContaining({ clientId: client.id, day: '2026-12-22', tasks: 1 })]);
       expect(await messagesOf(tx, owner.workspaceId)).toEqual([]);
     });
   });

@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import type { RequestEvent } from '@sveltejs/kit';
 import { CLAUDE_ENDPOINT } from './ai/claude.js';
+import { androidAppOf, type AndroidApp } from './android.js';
 import { PUSH_SERVICES } from './alerts/devices.js';
 import { pushKeys } from './alerts/push.js';
 import { TELEGRAM_API } from './alerts/telegram-bot.js';
@@ -47,6 +48,8 @@ export interface AppServices extends Outside {
   billing: { ask: AskStripe; webhookSecret: string } | null;
   /** The key browsers know the app by when they turn on notifications. */
   pushKey: string;
+  /** The Android app that opens this server's web app; null when none is set up. */
+  android: AndroidApp | null;
 }
 
 let current: AppServices | undefined;
@@ -59,8 +62,8 @@ export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetail
   const keys = keySettingsOf(env, logger);
   const { STRIPE_SECRET_KEY: stripeKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
   const billing = stripeKey === undefined || webhookSecret === undefined ? null : { ask: stripeAt(outside.stripe, stripeKey), webhookSecret };
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, ...outside };
-  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null }, 'App services configured');
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), ...outside };
+  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
   return current;
 }
 

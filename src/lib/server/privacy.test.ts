@@ -17,6 +17,7 @@ import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
+import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
 import { newFind, newWorkspace } from './testing/finds.js';
@@ -63,6 +64,17 @@ describe('workspaceName', () => {
   });
 });
 
+/** Gives a workspace a plan, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first. */
+async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: string; elsewhere: string; granted: Date; now: Date }) {
+  const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
+  const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  await db.insert(billingAccounts).values([{ workspaceId, ...billing }, { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }]);
+  await db.insert(checkouts).values([{ workspaceId, ...bought }, { workspaceId: elsewhere, product: 'monthly', startedAt: granted }]);
+  await db.insert(topUps).values([{ workspaceId, ...toppedUp }, { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }]);
+  return { billing, bought, toppedUp };
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -76,10 +88,7 @@ describe('accountExport', () => {
     await db.insert(totpCredentials).values({ userId: user.id, secret: Buffer.from('totp-secret-bytes'), confirmedAt: now, createdAt: now });
     const used = new Date(now.getTime() - 30 * 60 * 1000);
     await db.insert(passkeys).values({ id: `key-${user.id}`, userId: user.id, name: 'Laptop', publicKey: Buffer.from('public'), counter: 0, transports: ['internal'], createdAt: now, lastUsedAt: used });
-    await db.insert(recoveryCodes).values([
-      { userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') },
-      { userId: user.id, codeHash: `${user.id}-b`.padEnd(64, '0'), usedAt: now }
-    ]);
+    await db.insert(recoveryCodes).values([{ userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') }, { userId: user.id, codeHash: `${user.id}-b`.padEnd(64, '0'), usedAt: now }]);
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
     const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }] }, now);
@@ -103,23 +112,12 @@ describe('accountExport', () => {
       await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
-    // The search of the account sends its own alerts; a second one is for a client.
-    const client = { name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: true, email: false, createdAt: now };
-    const farOff = new Date('2460-01-01T00:00:00.000Z');
-    const [mine, theirs, best] = await db.insert(clients).values([{ ...client, workspaceId, nextAt: farOff }, { ...client, name: 'Theirs', workspaceId: elsewhere, nextAt: farOff }, { ...client, name: 'Best', workspaceId, nextAt: farOff, createdAt: new Date(now.getTime() + 1_000) }]).returning({ id: clients.id });
-    for (const { id: clientId } of [mine!, theirs!]) await db.insert(clientDays).values({ clientId, day: '2026-12-21', wanted: 2, picked: 1 });
-    await db.insert(clientTasks).values([{ workspaceId, findId: find.id, clientId: mine!.id, day: '2026-12-21' }, { workspaceId: elsewhere, findId: find.id, clientId: theirs!.id, day: '2026-12-21' }]);
     await db.insert(communities).values([{ workspaceId, key: 'x.com', ratio: 5, createdAt: now }, { workspaceId, key: 'reddit.com/r/pools', ratio: 12, topic: 'pool care', refreshedAt: used, createdAt: now }, { workspaceId: elsewhere, key: 'quora.com', ratio: 5 }]);
     const inCommunity = async (of: string, key: string) => (await db.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, of), eq(communities.key, key))))[0]!.id;
     const ordinary = { url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, createdAt: now };
     const [answered] = await db.insert(communityPosts).values([{ ...ordinary, workspaceId, communityId: await inCommunity(workspaceId, 'reddit.com/r/pools'), urlHash: 'a' }, { ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: await inCommunity(elsewhere, 'quora.com'), urlHash: 'a' }]).returning({ id: communityPosts.id });
-    await db.insert(actions).values({ workspaceId, postId: answered!.id, type: 'comment', doneAt: used, clientId: best!.id, day: '2026-12-21', ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
+    await db.insert(actions).values({ workspaceId, postId: answered!.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
     await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
-    await db.insert(clientReports).values([{ clientId: mine!.id, clientName: 'Acme then', month: '2026-11-01', shareKey: randomUUID(), ratios: { [await inCommunity(workspaceId, 'x.com')]: 7 }, createdAt: now }, { clientId: best!.id, clientName: 'Best', month: '2026-12-01', createdAt: now }, { clientId: theirs!.id, clientName: 'Theirs', month: '2026-12-01', createdAt: now }]);
-    const bid = { findId: find.id, type: 'bid', doneAt: used, day: '2026-12-21' } as const;
-    await db.insert(actions).values([{ ...bid, workspaceId, clientId: best!.id, ownUrl: 'https://pools.example/bid' }, { ...bid, workspaceId: elsewhere, clientId: theirs!.id, ownUrl: 'https://theirs.example' }]);
-    const forClient = { name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now } as const;
-    await db.insert(searches).values({ ...forClient, phrases: ['hot tub'], exclusions: [], routes: [], workspaceId, clientId: mine!.id, createdAt: new Date(saved!.createdAt.getTime() + 1_000) });
     const emailed = new Date(now.getTime() - 1_000);
     const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
       const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
@@ -143,21 +141,7 @@ describe('accountExport', () => {
       { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
       { workspaceId, amount: -1, reason: 'search run', createdAt: now }
     ]);
-    const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
-    await db.insert(billingAccounts).values([
-      { workspaceId, ...billing },
-      { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }
-    ]);
-    const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
-    await db.insert(checkouts).values([
-      { workspaceId, ...bought },
-      { workspaceId: elsewhere, product: 'monthly', startedAt: granted }
-    ]);
-    const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
-    await db.insert(topUps).values([
-      { workspaceId, ...toppedUp },
-      { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }
-    ]);
+    const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
     await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
     await db.insert(searchUsageDays).values({ searchId: saved!.id, day: '2026-12-21', calls: 1, postsFetched: 0, credits: 1 });
     const other = await newUser();
@@ -186,13 +170,11 @@ describe('accountExport', () => {
           stealthSince: used,
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }, expect.objectContaining({ name: 'Spas', client: 'Acme' })],
-          clients: [client, { ...client, name: 'Best', createdAt: new Date(now.getTime() + 1_000) }],
-          clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }],
-          clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true, ordinaryBeforeEachReply: { 'x.com': 7 } }, { client: 'Best', month: '2026-12-01', createdAt: now, shared: false, ordinaryBeforeEachReply: null }],
+          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
+          clients: [], clientDays: [], clientReports: [],
           communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, topic: 'pool care', postsLookedForAt: used, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, topic: null, postsLookedForAt: null, createdAt: now }],
-          ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', doneFor: 'Best', ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: used, doneAs: 'bid', doneFor: 'Best', ownUrl: 'https://pools.example/bid' }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', doneFor: null, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', expiresAt: now, createdAt: granted },
@@ -242,7 +224,29 @@ describe('accountExport', () => {
     // A member's export holds the workspace, but not the business profile, plan and checkouts, which only its owner sees.
     await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
     const members = await accountExport(deps(captureLogs(), now), other);
-    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }, { name: 'Spas' }] });
+    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }] });
+  });
+
+  it('holds the clients of its workspaces with their days, tasks, searches, reports and what was done for them, and none of another’s', async () => {
+    const now = new Date('2026-12-22T12:00:00.000Z');
+    const [mine, theirs] = [await newOwner(db), await newOwner(db)];
+    const find = await newFind(db);
+    const fields = { tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: true, email: false, createdAt: now };
+    for (const [{ workspaceId }, name] of [[mine, 'Acme'], [theirs, 'Theirs']] as const) {
+      const [client] = await db.insert(clients).values({ ...fields, workspaceId, name, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
+      await db.insert(clientDays).values({ clientId: client!.id, day: '2026-12-21', wanted: 2, picked: 1 });
+      await db.insert(workspaceFinds).values({ workspaceId, findId: find.id });
+      await db.insert(clientTasks).values({ workspaceId, findId: find.id, clientId: client!.id, day: '2026-12-21' });
+      const community = await joinAt(db, workspaceId);
+      const postId = await addPost(db, { workspaceId, communityId: community }, `${name} asks`);
+      await db.insert(actions).values({ workspaceId, postId, type: 'comment', clientId: client!.id, doneAt: now, day: '2026-12-22' });
+      await db.insert(clientReports).values([{ clientId: client!.id, clientName: `${name} then`, month: '2026-11-01', shareKey: randomUUID(), ratios: { [community]: 7 }, createdAt: now }, { clientId: client!.id, clientName: name, month: '2026-12-01', createdAt: now }]);
+      await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', clientId: client!.id, ownUrl: `https://${name.toLowerCase()}.example/bid`, doneAt: now, day: '2026-12-22' });
+      await db.insert(searches).values({ workspaceId, clientId: client!.id, name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now });
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, mine.userId));
+    const { workspaces: held } = await accountExport(deps(captureLogs(), now), user!);
+    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true, ordinaryBeforeEachReply: { 'reddit.com/r/pools': 7 } }, { client: 'Acme', month: '2026-12-01', createdAt: now, shared: false, ordinaryBeforeEachReply: null }], ordinaryPosts: [{ title: 'Acme asks', doneAt: now, doneAs: 'comment', doneFor: 'Acme' }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme', ownUrl: 'https://acme.example/bid' }] }]);
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

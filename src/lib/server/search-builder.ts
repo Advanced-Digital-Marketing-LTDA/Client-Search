@@ -6,6 +6,7 @@ import { phrasesIn } from '../search/phrases.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
 import { emailScheduleOf } from './alerts/settings.js';
+import { waitForCredits } from './billing/accounts.js';
 import { clientsOf } from './clients.js';
 import type { Queryable } from './db/client.js';
 import { DEFAULT_MIN_SCORE } from './db/schema.js';
@@ -14,7 +15,7 @@ import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
-import { buyerPhrase, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
+import { buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
 import { whyUnread } from './unread.js';
@@ -33,7 +34,7 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
   if (schedule.frequency === 'immediate') return 'immediately';
   const every = FREQUENCY_LABELS[schedule.frequency].toLowerCase();
   if (!('hour' in schedule)) return every;
-  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${hourText(schedule.hour, schedule.timeZone)}`;
+  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${hourText(schedule)}`;
 }
 
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
@@ -144,17 +145,22 @@ export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclus
 /** Whether the workspace's searches run on the app's keys and take credits. */
 export const takesCredits = (keys: KeySettings, workspace: OwnedWorkspace) => keys.mode === 'hosted' && !workspace.lifetime;
 
+/** What keeps a workspace's searches from running: a lack of credits, or for each search the names of the keys it has none of. */
+export async function waitsOf(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace) {
+  if (takesCredits(keys, workspace)) return { wait: await waitForCredits(db, workspace.id), keylessFor: (): string[] => [] };
+  // On a hosted plan the keys are the app's, which its user can do nothing about.
+  const status = await providerKeyStatus(db, logger, keys, workspace.id);
+  return { wait: 'none' as const, keylessFor: ({ routes }: Pick<SavedSearch, 'routes'>) => keylessOf(status, routes) };
+}
+
 /** What the builder shows for a new search, or for the saved one `searchId` names. A new one starts for the client `forClient` names. Null when the workspace has no such search or client. */
 export async function builderFor(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace, searchId: string | null, forClient: string | null = null) {
   const saved = await searchesOf(db, logger, workspace.id);
   const clients = await clientsOf(db, logger, workspace.id);
   const search = saved.find(each => each.id === searchId);
-  if (searchId !== null && !search) {
-    logger.info({ workspaceId: workspace.id, searchId }, 'Search builder not shown: the workspace has no such search');
-    return null;
-  }
-  if (forClient !== null && !clients.some(client => client.id === forClient)) {
-    logger.info({ workspaceId: workspace.id, clientId: forClient }, 'Search builder not shown: the workspace has no such client');
+  const missing = [[searchId, saved], [forClient, clients]] as const;
+  if (missing.some(([asked, held]) => asked !== null && !held.some(({ id }) => id === asked))) {
+    logger.info({ workspaceId: workspace.id, searchId, clientId: forClient }, 'Search builder not shown: the workspace has no such search or client');
     return null;
   }
   const status = await providerKeyStatus(db, logger, keys, workspace.id);

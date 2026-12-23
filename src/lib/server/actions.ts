@@ -2,6 +2,7 @@ import { and, eq, isNull, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
+import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, actionType, clients, communityPosts, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 import { isFinal } from './reports.js';
@@ -37,12 +38,24 @@ export interface DoneFields {
   ownUrl: string | null;
 }
 
-/** What something was done about: a find, which makes it a sales action, or an ordinary post of a community. */
-export type Target = { findId: string } | { postId: string };
-const isOf = (workspaceId: string, target: Target) => and(eq(actions.workspaceId, workspaceId), 'findId' in target ? eq(actions.findId, target.findId) : eq(actions.postId, target.postId));
+/** A workspace's find. */
+interface OwnFind {
+  workspaceId: string;
+  findId: string;
+}
+
+/** A workspace's ordinary post of a community. */
+export interface OwnPost {
+  workspaceId: string;
+  postId: string;
+}
+
+/** What something was done about: a find, which makes it a sales action, or an ordinary post. */
+export type Target = OwnFind | OwnPost;
+const isOf = (target: Target) => and(eq(actions.workspaceId, target.workspaceId), 'findId' in target ? eq(actions.findId, target.findId) : eq(actions.postId, target.postId));
 
 /** Holds a workspace's find, so two changes at once follow each other, and makes sure it is no sales task later, also once it is unhidden. False when there is none. */
-async function holdFind(tx: Queryable, workspaceId: string, findId: string, now: Date): Promise<boolean> {
+async function holdFind(tx: Queryable, { workspaceId, findId }: OwnFind, now: Date): Promise<boolean> {
   const held = await tx
     .update(workspaceFinds)
     .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
@@ -52,47 +65,53 @@ async function holdFind(tx: Queryable, workspaceId: string, findId: string, now:
 }
 
 /** Holds a workspace's ordinary post, so two changes at once follow each other. One its user took off the list counts as none. */
-export const holdPost = async (tx: Queryable, workspaceId: string, postId: string): Promise<boolean> =>
+export const holdPost = async (tx: Queryable, { workspaceId, postId }: OwnPost): Promise<boolean> =>
   (await tx.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), isNull(communityPosts.dismissedAt))).for('update')).length > 0;
 
 /** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
 const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+
+/** Holds what something is done about. False when the workspace has none. */
+const holdTarget = (tx: Queryable, target: Target, now: Date) => ('findId' in target ? holdFind(tx, target, now) : holdPost(tx, target));
+
+/** The date something was done where its client is; null when it was for none. */
+const dayFor = (client: { timeZone: string } | undefined, doneAt: Date) => (client ? dayAt(doneAt, client.timeZone) : null);
 
 /**
  * Marks a workspace's find or ordinary post done now, or changes what was said of it and keeps when it was done. Refused
  * as 'missing' or 'no-client' when the workspace has no such find, post or client, as 'final' when it is in a client's
  * report, and as 'client-final' when that month's report of the client it would move to is made. The logs never hold the link.
  */
-export async function markDone(db: Queryable, logger: Logger, workspaceId: string, target: Target, { type, clientId, ownUrl }: DoneFields, now: Date): Promise<'done' | 'missing' | 'no-client' | 'final' | 'client-final'> {
+export async function markDone({ db, logger, now }: Books, target: Target, { type, clientId, ownUrl }: DoneFields): Promise<'done' | 'missing' | 'no-client' | 'final' | 'client-final'> {
+  const { workspaceId } = target;
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
     const [client] = clientId === null ? [] : await tx.select({ timeZone: clients.timeZone }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
     if (clientId !== null && !client) return 'no-client';
-    if (!('findId' in target ? await holdFind(tx, workspaceId, target.findId, now) : await holdPost(tx, workspaceId, target.postId))) return 'missing';
-    const [before] = await tx.select().from(actions).where(isOf(workspaceId, target));
+    if (!(await holdTarget(tx, target, now))) return 'missing';
+    const [before] = await tx.select().from(actions).where(isOf(target));
     if (before && (await isFinal(tx, before))) return 'final';
     const doneAt = before?.doneAt ?? now;
     // What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since.
-    const day = before && before.clientId === clientId ? before.day : client ? dayAt(doneAt, client.timeZone) : null;
-    const fields = { type, clientId, ownUrl, doneAt, day };
+    const fields = { type, clientId, ownUrl, doneAt, day: before?.clientId === clientId ? before.day : dayFor(client, doneAt) };
     if (await isFinal(tx, fields)) return 'client-final';
-    await tx.insert(actions).values({ workspaceId, ...target, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, 'findId' in target ? actions.findId : actions.postId], set: fields });
+    await tx.insert(actions).values({ ...target, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, 'findId' in target ? actions.findId : actions.postId], set: fields });
     return 'done';
   });
-  logger.debug({ workspaceId, ...target, clientId, type, linked: ownUrl !== null, result }, 'Marked done');
+  logger.debug({ ...target, clientId, type, linked: ownUrl !== null, result }, 'Marked done');
   return result;
 }
 
 /** Forgets what a user did about a workspace's find or ordinary post. Refused as 'missing' when it was not marked done, and as 'final' when it is in a client's report. */
-export async function undoDone(db: Queryable, logger: Logger, workspaceId: string, target: Target): Promise<'undone' | 'missing' | 'final'> {
+export async function undoDone(db: Queryable, logger: Logger, target: Target): Promise<'undone' | 'missing' | 'final'> {
   const result = await db.transaction(async tx => {
-    await holdWorkspace(tx, workspaceId);
-    const [action] = await tx.select().from(actions).where(isOf(workspaceId, target)).for('update');
+    await holdWorkspace(tx, target.workspaceId);
+    const [action] = await tx.select().from(actions).where(isOf(target)).for('update');
     if (!action) return 'missing';
     if (await isFinal(tx, action)) return 'final';
     await tx.delete(actions).where(eq(actions.id, action.id));
     return 'undone';
   });
-  logger.debug({ workspaceId, ...target, result }, 'Not done any more');
+  logger.debug({ ...target, result }, 'Not done any more');
   return result;
 }

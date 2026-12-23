@@ -103,6 +103,25 @@ The hosted service sells its plan and credits through Stripe ([BILLING.md](BILLI
 | `STRIPE_SECRET_KEY` | Web server, worker | The Stripe account's secret key (`sk_live_...`), or a restricted one (`rk_live_...`). |
 | `STRIPE_WEBHOOK_SECRET` | Web server | The signing secret (`whsec_...`) of the webhook endpoint at `<ORIGIN>/api/stripe/events`, which proves an event came from Stripe. |
 
+## Android app
+
+Both are optional, and read by the web server only. [ANDROID.md](ANDROID.md) has the setup.
+
+| Variable | What it does |
+| --- | --- |
+| `ANDROID_CERT_SHA256` | The SHA-256 fingerprint of the certificate the Android app is signed with, as `keytool` shows it. The server vouches for that app at `/.well-known/assetlinks.json`, so Android shows it without an address bar and opens the site's links in it. |
+| `ANDROID_APP_URL` | The `https://` address the app is downloaded from. `/install` offers it once it is set. Needs `ANDROID_CERT_SHA256`. |
+
+`android/build.sh` reads these to build the app. Of these, the server reads only its own `ORIGIN`. The **Android app** workflow takes the address, the keystore and its password from the repository's settings that [ANDROID.md](ANDROID.md) lists, numbers the version itself, and uses the Android SDK of GitHub's runner.
+
+| Variable | What it does |
+| --- | --- |
+| `ORIGIN` | The server's address, which the app opens. |
+| `VERSION_CODE` | The app's version, a whole number higher than the last one's. |
+| `ANDROID_KEYSTORE` | The path of the keystore file that signs the app. |
+| `ANDROID_KEYSTORE_PASSWORD` | Its password. |
+| `ANDROID_HOME` | The path of the Android SDK. |
+
 ## Behind Coolify's proxy
 
 Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one. The app refuses to start with an `https` `ORIGIN` and no `ADDRESS_HEADER`.
@@ -120,7 +139,7 @@ These are read only by the test tooling, never by the app.
 | --- | --- | --- |
 | `TEST_DATABASE_SETUP_URL` | Yes for `npm test` | Superuser connection to a test Postgres, such as `postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable`. Each run creates its own database and roles there and drops them afterwards. |
 | `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://localhost:4330`. Use a host name, not an IP address, since passkeys refuse IP addresses; the app's `ORIGIN` must be the same address. |
-| `HOSTED_APP_URL` | Yes for `npm run test:e2e` | Address of a second app the suite buys credits on, such as `http://localhost:4333`: the same build, database and settings, but with `DEPLOYMENT_MODE=hosted`, its own `ORIGIN` and `PORT`, `STRIPE_SECRET_KEY=sk_test_clientsearch` and `STRIPE_WEBHOOK_SECRET=whsec_clientsearch`. |
+| `HOSTED_APP_URL` | Yes for `npm run test:e2e` | Address of a second app the suite buys credits on, such as `http://localhost:4333`: the same build, database and settings, but with `DEPLOYMENT_MODE=hosted`, its own `ORIGIN` and `PORT`, `STRIPE_SECRET_KEY=sk_test_clientsearch`, `STRIPE_WEBHOOK_SECRET=whsec_clientsearch`, any `ANDROID_CERT_SHA256` and `ANDROID_APP_URL=https://downloads.example/clientsearch.apk`. |
 | `EXPECTED_COMMIT` | Yes for `npm run test:e2e` | Commit the image was built from; the suite checks `/build.json` against it. |
 | `E2E_SMTP_PORT` | Yes for `npm run test:e2e` | Port the suite's own mail catcher listens on at `127.0.0.1`. The app under test must send there: `SMTP_URL=smtp://127.0.0.1:<port>`. |
 | `E2E_OUTSIDE_PORT` | Yes for `npm run test:e2e` and for the app under test | Port the suite's own stand-in for Perplexity, Claude, Telegram and Stripe listens on at `127.0.0.1`. Start the app under test with `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, which sends its calls to them there. |

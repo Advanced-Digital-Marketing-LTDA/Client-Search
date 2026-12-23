@@ -97,7 +97,7 @@ export async function sendAlert(db: Database, { mailer, origin }: EmailSettings,
     const { from } = message;
     const { emailKey } = from;
     if (emailKey === null) throw new Error(`Search ${from.id} has no key for the links in its emails, so notification ${message.id} cannot be sent`);
-    const mail = findsMessage(await ownersEmail(db, message), origin, { ...from, emailKey }, message.told, context.now);
+    const mail = findsMessage({ to: await ownersEmail(db, message), origin, from: { ...from, emailKey } }, message.told, context.now);
     return () => mailer.send(mail, 'new finds');
   });
 }

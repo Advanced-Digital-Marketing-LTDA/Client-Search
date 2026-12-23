@@ -318,6 +318,13 @@ describe('pushMessage', () => {
     expect(pushMessage('t', client({ name: 'r/pools', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
   });
 
+  it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {
+    const told = Array.from({ length: MOST_TASKS }, (_each, at) => ({ id: `${at}`, title: 'Pool'.split('').join('\u0001'.repeat(100)), summary: '', site: 'reddit.com', score: 88 }));
+    const message = pushMessage('t', { id: 'c', name: 'Acme', client: true, first: [] }, told);
+    expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
+    expect(message.body).toMatch(/^1\. P o o l\n2\. P o o l\n/);
+  });
+
   it('always fits in what a push service takes, whatever the finds and the search are called', async () => {
     const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength, size: 'max' });
     await fc.assert(

@@ -1,0 +1,18 @@
+[versions]
+android = "9.5.3"
+androidbrowserhelper = "2.8.0"
+bouncycastle = "1.85"
+
+[libraries]
+androidbrowserhelper = { module = "com.google.androidbrowserhelper:androidbrowserhelper", version.ref = "androidbrowserhelper" }
+# Newer than what the libraries and the lint tool ask for, since those versions have known security holes.
+bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
+bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+bcutil = { module = "org.bouncycastle:bcutil-jdk18on", version.ref = "bouncycastle" }
+commons-lang3 = { module = "org.apache.commons:commons-lang3", version = "3.18.0" }
+guava-android = { module = "com.google.guava:guava", version = "33.7.2-android" }
+guava-jre = { module = "com.google.guava:guava", version = "33.7.2-jre" }
+httpclient = { module = "org.apache.httpcomponents:httpclient", version = "4.5.14" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "android" }

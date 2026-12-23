@@ -2,11 +2,11 @@ import { expect, it } from 'vitest';
 import { searchNames, tasksText } from './tasks.js';
 import { dayText } from './text.js';
 
-it('says how many tasks a day brought, and why when they are fewer than asked for', () => {
+it('says how many tasks a day brought, and that no other find was there when they are fewer than asked for', () => {
   const said = (wanted: number, picked: number) => tasksText({ wanted, picked });
   expect([said(1, 1), said(3, 3)]).toEqual(['1 sales task.', '3 sales tasks.']);
-  expect(said(3, 1)).toBe('1 of 3 sales tasks: its searches had no other new find to pick.');
-  expect(said(1, 0)).toBe('No sales tasks: its searches had no new find to pick.');
+  expect(said(3, 1)).toBe('1 of 3 sales tasks: there was no other find to pick.');
+  expect(said(1, 0)).toBe('No sales tasks: there was no find to pick.');
 });
 
 it('says which searches of a client are paused', () => {

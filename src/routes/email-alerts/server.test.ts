@@ -3,6 +3,7 @@ import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EmailSchedule } from '#lib/server/alerts/schedule.js';
 import { emailFields } from '#lib/server/alerts/settings.js';
+import { single } from '#lib/server/db/rows.js';
 import { clients, searches } from '#lib/server/db/schema.js';
 import { newWorkspace } from '#lib/server/testing/finds.js';
 import { outcomeOf, startWebApp, webEvent, type WebApp } from '#lib/server/testing/web.js';
@@ -80,22 +81,25 @@ describe('the links in emails of new finds', () => {
     expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
   });
 
-  it('stop the emails of their client alone, or with those of every search', async () => {
+  it('stop the emails of their client alone, which only its own page turns on again, or with those of every search', async () => {
     const [{ id }, { id: elsewhere }] = [await newWorkspace(app.connection.db), await newWorkspace(app.connection.db)];
-    const [client, other, theirs] = await app.connection.db.insert(clients).values([['Acme', id], ['Best', id], ['Else', elsewhere]].map(([name, workspaceId]) => ({ workspaceId: workspaceId!, name: name!, tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: true, nextAt: FAR }))).returning();
+    const newClient = async (name: string, workspaceId: string) => single(await app.connection.db.insert(clients).values({ workspaceId, name, tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: true, nextAt: FAR }).returning());
+    const [client, other, theirs] = [await newClient('Acme', id), await newClient('Best', id), await newClient('Else', elsewhere)];
     await newSearch(id);
-    const token = client!.emailKey;
+    const token = client.emailKey;
     const on = async () => (await app.connection.db.select({ email: clients.email, notify: clients.notify }).from(clients).where(eq(clients.workspaceId, id)).orderBy(asc(clients.name))).map(({ email, notify }) => [email, notify]);
     expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { name: 'Acme', client: true, on: true, paused: false, anyOn: true } } });
     expect(await click('pause', { token })).toEqual({ data: { paused: true } });
     expect(await click('pause', { token })).toEqual({ data: { paused: false } });
     expect(await on()).toEqual([[false, true], [true, true]]);
     expect(await emailsOf(id)).toEqual([{ frequency: '1h', pausedAt: null }]);
-    expect(await click('stop', { token: other!.emailKey })).toEqual({ data: { stopped: true } });
+    expect(await click('stop', { token: other.emailKey })).toEqual({ data: { stopped: true } });
     expect(await on()).toEqual([[false, true], [false, true]]);
     expect(await app.connection.db.select().from(clients).where(eq(clients.workspaceId, elsewhere))).toEqual([theirs]);
     expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
     expect(await open({ token, do: 'stop' })).toMatchObject({ data: { sender: { on: false, anyOn: false } } });
+    await app.connection.db.update(clients).set({ email: true }).where(eq(clients.id, other.id));
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { sender: { on: false, anyOn: true } } });
   });
 
   it('do nothing with a key no search has or that is not one', async () => {

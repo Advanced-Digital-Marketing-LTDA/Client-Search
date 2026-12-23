@@ -1,13 +1,18 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
+import { addressOf } from '../address.js';
+import { failedEmails } from './alerts/email.js';
 import { HOURS, isTimeZone, TIME_ZONES } from './alerts/schedule.js';
+import { isReachable } from './alerts/tasks.js';
+import { appServices } from './app.js';
 import { clientsOf, NoSuchSearch, saveClient, type ClientFields } from './clients.js';
 import { MOST_TASKS } from './db/schema.js';
 import { webDatabase } from './db/web.js';
 import { type FieldErrors } from './forms.js';
 import { httpError } from './http-error.js';
 import { searchesOf } from './runner/searches.js';
-import { ownWorkspace } from './workspaces.js';
+import { waitsOf } from './search-builder.js';
+import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
 /** The fields of a client's form as they are typed. */
 export interface ClientValues {
@@ -53,6 +58,26 @@ type Event = Pick<RequestEvent, 'locals'>;
 /** The workspace whose clients the signed-in user may see and change. */
 export const clientWorkspace = (event: Event) => ownWorkspace(event, 'clients');
 
+/** A client's searches, with the keys each waits for, and when an email of its tasks failed last. */
+export interface ClientStanding {
+  searches: { id: string; name: string; paused: boolean; keyless: string[] }[];
+  emailFailedAt: Date | null;
+}
+
+/** What keeps a workspace's clients from their tasks: whether its searches wait for credits, whether its notifications reach anyone, and how each client stands. */
+export async function standingsOf({ locals }: Event, workspace: OwnedWorkspace) {
+  const { db } = webDatabase();
+  const now = new Date();
+  const searches = await searchesOf(db, locals.log, workspace.id);
+  const { wait, keylessFor } = await waitsOf(db, locals.log, appServices().keys, workspace);
+  const failed = await failedEmails(db, locals.log, workspace.id, now);
+  const standingOf = (clientId: string): ClientStanding => ({
+    searches: searches.filter(search => search.clientId === clientId).map(search => ({ id: search.id, name: search.name, paused: search.pausedAt !== null, keyless: keylessFor(search) })),
+    emailFailedAt: failed.get(clientId) ?? null
+  });
+  return { wait, reachable: await isReachable(db, workspace.id, now), standingOf };
+}
+
 /** What the form of a client shows, new or the one `clientId` names; a 404 when the workspace has no such client. */
 export async function loadClientForm(event: Event, clientId: string | null) {
   const workspace = await clientWorkspace(event);
@@ -87,12 +112,12 @@ export async function saveClientAction(event: Event & Pick<RequestEvent, 'reques
   }
   let saved: string | null;
   try {
-    saved = await saveClient(webDatabase().db, log, workspace.id, clientId, parsed.data, new Date());
+    saved = await saveClient({ db: webDatabase().db, logger: log, now: new Date() }, { workspaceId: workspace.id, clientId }, parsed.data);
   } catch (err) {
     // `saveClient` has logged it: the search was deleted while the form was open.
     if (err instanceof NoSuchSearch) return clientError(409, { searches: 'A search you picked is not there any more. Check the list and save again.' }, values);
     throw err;
   }
   if (saved === null) httpError(event.locals, 404, 'Not Found');
-  redirect(303, `/app/clients/${saved}`);
+  redirect(303, addressOf(['app', 'clients', saved]));
 }

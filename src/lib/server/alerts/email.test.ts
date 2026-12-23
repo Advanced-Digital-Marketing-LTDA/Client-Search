@@ -257,7 +257,7 @@ describe('sendAlert', () => {
     const { owner, now, id } = await queued(['Best']);
     const communityId = await joinAt(db, owner.workspaceId);
     await db.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, owner.workspaceId));
-    await setStealth(db, quiet(), owner.workspaceId, true, now);
+    await setStealth({ db, logger: quiet(), now }, owner.workspaceId, true);
     await send(id, now);
     expect((await catcher.waitFor(owner.email)).text).not.toContain('Stealth mode');
   });
