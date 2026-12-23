@@ -6,6 +6,7 @@ import { emailFields } from '#lib/server/alerts/settings.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import type { ClientForm, ClientValues } from '#lib/server/client-actions.js';
 import { clientDays, clients, clientTasks, memberships, notifications, searches, telegramChats, workspaces } from '#lib/server/db/schema.js';
+import { single } from '#lib/server/db/rows.js';
 import { found } from '#lib/server/testing/alerts.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -31,11 +32,11 @@ afterAll(async () => {
 const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
 const db = () => app.connection.db;
 const newUser = () => createUser(db(), captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-const workspaceIdOf = async (user: User) => (await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
+const workspaceIdOf = async (user: User) => single(await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id))).id;
 const newSearch = async (user: User, overrides: Partial<typeof searches.$inferInsert> = {}) =>
-  (await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: START, ...overrides }).returning())[0]!;
+  single(await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: START, ...overrides }).returning());
 const storedClients = async (user: User) => db().select().from(clients).where(eq(clients.workspaceId, await workspaceIdOf(user))).orderBy(asc(clients.createdAt), asc(clients.name));
-const storedSearch = async (id: string) => (await db().select().from(searches).where(eq(searches.id, id)))[0]!;
+const storedSearch = async (id: string) => single(await db().select().from(searches).where(eq(searches.id, id)));
 
 const fields = (overrides: Partial<ClientValues> = {}): ClientValues => ({ name: 'Acme', tasksPerDay: '2', hour: '9', timeZone: 'America/Sao_Paulo', notify: true, email: false, searches: [], had: [], ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
@@ -52,7 +53,7 @@ const formIn = (outcome: Outcome) => (outcome as { data: { clientForm: ClientFor
 /** Adds a client through its page and returns its row. */
 async function added(user: User, values = fields()) {
   const outcome = await add(user, values);
-  const row = (await storedClients(user)).find(({ id }) => JSON.stringify(outcome).includes(id))!;
+  const row = single((await storedClients(user)).filter(({ id }) => JSON.stringify(outcome).includes(id)));
   expect(outcome).toEqual({ redirect: { status: 303, location: `/app/clients/${row.id}` } });
   return row;
 }
@@ -143,13 +144,13 @@ describe('editing a client', () => {
     const { id } = await added(user);
     await db().insert(clientDays).values({ clientId: id, day: '2450-01-01', wanted: 2, picked: 0 });
     await change(user, id, fields({ hour: '15', timeZone: 'UTC' }));
-    expect((await storedClients(user))[0]!.nextAt).toEqual(new Date('2450-01-02T15:00:00.000Z'));
+    expect(single(await storedClients(user)).nextAt).toEqual(new Date('2450-01-02T15:00:00.000Z'));
   });
 
   it('moves its next tasks to the new hour, but keeps those that are due', async () => {
     const user = await newUser();
     const { id } = await added(user);
-    const nextAt = async () => (await storedClients(user))[0]!.nextAt;
+    const nextAt = async () => single(await storedClients(user)).nextAt;
     await change(user, id, fields({ hour: '15', timeZone: 'UTC' }));
     expect(await nextAt()).toEqual(new Date('2450-01-01T15:00:00.000Z'));
     vi.setSystemTime(new Date('2450-01-01T15:00:00.000Z'));
@@ -182,7 +183,7 @@ describe('the list of clients', () => {
       type Shown = { searches: { keyless: string[] }[]; emailFailedAt: Date | null };
       const { data: list } = (await ask(loadList, user)) as { data: { wait: string; reachable: boolean; clients: Shown[] } };
       const { data: own } = (await ask(loadTasks, user, { id: row.id })) as { data: { wait: string; reachable: boolean; client: Shown } };
-      const [ofList, ofPage] = [{ ...list, client: list.clients[0]! }, own].map(({ wait, reachable, client }) => ({ wait, reachable, keyless: client.searches.map(({ keyless }) => keyless), emailFailedAt: client.emailFailedAt }));
+      const [ofList, ofPage] = [{ ...list, client: single(list.clients) }, own].map(({ wait, reachable, client }) => ({ wait, reachable, keyless: client.searches.map(({ keyless }) => keyless), emailFailedAt: client.emailFailedAt }));
       expect(ofPage).toEqual(ofList);
       return ofPage;
     };

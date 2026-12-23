@@ -21,7 +21,8 @@ it.each(['deleting', 'saving'])('%s a client locks its searches in one order, ho
   await db.transaction(async tx => {
     await tx.select().from(searches).where(eq(searches.id, first)).for('update');
     const { logger } = captureLogs();
-    changed = change === 'deleting' ? deleteClient(changing.db, logger, workspaceId, client!.id) : saveClient(changing.db, logger, workspaceId, client!.id, { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, searchIds: [second, first], hadIds: [second, first] }, new Date('2459-01-01T00:00:00.000Z'));
+    const own = { workspaceId, clientId: client!.id };
+    changed = change === 'deleting' ? deleteClient(changing.db, logger, own) : saveClient({ db: changing.db, logger, now: new Date('2459-01-01T00:00:00.000Z') }, own, { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, searchIds: [second, first], hadIds: [second, first] });
     await expect.poll(() => sessionsWaitingForLock(db, 'clientsearch-client-change', searches), { timeout: 4000 }).toBe(1);
     await tx.select().from(searches).where(eq(searches.id, second)).for('update', { noWait: true });
   });

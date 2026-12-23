@@ -15,5 +15,5 @@ export const load: PageServerLoad = async event => {
   if (!client) httpError(event.locals, 404, 'Not Found');
   const { id, name, tasksPerDay, hour, timeZone, nextAt, notify } = client;
   const { wait, reachable, standingOf } = await standingsOf(event, workspace);
-  return { client: { id, name, tasksPerDay, at: hourText(hour, timeZone), timeZone, nextAt, notify, ...standingOf(id) }, wait, reachable, days: await daysOf(db, log, id), now: new Date() };
+  return { client: { id, name, tasksPerDay, at: hourText({ hour, timeZone }), timeZone, nextAt, notify, ...standingOf(id) }, wait, reachable, days: await daysOf(db, log, id), now: new Date() };
 };

@@ -678,7 +678,8 @@ describe('a refund', () => {
   it('turns it off at once, though it waits to take back credits while some are held', async () => {
     const buyer = await toppedUp({ below: 1_500 });
     const { paid } = await bought('credits_1500', buyer.id);
-    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -5, reason: REPLY_HOLD }).returning();
+    // Never old enough for the sweep of lost reply ideas, which another test may run meanwhile.
+    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -5, reason: REPLY_HOLD, createdAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
     const charge = stripe.refund(paid);
     await expect(refund(charge)).rejects.toThrow('are held');
     await run();

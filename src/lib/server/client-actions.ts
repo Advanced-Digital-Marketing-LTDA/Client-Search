@@ -111,7 +111,7 @@ export async function saveClientAction(event: Event & Pick<RequestEvent, 'reques
   }
   let saved: string | null;
   try {
-    saved = await saveClient(webDatabase().db, log, workspace.id, clientId, parsed.data, new Date());
+    saved = await saveClient({ db: webDatabase().db, logger: log, now: new Date() }, { workspaceId: workspace.id, clientId }, parsed.data);
   } catch (err) {
     // `saveClient` has logged it: the search was deleted while the form was open.
     if (err instanceof NoSuchSearch) return clientError(409, { searches: 'A search you picked is not there any more. Check the list and save again.' }, values);

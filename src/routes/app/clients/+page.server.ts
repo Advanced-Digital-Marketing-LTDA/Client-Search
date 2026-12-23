@@ -20,7 +20,7 @@ export const load: PageServerLoad = async event => {
       id,
       name,
       tasksPerDay,
-      at: hourText(hour, timeZone),
+      at: hourText({ hour, timeZone }),
       notify,
       email,
       last: days.get(id) ?? null,
@@ -36,7 +36,7 @@ export const actions: Actions = {
     const workspace = await clientWorkspace(event);
     const form = await readForm(event.request, clientForm);
     if (!form.ok) return form.failure;
-    if (!(await deleteClient(webDatabase().db, event.locals.log, workspace.id, form.data.client))) return formError(404, 'That client is not there any more.');
+    if (!(await deleteClient(webDatabase().db, event.locals.log, { workspaceId: workspace.id, clientId: form.data.client }))) return formError(404, 'That client is not there any more.');
     return { deleted: true };
   }
 };

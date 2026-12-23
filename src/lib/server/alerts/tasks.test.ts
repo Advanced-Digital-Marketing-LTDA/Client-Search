@@ -144,7 +144,7 @@ describe('dispatchTasks', () => {
             expect(had.length - days.length).toBeLessThanOrEqual(1);
             expect(had.slice(0, days.length)).toEqual(days);
             days = had;
-            await saveClient(tx as typeof db, quiet(), workspaceId, client.id, { name: 'Acme', tasksPerDay: 1, hour, timeZone, notify: false, email: false, searchIds: [], hadIds: [] }, now);
+            await saveClient({ db: tx as typeof db, logger: quiet(), now }, { workspaceId, clientId: client.id }, { name: 'Acme', tasksPerDay: 1, hour, timeZone, notify: false, email: false, searchIds: [], hadIds: [] });
             now = after(now, waitHours * HOUR_MS);
           }
         })

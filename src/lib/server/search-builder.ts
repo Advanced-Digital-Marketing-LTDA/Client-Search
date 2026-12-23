@@ -34,7 +34,7 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
   if (schedule.frequency === 'immediate') return 'immediately';
   const every = FREQUENCY_LABELS[schedule.frequency].toLowerCase();
   if (!('hour' in schedule)) return every;
-  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${hourText(schedule.hour, schedule.timeZone)}`;
+  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${hourText(schedule)}`;
 }
 
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
@@ -158,12 +158,9 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
   const saved = await searchesOf(db, logger, workspace.id);
   const clients = await clientsOf(db, logger, workspace.id);
   const search = saved.find(each => each.id === searchId);
-  if (searchId !== null && !search) {
-    logger.info({ workspaceId: workspace.id, searchId }, 'Search builder not shown: the workspace has no such search');
-    return null;
-  }
-  if (forClient !== null && !clients.some(client => client.id === forClient)) {
-    logger.info({ workspaceId: workspace.id, clientId: forClient }, 'Search builder not shown: the workspace has no such client');
+  const missing = [[searchId, saved], [forClient, clients]] as const;
+  if (missing.some(([asked, held]) => asked !== null && !held.some(({ id }) => id === asked))) {
+    logger.info({ workspaceId: workspace.id, searchId, clientId: forClient }, 'Search builder not shown: the workspace has no such search or client');
     return null;
   }
   const status = await providerKeyStatus(db, logger, keys, workspace.id);
