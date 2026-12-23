@@ -89,6 +89,26 @@ test('an error while a search is built keeps what was typed, with a reference', 
   await expect(alert.first()).toBeVisible();
 });
 
+test('an error that comes once the user has gone to another page is shown there', async ({ page, browserProblems }) => {
+  await signInByLink(page, email('searches-error-moved'), 'new account');
+  await page.goto('/app/searches');
+  await page.getByRole('link', { name: 'Build your first one' }).click();
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools');
+  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  const drop = Promise.withResolvers<void>();
+  await page.route('**/app/searches/new?/preview', async route => {
+    await drop.promise;
+    await route.abort();
+  });
+  await page.getByRole('button', { name: 'Preview this search' }).click();
+  await page.goBack();
+  await expect(page.getByRole('link', { name: 'Build your first one' })).toBeVisible();
+  drop.resolve();
+  await expect(page.getByText(/Reference: [0-9a-f-]{36}/)).toBeVisible();
+  browserProblems.length = 0;
+});
+
 test('build a search, watch its estimate, then edit, pause, resume and delete it', async ({ page }) => {
   await signInByLink(page, email('searches'), 'new account');
   await page.getByRole('link', { name: 'Searches', exact: true }).click();
