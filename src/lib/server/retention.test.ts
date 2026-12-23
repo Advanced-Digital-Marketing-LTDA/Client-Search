@@ -2,10 +2,12 @@ import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, inject, it } from 'vitest';
+import { markDone, undoDone } from './actions.js';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import type { Queryable } from './db/client.js';
+import { accessLogs, actions, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -15,6 +17,7 @@ import { appConnection, unreachableUrl } from './testing/database.js';
 import { NO_EMAILS } from './testing/alerts.js';
 import { withOnlyOwnRows } from './testing/jobs.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
+import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
 import { CLAUDE_ENDPOINT } from './ai/claude.js';
@@ -165,6 +168,31 @@ describe('sweepRetention', () => {
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
+  });
+
+  it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
+    const [marker, other] = [await newWorkspace(db), await newWorkspace(db)];
+    const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    await db.insert(workspaceFinds).values([marker, other].map(({ id: workspaceId }) => ({ workspaceId, findId })));
+    await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
+    expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
+    expect(await undoDone(db, quiet(), marker.id, findId)).toBe(true);
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
+  });
+
+  it('keeps a find that is being marked done while it runs', async () => {
+    const sweeper = appConnection('clientsearch-retention-waiter');
+    try {
+      const { id: workspaceId } = await newWorkspace(db);
+      const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+      await db.insert(workspaceFinds).values({ workspaceId, findId });
+      const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
+      expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: workspaceFinds, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ unsavedFinds: 0, finds: 0 });
+      expect(await db.select({ findId: actions.findId }).from(actions).where(eq(actions.workspaceId, workspaceId))).toEqual([{ findId }]);
+    } finally {
+      await sweeper.pool.end();
+    }
   });
 
   it('deletes a client’s day over 90 days old once none of its tasks is left', async () => {

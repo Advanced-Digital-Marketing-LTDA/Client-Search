@@ -15,7 +15,9 @@
   let { find, typed, errors, busy, submitted }: Props = $props();
 
   // Read once, so nothing else on the page that saves takes away what the user is typing here.
-  let fields = $state(untrack(() => ({ status: find.status as string, notes: find.notes ?? '', value: find.valueWonCents === null ? '' : dollars(find.valueWonCents), ...typed })));
+  let fields = $state(untrack(() => ({ status: undefined as string | undefined, notes: find.notes ?? '', value: find.valueWonCents === null ? '' : dollars(find.valueWonCents), ...typed })));
+  // Follows the find until the user picks one, since marking it done can change where it stands.
+  const status = () => fields.status ?? find.status;
   const described = (name: string) => ({ 'aria-invalid': errors[name] ? ('true' as const) : undefined, 'aria-describedby': errors[name] ? `${name}-error` : undefined });
 </script>
 
@@ -27,8 +29,9 @@
   <h2>Your progress</h2>
   <label>
     Where it stands
-    <select name="status" bind:value={fields.status} {...described('status')}>
-      {#each ['opened', 'contacted', 'won', 'lost', 'hidden'] as const as status (status)}<option value={status}>{STATUS_NAMES[status]}</option>{/each}
+    <select name="status" bind:value={status, picked => (fields.status = picked)} {...described('status')}>
+      <!-- A find is marked done instead now; one marked as contacted before keeps that until it is changed. -->
+      {#each [...(find.status === 'contacted' ? (['contacted'] as const) : []), 'opened', 'won', 'lost', 'hidden'] as const as status (status)}<option value={status}>{STATUS_NAMES[status]}</option>{/each}
     </select>
   </label>
   {@render problem('status')}

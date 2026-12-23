@@ -45,3 +45,28 @@ export async function sessionsWaitingForLock(observer: Database, applicationName
   );
   return waiting.rows[0]!.waiting;
 }
+
+/** What happens while a transaction holds what another operation waits for. */
+interface Held<T> {
+  /** What the transaction does before `later` starts. */
+  first: (tx: Queryable) => Promise<unknown>;
+  /** The name of the pool `later` runs on. */
+  waiter: string;
+  /** The table in whose query `later` waits. */
+  table: Table;
+  later: () => Promise<T>;
+  /** What the transaction does while `later` waits, before it commits. */
+  then?: (tx: Queryable) => Promise<unknown>;
+}
+
+/** Starts `later` while a transaction holds what `first` did, waits until it waits for that, does `then`, commits, and returns what `later` came to. */
+export async function whileHeld<T>(db: Database, { first, waiter, table, later, then }: Held<T>): Promise<T> {
+  let running!: Promise<T>;
+  await db.transaction(async tx => {
+    await first(tx);
+    running = later();
+    await expect.poll(() => sessionsWaitingForLock(db, waiter, table), { timeout: 4000 }).toBe(1);
+    await then?.(tx);
+  });
+  return running;
+}

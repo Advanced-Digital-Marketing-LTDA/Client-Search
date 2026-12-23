@@ -1,5 +1,6 @@
 <script lang="ts">
   import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import FindDone from '#lib/components/FindDone.svelte';
   import FindFacts from '#lib/components/FindFacts.svelte';
   import FindProgress from '#lib/components/FindProgress.svelte';
   import FindReply from '#lib/components/FindReply.svelte';
@@ -11,7 +12,7 @@
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
   const find = $derived(data.find);
-  const did = $derived(form?.did && !broken ? { ...DONE, mark: 'Your changes are saved.', relevant: `Marked relevant. ${find.search} scores its next finds by it.`, irrelevant: `Marked not relevant. ${find.search} scores its next finds by it.` }[form.did] : undefined);
+  const did = $derived(form?.did && !broken ? { ...DONE, mark: 'Your changes are saved.', done: 'Marked done. The find stays until you undo that.', undo: 'Not done any more. Unless you saved the find, the daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', relevant: `Marked relevant. ${find.search} scores its next finds by it.`, irrelevant: `Marked not relevant. ${find.search} scores its next finds by it.` }[form.did] : undefined);
 </script>
 
 <svelte:head><title>{find.title ?? 'Find'} · ClientSearch</title></svelte:head>
@@ -41,6 +42,7 @@
 
   {#key find.id}
     <FindReply reply={find.reply ?? form?.reply} pastWork={data.pastWork} credits={data.replyCredits} />
+    <FindDone {find} clients={data.clients} now={data.now} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
     <FindProgress {find} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
   {/key}
 </main>
