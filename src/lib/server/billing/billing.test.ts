@@ -148,7 +148,7 @@ describe('startCheckout', () => {
     expect(job.runAt.getTime() - now.getTime()).toBeGreaterThan(60 * MINUTE_MS);
     return { workspaceId, customerId: customer!.id, job };
   }
-  const removalOf = async (customerId: string) => (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds: string[] }).customerIds.includes(customerId));
+  const removalOf = async (customerId: string) => (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds?: string[] }).customerIds?.includes(customerId));
 
   it('finds the customer a server that stopped did not record, and records it', async () => {
     const { workspaceId, customerId, job } = await strayCustomer();

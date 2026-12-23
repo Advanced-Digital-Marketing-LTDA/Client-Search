@@ -102,6 +102,15 @@ const subscription = z.object({
   items: z.object({ data: z.array(z.object({ current_period_end: seconds })).min(1) })
 });
 
+/** Whether the workspace is on another monthly plan than this subscription, which is then left alone, after logging. */
+function onAnother(logger: Logger, account: typeof billingAccounts.$inferSelect, subscriptionId: string, status: string): boolean {
+  const { workspaceId, subscriptionId: kept } = account;
+  if (kept === null || kept === subscriptionId || !subscribed(account)) return false;
+  if (OVER.has(status)) logger.info({ workspaceId, subscriptionId, kept, status }, 'Subscription left alone: the workspace has a newer one');
+  else logger.error({ workspaceId, subscriptionId, kept, status }, 'A workspace pays for two monthly plans: cancel one in Stripe');
+  return true;
+}
+
 /**
  * Brings what is kept of a subscription up to date with Stripe, whichever of its events came first. A subscription of
  * a customer that is no workspace's, such as one of a deleted account, is left alone. Returns its latest invoice, or
@@ -118,11 +127,7 @@ export async function syncSubscription(db: Database, ask: AskStripe, logger: Log
     }
     const { status, cancel_at: endsAt, latest_invoice: invoiceId, items } = await ask(logger, 'read a subscription', subscription, stripe => stripe.subscriptions.retrieve(subscriptionId));
     const { workspaceId } = account;
-    if (account.subscriptionId !== null && account.subscriptionId !== subscriptionId && subscribed(account)) {
-      const both = !OVER.has(status);
-      logger[both ? 'error' : 'info']({ workspaceId, subscriptionId, kept: account.subscriptionId, status }, both ? 'A workspace pays for two monthly plans: cancel one in Stripe' : 'Subscription left alone: the workspace has a newer one');
-      return null;
-    }
+    if (onAnother(logger, account, subscriptionId, status)) return null;
     await tx.update(billingAccounts).set({ subscriptionId, subscriptionStatus: status, renewsAt: items.data[0]!.current_period_end, endsAt }).where(eq(billingAccounts.workspaceId, workspaceId));
     logger.info({ workspaceId, subscriptionId, status, endsAt }, 'Subscription brought up to date');
     if (!OVER.has(status) && (await isLifetime(tx, logger, workspaceId))) {

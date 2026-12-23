@@ -134,6 +134,19 @@ function askedBy(mode: DeploymentMode, workspaceId: string, lifetime: boolean, s
   return asked;
 }
 
+/** Stores a query, or finds the one that asks the same, and returns its id. */
+async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, now: Date): Promise<string> {
+  // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
+  const query = single(
+    await tx
+      .insert(queries)
+      .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
+      .onConflictDoUpdate({ target: queries.hash, set: { hash } })
+      .returning({ id: queries.id })
+  );
+  return query.id;
+}
+
 /**
  * Links each search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
  * query another search on the app's keys, or any search on a free source, already runs, and unlinks the queries it no
@@ -146,23 +159,15 @@ async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: str
   const linked = new Map<string, { before: Awaited<ReturnType<typeof leftOff>>; queryIds: string[] }>();
   for (const { id } of saved) linked.set(id, { before: await leftOff(tx, id), queryIds: [] });
   // In one order, so two saves at once wait for each other rather than deadlock.
-  for (const [hash, { plan, owner, searchIds }] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
-    const query = single(
-      await tx
-        .insert(queries)
-        .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
-        .onConflictDoUpdate({ target: queries.hash, set: { hash } })
-        .returning({ id: queries.id })
-    );
+  for (const [hash, each] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const { plan, searchIds } = each;
+    const queryId = await queryIdOf(tx, hash, each, now);
+    const backfilledAt = plan.provider === LIVE_SOURCE ? now : null;
     for (const searchId of searchIds) {
       const { before, queryIds } = linked.get(searchId)!;
-      queryIds.push(query.id);
+      queryIds.push(queryId);
       const replaced = before(plan);
-      await tx
-        .insert(searchQueries)
-        .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack })
-        .onConflictDoNothing();
+      await tx.insert(searchQueries).values({ searchId, queryId, joinedAt: now, backfilledAt, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack }).onConflictDoNothing();
     }
   }
   for (const [searchId, { queryIds }] of linked) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, queryIds)));
