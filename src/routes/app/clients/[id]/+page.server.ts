@@ -16,5 +16,5 @@ export const load: PageServerLoad = async event => {
   if (!client) httpError(event.locals, 404, 'Not Found');
   const { id, name, tasksPerDay, hour, timeZone, nextAt } = client;
   const searches = (await searchesOf(db, log, workspace.id)).filter(search => search.clientId === id);
-  return { client: { id, name, tasksPerDay, at: hourText(hour, timeZone), timeZone, nextAt }, searches: searches.map(search => search.name), days: await daysOf(db, log, id), now: new Date() };
+  return { client: { id, name, tasksPerDay, at: hourText(hour, timeZone), timeZone, nextAt }, searches: searches.map(({ name, pausedAt }) => ({ name, paused: pausedAt !== null })), days: await daysOf(db, log, id), now: new Date() };
 };

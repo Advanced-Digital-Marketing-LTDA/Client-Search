@@ -550,9 +550,11 @@ export const clientDays = pgTable(
       .references(() => clients.id, { onDelete: 'cascade' }),
     /** The date in the client's time zone. */
     day: date('day', { mode: 'string' }).notNull(),
-    wanted: integer('wanted').notNull()
+    wanted: integer('wanted').notNull(),
+    /** How many tasks it got, also once their finds are deleted. */
+    picked: integer('picked').notNull()
   },
-  table => [primaryKey({ columns: [table.clientId, table.day] }), check('client_days_wanted', sql`${table.wanted} >= 1`)]
+  table => [primaryKey({ columns: [table.clientId, table.day] }), check('client_days_counts', sql`${table.wanted} >= 1 and ${table.picked} between 0 and ${table.wanted}`)]
 );
 
 /** The finds picked as a client's sales tasks of a day. A workspace's find is picked once at most. */

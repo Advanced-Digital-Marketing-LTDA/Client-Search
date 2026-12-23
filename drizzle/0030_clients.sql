@@ -2,8 +2,9 @@ CREATE TABLE "client_days" (
 	"client_id" uuid NOT NULL,
 	"day" date NOT NULL,
 	"wanted" integer NOT NULL,
+	"picked" integer NOT NULL,
 	CONSTRAINT "client_days_client_id_day_pk" PRIMARY KEY("client_id","day"),
-	CONSTRAINT "client_days_wanted" CHECK ("client_days"."wanted" >= 1)
+	CONSTRAINT "client_days_counts" CHECK ("client_days"."wanted" >= 1 and "client_days"."picked" between 0 and "client_days"."wanted")
 );
 --> statement-breakpoint
 CREATE TABLE "client_tasks" (

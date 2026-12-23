@@ -119,7 +119,7 @@ describe('sweepRetention', () => {
     const [client] = await db.insert(clients).values({ workspaceId: first.id, name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
     const dayOf = (time: Date) => time.toISOString().slice(0, 10);
     const [emptied, stillHeld, cutoffDay] = [dayOf(daysBefore(UNSAVED_FIND_DAYS + 1)), dayOf(daysBefore(UNSAVED_FIND_DAYS + 2)), dayOf(findCutoff)];
-    await db.insert(clientDays).values([emptied, stillHeld, cutoffDay].map(day => ({ clientId: client!.id, day, wanted: 2 })));
+    await db.insert(clientDays).values([emptied, stillHeld, cutoffDay].map(day => ({ clientId: client!.id, day, wanted: 2, picked: 1 })));
     await db.insert(clientTasks).values([{ workspaceId: first.id, findId: unsavedOnly.id, clientId: client!.id, day: emptied }, { workspaceId: first.id, findId: recent.id, clientId: client!.id, day: stillHeld }]);
 
     const kind = `retention-test-${user.id}`;

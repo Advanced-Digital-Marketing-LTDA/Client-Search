@@ -4,7 +4,7 @@
   import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   import { dayText } from '#lib/text.js';
-  import { tasksText } from '#lib/tasks.js';
+  import { searchNames, tasksText } from '#lib/tasks.js';
   let { data, form } = $props();
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
@@ -30,7 +30,8 @@
     <section class="card stack" aria-labelledby="client-{client.id}">
       <h2 id="client-{client.id}"><a href={resolve('/app/clients/[id]', { id: client.id })}>{client.name}</a></h2>
       <p>{client.tasksPerDay === 1 ? '1 sales task' : `${client.tasksPerDay} sales tasks`} a day at {client.at}. {ways(client) ? `They come ${ways(client)}.` : 'They are only in the app.'}</p>
-      {#if client.searches.length > 0}<p class="muted">From {listed.format(client.searches)}.</p>{:else}<p class="error">No search finds its tasks yet. <a href="/app/searches/new?client={client.id}">Build one for {client.name}</a></p>{/if}
+      {#if client.notify && !data.reachable}<p class="error">No phone, computer or Telegram chat takes your notifications yet. <a href="/settings/notifications">Turn one on</a></p>{/if}
+      {#if client.searches.length > 0}<p class="muted">From {searchNames(client.searches)}.</p>{:else}<p class="error">No search finds its tasks yet. <a href="/app/searches/new?client={client.id}">Build one for {client.name}</a></p>{/if}
       {#if client.last}<p class="muted">{dayText(client.last.day)}: {tasksText(client.last)}</p>{/if}
       {#if client.emailFailedAt}<p class="error">An email of its tasks may not have reached you on {dayText(client.emailFailedAt.toISOString().slice(0, 10))}.</p>{/if}
       <div class="bar actions">

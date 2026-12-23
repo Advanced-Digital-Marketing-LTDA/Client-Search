@@ -15,6 +15,7 @@
   let notify = $derived(start.notify);
   let email = $derived(start.email);
   let searches = $derived(start.searches);
+  const had = $derived(start.had);
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
   const errors: Record<string, string> = $derived(form?.errors ?? {});
@@ -34,7 +35,8 @@
 
   <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('searches', 'searches-hint')}>
     <legend>2. Pick its searches</legend>
-    <p class="muted" id="searches-hint">Its sales tasks are the best finds of these. A search you pick sends no alerts of its own.</p>
+    <p class="muted" id="searches-hint">Its sales tasks are the best finds of these. A search you pick sends no alerts of its own, and one you clear sends none until you turn them on in its settings.</p>
+    {#each had as id (id)}<input type="hidden" name="had" value={id} />{/each}
     {#each shown.searches as search (search.id)}
       <label class="choice"><input type="checkbox" name="searches" value={search.id} bind:group={searches} /> <span>{search.name}{#if search.otherClient}<span class="muted">, now for {search.otherClient}</span>{:else if search.alerts}<span class="muted">, now sends its own alerts</span>{/if}</span></label>
     {:else}

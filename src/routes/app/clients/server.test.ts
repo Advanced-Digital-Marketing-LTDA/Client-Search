@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { emailFields } from '#lib/server/alerts/settings.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import type { ClientForm, ClientValues } from '#lib/server/client-actions.js';
-import { clientDays, clients, clientTasks, memberships, searches } from '#lib/server/db/schema.js';
+import { clientDays, clients, clientTasks, memberships, notifications, searches } from '#lib/server/db/schema.js';
 import { found } from '#lib/server/testing/alerts.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -37,9 +37,9 @@ const newSearch = async (user: User, overrides: Partial<typeof searches.$inferIn
 const storedClients = async (user: User) => db().select().from(clients).where(eq(clients.workspaceId, await workspaceIdOf(user))).orderBy(asc(clients.createdAt), asc(clients.name));
 const storedSearch = async (id: string) => (await db().select().from(searches).where(eq(searches.id, id)))[0]!;
 
-const fields = (overrides: Partial<ClientValues> = {}): ClientValues => ({ name: 'Acme', tasksPerDay: '2', hour: '9', timeZone: 'America/Sao_Paulo', notify: true, email: false, searches: [], ...overrides });
+const fields = (overrides: Partial<ClientValues> = {}): ClientValues => ({ name: 'Acme', tasksPerDay: '2', hour: '9', timeZone: 'America/Sao_Paulo', notify: true, email: false, searches: [], had: [], ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
-const pairs = ({ notify, email, searches: picked, ...texts }: ClientValues): [string, string][] => [...Object.entries(texts), ...(notify ? [['notify', 'on'] as [string, string]] : []), ...(email ? [['email', 'on'] as [string, string]] : []), ...picked.map((id): [string, string] => ['searches', id])];
+const pairs = ({ notify, email, searches: picked, had, ...texts }: ClientValues): [string, string][] => [...Object.entries(texts), ...(notify ? [['notify', 'on'] as [string, string]] : []), ...(email ? [['email', 'on'] as [string, string]] : []), ...picked.map((id): [string, string] => ['searches', id]), ...had.map((id): [string, string] => ['had', id])];
 
 async function ask(handler: unknown, user: User | undefined, { id, form }: { id?: string; form?: Record<string, string> | [string, string][] } = {}): Promise<Outcome> {
   const event = await webEvent(app.connection, '/app/clients', { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
@@ -62,14 +62,15 @@ describe('adding a client', () => {
     const user = await newUser();
     const plain = await newSearch(user, { createdAt: START });
     const loud = await newSearch(user, { name: 'Spas', notifySince: START, createdAt: new Date(START.getTime() + 1) });
+    const mailing = await newSearch(user, { ...emailFields({ frequency: '1h' }, START), createdAt: new Date(START.getTime() + 2) });
     await newSearch(await newUser());
     const { id: clientId } = await added(user, fields({ searches: [plain.id] }));
     const form = formIn(await ask(loadNew, user));
-    expect(form.values).toEqual({ name: '', tasksPerDay: '1', hour: '9', timeZone: '', notify: true, email: false, searches: [] });
-    expect(form.searches).toEqual([{ id: plain.id, name: 'Pools', otherClient: 'Acme', alerts: false }, { id: loud.id, name: 'Spas', otherClient: null, alerts: true }]);
+    expect(form.values).toEqual({ name: '', tasksPerDay: '1', hour: '9', timeZone: '', notify: true, email: false, searches: [], had: [] });
+    expect(form.searches).toEqual([{ id: plain.id, name: 'Pools', otherClient: 'Acme', alerts: false }, { id: loud.id, name: 'Spas', otherClient: null, alerts: true }, { id: mailing.id, name: 'Pools', otherClient: null, alerts: true }]);
     // Its own form ticks it, and does not say it is another's.
     const edit = formIn(await ask(loadEdit, user, { id: clientId }));
-    expect(edit.values).toEqual(fields({ searches: [plain.id] }));
+    expect(edit.values).toEqual(fields({ searches: [plain.id], had: [plain.id] }));
     expect(edit.searches[0]).toMatchObject({ otherClient: null });
   });
 
@@ -77,6 +78,7 @@ describe('adding a client', () => {
     const user = await newUser();
     const search = await newSearch(user, { ...emailFields({ frequency: '1h' }, START), emailPausedAt: START, notifySince: START });
     const untouched = await newSearch(user, { notifySince: START });
+    for (const tasksPerDay of ['1', '10']) expect(await added(await newUser(), fields({ tasksPerDay }))).toMatchObject({ tasksPerDay: Number(tasksPerDay) });
     const row = await added(user, fields({ name: ' Acme ', email: true, notify: false, searches: [search.id, search.id] }));
     expect(row).toMatchObject({ name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'America/Sao_Paulo', notify: false, email: true, nextAt: new Date('2450-01-01T12:00:00.000Z') });
     expect(await storedSearch(search.id)).toMatchObject({ clientId: row.id, emailFrequency: null, emailNextAt: null, emailPausedAt: null, notifySince: null });
@@ -105,7 +107,7 @@ describe('adding a client', () => {
 });
 
 describe('editing a client', () => {
-  it('leaves it the searches picked last, whatever it had before', async () => {
+  it('leaves it the searches picked last of those its form showed, whatever it had before', async () => {
     const user = await newUser();
     const all = [await newSearch(user), await newSearch(user), await newSearch(user)].map(({ id }) => id);
     const [one, two] = [await added(user), await added(user, fields({ name: 'Best' }))];
@@ -115,7 +117,7 @@ describe('editing a client', () => {
         for (const id of all) owners.set(id, (await storedSearch(id)).clientId);
         for (const { second, picked } of steps) {
           const { id } = second ? two : one;
-          expect(await change(user, id, fields({ searches: picked }))).toMatchObject({ redirect: { status: 303 } });
+          expect(await change(user, id, fields({ searches: picked, had: all.filter(search => owners.get(search) === id) }))).toMatchObject({ redirect: { status: 303 } });
           for (const search of all) if (picked.includes(search)) owners.set(search, id);
           else if (owners.get(search) === id) owners.set(search, null);
         }
@@ -124,6 +126,25 @@ describe('editing a client', () => {
       { numRuns: 15 }
     );
   }, 60_000);
+
+  it('keeps a search it was given while its form was open, and lets go of none of another client', async () => {
+    const user = await newUser();
+    const [before, since, others] = [await newSearch(user), await newSearch(user), await newSearch(user)];
+    const row = await added(user, fields({ searches: [before.id] }));
+    const other = await added(user, fields({ name: 'Best', searches: [others.id] }));
+    await db().update(searches).set({ clientId: row.id }).where(eq(searches.id, since.id));
+    expect(await change(user, row.id, fields({ had: [before.id, others.id] }))).toMatchObject({ redirect: { status: 303 } });
+    expect(await Promise.all([before, since, others].map(async ({ id }) => (await storedSearch(id)).clientId))).toEqual([null, row.id, other.id]);
+    expect(await change(user, row.id, fields({ had: ['x'] }))).toMatchObject({ failure: { status: 400, data: { errors: { had: 'Open this form again.' } } } });
+  });
+
+  it('waits for the next day when it had its tasks of this one, whatever its new hour', async () => {
+    const user = await newUser();
+    const { id } = await added(user);
+    await db().insert(clientDays).values({ clientId: id, day: '2450-01-01', wanted: 2, picked: 0 });
+    await change(user, id, fields({ hour: '15', timeZone: 'UTC' }));
+    expect((await storedClients(user))[0]!.nextAt).toEqual(new Date('2450-01-02T15:00:00.000Z'));
+  });
 
   it('moves its next tasks to the new hour, but keeps those that are due', async () => {
     const user = await newUser();
@@ -143,11 +164,12 @@ describe('the list of clients', () => {
     const user = await newUser();
     const search = await newSearch(user);
     const row = await added(user, fields({ searches: [search.id] }));
-    await db().insert(clientDays).values([{ clientId: row.id, day: '2449-12-30', wanted: 1 }, { clientId: row.id, day: '2449-12-31', wanted: 2 }]);
-    const findId = await found(db(), search, START);
-    await db().insert(clientTasks).values({ workspaceId: row.workspaceId, findId, clientId: row.id, day: '2449-12-31' });
+    await db().insert(clientDays).values([{ clientId: row.id, day: '2449-12-30', wanted: 1, picked: 1 }, { clientId: row.id, day: '2449-12-31', wanted: 2, picked: 1 }]);
+    const failedAt = new Date(START.getTime() - 1);
+    await db().insert(notifications).values({ workspaceId: row.workspaceId, clientId: row.id, channel: 'email', createdAt: failedAt, failedAt });
     await added(await newUser());
-    expect(await ask(loadList, user)).toEqual({ data: { clients: [{ id: row.id, name: 'Acme', tasksPerDay: 2, at: '9:00 AM (America/Sao Paulo)', notify: true, email: false, searches: ['Pools'], last: { day: '2449-12-31', wanted: 2, picked: 1 }, emailFailedAt: null }] } });
+    const shownNow = await ask(loadList, user);
+    expect(shownNow).toEqual({ data: { reachable: false, clients: [{ id: row.id, name: 'Acme', tasksPerDay: 2, at: '9:00 AM (America/Sao Paulo)', notify: true, email: false, searches: [{ name: 'Pools', paused: true }], last: { day: '2449-12-31', wanted: 2, picked: 1 }, emailFailedAt: failedAt }] } });
   });
 
   it('deletes a client and its tasks, and keeps its searches', async () => {
@@ -168,19 +190,27 @@ describe('the tasks of a client', () => {
     const search = await newSearch(user);
     const row = await added(user, fields({ searches: [search.id] }));
     const days = Array.from({ length: 15 }, (_each, at) => `2449-12-${String(at + 10)}`);
-    await db().insert(clientDays).values(days.map(day => ({ clientId: row.id, day, wanted: 2 })));
+    await db().insert(clientDays).values(days.map(day => ({ clientId: row.id, day, wanted: 2, picked: 2 })));
     const task = async (day: string, score: number) => {
       const findId = await found(db(), search, START, { score, title: `Pool ${score}` });
       await db().insert(clientTasks).values({ workspaceId: row.workspaceId, findId, clientId: row.id, day });
+      return findId;
     };
-    await task('2449-12-24', 80);
+    const shared = await task('2449-12-24', 80);
+    // Another workspace works on the same post, which shows here once and as this one left it.
+    await found(db(), await newSearch(await newUser(), { name: 'Theirs' }), START, { id: shared, score: 99, status: 'opened' });
     await task('2449-12-24', 95);
     await task('2449-12-10', 99);
     await task('2449-12-11', 70);
-    const { data } = (await ask(loadTasks, user, { id: row.id })) as { data: { days: { day: string; wanted: number; tasks: { title: string }[] }[] } };
-    expect(data).toMatchObject({ client: { name: 'Acme', tasksPerDay: 2, nextAt: new Date('2450-01-01T12:00:00.000Z') }, searches: ['Pools'] });
+    const all = (await ask(loadTasks, user, { id: row.id })) as { data: { days: { day: string; tasks: { title: string }[] }[] } };
+    const { data } = all;
+    expect(data).toMatchObject({ client: { name: 'Acme', tasksPerDay: 2, nextAt: new Date('2450-01-01T12:00:00.000Z') }, searches: [{ name: 'Pools', paused: true }] });
     expect(data.days.map(({ day }) => day)).toEqual(days.slice(1).reverse());
     expect(data.days.filter(({ tasks }) => tasks.length > 0).map(({ day, tasks }) => [day, tasks.map(({ title }) => title)])).toEqual([['2449-12-24', ['Pool 95', 'Pool 80']], ['2449-12-11', ['Pool 70']]]);
+    expect(data.days.find(({ day }) => day === '2449-12-24')).toMatchObject({ wanted: 2, picked: 2, tasks: [{}, { status: 'new' }] });
+    // They stay when the search that found them goes.
+    await db().delete(searches).where(eq(searches.id, search.id));
+    expect(((await ask(loadTasks, user, { id: row.id })) as typeof all).data.days.map(({ tasks }) => tasks.length)).toEqual(data.days.map(({ tasks }) => tasks.length));
   });
 });
 

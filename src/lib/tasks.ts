@@ -2,5 +2,8 @@
 export function tasksText({ wanted, picked }: { wanted: number; picked: number }): string {
   const tasks = (count: number) => `${count} sales ${count === 1 ? 'task' : 'tasks'}`;
   if (picked >= wanted) return `${tasks(picked)}.`;
-  return picked === 0 ? 'No sales tasks: its searches had no new find that scored high enough.' : `${picked} of ${tasks(wanted)}: its searches had no other new find that scored high enough.`;
+  return picked === 0 ? 'No sales tasks: its searches had no new find to pick.' : `${picked} of ${tasks(wanted)}: its searches had no other new find to pick.`;
 }
+
+/** The names of a client's searches, with those that are paused, which bring it no tasks. */
+export const searchNames = (searches: readonly { name: string; paused: boolean }[]) => new Intl.ListFormat('en').format(searches.map(({ name, paused }) => (paused ? `${name} (paused)` : name)));

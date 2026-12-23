@@ -521,6 +521,15 @@ describe('a search for a client', () => {
     expect((await storedSearches(user))[0]).toMatchObject({ clientId: null, notifySince: new Date() });
   });
 
+  it('stops sending its own alerts once it is edited to be for one', async () => {
+    const user = await newUser();
+    const client = await newClient(user);
+    const row = await saved(user, fields({ notify: true, emailFrequency: '1h' }));
+    expect(row).toMatchObject({ clientId: null, notifySince: expect.any(Date), emailFrequency: '1h' });
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ notify: true, emailFrequency: '1h', client: client.id })) })).toMatchObject({ redirect: { status: 303 } });
+    expect((await storedSearches(user))[0]).toMatchObject({ clientId: client.id, notifySince: null, emailFrequency: null, emailNextAt: null });
+  });
+
   it('is refused for a client of another workspace or one that is gone', async () => {
     const user = await newUser();
     const theirs = await newClient(await newUser());

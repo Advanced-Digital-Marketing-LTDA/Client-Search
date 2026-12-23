@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { failedEmails } from '#lib/server/alerts/email.js';
 import { hourText } from '#lib/server/alerts/schedule.js';
+import { isReachable } from '#lib/server/alerts/tasks.js';
 import { clientWorkspace } from '#lib/server/client-actions.js';
 import { clientsOf, deleteClient, lastDaysOf } from '#lib/server/clients.js';
 import { webDatabase } from '#lib/server/db/web.js';
@@ -14,6 +15,7 @@ export const load: PageServerLoad = async event => {
   const { log } = event.locals;
   const [clients, days, searches, failed] = [await clientsOf(db, log, workspace.id), await lastDaysOf(db, log, workspace.id), await searchesOf(db, log, workspace.id), await failedEmails(db, log, workspace.id, new Date())];
   return {
+    reachable: await isReachable(db, workspace.id, new Date()),
     clients: clients.map(({ id, name, tasksPerDay, hour, timeZone, notify, email }) => ({
       id,
       name,
@@ -21,7 +23,7 @@ export const load: PageServerLoad = async event => {
       at: hourText(hour, timeZone),
       notify,
       email,
-      searches: searches.filter(search => search.clientId === id).map(search => search.name),
+      searches: searches.filter(search => search.clientId === id).map(search => ({ name: search.name, paused: search.pausedAt !== null })),
       last: days.get(id) ?? null,
       emailFailedAt: failed.get(id) ?? null
     }))

@@ -1,12 +1,16 @@
 import { expect, it } from 'vitest';
-import { tasksText } from './tasks.js';
+import { searchNames, tasksText } from './tasks.js';
 import { dayText } from './text.js';
 
 it('says how many tasks a day brought, and why when they are fewer than asked for', () => {
   const said = (wanted: number, picked: number) => tasksText({ wanted, picked });
   expect([said(1, 1), said(3, 3)]).toEqual(['1 sales task.', '3 sales tasks.']);
-  expect(said(3, 1)).toBe('1 of 3 sales tasks: its searches had no other new find that scored high enough.');
-  expect(said(1, 0)).toBe('No sales tasks: its searches had no new find that scored high enough.');
+  expect(said(3, 1)).toBe('1 of 3 sales tasks: its searches had no other new find to pick.');
+  expect(said(1, 0)).toBe('No sales tasks: its searches had no new find to pick.');
+});
+
+it('says which searches of a client are paused', () => {
+  expect(searchNames([{ name: 'Pools', paused: false }, { name: 'Spas', paused: true }])).toBe('Pools and Spas (paused)');
 });
 
 it('writes a day as itself wherever the server runs', () => {

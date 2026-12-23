@@ -67,7 +67,7 @@ test('a search built for a client hides its own alerts, and deleting the client 
   await page.getByRole('link', { name: 'Edit Acme' }).click();
   await page.getByRole('checkbox', { name: 'Pools' }).check();
   await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByText('From Pools.')).toBeVisible();
+  await expect(page.getByText('From Pools (paused).')).toBeVisible();
   await page.goto('/app/searches');
   await expect(page.getByRole('region', { name: 'Pools' })).toContainText('Finds the sales tasks of Acme.');
 

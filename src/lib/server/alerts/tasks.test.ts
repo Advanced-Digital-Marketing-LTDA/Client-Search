@@ -3,7 +3,7 @@ import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
 import type { Queryable } from '../db/client.js';
-import { clientDays, clients, clientTasks, jobs, notificationFinds, notifications, searches, telegramChats, workspaceFinds } from '../db/schema.js';
+import { clientDays, clients, clientTasks, jobs, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
@@ -11,6 +11,7 @@ import { found, newOwner, TEST_PUSH, type Owned } from '../testing/alerts.js';
 import { ORIGIN } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
 import { unseen } from '../testing/jobs.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startMailCatcher, type MailCatcher } from '../testing/mail-catcher.js';
 import { newPushBrowser } from '../testing/push-browser.js';
@@ -20,7 +21,7 @@ import { saveDevice } from './devices.js';
 import { dispatchAlerts, dispatchTasks } from './dispatch.js';
 import { EMAIL_JOB, failedEmails, sendAlert } from './email.js';
 import { PUSH_JOB, sendPush } from './push.js';
-import { FRESH_DAYS } from './tasks.js';
+import { FRESH_DAYS, isReachable, pickTasks } from './tasks.js';
 import { sendTelegram, TELEGRAM_JOB } from './telegram.js';
 
 const { db, pool } = appConnection();
@@ -50,7 +51,7 @@ async function searchFor(tx: Queryable, { workspaceId, id }: { workspaceId: stri
   return search!;
 }
 const tasksOf = async (tx: Queryable, clientId: string, day: string) => (await tx.select({ findId: clientTasks.findId }).from(clientTasks).where(and(eq(clientTasks.clientId, clientId), eq(clientTasks.day, day)))).map(row => row.findId).sort();
-const daysOf = async (tx: Queryable, clientId: string) => tx.select({ day: clientDays.day, wanted: clientDays.wanted }).from(clientDays).where(eq(clientDays.clientId, clientId)).orderBy(clientDays.day);
+const daysOf = async (tx: Queryable, clientId: string) => tx.select({ day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked }).from(clientDays).where(eq(clientDays.clientId, clientId)).orderBy(clientDays.day);
 const nextOf = async (tx: Queryable, clientId: string) => (await tx.select({ at: clients.nextAt }).from(clients).where(eq(clients.id, clientId)))[0]!.at;
 const messagesOf = (tx: Queryable, workspaceId: string) => tx.select().from(notifications).where(eq(notifications.workspaceId, workspaceId)).orderBy(notifications.channel);
 
@@ -99,11 +100,21 @@ describe('dispatchTasks', () => {
       await found(tx, search, oldest, { savedAt: oldest });
       for (const not of [await searchFor(tx, client, { pausedAt: oldest }), await searchFor(tx, other), await searchFor(tx, { ...client, id: null })]) await found(tx, not, oldest);
       const told = await found(tx, search, oldest);
+      // Another workspace was told of the same post, and has it as a task.
+      const others = await newOwner(tx);
+      const theirs = await newClient(tx, others);
+      const shared = await found(tx, search, oldest);
+      await found(tx, await searchFor(tx, theirs), oldest, { id: shared });
+      await tx.insert(clientDays).values({ clientId: theirs.id, day: '2026-12-21', wanted: 1, picked: 1 });
+      await tx.insert(clientTasks).values({ workspaceId: others.workspaceId, findId: shared, clientId: theirs.id, day: '2026-12-21' });
+      const [heard] = await tx.insert(notifications).values({ workspaceId: others.workspaceId, clientId: theirs.id, channel: 'email', createdAt: oldest }).returning();
+      await tx.insert(notificationFinds).values({ workspaceId: others.workspaceId, findId: shared, channel: 'email', notificationId: heard!.id });
+      await tx.update(clients).set({ nextAt: after(NINE, DAY_MS) }).where(eq(clients.id, theirs.id));
       const [earlier] = await tx.insert(notifications).values({ workspaceId: client.workspaceId, searchId: search.id, channel: 'email', createdAt: oldest }).returning();
       await tx.insert(notificationFinds).values({ workspaceId: client.workspaceId, findId: told, channel: 'email', notificationId: earlier!.id });
-      expect(await dispatchTasks(tx, quiet(), NINE)).toEqual({ due: 1, messages: 0, finds: 2, failures: [] });
-      expect(await tasksOf(tx, client.id, '2026-12-22')).toEqual(good);
-      expect(await daysOf(tx, client.id)).toEqual([{ day: '2026-12-22', wanted: 10 }]);
+      expect(await dispatchTasks(tx, quiet(), NINE)).toEqual({ due: 1, messages: 0, finds: 3, failures: [] });
+      expect(await tasksOf(tx, client.id, '2026-12-22')).toEqual([...good, shared].sort());
+      expect(await daysOf(tx, client.id)).toEqual([{ day: '2026-12-22', wanted: 10, picked: 3 }]);
       expect(await daysOf(tx, other.id)).toEqual([]);
     }));
 
@@ -129,13 +140,33 @@ describe('dispatchTasks', () => {
       expect(await nextOf(tx, client.id)).toEqual(new Date('2026-12-26T02:00:00.000Z'));
     }));
 
+  it('locks the workspace before the client, as deleting an account does', async () => {
+    const picker = appConnection('clientsearch-tasks-lock');
+    const owner = await newOwner(db);
+    // Not due, so no other test's dispatch reaches it.
+    const client = await newClient(db, owner, { nextAt: new Date('2460-01-01T00:00:00.000Z') });
+    let picking!: Promise<unknown>;
+    try {
+      await db.transaction(async tx => {
+        await tx.select().from(workspaces).where(eq(workspaces.id, owner.workspaceId)).for('update');
+        picking = pickTasks(picker.db, quiet(), client.id, client.nextAt);
+        await expect.poll(() => sessionsWaitingForLock(db, 'clientsearch-tasks-lock', workspaces), { timeout: 4000 }).toBe(1);
+        await tx.select().from(clients).where(eq(clients.id, client.id)).for('update', { noWait: true });
+        await tx.delete(workspaces).where(eq(workspaces.id, owner.workspaceId));
+      });
+      expect(await picking).toEqual({ messages: 0, finds: 0 });
+    } finally {
+      await picker.pool.end();
+    }
+  });
+
   it('records a day with nothing good enough, and sends nothing', () =>
     unseen(db, async tx => {
       const owner = await newOwner(tx);
       const client = await newClient(tx, owner, { email: true });
       await found(tx, await searchFor(tx, client), after(NINE, -1), { score: 10 });
       expect(await dispatchTasks(tx, quiet(), NINE)).toEqual({ due: 1, messages: 0, finds: 0, failures: [] });
-      expect(await daysOf(tx, client.id)).toEqual([{ day: '2026-12-22', wanted: 2 }]);
+      expect(await daysOf(tx, client.id)).toEqual([{ day: '2026-12-22', wanted: 2, picked: 0 }]);
       expect(await messagesOf(tx, owner.workspaceId)).toEqual([]);
     }));
 
@@ -193,7 +224,9 @@ describe('the message of a client’s tasks', () => {
       const [mail, ...more] = catcher.messages().filter(each => each.to.includes(owner.email));
       expect(more).toEqual([]);
       expect(mail).toMatchObject({ subject: '2 sales tasks today: Acme' });
-      expect(service.received().filter(request => request.path === phone.path)).toHaveLength(1);
+      const pushed = service.received().filter(request => request.path === phone.path);
+      expect(pushed).toHaveLength(1);
+      expect(phone.read(pushed[0]!)).toMatchObject({ title: '2 sales tasks today: Acme', path: `/app/clients/${client.id}` });
       expect(JSON.stringify(service.received().map(request => request.body))).toContain('2 sales tasks today: Acme');
       expect((await messagesOf(tx, owner.workspaceId)).map(({ sentAt }) => sentAt)).toEqual([NINE, NINE, NINE]);
       // The next day's pick has only the third left, and tells of that alone.
@@ -218,6 +251,32 @@ describe('the message of a client’s tasks', () => {
       expect(await dispatchTasks(tx, quiet(), NINE)).toEqual({ due: 1, messages: 0, finds: 1, failures: [] });
       expect(await messagesOf(tx, owner.workspaceId)).toEqual([]);
     });
+  });
+
+  it('reaches an owner with only a chat or only a device', async () => {
+    for (const chat of [true, false]) {
+      await unseen(db, async tx => {
+        const owner = await newOwner(tx);
+        expect(await isReachable(tx, owner.workspaceId, NINE)).toBe(false);
+        if (chat) await tx.insert(telegramChats).values({ userId: owner.userId, chatId: 42, createdAt: NINE });
+        else await saveDevice(tx as typeof db, quiet(), (await createSession(tx, quiet(), owner.userId, 'signed_in', NINE)).session, null, newPushBrowser(service.origin).subscription, NINE);
+        expect(await isReachable(tx, owner.workspaceId, NINE)).toBe(true);
+        await found(tx, await searchFor(tx, await newClient(tx, owner, { notify: true })), after(NINE, -1));
+        await dispatchTasks(tx, quiet(), NINE);
+        expect((await messagesOf(tx, owner.workspaceId)).map(({ channel }) => channel)).toEqual([chat ? 'telegram' : 'push']);
+      });
+    }
+  });
+
+  it('goes out on the channels still on when another was turned off meanwhile', async () => {
+    answerAsTelegram(service);
+    for (const [off, sent] of [['email', ['push', 'telegram']], ['notify', ['email']]] as const) {
+      await told({}, async ({ tx, owner, client, send }) => {
+        await tx.update(clients).set({ [off]: false }).where(eq(clients.id, client.id));
+        await send();
+        expect((await messagesOf(tx, owner.workspaceId)).map(({ channel, sentAt }) => [channel, sentAt])).toEqual(sent.map(channel => [channel, NINE]));
+      });
+    }
   });
 
   it('is dropped when its channel was turned off or its client deleted before it went out', async () => {

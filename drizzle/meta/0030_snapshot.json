@@ -1,5 +1,5 @@
 {
-  "id": "cde6098d-8202-4d11-839b-f53b8b1f8920",
+  "id": "558662c3-7f8a-45bb-9d69-457e7a46a9ad",
   "prevId": "512c8a02-5330-422a-a2aa-d9fd9c7645cc",
   "version": "7",
   "dialect": "postgresql",
@@ -432,6 +432,12 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "picked": {
+          "name": "picked",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
         }
       },
       "indexes": {},
@@ -462,9 +468,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "client_days_wanted": {
-          "name": "client_days_wanted",
-          "value": "\"client_days\".\"wanted\" >= 1"
+        "client_days_counts": {
+          "name": "client_days_counts",
+          "value": "\"client_days\".\"wanted\" >= 1 and \"client_days\".\"picked\" between 0 and \"client_days\".\"wanted\""
         }
       },
       "isRLSEnabled": false

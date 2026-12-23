@@ -81,8 +81,8 @@ describe('the links in emails of new finds', () => {
   });
 
   it('stop the emails of their client alone, or with those of every search', async () => {
-    const { id } = await newWorkspace(app.connection.db);
-    const [client, other] = await app.connection.db.insert(clients).values(['Acme', 'Best'].map(name => ({ workspaceId: id, name, tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: true, nextAt: FAR }))).returning();
+    const [{ id }, { id: elsewhere }] = [await newWorkspace(app.connection.db), await newWorkspace(app.connection.db)];
+    const [client, other, theirs] = await app.connection.db.insert(clients).values([['Acme', id], ['Best', id], ['Else', elsewhere]].map(([name, workspaceId]) => ({ workspaceId: workspaceId!, name: name!, tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: true, nextAt: FAR }))).returning();
     await newSearch(id);
     const token = client!.emailKey;
     const on = async () => (await app.connection.db.select({ email: clients.email, notify: clients.notify }).from(clients).where(eq(clients.workspaceId, id)).orderBy(asc(clients.name))).map(({ email, notify }) => [email, notify]);
@@ -93,6 +93,7 @@ describe('the links in emails of new finds', () => {
     expect(await emailsOf(id)).toEqual([{ frequency: '1h', pausedAt: null }]);
     expect(await click('stop', { token: other!.emailKey })).toEqual({ data: { stopped: true } });
     expect(await on()).toEqual([[false, true], [false, true]]);
+    expect(await app.connection.db.select().from(clients).where(eq(clients.workspaceId, elsewhere))).toEqual([theirs]);
     expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
     expect(await open({ token, do: 'stop' })).toMatchObject({ data: { sender: { on: false, anyOn: false } } });
   });

@@ -18,10 +18,12 @@ export interface ClientValues {
   notify: boolean;
   email: boolean;
   searches: string[];
+  /** The searches it had when the form was opened. */
+  had: string[];
 }
 
 /** A new client before its user changes anything: one task a day at 9; the page fills in the time zone of its browser. */
-const NEW_CLIENT: ClientValues = { name: '', tasksPerDay: '1', hour: '9', timeZone: '', notify: true, email: false, searches: [] };
+const NEW_CLIENT: ClientValues = { name: '', tasksPerDay: '1', hour: '9', timeZone: '', notify: true, email: false, searches: [], had: [] };
 
 const clientForm = z
   .object({
@@ -31,9 +33,10 @@ const clientForm = z
     timeZone: z.string().refine(isTimeZone, 'Pick your time zone.'),
     notify: z.boolean(),
     email: z.boolean(),
-    searches: z.array(z.uuid('Pick from the list.'))
+    searches: z.array(z.uuid('Pick from the list.')),
+    had: z.array(z.uuid('Open this form again.'))
   })
-  .transform(({ searches, ...fields }): ClientFields => ({ ...fields, searchIds: [...new Set(searches)] }));
+  .transform(({ searches, had, ...fields }): ClientFields => ({ ...fields, searchIds: [...new Set(searches)], hadIds: had }));
 
 /** Reads the form's fields as they were typed. A field that was not sent reads as empty. */
 function clientValuesIn(form: FormData): ClientValues {
@@ -41,7 +44,8 @@ function clientValuesIn(form: FormData): ClientValues {
     const value = form.get(name);
     return typeof value === 'string' ? value : '';
   };
-  return { name: text('name'), tasksPerDay: text('tasksPerDay'), hour: text('hour'), timeZone: text('timeZone'), notify: form.has('notify'), email: form.has('email'), searches: form.getAll('searches').filter(value => typeof value === 'string') };
+  const list = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
+  return { name: text('name'), tasksPerDay: text('tasksPerDay'), hour: text('hour'), timeZone: text('timeZone'), notify: form.has('notify'), email: form.has('email'), searches: list('searches'), had: list('had') };
 }
 
 type Event = Pick<RequestEvent, 'locals'>;
@@ -58,8 +62,9 @@ export async function loadClientForm(event: Event, clientId: string | null) {
   const client = clients.find(each => each.id === clientId);
   if (clientId !== null && !client) httpError(event.locals, 404, 'Not Found');
   const searches = await searchesOf(db, log, workspace.id);
+  const had = searches.filter(search => search.clientId === clientId).map(search => search.id);
   const values: ClientValues = client
-    ? { name: client.name, tasksPerDay: String(client.tasksPerDay), hour: String(client.hour), timeZone: client.timeZone, notify: client.notify, email: client.email, searches: searches.filter(search => search.clientId === client.id).map(search => search.id) }
+    ? { name: client.name, tasksPerDay: String(client.tasksPerDay), hour: String(client.hour), timeZone: client.timeZone, notify: client.notify, email: client.email, searches: had, had }
     : NEW_CLIENT;
   const otherOf = (id: string | null) => clients.find(each => each.id === id && each.id !== clientId)?.name ?? null;
   return { clientForm: { values, hours: HOURS, timeZones: TIME_ZONES, mostTasks: MOST_TASKS, searches: searches.map(search => ({ id: search.id, name: search.name, otherClient: otherOf(search.clientId), alerts: search.emailFrequency !== null || search.notifySince !== null })) } };

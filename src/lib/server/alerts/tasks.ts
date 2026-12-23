@@ -1,20 +1,33 @@
 import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
-import { clientDays, clients, clientTasks, findScores, notificationFinds, searches, workspaceFinds } from '../db/schema.js';
+import { clientDays, clients, clientTasks, findScores, notificationFinds, searches, workspaceFinds, workspaces } from '../db/schema.js';
 import { ofScore, scoredEnough } from '../finds.js';
 import { DAY_MS } from '../search/window.js';
 import { EMAILS, NOTHING, type Queued } from './email.js';
-import { queueTaskPush } from './push.js';
+import { devicesOf, queueTaskPush } from './push.js';
 import { dayAt, nextEmailAt } from './schedule.js';
 import { queueMessage } from './send.js';
-import { queueTaskTelegram } from './telegram.js';
+import { chatOfWorkspace, queueTaskTelegram } from './telegram.js';
 
 /** How many days a find can still become a sales task after a search brought it: older posts have often found someone. */
 export const FRESH_DAYS = 7;
 
 /** The first time after `now` that a client's tasks of a day are picked and told of. */
 export const nextTasksAt = (now: Date, { hour, timeZone }: { hour: number; timeZone: string }) => nextEmailAt(now, { frequency: '1d', hour, timeZone });
+
+/** How many of a client's days, one at most, are this one: its tasks were picked. */
+const daysHad = (db: Queryable, clientId: string, day: string) => db.$count(clientDays, and(eq(clientDays.clientId, clientId), eq(clientDays.day, day)));
+
+/** The first time after `now`, by a client's new hour, of a day whose tasks it did not get yet. */
+export async function nextDayAt(db: Queryable, clientId: string, now: Date, clock: { hour: number; timeZone: string }): Promise<Date> {
+  let next = nextTasksAt(now, clock);
+  while ((await daysHad(db, clientId, dayAt(next, clock.timeZone))) > 0) next = nextTasksAt(next, clock);
+  return next;
+}
+
+/** Whether a notification of a workspace's client reaches its owner now: on a device or in a Telegram chat. */
+export const isReachable = async (db: Queryable, workspaceId: string, now: Date): Promise<boolean> => (await devicesOf(db, workspaceId, now)).length > 0 || (await chatOfWorkspace(db, workspaceId)) !== undefined;
 
 /** The clients whose tasks of the day are due. */
 export async function tasksDue(db: Queryable, now: Date): Promise<string[]> {
@@ -24,7 +37,7 @@ export async function tasksDue(db: Queryable, now: Date): Promise<string[]> {
 
 /**
  * The best new finds of a client's searches, at most as many as asked for: fresh ones at or above the search's lowest
- * score, which its user has not opened, marked or saved, that were no task before and that no message told of.
+ * score, which its user has not opened, marked or saved, that were no task before and that are in no message.
  */
 async function bestFinds(tx: Queryable, clientId: string, most: number, now: Date): Promise<string[]> {
   const best = await tx
@@ -62,6 +75,8 @@ function lastDue(client: typeof clients.$inferSelect, now: Date): Date {
  * tasks are not due any more.
  */
 export async function pickTasks(tx: Queryable, logger: Logger, clientId: string, now: Date): Promise<Queued> {
+  // Before the client, as everywhere: the messages recorded below need the workspace's row, which its deletion locks first.
+  await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, tx.select({ id: clients.workspaceId }).from(clients).where(eq(clients.id, clientId)))).for('key share');
   const [client] = await tx
     .select()
     .from(clients)
@@ -74,12 +89,12 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
   const { workspaceId, tasksPerDay: wanted, timeZone, notify, email } = client;
   const day = dayAt(lastDue(client, now), timeZone);
   await tx.update(clients).set({ nextAt: nextTasksAt(now, client) }).where(eq(clients.id, clientId));
-  const started = await tx.insert(clientDays).values({ clientId, day, wanted }).onConflictDoNothing().returning({ day: clientDays.day });
-  if (started.length === 0) {
+  if ((await daysHad(tx, clientId, day)) > 0) {
     logger.debug({ clientId, day }, 'Sales tasks not picked: the client has those of this day, since its hour was changed');
     return NOTHING;
   }
   const findIds = await bestFinds(tx, clientId, wanted, now);
+  await tx.insert(clientDays).values({ clientId, day, wanted, picked: findIds.length });
   logger.debug({ clientId, day, wanted, picked: findIds.length }, 'Sales tasks picked');
   if (findIds.length === 0) return NOTHING;
   await tx.insert(clientTasks).values(findIds.map(findId => ({ workspaceId, findId, clientId, day })));

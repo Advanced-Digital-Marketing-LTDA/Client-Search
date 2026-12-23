@@ -132,7 +132,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(clients.workspaceId, workspaceIds))
     .orderBy(asc(clients.createdAt));
   const clientDayRows = await db
-    .select({ workspaceId: clients.workspaceId, client: clients.name, day: clientDays.day, wanted: clientDays.wanted })
+    .select({ workspaceId: clients.workspaceId, client: clients.name, day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked })
     .from(clientDays)
     .innerJoin(clients, eq(clients.id, clientDays.clientId))
     .where(inArray(clients.workspaceId, workspaceIds))

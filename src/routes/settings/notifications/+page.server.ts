@@ -5,6 +5,7 @@ import { TelegramRefused, type Bot } from '#lib/server/alerts/telegram-bot.js';
 import { addressOf, botOf, chatOf, LINK_MINUTES, linkWaits, newLink, removeChat, takeStarts, telegramLink, type TelegramLink } from '#lib/server/alerts/telegram-chats.js';
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
+import { clientsOf } from '#lib/server/clients.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm, type FormFailure } from '#lib/server/forms.js';
 import { LIMITS, limitForm } from '#lib/server/limits.js';
@@ -30,7 +31,8 @@ export const load: PageServerLoad = async event => {
     devices: await devicesOf(db, event.locals.log, signedIn(event).session),
     telegram: { ...(await botStatus(event, workspace.id)), chat: await chatOf(db, event.locals.log, signedIn(event).user.id) },
     searches: searches.length,
-    notifying: searches.filter(search => search.notifySince !== null).map(({ name, pausedAt }) => ({ name, paused: pausedAt !== null }))
+    notifying: searches.filter(search => search.notifySince !== null).map(({ name, pausedAt }) => ({ name, paused: pausedAt !== null })),
+    clients: (await clientsOf(db, event.locals.log, workspace.id)).filter(client => client.notify).map(client => client.name)
   };
 };
 

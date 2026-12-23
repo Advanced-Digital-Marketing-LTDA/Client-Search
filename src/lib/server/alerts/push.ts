@@ -74,7 +74,7 @@ export async function pushesDue(db: Queryable, now: Date): Promise<string[]> {
 }
 
 /** The devices of a workspace's owner that take notifications, the first turned on first. */
-function devicesOf(tx: Queryable, workspaceId: string, now: Date) {
+export function devicesOf(tx: Queryable, workspaceId: string, now: Date) {
   const live = liveDevices(tx, now);
   return tx.select().from(live).where(eq(live.workspaceId, workspaceId)).orderBy(asc(live.createdAt));
 }

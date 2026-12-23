@@ -2,7 +2,7 @@
   import { resolve } from '$app/paths';
   import FindFacts from '#lib/components/FindFacts.svelte';
   import { dayText } from '#lib/text.js';
-  import { tasksText } from '#lib/tasks.js';
+  import { searchNames, tasksText } from '#lib/tasks.js';
   let { data } = $props();
   const client = $derived(data.client);
   const next = $derived(client.nextAt.toLocaleString('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: client.timeZone }));
@@ -20,12 +20,12 @@
   {#if data.searches.length === 0}
     <p class="card">No search finds tasks for {client.name} yet. <a href="/app/searches/new?client={client.id}">Build one</a> or <a href={resolve('/app/clients/[id]/edit', { id: client.id })}>pick from those you have</a>.</p>
   {:else}
-    <p class="muted">From {new Intl.ListFormat('en').format(data.searches)}.</p>
+    <p class="muted">From {searchNames(data.searches)}.</p>
   {/if}
   {#each data.days as day (day.day)}
     <section aria-labelledby="day-{day.day}">
       <h2 id="day-{day.day}">{dayText(day.day)}</h2>
-      <p class="muted">{tasksText({ ...day, picked: day.tasks.length })}</p>
+      <p class="muted">{tasksText(day)}{#if day.tasks.length < day.picked} The posts of {day.picked - day.tasks.length} are not kept any more.{/if}</p>
       <ol class="tasks">
         {#each day.tasks as task (task.id)}
           <li class="card">

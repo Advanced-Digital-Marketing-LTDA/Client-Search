@@ -33,7 +33,7 @@ const liveChats = (db: Queryable) =>
     .as('live_chats');
 
 type LiveChat = Awaited<ReturnType<typeof chatOfWorkspace>>;
-const chatOfWorkspace = async (db: Queryable, workspaceId: string) => {
+export const chatOfWorkspace = async (db: Queryable, workspaceId: string) => {
   const live = liveChats(db);
   return (await db.select().from(live).where(eq(live.workspaceId, workspaceId)))[0];
 };

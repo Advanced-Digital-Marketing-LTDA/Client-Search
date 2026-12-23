@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { EMAILS_OFF } from './alerts/settings.js';
-import { nextTasksAt } from './alerts/tasks.js';
+import { nextDayAt, nextTasksAt } from './alerts/tasks.js';
 import type { Database, Queryable } from './db/client.js';
 import { clientDays, clients, clientTasks, finds, findScores, searches, workspaceFinds } from './db/schema.js';
 import { ofScore, shown, type ListedFind } from './finds.js';
@@ -18,6 +18,8 @@ export interface ClientFields {
   notify: boolean;
   email: boolean;
   searchIds: string[];
+  /** The searches it had when its form was opened. Of these it loses those no longer picked, and never one given to it since. */
+  hadIds: string[];
 }
 
 /** A search picked for a client is not in its workspace, such as once it is deleted. */
@@ -27,39 +29,44 @@ export class NoSuchSearch extends Error {
   }
 }
 
-/** Makes these searches the client's, with no alerts of their own any more, and lets go of its others. */
-async function attachSearches(tx: Queryable, logger: Logger, workspaceId: string, clientId: string, searchIds: readonly string[]): Promise<void> {
+/** Makes these searches the client's, with no alerts of their own any more, and lets go of the others it `had`. */
+async function attachSearches(tx: Queryable, logger: Logger, workspaceId: string, clientId: string, { searchIds, hadIds }: Pick<ClientFields, 'searchIds' | 'hadIds'>): Promise<void> {
   // In one order, so two changes at once wait for each other rather than deadlock.
   const locked = await tx
     .select({ id: searches.id, clientId: searches.clientId })
     .from(searches)
-    .where(and(eq(searches.workspaceId, workspaceId), or(inArray(searches.id, [...searchIds]), eq(searches.clientId, clientId))))
+    .where(and(eq(searches.workspaceId, workspaceId), inArray(searches.id, [...searchIds, ...hadIds])))
     .orderBy(asc(searches.id))
     .for('no key update');
   if (searchIds.some(id => !locked.some(search => search.id === id))) {
     logger.warn({ workspaceId, clientId }, 'Client refused: a search picked for it is not in its workspace');
     throw new NoSuchSearch(workspaceId);
   }
-  await tx.update(searches).set({ clientId: null }).where(and(eq(searches.clientId, clientId), notInArray(searches.id, [...searchIds])));
-  await tx.update(searches).set({ ...EMAILS_OFF, notifySince: null, clientId }).where(inArray(searches.id, [...searchIds]));
+  const lost = await tx.update(searches).set({ clientId: null }).where(and(eq(searches.clientId, clientId), inArray(searches.id, hadIds), notInArray(searches.id, searchIds))).returning({ id: searches.id });
+  await tx.update(searches).set({ ...EMAILS_OFF, notifySince: null, clientId }).where(inArray(searches.id, searchIds));
+  logger.debug({ workspaceId, clientId, searchIds, lost: lost.map(({ id }) => id) }, 'Searches of a client set');
 }
 
-const clientOf = (workspaceId: string, clientId: string) => and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId));
+/** Locks a workspace's client for a change; none when the workspace has no such client. */
+const lockClient = (tx: Queryable, workspaceId: string, clientId: string) =>
+  tx
+    .select({ id: clients.id, nextAt: clients.nextAt })
+    .from(clients)
+    .where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId)))
+    .for('update');
 
 /**
  * Saves a client with its searches, new or in place of the one `clientId` names, and returns its id, or null when the
- * workspace has no such client. Tasks that are due already still come. Throws a NoSuchSearch, after logging, when a
- * search is not the workspace's.
+ * workspace has no such client. Tasks that are due already still come, and no day brings them twice. Throws a
+ * NoSuchSearch, after logging, when a search is not the workspace's.
  */
-export async function saveClient(db: Database, logger: Logger, workspaceId: string, clientId: string | null, { searchIds, ...fields }: ClientFields, now: Date): Promise<string | null> {
-  const nextAt = nextTasksAt(now, fields);
+export async function saveClient(db: Database, logger: Logger, workspaceId: string, clientId: string | null, { searchIds, hadIds, ...fields }: ClientFields, now: Date): Promise<string | null> {
   const saved = await db.transaction(async tx => {
-    const [client] =
-      clientId === null
-        ? await tx.insert(clients).values({ workspaceId, ...fields, nextAt }).returning({ id: clients.id })
-        : await tx.update(clients).set({ ...fields, nextAt: sql`case when ${clients.nextAt} <= ${now} then ${clients.nextAt} else ${nextAt} end` }).where(clientOf(workspaceId, clientId)).returning({ id: clients.id });
-    if (client) await attachSearches(tx, logger, workspaceId, client.id, searchIds);
-    return client?.id ?? null;
+    const [held] = clientId === null ? await tx.insert(clients).values({ workspaceId, ...fields, nextAt: nextTasksAt(now, fields) }).returning({ id: clients.id, nextAt: clients.nextAt }) : await lockClient(tx, workspaceId, clientId);
+    if (!held) return null;
+    if (clientId !== null) await tx.update(clients).set({ ...fields, nextAt: held.nextAt <= now ? held.nextAt : await nextDayAt(tx, clientId, now, fields) }).where(eq(clients.id, clientId));
+    await attachSearches(tx, logger, workspaceId, held.id, { searchIds, hadIds });
+    return held.id;
   });
   logger.debug({ workspaceId, clientId: saved, asked: clientId, tasksPerDay: fields.tasksPerDay, searches: searchIds.length }, saved === null ? 'Client not saved: the workspace has no such client' : 'Client saved');
   return saved;
@@ -67,9 +74,15 @@ export async function saveClient(db: Database, logger: Logger, workspaceId: stri
 
 /** Deletes a workspace's client with its tasks. Its searches and their finds stay. Returns false when the workspace has no such client. */
 export async function deleteClient(db: Queryable, logger: Logger, workspaceId: string, clientId: string): Promise<boolean> {
-  const deleted = await db.delete(clients).where(clientOf(workspaceId, clientId)).returning({ id: clients.id });
-  logger.debug({ workspaceId, clientId, found: deleted.length > 0 }, 'Client deleted');
-  return deleted.length > 0;
+  const found = await db.transaction(async tx => {
+    if ((await lockClient(tx, workspaceId, clientId)).length === 0) return false;
+    // In the order `attachSearches` locks them, before the deletion lets go of them in any.
+    await tx.select({ id: searches.id }).from(searches).where(eq(searches.clientId, clientId)).orderBy(asc(searches.id)).for('no key update');
+    await tx.delete(clients).where(eq(clients.id, clientId));
+    return true;
+  });
+  logger.debug({ workspaceId, clientId, found }, 'Client deleted');
+  return found;
 }
 
 export type SavedClient = Omit<typeof clients.$inferSelect, 'workspaceId' | 'emailKey'>;
@@ -82,7 +95,7 @@ export async function clientsOf(db: Queryable, logger: Logger, workspaceId: stri
   return rows;
 }
 
-/** A day of a client: how many tasks it was to get and how many finds were good enough. */
+/** A day of a client: how many tasks it was to get and how many it got. */
 export interface TaskCount {
   day: string;
   wanted: number;
@@ -92,7 +105,7 @@ export interface TaskCount {
 /** The last day of each of a workspace's clients that had one, by the client. */
 export async function lastDaysOf(db: Queryable, logger: Logger, workspaceId: string): Promise<Map<string, TaskCount>> {
   const rows = await db
-    .selectDistinctOn([clientDays.clientId], { clientId: clientDays.clientId, day: clientDays.day, wanted: clientDays.wanted, picked: sql<number>`(select count(*)::int from ${clientTasks} where ${clientTasks.clientId} = ${clientDays.clientId} and ${clientTasks.day} = ${clientDays.day})` })
+    .selectDistinctOn([clientDays.clientId], { clientId: clientDays.clientId, day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked })
     .from(clientDays)
     .innerJoin(clients, eq(clients.id, clientDays.clientId))
     .where(eq(clients.workspaceId, workspaceId))
@@ -102,8 +115,8 @@ export async function lastDaysOf(db: Queryable, logger: Logger, workspaceId: str
 }
 
 /** The last days of a client, the newest first, each with its tasks, best first. */
-export async function daysOf(db: Queryable, logger: Logger, clientId: string): Promise<{ day: string; wanted: number; tasks: ListedFind[] }[]> {
-  const days = await db.select({ day: clientDays.day, wanted: clientDays.wanted }).from(clientDays).where(eq(clientDays.clientId, clientId)).orderBy(desc(clientDays.day)).limit(SHOWN_DAYS);
+export async function daysOf(db: Queryable, logger: Logger, clientId: string): Promise<(TaskCount & { tasks: ListedFind[] })[]> {
+  const days = await db.select({ day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked }).from(clientDays).where(eq(clientDays.clientId, clientId)).orderBy(desc(clientDays.day)).limit(SHOWN_DAYS);
   const tasks = await db
     .select({ day: clientTasks.day, find: shown })
     .from(clientTasks)
