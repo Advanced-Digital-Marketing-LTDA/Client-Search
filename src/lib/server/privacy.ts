@@ -47,7 +47,7 @@ const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notif
 const actionClients = alias(clients, 'action_clients');
 const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
 
-/** The finds of the given workspaces, each with its score, its reply idea, when its user was told of it the client and day it was a sales task for and what they did about it. */
+/** The finds of the given workspaces, each with its score, its reply idea, when its user was told of it, the client and day it was a sales task for and what they did about it. */
 const findsOf = (db: Queryable, workspaceIds: string[]) =>
   db
     .select({

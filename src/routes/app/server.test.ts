@@ -452,6 +452,20 @@ describe('marking a find done', () => {
     expect(await actionsOf(owner)).toHaveLength(1);
   });
 
+  it('leaves a hidden find hidden, and one that was new or contacted opened once it is unhidden', async () => {
+    const user = await newUser();
+    for (const status of ['new', 'contacted'] as const) {
+      const id = await addFind(user, { status });
+      await press(user, 'hide', id);
+      await done(user, id);
+      expect(await stored(user, id)).toMatchObject({ status: 'hidden', statusBeforeHidden: 'opened' });
+      await press(user, 'unhide', id);
+      expect(await stored(user, id)).toMatchObject({ status: 'opened' });
+      await undo(user, id);
+    }
+    expect(await idsOf(user, 'show=done')).toEqual([]);
+  });
+
   it('stays when its client is deleted', async () => {
     const user = await newUser();
     const id = await addFind(user);
@@ -474,7 +488,11 @@ describe('actionForm', () => {
     expect(link(`${longest}a`).success).toBe(false);
   });
 
-  it.each(['reddit.com/r/pools', 'data:text/html,hi', 'ftp://a.example/x', 'https://', 'mailto:a@b.example'])('refuses %s', url => {
+  it('takes an address in another alphabet', () => {
+    expect(link('https://пример.рф/a')).toMatchObject({ success: true });
+  });
+
+  it.each(['https://localhost/a', 'reddit.com/r/pools', 'data:text/html,hi', 'ftp://a.example/x', 'https://', 'mailto:a@b.example'])('refuses %s', url => {
     expect(link(url).success).toBe(false);
   });
 });

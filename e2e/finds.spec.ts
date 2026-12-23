@@ -149,6 +149,25 @@ test('a list opened while a find is still being saved stays open and shows it', 
   await expect(page).toHaveURL(/show=saved$/);
 });
 
+test('a find marked as contacted before finds could be marked done keeps that until it is changed', async ({ page }) => {
+  const address = email('contacted');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted'], { status: 'contacted' });
+  await page.goto('/app?show=done');
+  await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  const stands = page.getByLabel('Where it stands');
+  await expect(stands).toHaveValue('contacted');
+  await page.getByLabel('Notes (optional)').fill('Call on Monday');
+  await page.getByRole('button', { name: 'Save your progress' }).click();
+  await expect(page.getByRole('status')).toHaveText('Your changes are saved.');
+  await page.reload();
+  await expect(stands).toHaveValue('contacted');
+  await stands.selectOption('Won');
+  await page.getByRole('button', { name: 'Save your progress' }).click();
+  await expect(page.getByRole('status')).toHaveText('Your changes are saved.');
+  await expect(stands.getByRole('option', { name: 'Contacted' })).toHaveCount(0);
+});
+
 test.describe('a refused change', () => {
   // A value that is not an amount answers 400.
   test.use({ allowedStatuses: [400] });

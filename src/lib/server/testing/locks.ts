@@ -45,3 +45,18 @@ export async function sessionsWaitingForLock(observer: Database, applicationName
   );
   return waiting.rows[0]!.waiting;
 }
+
+/**
+ * Starts `later`, on the pool named `applicationName`, while a transaction holds what `first` did, waits until it waits
+ * for that in a query on `table`, does `then` in the same transaction, commits, and returns what `later` came to.
+ */
+export async function whileHeld<T>(db: Database, applicationName: string, first: (tx: Queryable) => Promise<unknown>, table: Table, later: () => Promise<T>, then: (tx: Queryable) => Promise<unknown> = async () => {}): Promise<T> {
+  let running!: Promise<T>;
+  await db.transaction(async tx => {
+    await first(tx);
+    running = later();
+    await expect.poll(() => sessionsWaitingForLock(db, applicationName, table), { timeout: 4000 }).toBe(1);
+    await then(tx);
+  });
+  return running;
+}

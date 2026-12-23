@@ -44,6 +44,14 @@ test('a client gets its number of sales tasks a day, the best finds of its searc
   await expect(page.getByRole('status')).toContainText('Marked done.');
   await expect(page.getByRole('region', { name: 'Done' })).toContainText('Comment for Acme Pools, just now.');
   await expect(page.getByRole('link', { name: 'Open yours' })).toHaveAttribute('href', 'https://example.com/post#mine');
+  // Done for no client stays so, whichever client the find was a task for.
+  await page.getByRole('combobox', { name: 'Client', exact: true }).selectOption('No client');
+  await page.getByRole('button', { name: 'Save what you did' }).click();
+  await expect(page.getByRole('region', { name: 'Done' })).toContainText('Comment, just now.');
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Client', exact: true }).locator('option:checked')).toHaveText('No client');
+  await expect(page.getByLabel('What you did')).toHaveValue('comment');
+  await expect(page.getByLabel('Link to your own comment, bid or post')).toHaveValue('https://example.com/post#mine');
   await page.goto(clientPage);
   await expect(page.getByRole('link', { name: `Mark done ${second}` })).toBeVisible();
   await expect(page.getByRole('link', { name: `Mark done ${best}` })).toBeHidden();

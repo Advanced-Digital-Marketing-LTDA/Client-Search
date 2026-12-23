@@ -1,16 +1,16 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
-import type { Database, Queryable } from './db/client.js';
-import { actions, actionType, clients, workspaceFinds } from './db/schema.js';
+import type { Queryable } from './db/client.js';
+import { actions, actionType, clients, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 
 export type ActionType = (typeof actionType.enumValues)[number];
 
 /** The longest link to the user's own comment, bid or post, in characters. */
 export const LINK_LIMIT = 2_000;
 
-const webLink = z.string().max(LINK_LIMIT).pipe(z.url({ protocol: /^https?$/, hostname: z.regexes.domain }));
+const webLink = z.string().max(LINK_LIMIT).pipe(z.url({ protocol: /^https?$/, hostname: /\./ }));
 
 /** What the form that marks a find done must hold; an empty client or link is none. */
 export const actionForm = z.object({
@@ -26,6 +26,9 @@ export const actionForm = z.object({
     .transform(url => url || null)
 });
 
+/** Where a find stands once it is marked done: one that was new, or marked as contacted before finds could be marked done, is opened. */
+const doneFrom = (status: AnyColumn) => sql`case when ${status} in ('new', 'contacted') then 'opened'::${sql.identifier(findStatus.enumName)} else ${status} end`;
+
 /** What a user did about a find. */
 export interface DoneFields {
   type: ActionType;
@@ -37,14 +40,16 @@ export interface DoneFields {
  * Marks a workspace's find done now, or changes what was said of it and keeps when it was done. Refused as 'no-find' or
  * 'no-client' when the workspace has no such find or client. The logs never hold the link.
  */
-export async function markDone(db: Database, logger: Logger, workspaceId: string, findId: string, { type, clientId, ownUrl }: DoneFields, now: Date): Promise<'done' | 'no-find' | 'no-client'> {
+export async function markDone(db: Queryable, logger: Logger, workspaceId: string, findId: string, { type, clientId, ownUrl }: DoneFields, now: Date): Promise<'done' | 'no-find' | 'no-client'> {
   const result = await db.transaction(async tx => {
+    // Before the client and the find, as everywhere, so this and the deletion of the account cannot deadlock.
+    await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
     const [client] = clientId === null ? [] : await tx.select({ timeZone: clients.timeZone }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
     if (clientId !== null && !client) return 'no-client';
-    // Holds the find, so two changes at once follow each other, and makes sure it is no sales task later.
+    // Holds the find, so two changes at once follow each other, and makes sure it is no sales task later, also once it is unhidden.
     const held = await tx
       .update(workspaceFinds)
-      .set({ status: sql`case when ${workspaceFinds.status} = 'new' then 'opened' else ${workspaceFinds.status} end`, updatedAt: now })
+      .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
       .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)))
       .returning({ findId: workspaceFinds.findId });
     if (held.length === 0) return 'no-find';

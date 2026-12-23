@@ -106,11 +106,11 @@ describe('accountExport', () => {
     // The search of the account sends its own alerts; a second one is for a client.
     const client = { name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: true, email: false, createdAt: now };
     const farOff = new Date('2460-01-01T00:00:00.000Z');
-    const [mine, theirs] = await db.insert(clients).values([{ ...client, workspaceId, nextAt: farOff }, { ...client, name: 'Theirs', workspaceId: elsewhere, nextAt: farOff }]).returning({ id: clients.id });
+    const [mine, theirs, best] = await db.insert(clients).values([{ ...client, workspaceId, nextAt: farOff }, { ...client, name: 'Theirs', workspaceId: elsewhere, nextAt: farOff }, { ...client, name: 'Best', workspaceId, nextAt: farOff, createdAt: new Date(now.getTime() + 1_000) }]).returning({ id: clients.id });
     for (const { id: clientId } of [mine!, theirs!]) await db.insert(clientDays).values({ clientId, day: '2026-12-21', wanted: 2, picked: 1 });
     await db.insert(clientTasks).values([{ workspaceId, findId: find.id, clientId: mine!.id, day: '2026-12-21' }, { workspaceId: elsewhere, findId: find.id, clientId: theirs!.id, day: '2026-12-21' }]);
     const bid = { findId: find.id, type: 'bid', doneAt: used, day: '2026-12-21' } as const;
-    await db.insert(actions).values([{ ...bid, workspaceId, clientId: mine!.id, ownUrl: 'https://pools.example/bid' }, { ...bid, workspaceId: elsewhere, clientId: theirs!.id, ownUrl: 'https://theirs.example' }]);
+    await db.insert(actions).values([{ ...bid, workspaceId, clientId: best!.id, ownUrl: 'https://pools.example/bid' }, { ...bid, workspaceId: elsewhere, clientId: theirs!.id, ownUrl: 'https://theirs.example' }]);
     const forClient = { name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now } as const;
     await db.insert(searches).values({ ...forClient, phrases: ['hot tub'], exclusions: [], routes: [], workspaceId, clientId: mine!.id, createdAt: new Date(saved!.createdAt.getTime() + 1_000) });
     const emailed = new Date(now.getTime() - 1_000);
@@ -178,9 +178,9 @@ describe('accountExport', () => {
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }, expect.objectContaining({ name: 'Spas', client: 'Acme' })],
-          clients: [client],
+          clients: [client, { ...client, name: 'Best', createdAt: new Date(now.getTime() + 1_000) }],
           clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: used, doneAs: 'bid', doneFor: 'Acme', ownUrl: 'https://pools.example/bid' }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: used, doneAs: 'bid', doneFor: 'Best', ownUrl: 'https://pools.example/bid' }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', expiresAt: now, createdAt: granted },

@@ -52,8 +52,8 @@
           {#each clients as client (client.id)}<option value={client.id}>{client.name}</option>{/each}
         </select>
       </label>
-      {@render problem('client')}
     {/if}
+    {@render problem('client')}
     <label>Link to your own comment, bid or post (optional)<input name="link" type="url" maxlength="2000" bind:value={fields.link} {...described('link')} /></label>
     {@render problem('link')}
     <button class="primary" disabled={busy}>{action ? 'Save what you did' : 'Mark done'}</button>
