@@ -6,13 +6,15 @@ import { z } from 'zod';
 import type { PushMessage } from '../../push-message.js';
 import { shortened } from '../../text.js';
 import type { Database, Queryable } from '../db/client.js';
-import { finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
+import { clients, finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { logRefusal } from '../search/http.js';
 import { NOTHING, type Queued } from './email.js';
-import { recordMessage, toldBy, waitingFinds } from './record.js';
+import { listPath, titleOf } from '../mail/finds.js';
+import { recordMessage, toldBy, waitingFinds, type Teller } from './record.js';
+import type { Sender } from './send.js';
 
 /** The job that sends one notification to one device. */
 export const PUSH_JOB = 'alert-push';
@@ -23,6 +25,8 @@ const KEPT_SECONDS = 86_400;
 const PUSH_TIMEOUT_MS = 15_000;
 /** The longest title or summary a notification carries; phones show less, and a push service takes at most 4 KB. */
 const LONGEST_TEXT = 200;
+/** The longest title of a task in a list of up to 10. */
+const LISTED_TEXT = 80;
 
 export interface PushSettings {
   /** The key browsers know the app by, and the one that signs its notifications, in base64url. */
@@ -69,6 +73,30 @@ export async function pushesDue(db: Queryable, now: Date): Promise<string[]> {
   return due.map(({ id }) => id);
 }
 
+/** The devices of a workspace's owner that take notifications, the first turned on first. */
+function devicesOf(tx: Queryable, workspaceId: string, now: Date) {
+  const live = liveDevices(tx, now);
+  return tx.select().from(live).where(eq(live.workspaceId, workspaceId)).orderBy(asc(live.createdAt));
+}
+
+/** Records one notification of these finds and queues it for each of these devices. */
+async function queueFor(tx: Queryable, logger: Logger, devices: readonly { id: string }[], teller: Teller, findIds: readonly string[], now: Date): Promise<void> {
+  const notificationId = await recordMessage(tx, teller, 'push', findIds, now);
+  for (const { id: deviceId } of devices) await enqueueJob(tx, logger, { kind: PUSH_JOB, payload: { notificationId, deviceId }, runAt: now, dedupeKey: `${PUSH_JOB}:${notificationId}:${deviceId}`, maxAttempts: PUSH_ATTEMPTS });
+  logger.debug({ [teller.client ? 'clientId' : 'searchId']: teller.id, notificationId, finds: findIds.length, devices: devices.length }, 'Notification queued');
+}
+
+/** Queues a notification of a client's tasks for each of the owner's devices, and returns how many notifications: none when no device takes any. */
+export async function queueTaskPush(tx: Queryable, logger: Logger, client: Teller, findIds: readonly string[], now: Date): Promise<number> {
+  const devices = await devicesOf(tx, client.workspaceId, now);
+  if (devices.length === 0) {
+    logger.debug({ clientId: client.id }, 'Notification not queued: no device of its owner takes any');
+    return 0;
+  }
+  await queueFor(tx, logger, devices, client, findIds, now);
+  return 1;
+}
+
 /** Records one notification of a search's waiting finds and queues it for each device. It tells of no find that came before the first of them was turned on. */
 export async function queuePush(tx: Queryable, logger: Logger, searchId: string, now: Date): Promise<Queued> {
   const search = await notifyingSearch(tx, searchId);
@@ -76,8 +104,7 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
     logger.debug({ searchId }, 'Notification not queued: the search changed or another worker has it');
     return NOTHING;
   }
-  const live = liveDevices(tx, now);
-  const devices = await tx.select().from(live).where(eq(live.workspaceId, search.workspaceId)).orderBy(asc(live.createdAt));
+  const devices = await devicesOf(tx, search.workspaceId, now);
   const [first] = devices;
   if (!first) {
     logger.debug({ searchId }, 'Notification not queued: no device of its owner takes any');
@@ -88,18 +115,17 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
     logger.debug({ searchId }, 'No notification: the search has no new finds');
     return NOTHING;
   }
-  const notificationId = await recordMessage(tx, search, 'push', waiting, now);
-  for (const { id: deviceId } of devices) await enqueueJob(tx, logger, { kind: PUSH_JOB, payload: { notificationId, deviceId }, runAt: now, dedupeKey: `${PUSH_JOB}:${notificationId}:${deviceId}`, maxAttempts: PUSH_ATTEMPTS });
-  logger.debug({ searchId, notificationId, finds: waiting.length, devices: devices.length }, 'Notification queued');
+  await queueFor(tx, logger, devices, { ...search, client: false }, waiting, now);
   return { messages: 1, finds: waiting.length };
 }
 
-/** The notification for these finds of a search, best first. */
-export function pushMessage(tag: string, search: { id: string; name: string }, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
+/** The notification for these finds of a search, or these tasks of a client, best first. Tasks are all listed. */
+export function pushMessage(tag: string, from: Sender, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
   const best = told[0]!;
   const title = shortened(best.title ?? best.summary, LONGEST_TEXT);
-  if (told.length === 1) return { title, body: `Score ${best.score} · ${best.site} · ${search.name}`, path: `/app/finds/${best.id}`, tag };
-  return { title: `${told.length} new finds: ${search.name}`, body: `Best: ${title}`, path: `/app?${new URLSearchParams({ search: search.id })}`, tag };
+  if (told.length === 1) return { title, body: `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, path: `/app/finds/${best.id}`, tag };
+  if (from.client) return { title: `${told.length} sales tasks today: ${from.name}`, body: told.map((task, at) => `${at + 1}. ${shortened(titleOf(task), LISTED_TEXT)}`).join('\n'), path: listPath(from), tag };
+  return { title: `${told.length} new finds: ${from.name}`, body: `Best: ${title}`, path: listPath(from), tag };
 }
 
 const pushPayload = z.object({ notificationId: z.uuid(), deviceId: z.uuid() });
@@ -168,7 +194,7 @@ async function deliver(db: Database, settings: PushSettings, device: typeof push
 /**
  * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
  * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
- * goes too, so its finds are told of once the search runs again. A refusal is tried again: a notification that arrives twice
+ * goes too, so its finds are told of once the search runs again. A client's tasks go the same way. A refusal is tried again: a notification that arrives twice
  * shows once, by its tag.
  */
 export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
@@ -176,22 +202,24 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
   const { notificationId, deviceId } = pushPayload.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
-    .select({ device: pushDevices, search: { id: searches.id, name: searches.name } })
+    .select({ device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
     .from(notifications)
     .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
+    .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
     .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
     .where(isThis);
   const told = await unseenFinds(db, notificationId);
-  const { device, search } = row ?? {};
-  if (!search) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
-  if (!device || !search || told.length === 0) {
-    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen or came before it was turned on');
+  const { device, search, client } = row ?? {};
+  const sender = search ?? client;
+  if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
+  if (!device || !sender || told.length === 0) {
+    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
     return;
   }
-  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, search, told), context))) return;
+  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search }, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })
     .where(and(isThis, isNull(notifications.sentAt)));
-  logger.info({ notificationId, deviceId, searchId: search.id, finds: told.length }, 'Notification sent');
+  logger.info({ notificationId, deviceId, searchId: search?.id, clientId: client?.id, finds: told.length }, 'Notification sent');
 }

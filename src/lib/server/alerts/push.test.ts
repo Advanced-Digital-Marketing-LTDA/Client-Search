@@ -3,7 +3,7 @@ import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PushMessage } from '../../push-message.js';
 import { createSession, SESSION_LIFETIME_MS } from '../auth/sessions.js';
-import { jobs, memberships, notificationFinds, notifications, pushDevices, searches, workspaceFinds } from '../db/schema.js';
+import { jobs, memberships, MOST_TASKS, notificationFinds, notifications, pushDevices, searches, workspaceFinds } from '../db/schema.js';
 import { jobHandlers } from '../jobs/kinds.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { found, newOwner, NO_EMAILS, TEST_PUSH, type Owned } from '../testing/alerts.js';
@@ -193,7 +193,7 @@ describe('sendPush', () => {
       const logs = captureLogs();
       await made.send(logs);
       expect(made.phone.received()).toEqual([]);
-      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device or search is gone, paused or turned off, or its finds were seen or came before it was turned on', notificationId: made.id })]);
+      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on', notificationId: made.id })]);
       expect(await made.stored()).toBeOneOf([undefined, expect.objectContaining({ sentAt: null })]);
     }
   });
@@ -295,17 +295,24 @@ describe('sendPush', () => {
 describe('pushMessage', () => {
   it('names a find without a title by its summary, and cuts what is too long between characters', () => {
     const find = { id: 'f', title: null, summary: 'Wants a pool.', site: 'reddit.com', score: 88 };
-    const titled = (title: string) => pushMessage('t', { id: 's', name: 'Pools' }, [{ ...find, title }]).title;
-    expect(pushMessage('t', { id: 's', name: 'Pools' }, [find]).title).toBe('Wants a pool.');
+    const titled = (title: string) => pushMessage('t', { id: 's', name: 'Pools', client: false }, [{ ...find, title }]).title;
+    expect(pushMessage('t', { id: 's', name: 'Pools', client: false }, [find]).title).toBe('Wants a pool.');
     expect(titled('a'.repeat(200))).toBe('a'.repeat(200));
     expect(titled('🏊'.repeat(201))).toBe(`${'🏊'.repeat(199)}…`);
+  });
+
+  it('lists every sales task of a client’s day, and opens its tasks', () => {
+    const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
+    const client = { id: 'c', name: 'Acme', client: true };
+    expect(pushMessage('t', client, [task('1'), task('2')])).toEqual({ title: '2 sales tasks today: Acme', body: '1. Pool 1\n2. Pool 2', path: '/app/clients/c', tag: 't' });
+    expect(pushMessage('t', client, [task('1')])).toEqual({ title: 'Pool 1', body: 'Sales task · Score 88 · reddit.com · Acme', path: '/app/finds/1', tag: 't' });
   });
 
   it('always fits in what a push service takes, whatever the finds and the search are called', async () => {
     const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength, size: 'max' });
     await fc.assert(
-      fc.property(fc.array(fc.record({ id: fc.uuid(), title: fc.option(text(2_000)), summary: text(2_000), site: fc.domain(), score: fc.nat({ max: 100 }) }), { minLength: 1, maxLength: 3 }), text(100), (told, name) => {
-        const message: PushMessage = pushMessage('tag', { id: 'search', name }, told);
+      fc.property(fc.array(fc.record({ id: fc.uuid(), title: fc.option(text(2_000)), summary: text(2_000), site: fc.domain(), score: fc.nat({ max: 100 }) }), { minLength: 1, maxLength: MOST_TASKS, size: 'max' }), text(100), fc.boolean(), (told, name, client) => {
+        const message: PushMessage = pushMessage('tag', { id: 'search', name, client }, told);
         expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
       }),
       // Such long texts take minutes to shrink.

@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, billingAccounts, businessProfiles, checkouts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, businessProfiles, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -46,7 +46,7 @@ const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspace
 const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
 const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
 
-/** The finds of the given workspaces, each with its score, its reply idea and when its user was told of it. */
+/** The finds of the given workspaces, each with its score, its reply idea, when its user was told of it and the client and day it was a sales task for. */
 const findsOf = (db: Queryable, workspaceIds: string[]) =>
   db
     .select({
@@ -72,7 +72,9 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
       replyIdeaWrittenAt: replyIdeas.writtenAt,
       emailedAt: notifications.sentAt,
       notifiedAt: pushes.sentAt,
-      sentToTelegramAt: telegrams.sentAt
+      sentToTelegramAt: telegrams.sentAt,
+      taskFor: clients.name,
+      taskDay: clientTasks.day
     })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
@@ -84,6 +86,8 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
     .leftJoin(pushes, eq(pushes.id, pushFinds.notificationId))
     .leftJoin(telegramFinds, and(eq(telegramFinds.workspaceId, workspaceFinds.workspaceId), eq(telegramFinds.findId, workspaceFinds.findId), eq(telegramFinds.channel, 'telegram')))
     .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
+    .leftJoin(clientTasks, and(eq(clientTasks.workspaceId, workspaceFinds.workspaceId), eq(clientTasks.findId, workspaceFinds.findId)))
+    .leftJoin(clients, eq(clients.id, clientTasks.clientId))
     .where(inArray(workspaceFinds.workspaceId, workspaceIds))
     .orderBy(asc(finds.firstSeenAt));
 
@@ -117,10 +121,22 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince, client: clients.name })
     .from(searches)
+    .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
+  const clientRows = await db
+    .select({ workspaceId: clients.workspaceId, name: clients.name, tasksPerDay: clients.tasksPerDay, hour: clients.hour, timeZone: clients.timeZone, notify: clients.notify, email: clients.email, createdAt: clients.createdAt })
+    .from(clients)
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clients.createdAt));
+  const clientDayRows = await db
+    .select({ workspaceId: clients.workspaceId, client: clients.name, day: clientDays.day, wanted: clientDays.wanted })
+    .from(clientDays)
+    .innerJoin(clients, eq(clients.id, clientDays.clientId))
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clientDays.day), asc(clients.name));
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
@@ -147,6 +163,8 @@ async function workspacesOf(db: Queryable, user: User) {
     business: rowsOf(businessRows, workspace.id)[0] ?? null,
     providerKeys: rowsOf(keyRows, workspace.id),
     searches: rowsOf(searchRows, workspace.id),
+    clients: rowsOf(clientRows, workspace.id),
+    clientDays: rowsOf(clientDayRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),
     billing: rowsOf(billingRows, workspace.id)[0] ?? null,

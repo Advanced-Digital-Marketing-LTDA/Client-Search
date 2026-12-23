@@ -3,7 +3,7 @@ import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
-import { creditEntries, memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
+import { clients, creditEntries, memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
 import { SITE_IDS } from '#lib/search/sites.js';
@@ -58,7 +58,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -122,7 +122,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, examples: '[]' });
+    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in one call each, once an hour, for the one search that is not paused.
@@ -376,7 +376,7 @@ describe('the list of searches', () => {
     const first = await saved(user);
     const second = await saved(user, fields({ name: 'Spas', phrases: `hot tub ${randomWord()}`, frequency: '1d' }));
     await ask(listActions.pause, user, { form: { search: second.id } });
-    const noEmails = { notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
+    const noEmails = { client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
       { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 1_440, perPost: 0 }, ...noEmails },
       { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 30, perPost: 0 }, ...noEmails }
@@ -496,5 +496,42 @@ describe('who may see and change searches', () => {
     }
     expect(claude.received()).toHaveLength(before);
     expect(await storedSearches(owner)).toEqual([row]);
+  });
+});
+
+describe('a search for a client', () => {
+  const newClient = async (user: User) => (await db().insert(clients).values({ workspaceId: await workspaceIdOf(user), name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning())[0]!;
+  const loadFor = async (user: User, client: string) => {
+    const event = await webEvent(app.connection, `/app/searches/new?${new URLSearchParams({ client }).toString()}`, { token: await tokenFor(app.connection, user) });
+    return outcomeOf(() => (loadNew as Handler)(event as never));
+  };
+
+  it('starts from a link to one, and sends no alerts of its own, whatever the hidden fields say', async () => {
+    const user = await newUser();
+    const client = await newClient(user);
+    const builder = builderIn(await loadFor(user, client.id));
+    expect(builder).toMatchObject({ values: { client: client.id }, clients: [{ id: client.id, name: 'Acme' }] });
+    const alerts = { notify: true, emailFrequency: '1d', emailHour: 'x', emailTimeZone: 'Nowhere' };
+    const row = await saved(user, fields({ ...alerts, client: client.id }));
+    expect(row).toMatchObject({ clientId: client.id, notifySince: null, emailFrequency: null });
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values.client).toBe(client.id);
+    expect(await listOf(user)).toMatchObject([{ client: 'Acme', notifies: false, emails: null }]);
+    // Without a client, its own alerts count again.
+    await ask(editActions.save, user, { id: row.id, form: pairs(fields({ notify: true })) });
+    expect((await storedSearches(user))[0]).toMatchObject({ clientId: null, notifySince: new Date() });
+  });
+
+  it('is refused for a client of another workspace or one that is gone', async () => {
+    const user = await newUser();
+    const theirs = await newClient(await newUser());
+    const row = await saved(user);
+    for (const client of [theirs.id, randomUUID()]) {
+      expect(await loadFor(user, client)).toEqual(NOT_FOUND);
+      const refused = { failure: { status: 409, data: { errors: { client: 'That client is not there any more. Pick another, or none.' } } } };
+      expect(await ask(newActions.save, user, { form: pairs(fields({ client })) })).toMatchObject(refused);
+      expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ client })) })).toMatchObject(refused);
+    }
+    expect(await ask(newActions.save, user, { form: pairs(fields({ client: 'x' })) })).toMatchObject({ failure: { status: 400, data: { errors: { client: 'Pick from the list.' } } } });
+    expect(await storedSearches(user)).toEqual([row]);
   });
 });

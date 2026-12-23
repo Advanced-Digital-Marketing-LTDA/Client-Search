@@ -509,6 +509,69 @@ export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
 /** The lowest score a search shows until its user picks another. */
 export const DEFAULT_MIN_SCORE = 70;
 
+/** The most sales tasks a client may get a day. */
+export const MOST_TASKS = 10;
+
+/** The clients a workspace finds work for. Each gets a number of sales tasks a day, picked from the finds of its searches. */
+export const clients = pgTable(
+  'clients',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    tasksPerDay: integer('tasks_per_day').notNull(),
+    /** The hour and time zone its tasks of the day are picked and told of at. */
+    hour: integer('hour').notNull(),
+    timeZone: text('time_zone').notNull(),
+    nextAt: timestamp('next_at', { withTimezone: true }).notNull(),
+    /** Whether its tasks go to the owner's devices and Telegram chat, and to their email. */
+    notify: boolean('notify').notNull(),
+    email: boolean('email').notNull(),
+    /** What the links in its emails that turn them off carry, so they work without signing in. */
+    emailKey: uuid('email_key').notNull().unique().defaultRandom(),
+    createdAt: createdAt()
+  },
+  table => [
+    index('clients_workspace_id_idx').on(table.workspaceId),
+    index('clients_next_at_idx').on(table.nextAt),
+    check('clients_tasks_per_day', sql`${table.tasksPerDay} between 1 and ${sql.raw(String(MOST_TASKS))}`),
+    check('clients_hour', sql`${table.hour} between 0 and 23`)
+  ]
+);
+
+/** The days a client's sales tasks were picked, once each, and how many it was to get. */
+export const clientDays = pgTable(
+  'client_days',
+  {
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    /** The date in the client's time zone. */
+    day: date('day', { mode: 'string' }).notNull(),
+    wanted: integer('wanted').notNull()
+  },
+  table => [primaryKey({ columns: [table.clientId, table.day] }), check('client_days_wanted', sql`${table.wanted} >= 1`)]
+);
+
+/** The finds picked as a client's sales tasks of a day. A workspace's find is picked once at most. */
+export const clientTasks = pgTable(
+  'client_tasks',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    clientId: uuid('client_id').notNull(),
+    day: date('day', { mode: 'string' }).notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId] }),
+    index('client_tasks_client_day_idx').on(table.clientId, table.day),
+    foreignKey({ name: 'client_tasks_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
+    foreignKey({ name: 'client_tasks_client_day_fk', columns: [table.clientId, table.day], foreignColumns: [clientDays.clientId, clientDays.day] }).onDelete('cascade')
+  ]
+);
+
 /**
  * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
  * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs
@@ -548,11 +611,15 @@ export const searches = pgTable(
     /** What the links in its emails that pause them or turn them off carry, so they work without signing in. */
     emailKey: uuid('email_key').unique().defaultRandom(),
     /** When it was last set to notify its owner of new finds, on their devices and in Telegram: it tells of no find that came before. Null when it notifies none. */
-    notifySince: timestamp('notify_since', { withTimezone: true })
+    notifySince: timestamp('notify_since', { withTimezone: true }),
+    /** The client its finds are sales tasks for; it then tells of none itself. Null when it is for none. */
+    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' })
   },
   table => [
     index('searches_workspace_id_idx').on(table.workspaceId),
     index('searches_email_next_at_idx').on(table.emailNextAt),
+    index('searches_client_id_idx').on(table.clientId),
+    check('searches_client_alerts', sql`${table.clientId} is null or (${table.emailFrequency} is null and ${table.notifySince} is null)`),
     unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId),
     check('searches_min_score', sql`${table.minScore} between 0 and 100`),
     check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`),
@@ -577,7 +644,9 @@ export const notifications = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** What it tells of: a search's new finds, or a client's tasks of a day. */
     searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
+    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
     channel: alertChannel('channel').notNull(),
     createdAt: createdAt(),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }),
@@ -587,6 +656,8 @@ export const notifications = pgTable(
   table => [
     index('notifications_workspace_id_idx').on(table.workspaceId),
     index('notifications_search_id_idx').on(table.searchId, table.createdAt),
+    index('notifications_client_id_idx').on(table.clientId),
+    check('notifications_one_teller', sql`${table.searchId} is null or ${table.clientId} is null`),
     check('notifications_sent_or_failed', sql`${table.sentAt} is null or (${table.attemptedAt} is not null and ${table.failedAt} is null)`)
   ]
 );

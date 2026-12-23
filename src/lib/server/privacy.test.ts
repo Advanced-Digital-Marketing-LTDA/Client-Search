@@ -10,7 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, billingAccounts, checkouts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -103,6 +103,14 @@ describe('accountExport', () => {
       await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
+    // The search of the account sends its own alerts; a second one is for a client.
+    const client = { name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: true, email: false, createdAt: now };
+    const farOff = new Date('2460-01-01T00:00:00.000Z');
+    const [mine, theirs] = await db.insert(clients).values([{ ...client, workspaceId, nextAt: farOff }, { ...client, name: 'Theirs', workspaceId: elsewhere, nextAt: farOff }]).returning({ id: clients.id });
+    for (const { id: clientId } of [mine!, theirs!]) await db.insert(clientDays).values({ clientId, day: '2026-12-21', wanted: 2 });
+    await db.insert(clientTasks).values([{ workspaceId, findId: find.id, clientId: mine!.id, day: '2026-12-21' }, { workspaceId: elsewhere, findId: find.id, clientId: theirs!.id, day: '2026-12-21' }]);
+    const forClient = { name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now } as const;
+    await db.insert(searches).values({ ...forClient, phrases: ['hot tub'], exclusions: [], routes: [], workspaceId, clientId: mine!.id, createdAt: new Date(saved!.createdAt.getTime() + 1_000) });
     const emailed = new Date(now.getTime() - 1_000);
     const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
       const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
@@ -167,8 +175,10 @@ describe('accountExport', () => {
           previewedAt: null,
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }, expect.objectContaining({ name: 'Spas', client: 'Acme' })],
+          clients: [client],
+          clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2 }],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: 'Acme', taskDay: '2026-12-21' }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', expiresAt: now, createdAt: granted },
@@ -217,7 +227,7 @@ describe('accountExport', () => {
     // A member's export holds the workspace, but not the business profile, plan and checkouts, which only its owner sees.
     await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
     const members = await accountExport(deps(captureLogs(), now), other);
-    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }] });
+    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }, { name: 'Spas' }] });
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

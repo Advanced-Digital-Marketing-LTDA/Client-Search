@@ -6,6 +6,18 @@ A search can tell its workspace's owner of the finds it brings, by email, by not
 
 Every channel tells of finds that search brought its workspace first, that reach its lowest score, came since the channel was turned on, and that the user has not opened, marked or saved. `notification_finds` holds one row for each find and channel in a workspace, so no find is in two messages on the same channel, even when several searches match it. A paused search sends nothing; what it had waiting goes out once it runs again.
 
+A search of a client tells of nothing itself: its finds become that client's sales tasks.
+
+## Daily sales tasks
+
+A client (`clients`) gets a number of sales tasks a day, from 1 to 10, picked from the finds of its searches, and one message a day of them. Everything else its searches find stays in the inbox without an alert.
+
+- **When.** At the hour the user picks for the client, in their time zone, once a day. The `alert-dispatch` job picks them (`tasks.ts`) and records the day in `client_days` and the tasks in `client_tasks`. A worker that was down for days picks those of the last day only.
+- **Which.** The best scores first, then the newest: finds of its running searches that reach the search's lowest score, came in the last 7 days, and that the user has not opened, marked or saved. A find that was a task before, or that a message told of, is not picked.
+- **Too few.** With fewer finds than tasks asked for, the client's page says so. With none, nothing is sent.
+- **Channels.** "Notify me" sends one notification to each device and one Telegram message, and "Email me the day's tasks" one email. Each lists the day's tasks and is sent as below.
+- **Its searches.** A search belongs to one client at most. Picking a client for a search turns that search's own alerts off, and deleting the client leaves its searches without alerts.
+
 ## When emails come
 
 A search emails nothing until the user turns it on in the search builder.
@@ -56,4 +68,4 @@ A bot sends new finds to the owner's own chat with it, for the same searches tha
 
 ## Links in the emails
 
-Every email has a link that pauses its search's emails and one that unsubscribes from all of the workspace's email alerts, which the `List-Unsubscribe` header carries too. They open `/email-alerts` with the search's `email_key`, a random id, so they work without signing in. Opening the page changes nothing, since mail scanners open links; a button on it does. Each address gets 30 clicks in 15 minutes. Turning the emails on again needs a sign-in.
+Every email has a link that pauses its search's emails, or stops its client's, and one that unsubscribes from all of the workspace's email alerts, which the `List-Unsubscribe` header carries too. They open `/email-alerts` with the search's or client's `email_key`, a random id, so they work without signing in. Opening the page changes nothing, since mail scanners open links; a button on it does. Each address gets 30 clicks in 15 minutes. Turning the emails on again needs a sign-in.

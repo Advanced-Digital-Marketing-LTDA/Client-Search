@@ -6,6 +6,7 @@ import { appServices } from '#lib/server/app.js';
 import { waitForCredits } from '#lib/server/billing/accounts.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
+import { clientsOf } from '#lib/server/clients.js';
 import { providerKeyStatus } from '#lib/server/providers/keys.js';
 import { deleteSearch, keylessOf, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
 import { searchWorkspace } from '#lib/server/search-actions.js';
@@ -19,6 +20,7 @@ export const load: PageServerLoad = async event => {
   const saved = await searchesOf(db, event.locals.log, workspace.id);
   // On a hosted plan the keys are the app's, which its user can do nothing about.
   const keys = credits ? null : await providerKeyStatus(db, event.locals.log, appServices().keys, workspace.id);
+  const clients = await clientsOf(db, event.locals.log, workspace.id);
   const failed = await failedEmails(db, event.locals.log, workspace.id, new Date());
   const estimateOf = (search: SavedSearch) => {
     const { credits, perPost } = creditsOf([search]);
@@ -35,6 +37,7 @@ export const load: PageServerLoad = async event => {
       paused: search.pausedAt !== null,
       keyless: keys ? keylessOf(keys, search.routes) : [],
       estimate: credits ? estimateOf(search) : null,
+      client: clients.find(client => client.id === search.clientId)?.name ?? null,
       notifies: search.notifySince !== null,
       emails: emailText(search),
       emailsPaused: search.emailPausedAt !== null,

@@ -1,7 +1,7 @@
-import { and, asc, eq, gte, isNotNull, isNull, lte, max } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, isNull, lte, max, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
-import { memberships, notifications, searches, users } from '../db/schema.js';
+import { clients, memberships, notifications, searches, users } from '../db/schema.js';
 import type { JobContext } from '../jobs/worker.js';
 import { findsMessage } from '../mail/finds.js';
 import { MailNotSent, type Mailer } from '../mail/mailer.js';
@@ -40,8 +40,8 @@ export const EMAILS: SendOnce = {
   job: EMAIL_JOB,
   label: 'Email alert',
   taker: 'the mail server',
-  dropped: 'its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed',
-  wanted: emailing,
+  dropped: 'its search or client is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed',
+  wanted: or(emailing, eq(clients.email, true)),
   // Only the mailer can tell that nothing went out.
   notSent: err => err instanceof MailNotSent && !err.mayHaveArrived
 };
@@ -66,7 +66,7 @@ export async function queueEmails(tx: Queryable, logger: Logger, searchId: strin
   }
   const oneByOne = schedule.frequency === 'immediate' && waiting.length <= MOST_AT_ONCE;
   const emails = oneByOne ? waiting.map(find => [find]) : [waiting];
-  for (const told of emails) await queueMessage(tx, logger, EMAILS, search, told, now);
+  for (const told of emails) await queueMessage(tx, logger, EMAILS, { ...search, client: false }, told, now);
   return { messages: emails.length, finds: waiting.length };
 }
 
@@ -94,21 +94,23 @@ async function ownersEmail(db: Queryable, { id, workspaceId }: DueMessage): Prom
 /** Sends one recorded email of new finds to the workspace's owner. */
 export async function sendAlert(db: Database, { mailer, origin }: EmailSettings, payload: unknown, context: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
   await sendMessage(db, EMAILS, payload, context, async message => {
-    const { id: searchId, name, emailKey } = message.search;
-    if (emailKey === null) throw new Error(`Search ${searchId} has no key for the links in its emails, so notification ${message.id} cannot be sent`);
-    const mail = findsMessage(await ownersEmail(db, message), origin, { id: searchId, name, emailKey }, message.told, context.now);
+    const { from } = message;
+    const { emailKey } = from;
+    if (emailKey === null) throw new Error(`Search ${from.id} has no key for the links in its emails, so notification ${message.id} cannot be sent`);
+    const mail = findsMessage(await ownersEmail(db, message), origin, { ...from, emailKey }, message.told, context.now);
     return () => mailer.send(mail, 'new finds');
   });
 }
 
-/** The searches of a workspace with an email of finds that could not be sent in the last week, and when the newest failed. */
+/** The searches and clients of a workspace with an email that could not be sent in the last week, and when the newest failed. */
 export async function failedEmails(db: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<Map<string, Date>> {
+  const teller = sql<string | null>`coalesce(${notifications.searchId}, ${notifications.clientId})`;
   const rows = await db
-    .select({ searchId: notifications.searchId, failedAt: max(notifications.failedAt) })
+    .select({ id: teller, failedAt: max(notifications.failedAt) })
     .from(notifications)
     .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.channel, 'email'), gte(notifications.failedAt, new Date(now.getTime() - FAILURE_SHOWN_MS))))
-    .groupBy(notifications.searchId);
-  const failed = new Map(rows.flatMap(({ searchId, failedAt }) => (searchId !== null && failedAt !== null ? [[searchId, failedAt] as const] : [])));
+    .groupBy(teller);
+  const failed = new Map(rows.flatMap(({ id, failedAt }) => (id !== null && failedAt !== null ? [[id, failedAt] as const] : [])));
   logger.debug({ workspaceId, failed: failed.size }, 'Failed email alerts read');
   return failed;
 }

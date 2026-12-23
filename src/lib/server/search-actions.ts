@@ -9,7 +9,7 @@ import { webDatabase } from './db/web.js';
 import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
 import { previewSearch, PreviewTooLate } from './preview.js';
-import { NoProviderKey, saveSearch, updateSearch, type NewSearch } from './runner/searches.js';
+import { NoProviderKey, NoSuchClient, saveSearch, updateSearch, type NewSearch } from './runner/searches.js';
 import { builderError, builderFor, searchIn, takesCredits, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
 import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
@@ -19,10 +19,10 @@ type Event = Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'set
 /** The workspace whose searches the signed-in user may see and change. */
 export const searchWorkspace = (event: Pick<RequestEvent, 'locals'>) => ownWorkspace(event, 'searches');
 
-/** What the builder page shows; a 404 when the workspace has no search with this id. */
-export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId: string | null) {
+/** What the builder page shows; a 404 when the workspace has no search with this id, or no client a new one is to be for. */
+export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId: string | null, forClient: string | null = null) {
   const workspace = await searchWorkspace(event);
-  const builder = await builderFor(webDatabase().db, event.locals.log, appServices().keys, workspace, searchId);
+  const builder = await builderFor(webDatabase().db, event.locals.log, appServices().keys, workspace, searchId, forClient);
   if (!builder) httpError(event.locals, 404, 'Not Found');
   return { builder };
 }
@@ -125,6 +125,8 @@ export async function saveAction(event: Event, searchId: string | null) {
   } catch (err) {
     // `saveSearch` has logged which providers have no key.
     if (err instanceof NoProviderKey) return builderError(409, 'form', missingKeys(workspace, err.providers), read.values);
+    // It has logged this too: the client was deleted while the form was open.
+    if (err instanceof NoSuchClient) return builderError(409, 'client', 'That client is not there any more. Pick another, or none.', read.values);
     throw err;
   }
   redirect(303, '/app/searches');

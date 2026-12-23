@@ -1,12 +1,11 @@
-import { and, eq, exists, isNotNull } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
-import { searches } from '../db/schema.js';
+import { clients, searches } from '../db/schema.js';
 import { emailSchedule, nextEmailAt, type EmailSchedule } from './schedule.js';
 
 type EmailFields = Pick<typeof searches.$inferSelect, 'emailFrequency' | 'emailHour' | 'emailWeekday' | 'emailTimeZone' | 'emailNextAt' | 'emailSince'>;
-const EMAILS_OFF = { emailFrequency: null, emailHour: null, emailWeekday: null, emailTimeZone: null, emailNextAt: null, emailSince: null, emailPausedAt: null };
+export const EMAILS_OFF = { emailFrequency: null, emailHour: null, emailWeekday: null, emailTimeZone: null, emailNextAt: null, emailSince: null, emailPausedAt: null };
 
 /** What a search stores to email the finds that come from `now` on, or to email none. Emails that stay on keep whether they are paused. */
 export function emailFields(schedule: EmailSchedule | null, now: Date): EmailFields {
@@ -44,24 +43,48 @@ export function pauseEmails(db: Database, logger: Logger, workspaceId: string, s
   });
 }
 
-/** Turns off the emails of every search of a workspace, and returns how many sent any. */
-export async function stopEmails(db: Queryable, logger: Logger, workspaceId: string): Promise<number> {
+/** Stops the emails of a client's daily tasks, which stay in the app. Returns false when the workspace has no such client or it sends none. */
+export async function stopClientEmails(db: Queryable, logger: Logger, workspaceId: string, clientId: string): Promise<boolean> {
   const stopped = await db
-    .update(searches)
-    .set(EMAILS_OFF)
-    .where(and(eq(searches.workspaceId, workspaceId), isNotNull(searches.emailFrequency)))
-    .returning({ id: searches.id });
-  logger.debug({ workspaceId, stopped: stopped.length }, 'Email alerts turned off');
-  return stopped.length;
+    .update(clients)
+    .set({ email: false })
+    .where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId), eq(clients.email, true)))
+    .returning({ id: clients.id });
+  logger.debug({ workspaceId, clientId, stopped: stopped.length }, 'Emails of a client’s tasks stopped');
+  return stopped.length > 0;
 }
 
-/** The search whose emails carry this key in their links, and whether any search of its workspace sends emails. Null when there is none, such as once it is deleted. */
-export async function searchOfEmailKey(db: Queryable, logger: Logger, key: string) {
-  const all = alias(searches, 'all_searches');
+/** Turns off the emails of every search and client of a workspace, and returns how many sent any. */
+export async function stopEmails(db: Database, logger: Logger, workspaceId: string): Promise<number> {
+  return db.transaction(async tx => {
+    // Clients before searches, the order everything that locks both takes them in.
+    const quietClients = await tx
+      .update(clients)
+      .set({ email: false })
+      .where(and(eq(clients.workspaceId, workspaceId), eq(clients.email, true)))
+      .returning({ id: clients.id });
+    const quietSearches = await tx
+      .update(searches)
+      .set(EMAILS_OFF)
+      .where(and(eq(searches.workspaceId, workspaceId), isNotNull(searches.emailFrequency)))
+      .returning({ id: searches.id });
+    logger.debug({ workspaceId, searches: quietSearches.length, clients: quietClients.length }, 'Email alerts turned off');
+    return quietSearches.length + quietClients.length;
+  });
+}
+
+/** Whether any search or client of a workspace sends emails. */
+const anyEmails = async (db: Queryable, workspaceId: string) =>
+  (await db.$count(searches, and(eq(searches.workspaceId, workspaceId), isNotNull(searches.emailFrequency)))) + (await db.$count(clients, and(eq(clients.workspaceId, workspaceId), eq(clients.email, true)))) > 0;
+
+/** The search or client whose emails carry this key in their links, and whether anything of its workspace sends emails. Null when there is none, such as once it is deleted. */
+export async function senderOfEmailKey(db: Queryable, logger: Logger, key: string) {
   const [search] = await db
-    .select({ id: searches.id, workspaceId: searches.workspaceId, name: searches.name, on: isNotNull(searches.emailFrequency).mapWith(Boolean), pausedAt: searches.emailPausedAt, anyOn: exists(db.select({ id: all.id }).from(all).where(and(eq(all.workspaceId, searches.workspaceId), isNotNull(all.emailFrequency)))).mapWith(Boolean) })
+    .select({ id: searches.id, workspaceId: searches.workspaceId, name: searches.name, client: sql<boolean>`false`, on: isNotNull(searches.emailFrequency).mapWith(Boolean), pausedAt: searches.emailPausedAt })
     .from(searches)
     .where(eq(searches.emailKey, key));
-  logger.debug({ searchId: search?.id ?? null }, 'Link of an email alert looked up');
-  return search ?? null;
+  const [client] = search ? [] : await db.select({ id: clients.id, workspaceId: clients.workspaceId, name: clients.name, client: sql<boolean>`true`, on: clients.email, pausedAt: sql<null>`null` }).from(clients).where(eq(clients.emailKey, key));
+  const sender = search ?? client;
+  logger.debug({ searchId: search?.id, clientId: client?.id }, 'Link of an email alert looked up');
+  return sender ? { ...sender, anyOn: await anyEmails(db, sender.workspaceId) } : null;
 }

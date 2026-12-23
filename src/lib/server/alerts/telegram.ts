@@ -1,23 +1,25 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { shortened } from '../../text.js';
 import type { Queryable } from '../db/client.js';
-import { memberships, searches, telegramChats, workspaceFinds } from '../db/schema.js';
+import { clients, memberships, searches, telegramChats, workspaceFinds } from '../db/schema.js';
 import type { JobContext } from '../jobs/worker.js';
-import { inboxLink, pageLink, titleOf } from '../mail/finds.js';
+import { listLink, pageLink, titleOf } from '../mail/finds.js';
 import { NOTHING, type Queued } from './email.js';
 import { notifying, notifyingSearch } from './push.js';
-import { waitingFinds } from './record.js';
-import { queueMessage, sendMessage, type DueMessage, type Recorded, type SendOnce } from './send.js';
+import { waitingFinds, type Teller } from './record.js';
+import { queueMessage, sendMessage, type DueMessage, type Recorded, type Sender, type SendOnce } from './send.js';
 import { callBot, TelegramRefused } from './telegram-bot.js';
 import { botOf, type TelegramSettings } from './telegram-chats.js';
 
 /** The job that sends one message to a chat. */
 export const TELEGRAM_JOB = 'alert-telegram';
-/** The most finds one message lists; the rest are in the inbox. */
+/** The most new finds one message lists; the rest are in the inbox. A client's tasks of a day are few enough to list them all. */
 export const LISTED_FINDS = 5;
-/** The longest title of a listed find, and the longest title or summary of a find alone, so a message stays within the 4,096 characters Telegram takes. */
+/** The longest site a list shows. */
+const LISTED_SITE = 100;
+/** The longest title of a listed find, half of it in a longer list of tasks, and the longest title or summary of a find alone, so a message stays within the 4,096 characters Telegram takes. */
 const LISTED_TITLE = 120;
 const LONGEST_TEXT = 500;
 
@@ -53,8 +55,8 @@ export const TELEGRAMS: SendOnce = {
   job: TELEGRAM_JOB,
   label: 'Telegram alert',
   taker: 'Telegram',
-  dropped: 'its search is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
-  wanted: notifying,
+  dropped: 'its search or client is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
+  wanted: or(notifying, eq(clients.notify, true)),
   notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived,
   gaveUp: async (db, message, now) => {
     const chat = await chatFor(db, message);
@@ -67,6 +69,16 @@ export async function telegramsDue(db: Queryable): Promise<string[]> {
   const live = liveChats(db);
   const due = await db.select({ id: searches.id }).from(searches).innerJoin(live, eq(live.workspaceId, searches.workspaceId)).where(notifying).orderBy(asc(searches.id));
   return due.map(({ id }) => id);
+}
+
+/** Queues a message of a client's tasks for the owner's chat, and returns how many messages: none when they have no chat. */
+export async function queueTaskTelegram(tx: Queryable, logger: Logger, client: Teller, findIds: readonly string[], now: Date): Promise<number> {
+  if (!(await chatOfWorkspace(tx, client.workspaceId))) {
+    logger.debug({ clientId: client.id }, 'Telegram alert not queued: its owner’s chat takes none');
+    return 0;
+  }
+  await queueMessage(tx, logger, TELEGRAMS, client, findIds, now);
+  return 1;
 }
 
 /** Records one message of a search's waiting finds and queues it. It tells of no find that came before the chat was connected. */
@@ -86,20 +98,21 @@ export async function queueTelegram(tx: Queryable, logger: Logger, searchId: str
     logger.debug({ searchId }, 'No Telegram alert: the search has no new finds');
     return NOTHING;
   }
-  await queueMessage(tx, logger, TELEGRAMS, search, waiting, now);
+  await queueMessage(tx, logger, TELEGRAMS, { ...search, client: false }, waiting, now);
   return { messages: 1, finds: waiting.length };
 }
 
-/** The message for these finds of a search, best first, as plain text. */
-export function telegramText(origin: string, search: { id: string; name: string }, told: DueMessage['told']): string {
+/** The message for these finds of a search, or these tasks of a client, best first, as plain text. */
+export function telegramText(origin: string, from: Sender, told: DueMessage['told']): string {
   const [best, ...others] = told;
   if (!best) throw new Error('A Telegram message needs at least one find');
   const link = (find: { id: string }) => pageLink(origin, find);
-  if (others.length === 0) return [shortened(titleOf(best), LONGEST_TEXT), ...(best.title === null ? [] : [shortened(best.summary, LONGEST_TEXT)]), `Score ${best.score} · ${best.site} · ${search.name}`, link(best)].join('\n\n');
-  const listed = told.slice(0, LISTED_FINDS);
+  if (others.length === 0) return [shortened(titleOf(best), LONGEST_TEXT), ...(best.title === null ? [] : [shortened(best.summary, LONGEST_TEXT)]), `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, link(best)].join('\n\n');
+  const listed = from.client ? told : told.slice(0, LISTED_FINDS);
+  const titleLength = listed.length > LISTED_FINDS ? LISTED_TITLE / 2 : LISTED_TITLE;
   const more = told.length - listed.length;
-  const inbox = inboxLink(origin, search);
-  return [`${told.length} new finds: ${search.name}`, ...listed.map(find => `${shortened(titleOf(find), LISTED_TITLE)}\nScore ${find.score} · ${find.site}\n${link(find)}`), more === 0 ? `All its finds: ${inbox}` : `The other ${more}: ${inbox}`].join('\n\n');
+  const all = listLink(origin, from);
+  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${link(find)}`), more > 0 ? `The other ${more}: ${all}` : `${from.client ? 'All its tasks' : 'All its finds'}: ${all}`].join('\n\n');
 }
 
 /** Whether a refusal says that a chat takes no more messages of the bot: its user blocked it or left Telegram, or the bot was changed. */
@@ -110,7 +123,7 @@ export async function sendTelegram(db: Queryable, settings: TelegramSettings, or
   const { logger, now } = context;
   let arrivedAt: LiveChat | undefined;
   await sendMessage(db, TELEGRAMS, payload, context, async message => {
-    const { id: notificationId, workspaceId, search, told } = message;
+    const { id: notificationId, workspaceId, from, told } = message;
     const chat = await chatFor(db, message);
     if (!chat) return null;
     /** Shows the user that a message did not come. The queue tries it again, which drops it when their chat is gone. */
@@ -135,7 +148,7 @@ export async function sendTelegram(db: Queryable, settings: TelegramSettings, or
       return found;
     });
     return async () => {
-      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chat.chatId, text: telegramText(origin, search, told), link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
+      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chat.chatId, text: telegramText(origin, from, told), link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
       arrivedAt = chat;
     };
   });

@@ -6,7 +6,7 @@ import { emailSchedule } from '../alerts/schedule.js';
 import { emailFields } from '../alerts/settings.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { DEFAULT_MIN_SCORE, queries, queryRuns, searches, searchQueries, workspaces } from '../db/schema.js';
+import { clients, DEFAULT_MIN_SCORE, queries, queryRuns, searches, searchQueries, workspaces } from '../db/schema.js';
 import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../providers/keys.js';
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
@@ -49,8 +49,11 @@ export const newSearch = z
     /** When it emails its new finds, or null for never. */
     email: emailSchedule.nullable().default(null),
     /** Whether it notifies the owner's devices of its new finds. */
-    notify: z.boolean().default(false)
+    notify: z.boolean().default(false),
+    /** The client its finds are sales tasks for, which tells of them in its place, or null. */
+    clientId: z.uuid().nullable().default(null)
   })
+  .refine(value => value.clientId === null || (value.email === null && !value.notify), { message: 'tells of its finds although a client does', path: ['clientId'] })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
 
@@ -63,6 +66,22 @@ export class NoProviderKey extends Error {
   ) {
     super(`Search for workspace ${workspaceId} refused: no key is there for ${providers.join(', ')}`);
   }
+}
+
+/** The client a search is for is not in its workspace, such as once it is deleted. */
+export class NoSuchClient extends Error {
+  constructor(workspaceId: string, clientId: string) {
+    super(`Search for workspace ${workspaceId} refused: it has no client ${clientId}`);
+  }
+}
+
+/** Checks that the client a search is for is its workspace's, and keeps it from being deleted until the transaction ends. */
+async function checkClient(tx: Queryable, logger: Logger, workspaceId: string, clientId: string | null): Promise<void> {
+  if (clientId === null) return;
+  const [client] = await tx.select({ id: clients.id }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
+  if (client) return;
+  logger.warn({ workspaceId, clientId }, 'Search refused: its workspace has no such client');
+  throw new NoSuchClient(workspaceId, clientId);
 }
 
 export type ValidSearch = z.output<typeof newSearch>;
@@ -186,13 +205,14 @@ export async function moveSearches(tx: Queryable, logger: Logger, workspaceId: s
 
 /**
  * Saves a search and links it to its queries, whose first runs the worker makes. The caller has checked that the user
- * may change this workspace. Throws, after logging, when the search is not valid, and a NoProviderKey when a provider
- * it needs has no key.
+ * may change this workspace. Throws, after logging, when the search is not valid, a NoProviderKey when a provider
+ * it needs has no key, and a NoSuchClient when the client it is for is not the workspace's.
  */
 export async function saveSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, input: NewSearch, now: Date): Promise<string> {
   const search = validSearch(logger, workspaceId, input);
   const saved = await db.transaction(async tx => {
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
+    await checkClient(tx, logger, workspaceId, search.clientId);
     const { email, notify, ...fields } = search;
     const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now), notifySince: notify ? now : null }).returning({ id: searches.id }));
     return { id, queries: await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id, ...search }], now) };
@@ -216,6 +236,7 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     if ((await tx.$count(searches, searchOf(workspaceId, searchId))) === 0) return false;
     // Before the search is locked, for a change of plan locks the workspace and then its searches.
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
+    await checkClient(tx, logger, workspaceId, search.clientId);
     const { email, notify, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
     const { emailNextAt, ...emails } = emailFields(email, now);
