@@ -3,11 +3,13 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
-import { askClaude } from './claude.js';
+import { askClaude, ClaudeDeclined } from './claude.js';
 import type { PostText } from './score.js';
 import { forClaude, withoutContacts } from './strip.js';
 
-const picks = z.object({ posts: z.array(z.object({ post: z.int(), summary: z.string().trim().min(1).max(400) })) });
+const picks = z.object({ posts: z.array(z.object({ post: z.int(), summary: z.string() })) });
+/** The longest summary that is kept, in characters: well past what Claude is asked for. */
+const SUMMARY_LIMIT = 400;
 
 const INSTRUCTIONS = `You help someone who sells a service take part in an online community as an ordinary member, by picking posts they can answer from their own experience. Their answers there are not to sell anything.
 
@@ -33,7 +35,7 @@ export interface TakingPart {
   business: Business | null;
 }
 
-/** Has Claude pick the posts someone can answer without selling, each with a summary of it. A pick that names no post, or one it picked before, is skipped and counted in the logs. */
+/** Has Claude pick the posts someone can answer without selling, each with a summary of it. A pick that names no post, or one it picked before, or whose summary is empty or too long, is skipped and counted in the logs. Throws as `askClaude` does, and a ClaudeDeclined when none of its picks can be used. */
 export async function pickOrdinary<P extends PostText>(client: Anthropic, logger: Logger, signal: AbortSignal, { community, topic, business }: TakingPart, posts: readonly P[]): Promise<{ post: P; summary: string }[]> {
   const answer = await askClaude(client, logger, signal, {
     name: 'pick ordinary posts',
@@ -46,12 +48,14 @@ export async function pickOrdinary<P extends PostText>(client: Anthropic, logger
     answer: picks
   });
   const picked = new Map<P, string>();
-  for (const { post, summary } of answer.posts) {
+  for (const { post, summary: said } of answer.posts) {
     const named = posts[post - 1];
-    if (named && !picked.has(named)) picked.set(named, summary);
+    const summary = said.trim();
+    if (named && !picked.has(named) && summary !== '' && summary.length <= SUMMARY_LIMIT) picked.set(named, summary);
   }
   const skipped = answer.posts.length - picked.size;
-  if (skipped > 0) logger.warn({ skipped }, 'Picks of ordinary posts skipped: they name no post, or one picked before');
+  if (skipped > 0) logger.warn({ skipped }, 'Picks of ordinary posts skipped: they name no post or one picked before, or their summary is empty or too long');
+  if (skipped > 0 && picked.size === 0) throw new ClaudeDeclined('None of the ordinary posts Claude picked can be used');
   logger.debug({ posts: posts.length, picked: picked.size }, 'Ordinary posts picked');
   return [...picked].map(([post, summary]) => ({ post, summary }));
 }

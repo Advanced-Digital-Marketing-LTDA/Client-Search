@@ -27,9 +27,12 @@ export const load: PageServerLoad = async event => {
   return { community, ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
 };
 
+/** What a search that brought nothing says of credits: they are taken only where the app's keys run it. */
+const unspent = (workspace: OwnedWorkspace) => (takesCredits(appServices().keys, workspace) ? ' No credits were taken.' : '');
+
 const GONE = 'That post is not on your list any more.';
 
-/** What the user is told when no ordinary posts were looked for. */
+/** What the user is told when no ordinary posts were looked for, or none were kept. */
 function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, topic: string) {
   const told = (status: number, message: string) => formError(status, message, { topic });
   switch (why) {
@@ -44,7 +47,9 @@ function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, t
     case 'no-credits':
       return told(409, 'You have too few credits left for this search.');
     case 'declined':
-      return told(422, 'Claude could not pick posts from what this search found. Reword what you can talk about and try again.');
+      return told(422, `Claude could not pick posts from what this search found. Reword what you can talk about and try again.${unspent(workspace)}`);
+    case 'lost':
+      return told(503, `This search took too long, so its posts were not kept. Try again.${unspent(workspace)}`);
   }
 }
 
@@ -63,7 +68,7 @@ async function refresh(event: RequestEvent) {
     return typeof refreshed === 'string' ? notLooked(refreshed, workspace, topic) : refreshed;
   } catch (err) {
     if (err instanceof SearchStopped) return formError(503, stoppedMessage(err, workspace, 'No credits were taken.'), { topic });
-    const { status, message } = claudeProblem(event.locals.log, err, workspace, 'Try again in a minute.');
+    const { status, message } = claudeProblem(event.locals.log, err, workspace, `Try again in a minute.${unspent(workspace)}`);
     return formError(status, message, { topic });
   }
 }

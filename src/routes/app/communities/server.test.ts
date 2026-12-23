@@ -10,7 +10,7 @@ import { communities, communityPosts, creditEntries, memberships, workspaceFinds
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newFind } from '#lib/server/testing/finds.js';
 import { LIMITS } from '#lib/server/limits.js';
-import { claudeAnswer, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -170,6 +170,7 @@ describe('the ordinary posts of a community', () => {
     found('a', 'b', 'c');
     picked(1, 2, 3);
     expect(await look(user, id, ' pool care ')).toEqual({ data: { added: 3 } });
+    expect(claudeRequest(outside.received().at(-1)!)).toMatchObject({ context: { topic: 'pool care', business: { industry: 'Pools', services: 'Gunite pools', area: null } } });
     expect(await creditBalance(db(), workspaceId)).toBe(2);
     const before = await pageOf(user, id);
     expect(before).toMatchObject({ topic: 'pool care', waiting: 3 });
@@ -204,10 +205,10 @@ describe('the ordinary posts of a community', () => {
     expect(await look(user, id)).toEqual(refused(503, 'Perplexity could not run the search. Try again in a minute. No credits were taken.', { topic }));
     found('a');
     outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
-    expect(await look(user, id)).toEqual(refused(422, 'Claude could not pick posts from what this search found. Reword what you can talk about and try again.', { topic }));
+    expect(await look(user, id)).toEqual(refused(422, 'Claude could not pick posts from what this search found. Reword what you can talk about and try again. No credits were taken.', { topic }));
     found('a');
     outside.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });
-    expect(await look(user, id)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute.', { topic }));
+    expect(await look(user, id)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute. No credits were taken.', { topic }));
     expect(await creditBalance(db(), workspaceId)).toBe(1);
     await db().update(communities).set({ refreshingAt: new Date() }).where(eq(communities.id, id));
     expect(await look(user, id)).toEqual(refused(409, 'A search for posts here is still running. Reload the page in a minute.', { topic }));
@@ -217,6 +218,16 @@ describe('the ordinary posts of a community', () => {
     await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, poor.workspaceId));
     expect(await look(poor.user, poor.id)).toEqual(refused(409, 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.', { topic }));
     expect(await pageOf(poor.user, poor.id)).toMatchObject({ credits: 0 });
+  });
+
+  it('tell when a search took so long that its posts were not kept', async () => {
+    const { user, id } = await newCommunity(1);
+    outside.answer(PERPLEXITY, { body: { results: [] }, delayMs: 500 });
+    const before = outside.received().length;
+    const asked = look(user, id);
+    await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+    await db().update(communities).set({ refreshingAt: null }).where(eq(communities.id, id));
+    expect(await asked).toEqual(refused(503, 'This search took too long, so its posts were not kept. Try again. No credits were taken.', { topic: 'pool care' }));
   });
 
   it('are looked for a limited number of times an hour', async () => {

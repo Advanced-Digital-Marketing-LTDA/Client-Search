@@ -52,7 +52,7 @@ async function holdFind(tx: Queryable, workspaceId: string, findId: string, now:
 }
 
 /** Holds a workspace's ordinary post, so two changes at once follow each other. One its user took off the list counts as none. */
-const holdPost = async (tx: Queryable, workspaceId: string, postId: string): Promise<boolean> =>
+export const holdPost = async (tx: Queryable, workspaceId: string, postId: string): Promise<boolean> =>
   (await tx.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), isNull(communityPosts.dismissedAt))).for('update')).length > 0;
 
 /** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */

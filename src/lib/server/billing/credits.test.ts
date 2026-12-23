@@ -176,17 +176,17 @@ describe('credits', () => {
     expect(logs.lines()).not.toContainEqual(expect.objectContaining({ workspaceId: still.id }));
   });
 
-  it('leaves a month that is over until nothing of it is held any more, and says so', async () => {
+  it.each(['reply idea hold', 'ordinary posts hold'])('leaves a month that is over until nothing of it is held any more as %s, and says so', async reason => {
     // Unseen, because other tests give back every hold as old as this one.
     await unseen(db, async tx => {
       const { id } = await newWorkspace(tx);
       await grantMonth(tx, quiet(), bought(id, 500), at(300), at(270));
-      await tx.insert(creditEntries).values({ workspaceId: id, amount: -10, reason: 'reply idea hold', createdAt: at(299) });
+      await tx.insert(creditEntries).values({ workspaceId: id, amount: -10, reason, createdAt: at(299) });
       const logs = captureLogs();
       await expirePlanCredits(tx, logs.logger, at(300), going);
       expect(await creditBalance(tx, id)).toBe(490);
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, workspaceId: id, held: 10 }));
-      await tx.delete(creditEntries).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.reason, 'reply idea hold')));
+      await tx.delete(creditEntries).where(and(eq(creditEntries.workspaceId, id), eq(creditEntries.reason, reason)));
       await expirePlanCredits(tx, quiet(), at(300), going);
       expect(await creditBalance(tx, id)).toBe(0);
     });

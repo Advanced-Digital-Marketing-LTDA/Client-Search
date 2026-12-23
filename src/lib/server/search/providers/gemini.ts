@@ -25,6 +25,7 @@ export const gemini: SearchAdapter = {
   sitesPerCall: null,
   paths: true,
   sites: null,
+  buyersOnly: true,
   window: { recency: [], range: 'day' },
   request(call, credentials, endpoints) {
     return postJson(endpoints.gemini, { 'x-goog-api-key': credential(credentials, 'apiKey') }, { contents: [{ role: 'user', parts: [{ text: promptOf(call) }] }], tools: [{ google_search: {} }] });

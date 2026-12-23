@@ -185,7 +185,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
 const ORDINARY_SPAN_MS = 7 * DAY_MS;
 
 /** Whether a provider looks for any posts on a subject, rather than only for people who want to hire. */
-export const looksForAny = (provider: SearchProviderId) => ADAPTERS[provider].sites === null;
+export const looksForAny = (provider: SearchProviderId) => !ADAPTERS[provider].buyersOnly;
 
 /**
  * Looks with one call for the last week's posts on a subject in the community a key names, on the key the workspace's

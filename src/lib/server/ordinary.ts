@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
 import { communityOf } from '../search/communities.js';
-import { actionForm } from './actions.js';
+import { actionForm, holdPost } from './actions.js';
 import { ClaudeDeclined } from './ai/claude.js';
 import { pickOrdinary } from './ai/ordinary.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
@@ -36,7 +36,7 @@ export const postForm = z.object({ post: z.uuid('Pick a post from the list.') })
 export const answeredForm = z.object({ ...postForm.shape, type: z.enum(ORDINARY_TYPES, 'Pick what you did.'), link: actionForm.shape.link });
 
 /** The services that can look for ordinary posts: those that take the fewest credits first, and of these the ones that search a single group. */
-const SERVICES: readonly SearchProviderId[] = ['brightdata', 'dataforseo', 'perplexity', 'parallel', 'brave', 'tavily', 'youcom', 'exa', 'gemini'];
+const SERVICES: readonly SearchProviderId[] = ['brightdata', 'dataforseo', 'perplexity', 'parallel', 'brave', 'tavily', 'youcom', 'exa'];
 
 /** The service a workspace's searches for ordinary posts run on, whose key, and the credits each takes; null when it has a key for none. */
 export async function postsService(db: Queryable, logger: Logger, keys: KeySettings, workspaceId: string): Promise<{ provider: SearchProviderId; source: KeySource; credits: number } | null> {
@@ -52,8 +52,8 @@ export interface RefreshContext extends AssistantContext {
   search: SearchEndpoints;
 }
 
-/** How many ordinary posts a search added, or why it did not run: the community, key or credits are not there, another one runs, or Claude would not pick. */
-export type Refreshed = { added: number } | 'missing' | 'busy' | 'no-search-key' | 'no-claude-key' | 'no-credits' | 'declined';
+/** How many ordinary posts a search added, or why it did not run: the community, key or credits are not there, another one runs, or Claude would not pick; 'lost' when it took so long that its posts were not kept. */
+export type Refreshed = { added: number } | 'missing' | 'busy' | 'lost' | 'no-search-key' | 'no-claude-key' | 'no-credits' | 'declined';
 
 /** A search for ordinary posts that was begun. */
 interface Begun {
@@ -102,7 +102,7 @@ async function finish({ db, logger, clock }: RefreshContext, begun: Begun, servi
     await lockCredits(tx, workspaceId);
     const ours = await tx.update(communities).set({ refreshingAt: null, refreshedAt: now }).where(stillRunning(begun)).returning({ id: communities.id });
     if (ours.length === 0) {
-      logger.warn({ workspaceId, communityId }, 'Ordinary posts not kept: their community was deleted, or a later search took over');
+      logger.warn({ workspaceId, communityId }, 'Ordinary posts not kept: their community was deleted, or the search took so long that it counted as lost');
       return null;
     }
     if (chargeId !== null) await tx.update(creditEntries).set({ reason: POSTS_REASON }).where(eq(creditEntries.id, chargeId));
@@ -119,9 +119,9 @@ async function giveUp({ db, logger }: RefreshContext, begun: Begun, err: unknown
   try {
     await db.transaction(async tx => {
       await lockCredits(tx, workspaceId);
+      await tx.update(communities).set({ refreshingAt: null }).where(stillRunning(begun));
       // By its own id, since a later search may have taken over the community.
       if (chargeId !== null) await releaseHeld(tx, POSTS_HOLD, eq(creditEntries.id, chargeId));
-      await tx.update(communities).set({ refreshingAt: null }).where(stillRunning(begun));
     });
   } catch (cause) {
     logger.error({ workspaceId, communityId, chargeId, err: cause }, 'Credits of a search for ordinary posts not given back; the worker gives them back');
@@ -153,7 +153,8 @@ export async function refreshPosts(context: RefreshContext, workspaceId: string,
     const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, topic });
     const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
     const picked = posts.length === 0 ? [] : await inTime(context, stopping => pickOrdinary(claude.client, logger, stopping, { community: communityOf(key).name, topic, business }, posts));
-    const added = (await finish(context, begun, service, calls, picked)) ?? 0;
+    const added = await finish(context, begun, service, calls, picked);
+    if (added === null) return 'lost';
     logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');
     return { added };
   } catch (err) {
@@ -167,10 +168,11 @@ export async function refreshPosts(context: RefreshContext, workspaceId: string,
 /** Gives back the credits held for searches for ordinary posts whose server stopped, and lets their communities be searched again. The worker runs it. */
 export async function dropLostRefreshes(db: Queryable, logger: Logger, now: Date): Promise<void> {
   const lost = new Date(now.getTime() - REFRESH_LOST_MS);
-  const { workspaceIds, communityIds } = await db.transaction(async tx => ({
-    workspaceIds: await releaseHeld(tx, POSTS_HOLD, lte(creditEntries.createdAt, lost)),
-    communityIds: (await tx.update(communities).set({ refreshingAt: null }).where(lte(communities.refreshingAt, lost)).returning({ id: communities.id })).map(({ id }) => id)
-  }));
+  const { workspaceIds, communityIds } = await db.transaction(async tx => {
+    // The communities before the credits, as a search that ends does, so the two cannot deadlock.
+    const freed = await tx.update(communities).set({ refreshingAt: null }).where(lte(communities.refreshingAt, lost)).returning({ id: communities.id });
+    return { workspaceIds: await releaseHeld(tx, POSTS_HOLD, lte(creditEntries.createdAt, lost)), communityIds: freed.map(({ id }) => id) };
+  });
   if (workspaceIds.length + communityIds.length > 0) logger.warn({ workspaceIds, communityIds }, 'Searches for ordinary posts were lost; their credits are given back');
   else logger.debug('No searches for ordinary posts were lost');
 }
@@ -202,12 +204,12 @@ export async function postsOf(db: Queryable, logger: Logger, workspaceId: string
 
 /** Takes an ordinary post its user has no answer for off their list for good. False when the workspace has no such post to answer. */
 export async function dismissPost(db: Queryable, logger: Logger, workspaceId: string, postId: string, now: Date): Promise<boolean> {
-  const answered = db.select({ id: actions.postId }).from(actions).where(and(eq(actions.workspaceId, workspaceId), eq(actions.postId, postId)));
-  const rows = await db
-    .update(communityPosts)
-    .set({ dismissedAt: now })
-    .where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), sql`not exists ${answered}`))
-    .returning({ id: communityPosts.id });
-  logger.debug({ workspaceId, postId, found: rows.length > 0 }, 'Ordinary post dismissed');
-  return rows.length > 0;
+  const found = await db.transaction(async tx => {
+    // Held first, which waits for it being marked done right now: only a second statement sees that.
+    if (!(await holdPost(tx, workspaceId, postId))) return false;
+    const answered = tx.select({ id: actions.postId }).from(actions).where(and(eq(actions.workspaceId, workspaceId), eq(actions.postId, postId)));
+    return (await tx.update(communityPosts).set({ dismissedAt: now }).where(and(eq(communityPosts.id, postId), sql`not exists ${answered}`)).returning({ id: communityPosts.id })).length > 0;
+  });
+  logger.debug({ workspaceId, postId, found }, 'Ordinary post dismissed');
+  return found;
 }
