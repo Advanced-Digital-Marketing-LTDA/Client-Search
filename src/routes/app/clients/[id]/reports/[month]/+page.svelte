@@ -14,7 +14,7 @@
 <svelte:head><title>{report.client}, {monthText(report.month)} · ClientSearch</title></svelte:head>
 
 <main class="medium">
-  <p><a href={resolve('/app/clients/[id]', { id: data.clientId })}>Back to {report.client}</a></p>
+  <p><a href={resolve('/app/clients/[id]', { id: data.clientId })}>Back to the client</a></p>
   <h1>{report.client}, {monthText(report.month)}</h1>
   <p class="muted">{report.final ? 'Final. Nothing in it changes any more.' : 'So far. It becomes final once the month is over, and you can share it then.'}</p>
   <p class="actions">

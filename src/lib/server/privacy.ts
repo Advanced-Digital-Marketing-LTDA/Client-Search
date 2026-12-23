@@ -145,11 +145,11 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(clients.workspaceId, workspaceIds))
     .orderBy(asc(clientDays.day), asc(clients.name));
   const reportRows = await db
-    .select({ workspaceId: clients.workspaceId, client: clients.name, month: clientReports.month, createdAt: clientReports.createdAt, shared: isNotNull(clientReports.shareKey).mapWith(Boolean) })
+    .select({ workspaceId: clients.workspaceId, client: clientReports.clientName, month: clientReports.month, createdAt: clientReports.createdAt, shared: isNotNull(clientReports.shareKey).mapWith(Boolean) })
     .from(clientReports)
     .innerJoin(clients, eq(clients.id, clientReports.clientId))
     .where(inArray(clients.workspaceId, workspaceIds))
-    .orderBy(asc(clientReports.month), asc(clients.name));
+    .orderBy(asc(clientReports.month), asc(clientReports.clientName));
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)

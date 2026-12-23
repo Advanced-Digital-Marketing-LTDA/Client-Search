@@ -62,7 +62,9 @@ export async function markDone(db: Queryable, logger: Logger, workspaceId: strin
     const [before] = await tx.select().from(actions).where(isOf(workspaceId, findId));
     if (before && (await isFinal(tx, before))) return 'final';
     const doneAt = before?.doneAt ?? now;
-    const fields = { type, clientId, ownUrl, doneAt, day: client ? dayAt(doneAt, client.timeZone) : null };
+    // What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since.
+    const day = before && before.clientId === clientId ? before.day : client ? dayAt(doneAt, client.timeZone) : null;
+    const fields = { type, clientId, ownUrl, doneAt, day };
     if (await isFinal(tx, fields)) return 'client-final';
     await tx.insert(actions).values({ workspaceId, findId, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, actions.findId], set: fields });
     return 'done';

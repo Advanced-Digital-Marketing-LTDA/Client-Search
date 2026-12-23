@@ -1,5 +1,5 @@
 {
-  "id": "01094b6f-9b6a-4031-ba11-f60882de6c80",
+  "id": "dc33aeb2-3a4e-4da6-a0a9-64043148a833",
   "prevId": "d159b2ff-b8e2-42aa-bd46-a25ce1595fbe",
   "version": "7",
   "dialect": "postgresql",
@@ -611,6 +611,12 @@
         "month": {
           "name": "month",
           "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "client_name": {
+          "name": "client_name",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },

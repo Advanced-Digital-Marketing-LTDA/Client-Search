@@ -609,6 +609,8 @@ export const clientReports = pgTable(
       .references(() => clients.id, { onDelete: 'cascade' }),
     /** The first day of the month. */
     month: date('month', { mode: 'string' }).notNull(),
+    /** What the client was called when it was made, so renaming the client changes no report already sent. */
+    clientName: text('client_name').notNull(),
     /** What the link that shows it without signing in carries; null while it is not shared. */
     shareKey: uuid('share_key').unique(),
     createdAt: createdAt()

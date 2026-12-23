@@ -8,7 +8,7 @@
 </svelte:head>
 
 <main class="medium">
-  <h1>No report to show</h1>
+  <h1>{page.status === 404 ? 'No report to show' : 'Something went wrong'}</h1>
   <p>{page.error?.message}</p>
   <p class="muted">Reference: <code>{page.error?.requestId}</code></p>
 </main>

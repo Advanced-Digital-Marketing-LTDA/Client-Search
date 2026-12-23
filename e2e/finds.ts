@@ -65,7 +65,7 @@ export async function endMonth(email: string): Promise<void> {
     const now = new Date();
     const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15));
     await db.update(actions).set({ doneAt: lastMonth, day: lastMonth.toISOString().slice(0, 10) }).where(eq(actions.workspaceId, owned.workspaceId));
-    await makeReports(db, captureLogs().logger, now);
+    await makeReports(db, captureLogs().logger, now, new AbortController().signal);
   });
 }
 

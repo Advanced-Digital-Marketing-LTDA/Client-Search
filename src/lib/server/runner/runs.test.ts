@@ -1291,6 +1291,15 @@ describe('scoring in runs', () => {
   };
   const scoresOf = (workspaceId: string) => db.select({ url: finds.url, type: findScores.type, intent: findScores.intent, summary: findScores.summary, location: findScores.location, budget: findScores.budget }).from(findScores).innerJoin(finds, eq(finds.id, findScores.findId)).where(eq(findScores.workspaceId, workspaceId));
 
+  it('keeps a blank title as none, so the find is named by its summary', async () => {
+    const { now, workspaceId, runId } = await queued();
+    const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
+    standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [{ title: ' ', url, snippet: 'Need a pool', date: null }] } });
+    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
+    expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
+    expect(await findsOf(workspaceId)).toMatchObject([{ url, title: null }]);
+  });
+
   it('keeps each find’s score and never the post’s text, and does not score it again in a later run', async () => {
     const { now, workspaceId, runId, query } = await queued();
     const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;

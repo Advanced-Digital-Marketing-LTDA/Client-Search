@@ -1,6 +1,7 @@
 CREATE TABLE "client_reports" (
 	"client_id" uuid NOT NULL,
 	"month" date NOT NULL,
+	"client_name" text NOT NULL,
 	"share_key" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "client_reports_client_id_month_pk" PRIMARY KEY("client_id","month"),

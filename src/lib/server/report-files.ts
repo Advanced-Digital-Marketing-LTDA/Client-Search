@@ -27,7 +27,8 @@ export async function reportPdf(logger: Logger, { client, month, final, actions 
   // Its own fonts, which hold accents, Greek and Cyrillic; those built into PDF hold none of the last two.
   const doc = new PDFDocument({ size: 'A4', margin: 48, font: FONTS.regular, lang: 'en', displayTitle: true, info: { Title: title } });
   const file = buffer(doc);
-  const linked = (text: string, link: string) => doc.fillColor('#1d4ed8').text(text, { link, underline: true }).fillColor('black');
+  // A link in a PDF is plain ASCII, so accents in it are written as browsers send them.
+  const linked = (text: string, link: string) => doc.fillColor('#1d4ed8').text(text, { link: new URL(link).href, underline: true }).fillColor('black');
   doc.font(FONTS.bold).fontSize(20).text(title);
   doc.font(FONTS.regular).fontSize(11).text(`${actionsText(actions.length)}${final ? '' : ' so far'}`);
   for (const action of actions) {

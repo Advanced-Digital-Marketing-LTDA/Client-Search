@@ -81,8 +81,8 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
       await dispatchAlerts(db, logger, now);
     },
-    [REPORTS_JOB]: async (_payload, { logger, now }) => {
-      await makeReports(db, logger, now);
+    [REPORTS_JOB]: async (_payload, { logger, now, signal }) => {
+      await makeReports(db, logger, now, signal);
     },
     [EMAIL_JOB]: (payload, context) => sendAlert(db, alerts, payload, context),
     [PUSH_JOB]: (payload, context) => sendPush(db, alerts.push, payload, context),
