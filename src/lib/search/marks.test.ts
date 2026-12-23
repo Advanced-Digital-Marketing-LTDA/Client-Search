@@ -6,8 +6,8 @@ import { markOf, withMark } from './marks.js';
 const anyFind = fc.record({ title: fc.constantFrom('Pool wanted', 'Spa wanted', null), summary: fc.constantFrom('Wants a pool.', 'Wants a spa.') });
 
 describe('withMark', () => {
-  it('keeps the last mark of each find, the latest first, up to the most allowed', () => {
-    fc.assert(
+  it('keeps the last mark of each find, the latest first, up to the most allowed', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.tuple(anyFind, fc.boolean())), fc.integer({ min: 1, max: 5 }), (clicks, most) => {
         const marks = clicks.reduce<RatedExample[]>((kept, [find, relevant]) => withMark(kept, find, relevant, most), []);
         const latest = new Map([...clicks].reverse().map(([find, relevant]) => [JSON.stringify([find.title, find.summary]), { ...find, relevant }] as const).filter(([key], at, all) => all.findIndex(([other]) => other === key) === at));

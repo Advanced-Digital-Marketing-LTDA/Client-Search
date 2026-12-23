@@ -31,8 +31,8 @@ describe('nextRunAfter', () => {
     expect(nextRunAfter(due, HOUR, later(due, 5.5 * HOUR))).toEqual(later(due, 6 * HOUR));
   });
 
-  it('always lands after now, within one interval of it, on the schedule’s own beat', () => {
-    fc.assert(
+  it('always lands after now, within one interval of it, on the schedule’s own beat', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 4_000_000_000_000 }), fc.integer({ min: 1, max: 7 * 24 * HOUR }), fc.integer({ min: -30 * 24 * HOUR, max: 365 * 24 * HOUR }), (dueMs, everyMs, lateMs) => {
         const due = new Date(dueMs);
         const now = new Date(dueMs + lateMs);
