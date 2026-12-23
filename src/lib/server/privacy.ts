@@ -98,6 +98,44 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
     .where(inArray(workspaceFinds.workspaceId, workspaceIds))
     .orderBy(asc(finds.firstSeenAt));
 
+/** The clients of these workspaces, the days they had tasks and their reports. */
+async function clientsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
+  const clientRows = await db
+    .select({ workspaceId: clients.workspaceId, name: clients.name, tasksPerDay: clients.tasksPerDay, hour: clients.hour, timeZone: clients.timeZone, notify: clients.notify, email: clients.email, createdAt: clients.createdAt })
+    .from(clients)
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clients.createdAt));
+  const clientDayRows = await db
+    .select({ workspaceId: clients.workspaceId, client: clients.name, day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked })
+    .from(clientDays)
+    .innerJoin(clients, eq(clients.id, clientDays.clientId))
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clientDays.day), asc(clients.name));
+  const reportRows = await db
+    .select({ workspaceId: clients.workspaceId, client: clientReports.clientName, month: clientReports.month, createdAt: clientReports.createdAt, shared: isNotNull(clientReports.shareKey).mapWith(Boolean) })
+    .from(clientReports)
+    .innerJoin(clients, eq(clients.id, clientReports.clientId))
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clientReports.month), asc(clientReports.clientName));
+  return { clientRows, clientDayRows, reportRows };
+}
+
+/** The billing accounts and purchases of these workspaces. */
+async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
+  const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
+  const checkoutRows = await db
+    .select({ workspaceId: checkouts.workspaceId, product: checkouts.product, sessionId: checkouts.sessionId, startedAt: checkouts.startedAt, outcome: checkouts.outcome, closedAt: checkouts.closedAt })
+    .from(checkouts)
+    .where(inArray(checkouts.workspaceId, ownedIds))
+    .orderBy(asc(checkouts.startedAt));
+  const topUpRows = await db
+    .select({ workspaceId: topUps.workspaceId, pack: topUps.pack, startedAt: topUps.startedAt, outcome: topUps.outcome, closedAt: topUps.closedAt })
+    .from(topUps)
+    .where(inArray(topUps.workspaceId, ownedIds))
+    .orderBy(asc(topUps.startedAt));
+  return { billingRows, checkoutRows, topUpRows };
+}
+
 /** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
@@ -133,23 +171,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
-  const clientRows = await db
-    .select({ workspaceId: clients.workspaceId, name: clients.name, tasksPerDay: clients.tasksPerDay, hour: clients.hour, timeZone: clients.timeZone, notify: clients.notify, email: clients.email, createdAt: clients.createdAt })
-    .from(clients)
-    .where(inArray(clients.workspaceId, workspaceIds))
-    .orderBy(asc(clients.createdAt));
-  const clientDayRows = await db
-    .select({ workspaceId: clients.workspaceId, client: clients.name, day: clientDays.day, wanted: clientDays.wanted, picked: clientDays.picked })
-    .from(clientDays)
-    .innerJoin(clients, eq(clients.id, clientDays.clientId))
-    .where(inArray(clients.workspaceId, workspaceIds))
-    .orderBy(asc(clientDays.day), asc(clients.name));
-  const reportRows = await db
-    .select({ workspaceId: clients.workspaceId, client: clientReports.clientName, month: clientReports.month, createdAt: clientReports.createdAt, shared: isNotNull(clientReports.shareKey).mapWith(Boolean) })
-    .from(clientReports)
-    .innerJoin(clients, eq(clients.id, clientReports.clientId))
-    .where(inArray(clients.workspaceId, workspaceIds))
-    .orderBy(asc(clientReports.month), asc(clientReports.clientName));
+  const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
   const communityRows = await db
     .select({ workspaceId: communities.workspaceId, community: communities.key, ordinaryBeforeEachReply: communities.ratio, topic: communities.topic, postsLookedForAt: communities.refreshedAt, createdAt: communities.createdAt })
     .from(communities)
@@ -167,17 +189,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .from(creditEntries)
     .where(inArray(creditEntries.workspaceId, workspaceIds))
     .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
-  const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
-  const checkoutRows = await db
-    .select({ workspaceId: checkouts.workspaceId, product: checkouts.product, sessionId: checkouts.sessionId, startedAt: checkouts.startedAt, outcome: checkouts.outcome, closedAt: checkouts.closedAt })
-    .from(checkouts)
-    .where(inArray(checkouts.workspaceId, ownedIds))
-    .orderBy(asc(checkouts.startedAt));
-  const topUpRows = await db
-    .select({ workspaceId: topUps.workspaceId, pack: topUps.pack, startedAt: topUps.startedAt, outcome: topUps.outcome, closedAt: topUps.closedAt })
-    .from(topUps)
-    .where(inArray(topUps.workspaceId, ownedIds))
-    .orderBy(asc(topUps.startedAt));
+  const { billingRows, checkoutRows, topUpRows } = await billingIn(db, { ownedIds });
   const usageRows = await db
     .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
     .from(usageDays)

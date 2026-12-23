@@ -1,3 +1,4 @@
+import { addressOf } from '../../address.js';
 import { ago, KIND_NAMES } from '../../finds.js';
 import type { FindType } from '../ai/find-types.js';
 import type { Sender } from '../alerts/send.js';
@@ -24,14 +25,14 @@ export interface EmailedFind {
 }
 
 /** A link in an email that pauses the emails of its search, or stops those of its client, or turns off every email alert, after a click on the page it opens. */
-export function alertLink(origin: string, key: string, what: 'pause' | 'stop'): string {
-  const url = new URL(linkTo(origin, EMAIL_ALERTS_PATH, key));
+export function alertLink(origin: string, { emailKey, what }: { emailKey: string; what: 'pause' | 'stop' }): string {
+  const url = new URL(linkTo(origin, EMAIL_ALERTS_PATH, emailKey));
   url.searchParams.set('do', what);
   return url.href;
 }
 
-/** Text on one line, so no title, summary or name can pass for lines of the email. */
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** Text on one line and without control characters, so no title, summary or name can pass for lines of the email. */
+const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
 /** A title cut short for a subject. */
 function short(title: string): string {
@@ -44,12 +45,12 @@ export const titleOf = (find: Pick<EmailedFind, 'title' | 'summary'>) => oneLine
 /** The page of a find in the app. */
 export const pageLink = (origin: string, find: { id: string }) => new URL(`/app/finds/${find.id}`, origin).href;
 /** Where the app lists what a message tells of: a client's tasks, or the inbox with only a search's finds. */
-export const listPath = ({ id, client }: Pick<Sender, 'id' | 'client'>) => (client ? `/app/clients/${id}` : `/app?${new URLSearchParams({ search: id })}`);
+export const listPath = ({ id, client }: Pick<Sender, 'id' | 'client'>) => (client ? addressOf(['app', 'clients', id]) : addressOf(['app'], { search: id }));
 export const listLink = (origin: string, from: Pick<Sender, 'id' | 'client'>) => new URL(listPath(from), origin).href;
 const facts = (find: EmailedFind, now: Date) => [`Score ${find.score}`, KIND_NAMES[find.kind], find.site, find.publishedAt ? `posted ${ago(find.publishedAt, now)}` : `found ${ago(find.foundAt, now)}`].join(' · ');
 
 /** What an email calls itself, says first, says of the list it links to, and calls the link that stops others like it. */
-function wording({ client }: Sender, name: string, count: number, more: number, title: string) {
+function wording({ client, name }: Pick<Sender, 'client' | 'name'>, { count, more, title }: { count: number; more: number; title: string }) {
   const one = count === 1;
   if (client) return { subject: one ? `Sales task: ${title}` : `${count} sales tasks today: ${short(name)}`, lead: one ? `Today’s sales task for “${name}”.` : `Today’s ${count} sales tasks for “${name}”, best first.`, rest: 'See its tasks in ClientSearch', pause: 'Stop the emails of this client’s tasks' };
   return {
@@ -60,16 +61,24 @@ function wording({ client }: Sender, name: string, count: number, more: number, 
   };
 }
 
+/** Whom an email of finds goes to, where its links lead and which search or client it comes from. */
+export interface Envelope {
+  to: string;
+  origin: string;
+  from: Sender & { emailKey: string };
+}
+
 /** The email of a search's new finds, or of a client's tasks, best first: all of them up to `EMAILED_FINDS`, then how many more are in the inbox. */
-export function findsMessage(to: string, origin: string, from: Sender & { emailKey: string }, finds: readonly EmailedFind[], now: Date): Mail {
+export function findsMessage({ to, origin, from }: Envelope, finds: readonly EmailedFind[], now: Date): Mail {
   const [first] = finds;
   if (!first) throw new Error('An email of new finds needs at least one');
   const listed = finds.slice(0, EMAILED_FINDS);
   const more = finds.length - listed.length;
   const list = listLink(origin, from);
   const page = (find: EmailedFind) => pageLink(origin, find);
-  const [pause, stop] = [alertLink(origin, from.emailKey, 'pause'), alertLink(origin, from.emailKey, 'stop')];
-  const { subject, lead, rest, pause: pauseLabel } = wording(from, oneLine(from.name), finds.length, more, short(titleOf(first)));
+  const { emailKey } = from;
+  const [pause, stop] = [alertLink(origin, { emailKey, what: 'pause' }), alertLink(origin, { emailKey, what: 'stop' })];
+  const { subject, lead, rest, pause: pauseLabel } = wording({ ...from, name: oneLine(from.name) }, { count: finds.length, more, title: short(titleOf(first)) });
   const texts = listed.map(find => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
   const items = listed.map(find => {
     const summary = find.title === null ? '' : `<br>${escapeHtml(find.summary)}`;

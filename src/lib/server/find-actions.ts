@@ -55,14 +55,14 @@ const FINAL = 'This is in a report that is final, so it stays as it is.';
 export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
   const workspace = await ownWorkspace(event, 'finds');
   const form = await readForm(event.request, actionForm);
-  return form.ok ? markTarget(event, workspace, { findId }, form.data, GONE) : form.failure;
+  return form.ok ? markTarget(event, { workspaceId: workspace.id, findId }, form.data, GONE) : form.failure;
 }
 
 /** Marks a find or an ordinary post of a workspace done as a form said, or tells why not; `gone` says that it is not there. */
-export async function markTarget(event: Pick<RequestEvent, 'locals'>, workspace: OwnedWorkspace, target: Target, { type, client, link }: z.infer<typeof actionForm>, gone: string) {
-  const marked = await markDone(webDatabase().db, event.locals.log, workspace.id, target, { type, clientId: client, ownUrl: link }, new Date());
+export async function markTarget(event: Pick<RequestEvent, 'locals'>, target: Target, { type, client, link }: z.infer<typeof actionForm>, gone: string) {
+  const marked = await markDone({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, target, { type, clientId: client, ownUrl: link });
   if (marked === 'done') return { did: 'done' as const };
-  event.locals.log.warn({ workspaceId: workspace.id, ...target, clientId: client, why: marked }, 'Not marked done');
+  event.locals.log.warn({ ...target, clientId: client, why: marked }, 'Not marked done');
   const typed = { type, link: link ?? '' };
   switch (marked) {
     case 'missing':
@@ -78,14 +78,14 @@ export async function markTarget(event: Pick<RequestEvent, 'locals'>, workspace:
 
 /** Forgets what the signed-in user did about a find of their own workspace. */
 export async function undoAction(event: Pick<RequestEvent, 'locals'>, findId: string) {
-  return undoTarget(event, await ownWorkspace(event, 'finds'), { findId }, 'That find is not marked done any more.');
+  return undoTarget(event, { workspaceId: (await ownWorkspace(event, 'finds')).id, findId }, 'That find is not marked done any more.');
 }
 
 /** Forgets what the user did about a find or an ordinary post of a workspace, or tells why not; `gone` says that it is not marked done. */
-export async function undoTarget(event: Pick<RequestEvent, 'locals'>, workspace: OwnedWorkspace, target: Target, gone: string) {
-  const undone = await undoDone(webDatabase().db, event.locals.log, workspace.id, target);
+export async function undoTarget(event: Pick<RequestEvent, 'locals'>, target: Target, gone: string) {
+  const undone = await undoDone(webDatabase().db, event.locals.log, target);
   if (undone === 'undone') return { did: 'undo' as const };
-  event.locals.log.warn({ workspaceId: workspace.id, ...target, why: undone }, 'Not undone');
+  event.locals.log.warn({ ...target, why: undone }, 'Not undone');
   return undone === 'final' ? formError(409, FINAL) : formError(404, gone);
 }
 

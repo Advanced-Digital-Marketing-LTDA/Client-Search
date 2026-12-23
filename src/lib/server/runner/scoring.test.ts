@@ -329,7 +329,7 @@ describe('rateFind', () => {
     try {
       const inOrder = (...groups: string[]) => groups.map(group => ({ url: `https://www.reddit.com/r/${group}/`, site: 'reddit', workspaceIds: [workspaceId] }));
       const later = () => joinCommunities(waiting.db, captureLogs().logger, inOrder('spas', 'pools'));
-      const communityIn = await whileHeld(db, 'clientsearch-communities-waiter', tx => joinCommunities(tx, captureLogs().logger, inOrder('pools')), communities, later, tx => joinCommunities(tx, captureLogs().logger, inOrder('spas')));
+      const communityIn = await whileHeld(db, { first: tx => joinCommunities(tx, captureLogs().logger, inOrder('pools')), waiter: 'clientsearch-communities-waiter', table: communities, later, then: tx => joinCommunities(tx, captureLogs().logger, inOrder('spas')) });
       const rows = await db.select().from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key);
       expect(rows.map(({ key }) => key)).toEqual(['reddit.com/r/pools', 'reddit.com/r/spas']);
       expect(inOrder('pools', 'spas').map(post => communityIn(workspaceId, post))).toEqual(rows.map(({ id }) => id));

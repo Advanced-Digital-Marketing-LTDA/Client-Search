@@ -8,29 +8,30 @@ import { enqueueJob } from '../jobs/queue.js';
 import { whyUnread } from '../unread.js';
 import { syncSubscription } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
+import type { Desk } from './desk.js';
 import { settleInvoice } from './invoices.js';
 import { chargeRefunded, disputeClosed } from './refunds.js';
-import type { AskStripe } from './stripe.js';
 
 /** The job that acts on one event Stripe sent. */
 export const STRIPE_EVENT_JOB = 'stripe-event';
 /** How many times an event is tried: over about a day, so one outlasts a long failure of Stripe or of the app. */
 const EVENT_ATTEMPTS = 30;
 
-type Act = (db: Database, ask: AskStripe, logger: Logger, id: string, now: Date) => Promise<unknown>;
+type Act = (desk: Desk, id: string) => Promise<unknown>;
 
-const checkoutChanged: Act = async (db, ask, logger, sessionId, now) => {
+const checkoutChanged: Act = async ({ db, ask, logger, now }, sessionId) => {
   const [checkout] = await db.select().from(checkouts).where(eq(checkouts.sessionId, sessionId));
   if (checkout) await settleCheckout(db, ask, logger, checkout, now);
   else logger.info({ sessionId }, 'Stripe event left alone: its checkout is no workspace’s');
 };
-const subscriptionChanged: Act = (db, ask, logger, id, now) => syncSubscription(db, ask, logger, id, now);
+const subscriptionChanged: Act = ({ db, ask, logger, now }, id) => syncSubscription(db, ask, logger, id, now);
+const invoicePaid: Act = ({ db, ask, logger, now }, id) => settleInvoice(db, ask, logger, id, now);
 
 /** The events ClientSearch acts on. Each only says what to look up, since events come late, twice and in any order. */
 const ACTS = {
   'checkout.session.completed': checkoutChanged,
   'checkout.session.expired': checkoutChanged,
-  'invoice.paid': settleInvoice,
+  'invoice.paid': invoicePaid,
   'customer.subscription.updated': subscriptionChanged,
   'customer.subscription.deleted': subscriptionChanged,
   'charge.refunded': chargeRefunded,
@@ -64,7 +65,7 @@ export async function receiveEvent(db: Database, logger: Logger, webhookSecret: 
 }
 
 /** Acts on an event the queue holds. */
-export async function actOnEvent(db: Database, ask: AskStripe, logger: Logger, job: unknown, now: Date): Promise<void> {
+export async function actOnEvent(desk: Desk, job: unknown): Promise<void> {
   const { type, id } = payload.parse(job);
-  await ACTS[type](db, ask, logger, id, now);
+  await ACTS[type](desk, id);
 }

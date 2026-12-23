@@ -124,8 +124,21 @@ test('a device that stopped taking notifications says so and can be turned on ag
   await page.goto('/settings/notifications');
   const here = page.getByRole('region', { name: 'This device' });
   const turnOn = async () => {
+    // The page says it is on once the server has saved it, not before.
+    let answer = () => {};
+    const waiting = new Promise<void>(resolve => (answer = resolve));
+    await page.route('**/settings/notifications?/on', async route => {
+      await waiting;
+      await route.continue();
+    });
+    const sent = page.waitForRequest('**/settings/notifications?/on');
     await here.getByRole('button', { name: 'Turn on notifications on this device' }).click();
+    await sent;
+    await expect(here.getByRole('button', { name: 'Turning on…' })).toBeDisabled();
+    await expect(here.getByRole('status')).toHaveCount(0);
+    answer();
     await expect(here.getByRole('status')).toHaveText('On.');
+    await page.unroute('**/settings/notifications?/on');
   };
   await turnOn();
   const stops: (() => Promise<unknown>)[] = [

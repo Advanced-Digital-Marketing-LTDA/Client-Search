@@ -6,6 +6,7 @@ import { createUser, type User } from '#lib/server/auth/users.js';
 import { joinCommunities } from '#lib/server/communities.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
 import { saveBusiness } from '#lib/server/business.js';
+import { single } from '#lib/server/db/rows.js';
 import { communities, communityPosts, creditEntries, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newFind } from '#lib/server/testing/finds.js';
@@ -35,8 +36,7 @@ const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not
 
 async function newOwner() {
   const user = await createUser(db(), quiet(), { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-  const [own] = await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
-  return { user, workspaceId: own!.id };
+  return { user, workspaceId: single(await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id))).id };
 }
 /** Gives a workspace a find in the community its link is in, as a run does. */
 async function addFind(workspaceId: string, url: string) {
@@ -46,7 +46,7 @@ async function addFind(workspaceId: string, url: string) {
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, communityId: communityIn(workspaceId, place) });
   return id;
 }
-const reply = (workspaceId: string, findId: string, at: string) => markDone(db(), quiet(), workspaceId, { findId }, { type: 'comment', clientId: null, ownUrl: null }, new Date(at));
+const reply = (workspaceId: string, findId: string, at: string) => markDone({ db: db(), logger: quiet(), now: new Date(at) }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
 
 async function ask(handler: unknown, user: User | undefined, form?: Record<string, string>, id?: string): Promise<Outcome> {
   const event = await webEvent(app.connection, '/app/communities', { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });

@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { TEST_CERTIFICATE } from './testing/android.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
 const KEY = Buffer.alloc(32, 7);
@@ -192,6 +193,23 @@ describe('Stripe settings', () => {
     for (const key of ['sk_test_a1', 'rk_live_B2']) expect(web({ STRIPE_SECRET_KEY: key })().STRIPE_SECRET_KEY).toBe(key);
     for (const key of ['pk_live_a1', 'sk_live_', 'sk_live_a1 ', 'xsk_live_a1', 'whsec_a1', '']) expect(web({ STRIPE_SECRET_KEY: key })).toThrow(new ConfigError(['STRIPE_SECRET_KEY: must be a secret or restricted key as Stripe shows it, such as sk_live_...']));
     for (const secret of ['sk_live_a1', 'whsec_', 'whsec_a b', '']) expect(web({ STRIPE_WEBHOOK_SECRET: secret })).toThrow(new ConfigError(['STRIPE_WEBHOOK_SECRET: must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...']));
+  });
+});
+
+describe('Android app settings', () => {
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
+
+  it('may be left out, and take a certificate alone, but no download without the certificate', () => {
+    expect(web({})()).not.toHaveProperty('ANDROID_CERT_SHA256');
+    expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE })()).toMatchObject({ ANDROID_CERT_SHA256: TEST_CERTIFICATE });
+    const download = 'https://downloads.example/clientsearch.apk';
+    expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: download })()).toMatchObject({ ANDROID_APP_URL: download });
+    expect(web({ LOG_LEVEL: 'loud', ANDROID_APP_URL: download })).toThrow(/LOG_LEVEL: .*ANDROID_CERT_SHA256: must be set with ANDROID_APP_URL/);
+  });
+
+  it('refuse a fingerprint keytool would not show, and a download without TLS', () => {
+    for (const bad of [TEST_CERTIFICATE.toLowerCase(), TEST_CERTIFICATE.replaceAll(':', ''), `${TEST_CERTIFICATE}:0A`, TEST_CERTIFICATE.slice(3), ` ${TEST_CERTIFICATE}`, '']) expect(web({ ANDROID_CERT_SHA256: bad })).toThrow(/ANDROID_CERT_SHA256: must be the SHA-256 fingerprint/);
+    for (const bad of ['http://downloads.example/a.apk', 'a.apk', '']) expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: bad })).toThrow(new ConfigError(['ANDROID_APP_URL: must be the https:// address the app is downloaded from']));
   });
 });
 

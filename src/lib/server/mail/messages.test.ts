@@ -76,13 +76,13 @@ describe('link emails', () => {
 });
 
 describe('lifetimeText', () => {
-  it('names a whole number of hours in hours and anything else in minutes', () => {
-    fc.assert(
+  it('names a whole number of hours in hours and anything else in minutes', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 720 }), hours => {
         expect(lifetimeText(hours * 60 * 60 * 1000)).toBe(hours === 1 ? '1 hour' : `${hours} hours`);
       })
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 10_000 }).filter(minutes => minutes % 60 !== 0),
         minutes => {

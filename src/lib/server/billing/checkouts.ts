@@ -8,6 +8,7 @@ import { eachAlone } from '../jobs/each-alone.js';
 import { isLifetime } from '../providers/keys.js';
 import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.js';
 import { grantPack, lockCredits, SOURCES } from './credits.js';
+import type { Desk } from './desk.js';
 import { queueEnd } from './end.js';
 import { settleInvoice } from './invoices.js';
 import { freePlace, holdPlace, startLifetime } from './lifetime.js';
@@ -61,11 +62,12 @@ async function close(db: Database, logger: Logger, checkout: Checkout, outcome: 
   return { open: false, outcome };
 }
 
-/** Has Stripe charge the card saved in a checkout from now on. */
-async function keepCard(db: Database, ask: AskStripe, logger: Logger, workspaceId: string, setupId: string): Promise<void> {
+/** Has Stripe charge the card saved in a checkout from now on, unless the checkout was closed meanwhile: its user may have changed to another card since. */
+async function keepCard(db: Database, ask: AskStripe, logger: Logger, { id: checkoutId, workspaceId }: Checkout, setupId: string): Promise<void> {
   const { payment_method: card } = await ask(logger, 'read a saved card', z.object({ payment_method: z.string().min(1) }), stripe => stripe.setupIntents.retrieve(setupId));
   const account = await accountOf(db, workspaceId);
   if (account === null) return logger.info({ workspaceId }, 'Saved card left alone: its workspace was deleted');
+  if ((await db.$count(checkouts, and(eq(checkouts.id, checkoutId), isNull(checkouts.closedAt)))) === 0) return logger.info({ checkoutId, workspaceId }, 'Saved card left alone: its checkout was closed meanwhile');
   await ask(logger, 'keep a card', z.object({ id: z.string() }), stripe => stripe.customers.update(account.customerId, { invoice_settings: { default_payment_method: card } }));
 }
 
@@ -97,7 +99,7 @@ async function settlePaid(db: Database, ask: AskStripe, logger: Logger, checkout
       logger.error({ checkoutId, workspaceId }, 'Checkout complete but Stripe names no card it saved');
       throw new StripeFailed(`Checkout ${checkoutId} saved no card`, undefined);
     }
-    await keepCard(db, ask, logger, workspaceId, paid.setup_intent);
+    await keepCard(db, ask, logger, checkout, paid.setup_intent);
     return close(db, logger, checkout, 'paid', now, tx => startTopUps(tx, logger, workspaceId, now));
   }
   const { kind, credits } = PRODUCTS[product];
@@ -127,6 +129,14 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
 const MODES = { monthly: 'subscription', lifetime: 'payment', pack: 'payment', card: 'setup' } as const;
 
 export type CheckoutStart = URL | 'subscribed' | 'lifetime' | 'sold-out' | 'opening';
+const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
+  subscribed: 'You already have the monthly plan.',
+  lifetime: 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.',
+  'sold-out': 'Every lifetime place is taken.',
+  opening: 'A checkout for this is opening already. Try again in five minutes.'
+};
+/** What the user is told when a checkout was not opened. */
+export const whyNotOpened = (why: Exclude<CheckoutStart, URL>) => NOT_OPENED[why];
 
 /** Whose checkout it is and what it is for. */
 interface Buying {
@@ -198,6 +208,14 @@ function nameCheckout(db: Database, logger: Logger, checkout: Checkout, sessionI
   });
 }
 
+/** The address of the checkout a workspace has open for a product, 'opening' while it has none yet, or null when none is open. */
+async function openAlready({ db, ask, logger, now }: Desk, { workspaceId, product }: Buying): Promise<URL | 'opening' | null> {
+  const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
+  if (!earlier) return null;
+  const state = await settleCheckout(db, ask, logger, earlier, now);
+  return state.open ? (state.url ?? 'opening') : null;
+}
+
 /**
  * Opens Stripe's checkout for a product, or to save a card, or the one the workspace already has open for it, and returns its address.
  * A workspace with a monthly plan cannot buy another, and one with the lifetime plan nothing at all. A checkout for the
@@ -206,11 +224,8 @@ function nameCheckout(db: Database, logger: Logger, checkout: Checkout, sessionI
  */
 export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: Purchase, now: Date): Promise<CheckoutStart> {
   const { workspaceId, email } = buyer;
-  const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
-  if (earlier) {
-    const state = await settleCheckout(db, ask, logger, earlier, now);
-    if (state.open) return state.url ?? 'opening';
-  }
+  const already = await openAlready({ db, ask, logger, now }, { workspaceId, product });
+  if (already) return already;
   const before = await planAgainst(db, logger, { workspaceId, product });
   if (before) return before;
   const price = product === 'card' ? null : await priceOf(ask, logger, product);

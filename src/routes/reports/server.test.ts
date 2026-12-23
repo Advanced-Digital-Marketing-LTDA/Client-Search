@@ -7,6 +7,7 @@ import { markDone, undoDone, type DoneFields } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { deleteClient } from '#lib/server/clients.js';
 import type { Queryable } from '#lib/server/db/client.js';
+import { single } from '#lib/server/db/rows.js';
 import { actions, clientReports, clients, finds, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
 import { actionFacts } from '#lib/reports.js';
@@ -52,10 +53,9 @@ interface Owner {
 }
 async function newOwner(): Promise<Owner> {
   const user = await createUser(db(), quiet(), { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-  const [own] = await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
-  return { user, workspaceId: own!.id };
+  return { user, workspaceId: single(await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id))).id };
 }
-const newClient = async ({ workspaceId }: Owner, name = 'Acme', timeZone = 'UTC') => (await db().insert(clients).values({ workspaceId, name, timeZone, tasksPerDay: 1, hour: 9, notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning({ id: clients.id }))[0]!.id;
+const newClient = async ({ workspaceId }: Owner, name = 'Acme', timeZone = 'UTC') => single(await db().insert(clients).values({ workspaceId, name, timeZone, tasksPerDay: 1, hour: 9, notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning({ id: clients.id })).id;
 async function addFind({ workspaceId }: Owner, post: { title?: string | null; url?: string } = {}) {
   const { id } = await newFind(db());
   if (Object.keys(post).length > 0) await db().update(finds).set(post).where(eq(finds.id, id));
@@ -63,7 +63,7 @@ async function addFind({ workspaceId }: Owner, post: { title?: string | null; ur
   await db().insert(findScores).values({ workspaceId, findId: id, type: 'request', intent: 90, summary: 'Wants a pool.', location: null, budget: null, scoredAt: new Date() });
   return id;
 }
-const mark = ({ workspaceId }: Owner, findId: string, clientId: string | null, at: string, fields: Partial<DoneFields> = {}) => markDone(db(), quiet(), workspaceId, { findId }, { type: 'comment', ownUrl: null, clientId, ...fields }, new Date(at));
+const mark = ({ workspaceId }: Owner, findId: string, clientId: string | null, at: string, fields: Partial<DoneFields> = {}) => markDone({ db: db(), logger: quiet(), now: new Date(at) }, { workspaceId, findId }, { type: 'comment', ownUrl: null, clientId, ...fields });
 const make = (now: string, logger = quiet(), signal = new AbortController().signal) => makeReports(db(), logger, new Date(now), signal);
 const reportsOf = async (...clientIds: string[]) => (await db().select().from(clientReports).where(inArray(clientReports.clientId, clientIds)).orderBy(clientReports.month)).map(({ clientId, month }) => [clientId, month]);
 
@@ -131,7 +131,7 @@ describe('making reports', () => {
     await expect(make('1963-04-02T12:00:00Z', logs.logger)).rejects.toThrow('Failed to make the reports of a client for 1 of');
     expect(await reportsOf(broken, fine)).toEqual([[fine, '1963-03-01']]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'One item of a job failed; the others go on', item: expect.objectContaining({ clientId: broken }) }));
-    await deleteClient(db(), quiet(), owner.workspaceId, broken);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: broken });
   });
 
   it('stops when the job must', async () => {
@@ -212,9 +212,9 @@ describe('making reports', () => {
     const [reported, late] = [await addFind(owner), await addFind(owner)];
     await mark(owner, reported, client, '1961-01-10T12:00:00Z');
     const making = (tx: Queryable) => makeReports(tx, quiet(), new Date('1961-02-01T12:00:00Z'), new AbortController().signal);
-    expect(await whileHeld(db(), WAITER, making, workspaces, () => undoDone(waiting.db, quiet(), owner.workspaceId, { findId: reported }))).toBe('final');
+    expect(await whileHeld(db(), { first: making, waiter: WAITER, table: workspaces, later: () => undoDone(waiting.db, quiet(), { workspaceId: owner.workspaceId, findId: reported }) })).toBe('final');
     await db().delete(clientReports).where(eq(clientReports.clientId, client));
-    expect(await whileHeld(db(), WAITER, making, workspaces, () => markDone(waiting.db, quiet(), owner.workspaceId, { findId: late }, { type: 'bid', clientId: client, ownUrl: null }, new Date('1961-01-31T23:59:00Z')))).toBe('client-final');
+    expect(await whileHeld(db(), { first: making, waiter: WAITER, table: workspaces, later: () => markDone({ db: waiting.db, logger: quiet(), now: new Date('1961-01-31T23:59:00Z') }, { workspaceId: owner.workspaceId, findId: late }, { type: 'bid', clientId: client, ownUrl: null }) })).toBe('client-final');
     expect((await shownTo(owner.user, client, '1961-01')).report.actions).toHaveLength(1);
   });
 
@@ -224,7 +224,7 @@ describe('making reports', () => {
     const find = await addFind(owner);
     await mark(owner, find, client, '1960-01-10T12:00:00Z');
     await make('1960-02-02T12:00:00Z');
-    await deleteClient(db(), quiet(), owner.workspaceId, client);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: client });
     expect(await ask(loadFind, owner.user, { id: find })).toMatchObject({ data: { find: { final: false } } });
     expect(await ask(findActions.undo, owner.user, { id: find }, {})).toEqual({ data: { did: 'undo' } });
   });
@@ -235,13 +235,13 @@ describe('making reports', () => {
     const [undone, kept] = [await addFind(owner), await addFind(owner)];
     await mark(owner, undone, client, '1966-01-10T12:00:00Z');
     const making = () => makeReports(waiting.db, quiet(), new Date('1966-02-01T12:00:00Z'), new AbortController().signal);
-    await whileHeld(db(), WAITER, tx => undoDone(tx, quiet(), owner.workspaceId, { findId: undone }), workspaces, making);
+    await whileHeld(db(), { first: tx => undoDone(tx, quiet(), { workspaceId: owner.workspaceId, findId: undone }), waiter: WAITER, table: workspaces, later: making });
     expect(await reportsOf(client)).toEqual([]);
     await mark(owner, kept, client, '1966-01-11T12:00:00Z');
     // A client deleted meanwhile gets none, and stops nobody else's.
     const gone = await newClient(owner, 'Gone');
     await mark(owner, undone, gone, '1966-01-11T12:00:00Z');
-    await whileHeld(db(), WAITER, tx => deleteClient(tx, quiet(), owner.workspaceId, gone), clients, making);
+    await whileHeld(db(), { first: tx => deleteClient(tx, quiet(), { workspaceId: owner.workspaceId, clientId: gone }), waiter: WAITER, table: clients, later: making });
     expect(await reportsOf(client, gone)).toEqual([[client, '1966-01-01']]);
   });
 });
@@ -324,7 +324,7 @@ describe('a client’s report', () => {
     expect((await shownTo(owner.user, client, '1967-03')).link).not.toBe(link);
     expect((await open(link!)).outcome).toEqual(DEAD_LINK);
     const next = (await shownTo(owner.user, client, '1967-03')).link!;
-    await deleteClient(db(), quiet(), owner.workspaceId, client);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: client });
     expect((await open(next)).outcome).toEqual(DEAD_LINK);
   });
 

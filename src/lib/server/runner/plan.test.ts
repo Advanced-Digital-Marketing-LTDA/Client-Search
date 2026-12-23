@@ -9,9 +9,9 @@ const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('210
 const word = fc.stringMatching(/^[a-z]{1,8}$/);
 
 describe('creditsFor', () => {
-  it('takes the scope’s credits per call, and one per X post on xAI', () => {
+  it('takes the scope’s credits per call, and one per X post on xAI', async () => {
     const perCall: Record<SearchProviderId, number> = { perplexity: 1, brightdata: 1, dataforseo: 1, parallel: 1, brave: 2, tavily: 2, youcom: 2, gemini: 3, exa: 3, xai: 0 };
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...providers), fc.nat(50), fc.nat(500), (provider, calls, postsFetched) => {
         expect(creditsFor(provider, { calls, postsFetched })).toBe(perCall[provider] * calls + (provider === 'xai' ? postsFetched : 0));
       })
@@ -27,8 +27,8 @@ describe('creditsFor', () => {
 });
 
 describe('nextSlot', () => {
-  it('is the first time after now on the frequency’s grid, so every query on one frequency runs together', () => {
-    fc.assert(
+  it('is the first time after now on the frequency’s grid, so every query on one frequency runs together', async () => {
+    await fc.assert(
       fc.property(time, fc.constantFrom(...FREQUENCIES), (now, frequency) => {
         const slot = nextSlot(now, frequency).getTime();
         const every = FREQUENCY_MS[frequency];
@@ -47,8 +47,8 @@ describe('queryPlan and queryHash', () => {
   const route = fc.record({ provider: fc.constantFrom(...providers), sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }) });
   const exclusions = fc.array(word, { maxLength: 4 });
 
-  it('shares a query whatever the case, spacing and order of what it asks', () => {
-    fc.assert(
+  it('shares a query whatever the case, spacing and order of what it asks', async () => {
+    await fc.assert(
       fc.property(fc.array(word, { minLength: 1, maxLength: 4 }), exclusions, route, fc.constantFrom(...FREQUENCIES), (words, left, each, frequency) => {
         const plain = queryPlan(words.join(' '), left, each, frequency);
         const messy = queryPlan(`  ${words.join('   ').toUpperCase()} `, [...left].reverse().map(phrase => ` ${phrase.toUpperCase()}`).concat(left), { ...each, sites: [...each.sites].reverse() }, frequency);
@@ -88,10 +88,10 @@ describe('findLink', () => {
     expect(findLink('https://example.com/post?ref=abc').url).toBe('https://example.com/post?ref=abc');
   });
 
-  it('stores one post once, through www or not, http or https, and with or without a trailing slash', () => {
+  it('stores one post once, through www or not, http or https, and with or without a trailing slash', async () => {
     const host = fc.stringMatching(/^[a-z]{1,10}\.(com|net)$/);
     const path = fc.array(word, { maxLength: 3 }).map(parts => parts.join('/'));
-    fc.assert(
+    await fc.assert(
       fc.property(host, path, fc.boolean(), fc.boolean(), fc.boolean(), (name, rest, www, secure, slash) => {
         const link = `${secure ? 'https' : 'http'}://${www ? 'www.' : ''}${name}/${rest}${slash && rest ? '/' : ''}`;
         const { url, urlHash } = findLink(link);

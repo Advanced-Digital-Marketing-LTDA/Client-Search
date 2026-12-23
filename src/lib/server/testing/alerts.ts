@@ -5,6 +5,7 @@ import { createUser } from '../auth/users.js';
 import type { Queryable } from '../db/client.js';
 import { finds, findScores, memberships, workspaceFinds } from '../db/schema.js';
 import { createMailer } from '../mail/mailer.js';
+import type { FindStatus } from '../finds.js';
 import { ORIGIN, uniqueEmail } from './auth.js';
 import { newFind } from './finds.js';
 import { captureLogs } from './log-capture.js';
@@ -31,7 +32,7 @@ export async function newOwner(db: Queryable): Promise<Owned> {
 
 export interface FoundFields {
   score?: number;
-  status?: 'new' | 'opened';
+  status?: FindStatus;
   title?: string | null;
   savedAt?: Date | null;
   /** A find that is stored already. */
@@ -43,7 +44,7 @@ export async function found(db: Queryable, search: { id: string; workspaceId: st
     ({ id } = await newFind(db));
     await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
   }
-  await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, savedAt });
+  await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, statusBeforeHidden: status === 'hidden' ? 'new' : null, savedAt });
   await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', scoredAt: at });
   return id;
 }

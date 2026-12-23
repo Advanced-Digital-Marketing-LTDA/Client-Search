@@ -47,8 +47,8 @@ describe('businessForm', () => {
     expect(errorsOf({ portfolio: `https://pools.example\n${link}` })).toEqual([['portfolio', 'Write each link in full on its own line, such as https://example.com/work.']]);
   });
 
-  it('keeps every web address as it was typed', () => {
-    fc.assert(
+  it('keeps every web address as it was typed', async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(fc.webUrl({ withQueryParameters: true, withFragments: true }), { maxLength: PORTFOLIO_LIMIT }), urls => {
         expect(businessForm.parse({ ...typed, portfolio: urls.join('\n') }).portfolio).toEqual(urls);
       })
