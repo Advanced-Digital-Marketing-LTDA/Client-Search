@@ -45,8 +45,19 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await button('Save search').click();
 
   const search = page.getByRole('region', { name: 'Pools' });
+  // The pause is answered only once the edit page is open, which stays.
+  const answer = Promise.withResolvers<void>();
+  await page.route(url => url.searchParams.has('/pause'), async route => {
+    await answer.promise;
+    await route.continue();
+  });
   await search.getByRole('button', { name: 'Pause Pools' }).click();
   await search.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(marked).toBeVisible();
+  const edited = new URL(page.url()).pathname;
+  const loaded = page.waitForResponse(response => response.url().includes('/__data.json'));
+  answer.resolve();
+  expect(new URL((await loaded).url()).pathname).toBe(`${edited}/__data.json`);
   await expect(marked).toBeVisible();
   await button('Clear your marks').click();
   await button('Save changes').click();
