@@ -1,8 +1,9 @@
 <script lang="ts">
+  import Table from '#lib/components/Table.svelte';
   import { WAITING } from '#lib/credits.js';
+  import { count } from '#lib/text.js';
   let { data } = $props();
   const usage = $derived(data.usage);
-  const count = (value: number) => value.toLocaleString('en');
   const month = $derived(usage.month.toLocaleDateString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
   /** Only a workspace that uses credits is shown the ones its reply ideas took. */
   const replies = $derived(data.credits !== null && usage.replies > 0);
@@ -15,8 +16,8 @@
     <h2 {id}>{label}</h2>
     <p class="total">{count(total)}</p>
     {#if expected > 0}
-      <meter aria-labelledby={id} min="0" max={Math.max(used, expected)} value={used}>{count(used)}</meter>
-      <p>Your running searches are estimated to take {count(expected)} in {month}. {used === 1 ? '1 is' : `${count(used)} are`} used so far.</p>
+      <meter aria-label="{label} by searches" min="0" max={Math.max(used, expected)} value={used}>{count(used)}</meter>
+      <p>Your running searches are estimated to take {count(expected)} in {month}. Searches took {count(used)} so far.</p>
     {/if}
   </div>
 {/snippet}
@@ -51,7 +52,7 @@
   <section class="card stack" aria-labelledby="engines">
     <h2 id="engines">What used them</h2>
     {#if usage.engines.length > 0 || replies}
-      <table>
+      <Table>
         <thead>
           <tr><th scope="col">Engine</th><th scope="col">Searches</th><th scope="col">Estimate</th>{#if posts}<th scope="col">X posts</th>{/if}{#if data.credits}<th scope="col">Credits</th>{/if}</tr>
         </thead>
@@ -61,7 +62,7 @@
           {/each}
           {#if replies}<tr><th scope="row">Reply ideas</th><td></td><td></td>{#if posts}<td></td>{/if}<td>{count(usage.replies)}</td></tr>{/if}
         </tbody>
-      </table>
+      </Table>
     {:else}
       <p>Nothing yet. <a href="/app/searches/new">Build a search</a>, and what it uses shows here.</p>
     {/if}
@@ -73,8 +74,4 @@
   section p { margin: 0; }
   meter { width: 100%; height: 1rem; }
   .total { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { padding: .4rem .5rem .4rem 0; text-align: left; border-bottom: 1px solid var(--line); }
-  tbody th { font-weight: 400; }
-  td { font-variant-numeric: tabular-nums; }
 </style>

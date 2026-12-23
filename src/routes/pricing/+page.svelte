@@ -1,8 +1,9 @@
 <script lang="ts">
+  import Table from '#lib/components/Table.svelte';
   import { dollars } from '#lib/finds.js';
   import { LIFETIME_CENTS, PACKS, placesText, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
+  import { count } from '#lib/text.js';
   let { data } = $props();
-  const count = (value: number) => value.toLocaleString('en');
   const credits = (value: number) => `${count(value)} ${value === 1 ? 'credit' : 'credits'}`;
   const start = $derived(data.signedIn ? { href: '/settings/billing', label: 'Go to plan and credits' } : { href: '/signup', label: 'Create your account' });
   const SOURCE = 'https://github.com/Advanced-Digital-Marketing-LTDA/Client-Search';
@@ -55,7 +56,7 @@
 
   <section class="card stack" aria-labelledby="credits">
     <h2 id="credits">What takes credits</h2>
-    <table>
+    <Table>
       <thead><tr><th scope="col">What</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each data.engines as engine (engine.id)}
@@ -65,18 +66,18 @@
         <tr><th scope="row">Bluesky, Hacker News and Mastodon</th><td>Free</td></tr>
         <tr><th scope="row">AI scoring of each find</th><td>Free</td></tr>
       </tbody>
-    </table>
+    </Table>
   </section>
 
   <section class="card stack" aria-labelledby="month">
     <h2 id="month">What a month takes</h2>
     <p>One phrase that takes one search at 1 credit each time it runs, for {data.monthDays} days. The search builder shows the estimate for yours before you save it.</p>
-    <table>
+    <Table>
       <thead><tr><th scope="col">It runs</th><th scope="col">Credits a month</th></tr></thead>
       <tbody>
         {#each data.frequencies as frequency (frequency.id)}<tr><th scope="row">{frequency.label}</th><td>{count(frequency.runs)}</td></tr>{/each}
       </tbody>
-    </table>
+    </Table>
   </section>
 </main>
 
@@ -87,8 +88,4 @@
   .card p, ul { margin: 0; }
   ul { padding-left: 1.1rem; }
   .price { font-size: 1.5rem; font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { padding: .4rem .5rem .4rem 0; text-align: left; border-bottom: 1px solid var(--line); }
-  tbody th { font-weight: 400; }
-  td { font-variant-numeric: tabular-nums; }
 </style>

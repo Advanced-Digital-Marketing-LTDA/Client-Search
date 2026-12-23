@@ -27,6 +27,8 @@ export async function usageOf(db: Queryable, logger: Logger, workspaceId: string
     .where(and(eq(usageDays.workspaceId, workspaceId), gte(usageDays.day, isoDay(from)), lt(usageDays.day, isoDay(to))))
     .groupBy(usageDays.provider)
     .orderBy(asc(usageDays.provider));
+  const unknown = used.filter(({ engine }) => !(ENGINES as string[]).includes(engine)).map(({ engine }) => engine);
+  if (unknown.length > 0) logger.warn({ workspaceId, unknown }, 'Usage of engines the app no longer has is in the totals alone');
   const { replies } = single(
     await db
       .select({ replies: sql`coalesce(sum(-${creditEntries.amount}), 0)`.mapWith(Number) })
@@ -42,16 +44,16 @@ export async function usageOf(db: Queryable, logger: Logger, workspaceId: string
     return { id, name: PROVIDERS[id].name, searches, posts, credits, expected: Math.round(searchesOn(running, id) * share) };
   }).filter(({ searches, expected }) => searches > 0 || expected > 0);
   const { credits, perPost } = creditsOf(running);
-  const total = (of: (engine: (typeof engines)[number]) => number) => engines.reduce((sum, engine) => sum + of(engine), 0);
+  const total = <Each>(list: readonly Each[], of: (each: Each) => number) => list.reduce((sum, each) => sum + of(each), 0);
   const usage = {
     month: from,
     engines,
     replies,
-    searches: { used: total(each => each.searches), expected: total(each => each.expected) },
+    searches: { used: total(used, each => each.searches), expected: total(engines, each => each.expected) },
     credits: {
-      total: total(each => each.credits) + replies,
+      total: total(used, each => each.credits) + replies,
       /** What searches took, without the X posts they read, as the estimate is. */
-      used: total(each => (CREDITS[each.id].perPost > 0 ? 0 : each.credits)),
+      used: total(engines, each => (CREDITS[each.id].perPost > 0 ? 0 : each.credits)),
       expected: Math.round(credits * share),
       perPost
     },

@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { REPLY_HOLD } from './billing/credits.js';
 import { creditEntries, searches, usageDays } from './db/schema.js';
+import { FREQUENCIES, FREQUENCY_MS } from './runner/plan.js';
 import { appConnection } from './testing/database.js';
 import { newWorkspace } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
@@ -67,6 +68,36 @@ describe('usageOf', () => {
     const { id: weekly } = await newWorkspace(db);
     await search(weekly, { routes: [{ provider: 'brave', sites: ['reddit'] }], frequency: '7d' });
     expect(await read(weekly, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 9 }, credits: { expected: 17 } });
+  });
+
+  it('counts what an engine it no longer has took, and says so in the logs', async () => {
+    const { id } = await newWorkspace(db);
+    await use(id, [
+      { day: '2026-05-02', provider: 'gone' as never, calls: 5, postsFetched: 0, credits: 10 },
+      { day: '2026-05-02', provider: 'exa', calls: 1, postsFetched: 0, credits: 3 }
+    ]);
+    const logs = captureLogs();
+    expect(await usageOf(db, logs.logger, id, NOW)).toMatchObject({ engines: [{ id: 'exa' }], searches: { used: 6 }, credits: { total: 13 } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, workspaceId: id, unknown: ['gone'] }));
+    const known = captureLogs();
+    await usageOf(db, known.logger, id, new Date('2026-06-02T00:00:00.000Z'));
+    expect(known.lines().filter(({ level }) => Number(level) >= 40)).toEqual([]);
+  });
+
+  it('estimates each running search at its phrases and its schedule over the days the month has, whichever month', async () => {
+    const saved = fc.record({ phrases: fc.integer({ min: 1, max: 4 }), frequency: fc.constantFrom(...FREQUENCIES), paused: fc.boolean() });
+    await fc.assert(
+      fc.asyncProperty(fc.array(saved, { minLength: 1, maxLength: 4 }), fc.integer({ min: 0, max: 47 }), async (list, month) => {
+        const { id } = await newWorkspace(db);
+        for (const [at, { phrases, frequency, paused }] of list.entries()) await search(id, { phrases: Array.from({ length: phrases }, (_, each) => `phrase ${at} ${each}`), frequency, pausedAt: paused ? NOW : null });
+        const [start, end] = [Date.UTC(2026, month), Date.UTC(2026, month + 1)];
+        const wanted = Math.round(list.filter(({ paused }) => !paused).reduce((sum, { phrases, frequency }) => sum + (phrases * (end - start)) / FREQUENCY_MS[frequency], 0));
+        const usage = await read(id, new Date(start));
+        expect([usage.searches.expected, usage.credits.expected]).toEqual([wanted, wanted]);
+        expect(usage.paused).toBe(list.filter(({ paused }) => paused).length);
+      }),
+      { numRuns: 25 }
+    );
   });
 
   it('has totals that are the sums of its engines, whatever was used', async () => {

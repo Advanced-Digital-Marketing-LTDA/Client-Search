@@ -57,8 +57,8 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await page.reload();
   const now = new Date();
   const days = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  await expect(page.getByText(new RegExp(`estimated to take ${days * 3} in \\w+ \\d{4}\\. 30 are used so far\\.`))).toBeVisible();
-  await expect(page.getByText(new RegExp(`estimated to take ${days} in \\w+ \\d{4}\\. 10 are used so far\\.`))).toBeVisible();
+  await expect(page.getByText(new RegExp(`estimated to take ${days * 3} in \\w+ \\d{4}\\. Searches took 30 so far\\.`))).toBeVisible();
+  await expect(page.getByText(new RegExp(`estimated to take ${days} in \\w+ \\d{4}\\. Searches took 10 so far\\.`))).toBeVisible();
   await expect(page.getByText('69 credits left.')).toBeVisible();
   await expect(page.getByRole('row', { name: `Exa 10 ${days} 30` })).toBeVisible();
   await expect(page.getByRole('row', { name: 'Reply ideas 1' })).toBeVisible();
