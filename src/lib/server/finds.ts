@@ -40,7 +40,7 @@ export const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${work
 function listed({ show }: FindQuery): SQL {
   if (show === 'inbox') return sql`${workspaceFinds.status} <> 'hidden'`;
   // Finds marked as contacted before they could be marked done count as done too.
-  if (show === 'done') return sql`(${done} or ${workspaceFinds.status} = 'contacted')`;
+  if (show === 'done') return sql`${workspaceFinds.status} <> 'hidden' and (${done} or ${workspaceFinds.status} = 'contacted')`;
   return show === 'saved' ? sql`${workspaceFinds.savedAt} is not null` : eq(workspaceFinds.status, show);
 }
 

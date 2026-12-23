@@ -136,7 +136,7 @@ describe('the list of finds', () => {
     expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
     expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0 });
     const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
-    expect(inbox!.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
+    expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
     expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
     expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
   });
@@ -423,6 +423,10 @@ describe('marking a find done', () => {
     for (const id of [low, won]) await done(user, id);
     expect(await idsOf(user, 'show=done')).toEqual([low, contacted, won]);
     expect(await idsOf(user)).toContain(low);
+    // A hidden one is in the list of hidden finds alone.
+    for (const id of [low, contacted]) await press(user, 'hide', id);
+    expect(await idsOf(user, 'show=done')).toEqual([won]);
+    expect(await idsOf(user, 'show=hidden')).toEqual([low, contacted]);
   });
 
   it('names each field that is not valid, keeps what was typed, and records nothing', async () => {
