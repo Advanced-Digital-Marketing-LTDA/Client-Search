@@ -66,6 +66,11 @@ describe('the communities of a workspace', () => {
     await addFind(workspaceId, 'https://news.ycombinator.com/item?id=1');
     // The same subreddit of another workspace has its own replies.
     await reply(other.workspaceId, await addFind(other.workspaceId, 'https://www.reddit.com/r/pools/comments/3'), '2026-12-04T12:00:00Z');
+    // So has a post both workspaces found.
+    const community = (await listedTo(other.user))[0]!.id;
+    await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first, communityId: community });
+    await reply(other.workspaceId, first, '2026-12-05T12:00:00Z');
+    expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'r/pools' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
     await reply(workspaceId, first, '2026-12-01T12:00:00Z');
     await reply(workspaceId, second, '2026-12-02T12:00:00Z');
     await reply(workspaceId, onX, '2026-12-03T12:00:00Z');

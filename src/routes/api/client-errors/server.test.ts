@@ -47,6 +47,15 @@ describe('POST /api/client-errors', () => {
     expect(lines[0]).toMatchObject({ level: 50, msg: 'Browser error', client: { requestId: report.requestId, kind: 'unknown', routeId: '/inbox' } });
   });
 
+  it('never logs what follows the path of the page, which can hold the key of a sign-in or report link', async () => {
+    await fc.assert(fc.asyncProperty(fc.webPath(), fc.constantFrom('?', '#', '?a#', '#a?'), fc.uuid(), async (path, mark, key) => {
+      const { status, lines } = await post(JSON.stringify({ ...report, url: `https://a.example${path}${mark}token=${key}\n${key}` }));
+      expect(status).toBe(204);
+      expect(lines[0]).toMatchObject({ client: { url: `https://a.example${path}` } });
+      expect(JSON.stringify(lines)).not.toContain(key);
+    }));
+  });
+
   it('logs a report at the level the server uses for the same error', async () => {
     const levels = [];
     for (const extra of [{ kind: 'framework', status: 404 }, { kind: 'framework', status: 500 }, { kind: 'app' }, { kind: 'unknown', status: 404 }]) {
