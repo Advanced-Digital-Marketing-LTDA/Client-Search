@@ -579,6 +579,23 @@ describe('a refund', () => {
     await turnOff(id);
   });
 
+  it.each([
+    ['that is not over', false],
+    ['that ran out before', true]
+  ])('of a month %s turns it off the first time only', async (_, over) => {
+    const { workspaceId, invoiceId } = await bench.subscriber();
+    const turnOn = () => db.update(billingAccounts).set({ topUpPack: 'credits_1500', topUpBelow: 1, topUpMost: 1, topUpSince: new Date() }).where(eq(billingAccounts.workspaceId, workspaceId));
+    await turnOn();
+    if (over) await db.update(creditEntries).set({ expiredAt: new Date() }).where(eq(creditEntries.source, `invoice:${invoiceId}`));
+    const charge = stripe.refund(stripe.invoices.get(invoiceId)!);
+    await refund(charge);
+    expect(await stateOf(workspaceId)).toMatchObject({ on: false });
+    await turnOn();
+    await refund(charge);
+    expect(await stateOf(workspaceId)).toMatchObject({ on: true });
+    await turnOff(workspaceId);
+  });
+
   it('of a top-up not settled yet leaves nothing of it', async () => {
     const id = await toppedUp();
     const customer = await takeTime(id);

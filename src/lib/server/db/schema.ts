@@ -705,6 +705,8 @@ export const creditEntries = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     /** When what was left of it was taken back. */
     expiredAt: timestamp('expired_at', { withTimezone: true }),
+    /** When what is left of a month was taken back for its payment was refunded, also when it had run out before. */
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
     /** What the workspace had been charged in all when a grant that runs out was added: what it is charged on top comes off that grant first. */
     chargedBefore: integer('charged_before'),
     createdAt: createdAt()

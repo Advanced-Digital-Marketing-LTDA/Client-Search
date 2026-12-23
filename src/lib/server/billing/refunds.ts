@@ -1,8 +1,8 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Database } from '../db/client.js';
-import { checkouts, topUps } from '../db/schema.js';
+import { checkouts, creditEntries, topUps } from '../db/schema.js';
 import { settleCheckout, type Checkout } from './checkouts.js';
 import { lockCredits, SOURCES, takeBack } from './credits.js';
 import { settleInvoice } from './invoices.js';
@@ -53,6 +53,21 @@ async function undoCheckout(db: Database, ask: AskStripe, logger: Logger, checko
   });
 }
 
+/** Takes back the credits of a month of the plan, once. */
+async function undoMonth(db: Database, logger: Logger, workspaceId: string, invoiceId: string, now: Date): Promise<void> {
+  const source = SOURCES.invoice(invoiceId);
+  const notRefunded = and(eq(creditEntries.source, source), isNull(creditEntries.refundedAt));
+  if ((await db.$count(creditEntries, notRefunded)) === 0) return logger.info({ invoiceId, workspaceId }, 'Refund changes nothing: its month was refunded before');
+  await stopBuying(db, logger, workspaceId);
+  await db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    const refunded = await tx.update(creditEntries).set({ refundedAt: now }).where(notRefunded).returning({ id: creditEntries.id });
+    if (refunded.length === 0) return logger.info({ invoiceId, workspaceId }, 'Refund changes nothing: its month was refunded before');
+    await takeBack(tx, logger, source, now);
+    logger.info({ invoiceId, workspaceId }, 'Refunded month taken back');
+  });
+}
+
 /** Takes back what a payment that was returned to its buyer had bought. One that bought nothing here changes nothing. */
 async function undoPayment(db: Database, ask: AskStripe, logger: Logger, paymentIntent: string | null, now: Date): Promise<void> {
   if (paymentIntent === null) return logger.info('Refund changes nothing: its charge is of no payment');
@@ -66,8 +81,7 @@ async function undoPayment(db: Database, ask: AskStripe, logger: Logger, payment
   const { data: [payment] } = await ask(logger, 'find the invoice of a payment', payments, stripe => stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntent }, limit: 1 }));
   const workspaceId = payment ? await settleInvoice(db, ask, logger, payment.invoice, now) : null;
   if (!payment || workspaceId === null) return logger.info({ paymentIntent }, 'Refund changes nothing: its payment bought nothing here');
-  await stopBuying(db, logger, workspaceId);
-  await db.transaction(tx => takeBack(tx, logger, SOURCES.invoice(payment.invoice), now));
+  await undoMonth(db, logger, workspaceId, payment.invoice, now);
 }
 
 /** Takes back what a charge that was refunded in full had bought. A refund in part takes back nothing. */
