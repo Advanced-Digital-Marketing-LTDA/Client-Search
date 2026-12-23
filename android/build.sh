@@ -10,7 +10,11 @@ set -euo pipefail
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 export ANDROID_KEYSTORE_PASSWORD
 
-fail() { echo "$1" >&2; exit 1; }
+fail() {
+  local why=$1
+  echo "$why" >&2
+  exit 1
+}
 
 [[ $ORIGIN =~ ^https://[a-z0-9.-]+$ ]] || fail "ORIGIN must be the https:// address of the server with no port or path, not $ORIGIN"
 [[ $VERSION_CODE =~ ^[1-9][0-9]{0,8}$ ]] || fail "VERSION_CODE must be a whole number from 1 up, not $VERSION_CODE"
@@ -23,14 +27,17 @@ package=$(jq --exit-status --raw-output '.[0].target.package_name' <<< "$links")
 vouched=$(jq --exit-status --raw-output '.[0].target.sha256_cert_fingerprints[0]' <<< "$links") || fail "$ORIGIN names no certificate it vouches for: $links"
 certificate=$(keytool -list -v -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch) || fail "The keystore could not be read: $certificate"
 signer=$(sed -n 's/^[[:space:]]*SHA256: //p' <<< "$certificate")
-[ "$signer" = "$vouched" ] || fail "$ORIGIN vouches for the certificate $vouched, but this keystore's is $signer"
+[[ $signer == "$vouched" ]] || fail "$ORIGIN vouches for the certificate $vouched, but this keystore's is $signer"
 
 ./gradlew --no-daemon --quiet assembleRelease lintRelease "-Porigin=$ORIGIN" "-PpackageName=$package" "-PversionCode=$VERSION_CODE" "-Pkeystore=$keystore"
 mv build/outputs/apk/release/clientsearch-release.apk clientsearch.apk
 
 # What was built is what the server vouches for, and opens that server.
 tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort --version-sort | tail -n 1)
-holds() { grep --quiet --fixed-strings -- "$2" <<< "$1" || fail "The app does not hold $2"; }
+holds() {
+  local all=$1 part=$2
+  grep --quiet --fixed-strings -- "$part" <<< "$all" || fail "The app does not hold $part"
+}
 signature=$("$tools/apksigner" verify --print-certs clientsearch.apk)
 holds "$signature" "certificate SHA-256 digest: $(tr -d ':' <<< "$vouched" | tr '[:upper:]' '[:lower:]')"
 holds "$("$tools/aapt2" dump badging clientsearch.apk)" "package: name='$package' versionCode='$VERSION_CODE'"

@@ -7,7 +7,8 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="ClientSearch"
-        android:theme="@android:style/Theme.Translucent.NoTitleBar">
+        android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        android:usesCleartextTraffic="false">
 
         <meta-data
             android:name="asset_statements"

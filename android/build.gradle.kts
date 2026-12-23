@@ -29,6 +29,8 @@ abstract class WebIcons : DefaultTask() {
 }
 
 val webIcons = tasks.register<WebIcons>("webIcons") {
+    group = "build"
+    description = "Takes the web app's own icons."
     icon = file("../static/icon-maskable-512.png")
     badge = file("../static/badge-96.png")
 }
