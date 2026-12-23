@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, inject, it } from 'vitest';
-import { markDone } from './actions.js';
+import { markDone, undoDone } from './actions.js';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
@@ -170,13 +170,15 @@ describe('sweepRetention', () => {
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
   });
 
-  it('keeps an old find in the workspace that marked it done, and in no other', async () => {
+  it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
     const [marker, other] = [await newWorkspace(db), await newWorkspace(db)];
     const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
     await db.insert(workspaceFinds).values([marker, other].map(({ id: workspaceId }) => ({ workspaceId, findId })));
     await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
     expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
+    expect(await undoDone(db, quiet(), marker.id, findId)).toBe(true);
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
   });
 
   it('keeps a find that is being marked done while it runs', async () => {

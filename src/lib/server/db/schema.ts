@@ -611,7 +611,7 @@ export const actions = pgTable(
     clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
     type: actionType('type').notNull(),
     doneAt: timestamp('done_at', { withTimezone: true }).notNull(),
-    /** The date it was done in its client's time zone; null when it was for none. */
+    /** The date it was done in its client's time zone; null when it was for none. It stays once that client is deleted. */
     day: date('day', { mode: 'string' }),
     /** The link to the user's own comment, bid or post, when they gave it. */
     ownUrl: text('own_url')
