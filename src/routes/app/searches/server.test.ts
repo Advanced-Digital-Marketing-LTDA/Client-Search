@@ -1,0 +1,293 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { asc, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createUser, type User } from '#lib/server/auth/users.js';
+import { memberships, searches, workspaces } from '#lib/server/db/schema.js';
+import { saveProviderKey } from '#lib/server/providers/keys.js';
+import type { ProviderId } from '#lib/server/providers/registry.js';
+import { SITE_IDS } from '#lib/search/sites.js';
+import type { Builder, SearchValues } from '#lib/server/search-builder.js';
+import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
+import { randomWord } from '#lib/server/testing/finds.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
+import { outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { actions as listActions, load as loadList } from './+page.server.js';
+import { actions as editActions, load as loadEdit } from './[id]/+page.server.js';
+import { actions as newActions, load as loadNew } from './new/+page.server.js';
+
+let app: WebApp;
+let claude: SearchStandIn;
+beforeAll(async () => {
+  // The runner's tests dispatch every search due by the 2390s, so these are saved after them.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2450-01-01T00:00:00.000Z') });
+  claude = await startSearchStandIn();
+  app = await startWebApp({ BRAVE_API_KEY: 'brave-app', XAI_API_KEY: 'xai-app', ANTHROPIC_API_KEY: 'claude-app' }, claude.origin);
+});
+afterAll(async () => {
+  await app.close();
+  await claude.close();
+  vi.useRealTimers();
+});
+
+const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
+const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
+const TO_LIST = { redirect: { status: 303, location: '/app/searches' } };
+
+const db = () => app.connection.db;
+const newUser = () => createUser(db(), captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+const workspaceIdOf = async (user: User) => (await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)))[0]!.id;
+const saveKey = async (user: User, provider: ProviderId, apiKey = 'own-key') => saveProviderKey(db(), captureLogs().logger, TEST_PROVIDER_KEY_ENCRYPTION_KEY, await workspaceIdOf(user), provider, { apiKey }, new Date());
+/** A user whose workspace runs on its own keys. */
+const lifetimeUser = async (...providers: ProviderId[]) => {
+  const user = await newUser();
+  await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, await workspaceIdOf(user)));
+  for (const provider of providers) await saveKey(user, provider);
+  return user;
+};
+/** A user who belongs only to another's workspace. */
+const memberOf = async (owner: User) => {
+  const member = await newUser();
+  await db().delete(memberships).where(eq(memberships.userId, member.id));
+  await db().insert(memberships).values({ workspaceId: await workspaceIdOf(owner), userId: member.id, role: 'member' });
+  return member;
+};
+
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', ...overrides });
+const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : [[name, value] as [string, string]]));
+const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
+
+type Handler = (event: never) => unknown;
+interface Asked {
+  id?: string;
+  form?: Record<string, string> | [string, string][];
+  logs?: ReturnType<typeof captureLogs>;
+}
+/** Runs a load or an action of a searches page as the user, or signed out. */
+async function ask(handler: unknown, user: User | undefined, { id, form, logs }: Asked = {}): Promise<Outcome> {
+  const event = await webEvent(app.connection, '/app/searches', { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
+  if (logs) Object.assign(event.locals, { log: logs.logger });
+  if (id !== undefined) Object.assign(event, { params: { id } });
+  return outcomeOf(() => (handler as Handler)(event as never));
+}
+const builderIn = (outcome: Outcome) => (outcome as { data: { builder: Builder } }).data.builder;
+const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string }[] } }).data.searches);
+const draft = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.draft, user, { form: pairs(values), logs });
+/** Saves a search through the page and returns its row. */
+async function saved(user: User, values = fields()) {
+  expect(await ask(newActions.save, user, { form: pairs(values) })).toEqual(TO_LIST);
+  return (await storedSearches(user)).at(-1)!;
+}
+
+describe('building a new search', () => {
+  it('starts on the first engine that is on, with the ones that are off marked, and counts the credits other running searches take', async () => {
+    const user = await newUser();
+    const running = await saved(user);
+    const paused = await saved(user);
+    await ask(listActions.pause, user, { form: { search: paused.id } });
+    const builder = builderIn(await ask(loadNew, user));
+    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70' });
+    expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
+    expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
+    // Two phrases in one call each, once an hour, for the one search that is not paused.
+    expect(builder).toMatchObject({ saved: false, claudeOn: true, takesCredits: true, others: { credits: 1_440, perPost: 0 } });
+    // Every platform has its box, or an edit would drop it from a search that has it.
+    expect(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).sort()).toEqual([...SITE_IDS].sort());
+    expect(builderIn(await ask(loadEdit, user, { id: running.id }))).toMatchObject({ saved: true, others: { credits: 0 } });
+  });
+
+  it('shows a workspace on its own keys which engines it has keys for, and no credits', async () => {
+    const user = await lifetimeUser('tavily', 'anthropic');
+    await saved(user, fields({ providers: ['tavily'] }));
+    const builder = builderIn(await ask(loadNew, user));
+    expect(builder.providers.filter(provider => provider.on).map(provider => provider.id)).toEqual(['tavily']);
+    expect(builder).toMatchObject({ values: { providers: ['tavily'] }, claudeOn: true, takesCredits: false, others: { credits: 0, perPost: 0 } });
+    expect(builderIn(await ask(loadNew, await lifetimeUser()))).toMatchObject({ values: { providers: [] }, claudeOn: false });
+  });
+
+  it('starts on the platforms its engine searches when that one searches only some', async () => {
+    const user = await lifetimeUser('xai', 'anthropic');
+    const { values } = builderIn(await ask(loadNew, user));
+    expect(values).toMatchObject({ providers: ['xai'], sites: ['x'] });
+    expect(await saved(user, { ...values, ...fields({ sites: values.sites, providers: values.providers }) })).toMatchObject({ routes: [{ provider: 'xai', sites: ['x'] }] });
+  });
+
+  it('saves the search in the user’s workspace as it was filled in, and goes to the list', async () => {
+    const user = await newUser();
+    const values = fields({ name: ' Pools ', sites: ['reddit', 'x'], providers: ['perplexity', 'xai'] });
+    const row = await saved(user, values);
+    expect(row).toMatchObject({ name: 'Pools', offer: 'Custom pools in Austin', phrases: values.phrases.split('\n'), exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }], lookBack: '3d', frequency: '1h', minScore: 80, pausedAt: null });
+  });
+
+  it('refuses bad fields, logging their names but not what was typed, and saves nothing', async () => {
+    const user = await newUser();
+    const values = fields({ name: '', minScore: 'secret score' });
+    const logs = captureLogs();
+    expect(await ask(newActions.save, user, { form: pairs(values), logs })).toEqual({ failure: { status: 400, data: { errors: { name: 'Name this search.', minScore: 'Use a whole number from 0 to 100.' }, values } } });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Search not saved: some fields are not valid', workspaceId: await workspaceIdOf(user), fields: ['name', 'minScore'] }));
+    expect(logs.raw()).not.toContain('secret score');
+    expect(await storedSearches(user)).toEqual([]);
+  });
+
+  it('says which keys are missing, to save on the workspace’s own plan and to wait for on the app’s', async () => {
+    const own = await lifetimeUser('tavily');
+    const refused = async (user: User, values: SearchValues, message: string) => {
+      expect(await ask(newActions.save, user, { form: pairs(values) })).toEqual({ failure: { status: 409, data: { errors: { form: message }, values } } });
+      expect(await storedSearches(user)).toEqual([]);
+    };
+    await refused(own, fields({ providers: ['tavily'] }), 'Save your Anthropic (Claude) key in Provider keys first.');
+    await refused(own, fields({ providers: ['brave'] }), 'Save your Brave and Anthropic (Claude) keys in Provider keys first.');
+    await refused(await newUser(), fields({ providers: ['tavily'] }), 'Tavily is not available yet.');
+    await refused(await newUser(), fields({ providers: ['tavily', 'exa'] }), 'Tavily and Exa are not available yet.');
+  });
+});
+
+describe('drafting phrases', () => {
+  const drafted = { phrases: Array.from({ length: 10 }, (_, n) => `need a pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire', 'my services'] };
+  const refusedDraft = (status: number, message: string, values: SearchValues, field = 'draft') => ({ failure: { status, data: { errors: { [field]: message }, values } } });
+
+  it('fills both lists from the offer, leaving the other fields as typed, and saves nothing', async () => {
+    const user = await newUser();
+    // The other fields need not be right yet.
+    const values = fields({ name: '', phrases: 'old', sites: [], minScore: '' });
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    expect(await draft(user, values)).toEqual({ data: { drafted: true, values: { ...values, phrases: drafted.phrases.join('\n'), exclusions: 'for hire\nmy services' } } });
+    expect(claudeRequest(claude.received().at(-1)!).input).toEqual({ offer: 'Custom pools in Austin' });
+    expect(await storedSearches(user)).toEqual([]);
+  });
+
+  it('asks Claude for nothing without an offer or a key', async () => {
+    const before = claude.received().length;
+    const empty = fields({ offer: ' ' });
+    expect(await draft(await newUser(), empty)).toEqual(refusedDraft(400, 'Say what you sell, to whom and where.', empty, 'offer'));
+    const values = fields();
+    expect(await draft(await lifetimeUser(), values)).toEqual(refusedDraft(409, 'Save your Claude key in Provider keys first.', values));
+    expect(claude.received()).toHaveLength(before);
+  });
+
+  it('says what to do when Claude declines, is down or turns the workspace’s key down', async () => {
+    const values = fields();
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await draft(await newUser(), values)).toEqual(refusedDraft(422, 'Claude could not draft phrases for this offer. Reword it, or write the phrases yourself.', values));
+    const failing = (status: number, type: string) => claude.answer(MESSAGES_PATH, { status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type, message: 'No.' } } });
+    failing(529, 'overloaded_error');
+    expect(await draft(await newUser(), values)).toEqual(refusedDraft(503, 'Claude is busy or down. Try again in a minute, or write the phrases yourself.', values));
+    failing(401, 'authentication_error');
+    expect(await draft(await lifetimeUser('anthropic'), values)).toEqual(refusedDraft(409, 'Your Claude key does not work. Save it again in Provider keys.', values));
+    const resealed = await lifetimeUser();
+    await saveProviderKey(db(), captureLogs().logger, randomBytes(32), await workspaceIdOf(resealed), 'anthropic', { apiKey: 'sealed-before' }, new Date());
+    const before = claude.received().length;
+    expect(await draft(resealed, values)).toEqual(refusedDraft(409, 'Your Claude key does not work. Save it again in Provider keys.', values));
+    expect(claude.received()).toHaveLength(before);
+    // The user can do nothing about the app's own key, so that is an error of the app.
+    failing(401, 'authentication_error');
+    await expect(draft(await newUser(), values)).rejects.toThrow();
+  });
+});
+
+describe('editing a search', () => {
+  it('shows the saved search as its fields, and saves changes in its place', async () => {
+    const user = await newUser();
+    const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'] });
+    const row = await saved(user, values);
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(values);
+    const changed = fields({ name: 'Spas', offer: 'Hot tubs', minScore: '55', exclusions: '' });
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(changed) })).toEqual(TO_LIST);
+    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, name: 'Spas', offer: 'Hot tubs', minScore: 55, exclusions: [] })]);
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(changed);
+  });
+
+  it('answers 404 to a search that is another workspace’s, unknown or not an id, and changes nothing', async () => {
+    const [owner, stranger] = [await newUser(), await newUser()];
+    const row = await saved(owner);
+    for (const id of [row.id, randomUUID(), 'not-an-id']) {
+      expect(await ask(loadEdit, stranger, { id })).toEqual(NOT_FOUND);
+      expect(await ask(editActions.save, stranger, { id, form: pairs(fields()) })).toEqual(NOT_FOUND);
+    }
+    expect(await storedSearches(owner)).toEqual([row]);
+    expect(await storedSearches(stranger)).toEqual([]);
+  });
+
+  it('keeps the search as it was when a change is refused', async () => {
+    const user = await newUser();
+    const row = await saved(user);
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases: '' })) })).toMatchObject({ failure: { status: 400 } });
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ providers: ['exa'] })) })).toMatchObject({ failure: { status: 409 } });
+    expect(await storedSearches(user)).toEqual([row]);
+  });
+});
+
+describe('the list of searches', () => {
+  it('shows the workspace’s own searches in the order they were saved, with the credits each takes', async () => {
+    const [user, other] = [await newUser(), await newUser()];
+    await saved(other);
+    const first = await saved(user);
+    const second = await saved(user, fields({ name: 'Spas', phrases: `hot tub ${randomWord()}`, frequency: '1d' }));
+    await ask(listActions.pause, user, { form: { search: second.id } });
+    expect(await listOf(user)).toEqual([
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, estimate: { credits: 1_440, perPost: 0 } },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, estimate: { credits: 30, perPost: 0 } }
+    ]);
+    const own = await lifetimeUser('perplexity', 'anthropic');
+    await saved(own);
+    expect(await listOf(own)).toMatchObject([{ estimate: null }]);
+  });
+
+  it('pauses, resumes and deletes a search', async () => {
+    const user = await newUser();
+    const row = await saved(user);
+    const done = { data: { changed: true } };
+    const form = { search: row.id };
+    expect(await ask(listActions.pause, user, { form })).toEqual(done);
+    expect((await storedSearches(user))[0]!.pausedAt).toEqual(new Date());
+    expect(await ask(listActions.resume, user, { form })).toEqual(done);
+    expect((await storedSearches(user))[0]!.pausedAt).toBeNull();
+    expect(await ask(listActions.delete, user, { form })).toEqual(done);
+    expect(await storedSearches(user)).toEqual([]);
+  });
+
+  it('changes no search of another workspace, and says when one is not there', async () => {
+    const [owner, stranger] = [await newUser(), await newUser()];
+    const row = await saved(owner);
+    for (const action of [listActions.pause, listActions.resume, listActions.delete]) {
+      expect(await ask(action, stranger, { form: { search: row.id } })).toMatchObject({ failure: { status: 404, data: { errors: { form: 'That search is not there any more.' } } } });
+      expect(await ask(action, stranger, { form: { search: 'x' } })).toMatchObject({ failure: { status: 400, data: { errors: { search: 'Pick a search from the list.' } } } });
+      expect(await ask(action, stranger, { form: {} })).toMatchObject({ failure: { status: 400 } });
+    }
+    expect(await storedSearches(owner)).toEqual([row]);
+  });
+});
+
+describe('who may see and change searches', () => {
+  const every = (id: string): [unknown, Asked][] => [
+    [loadList, {}],
+    [loadNew, {}],
+    [loadEdit, { id }],
+    [listActions.pause, { form: { search: id } }],
+    [listActions.resume, { form: { search: id } }],
+    [listActions.delete, { form: { search: id } }],
+    [newActions.draft, { form: pairs(fields()) }],
+    [newActions.save, { form: pairs(fields()) }],
+    [editActions.draft, { id, form: pairs(fields()) }],
+    [editActions.save, { id, form: pairs(fields()) }]
+  ];
+
+  it('refuses a signed-out visitor', async () => {
+    for (const [handler, asked] of every(randomUUID())) await expect(ask(handler, undefined, asked)).rejects.toThrow(SIGNED_OUT);
+  });
+
+  it('refuses a member of another’s workspace, logged, and changes nothing', async () => {
+    const owner = await newUser();
+    const row = await saved(owner);
+    const member = await memberOf(owner);
+    const before = claude.received().length;
+    for (const [handler, asked] of every(row.id)) {
+      const logs = captureLogs();
+      expect(await ask(handler, member, { ...asked, logs })).toEqual({ error: { status: 403, message: 'Only the workspace’s owner can see and change its searches.' } });
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Searches refused: the user owns no workspace', userId: member.id }));
+    }
+    expect(claude.received()).toHaveLength(before);
+    expect(await storedSearches(owner)).toEqual([row]);
+  });
+});

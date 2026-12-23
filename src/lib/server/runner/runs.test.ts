@@ -18,7 +18,7 @@ import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { creditBalance, dispatchRuns, HOLD_REASON, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { SCORES_AT_A_TIME } from './scoring.js';
-import { OFFER_LIMIT, saveSearch, type NewSearch } from './searches.js';
+import { deleteSearch, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
 let standIn: SearchStandIn;
@@ -149,6 +149,16 @@ describe('saveSearch', () => {
     expect((await db.select({ phrases: searches.phrases }).from(searches).where(eq(searches.id, id)))[0]).toEqual({ phrases });
   });
 
+  it('shows finds scored 70 or more unless the search says another lowest score, from 0 to 100', async () => {
+    const workspaceId = await newWorkspace();
+    const saved = async (overrides: Partial<NewSearch>) => {
+      const id = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(overrides), nextNow());
+      return (await db.select({ minScore: searches.minScore }).from(searches).where(eq(searches.id, id)))[0]!.minScore;
+    };
+    expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([70, 0, 100]);
+    for (const minScore of [-1, 101, 70.5]) await expect(saved({ minScore })).rejects.toThrow(/minScore/);
+  });
+
   it('refuses, and logs, a search that is not valid or a workspace that does not exist, saving nothing', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
@@ -176,6 +186,197 @@ describe('saveSearch', () => {
     await expect(saveSearch(db, logs.logger, runnerOf('hosted').keys, missing, search(), now)).rejects.toThrow(`workspace ${missing} does not exist`);
     expect(logs.lines()).toEqual([expect.objectContaining({ level: 40, msg: 'Search refused: no such workspace', workspaceId: missing })]);
     expect(await db.select().from(searches).where(eq(searches.workspaceId, workspaceId))).toEqual([]);
+  });
+});
+
+describe('updateSearch', () => {
+  const save = (workspaceId: string, input: NewSearch, now: Date) => saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now);
+  const update = (workspaceId: string, searchId: string, input: NewSearch, now: Date, logs = captureLogs()) => updateSearch(db, logs.logger, keysOf('hosted'), workspaceId, searchId, input, now);
+  const linksOf = async (searchId: string) => {
+    const rows = await db.select({ text: queries.text, provider: queries.provider, joinedAt: searchQueries.joinedAt, backfilledAt: searchQueries.backfilledAt }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(and(eq(searchQueries.searchId, searchId), eq(queries.provider, 'perplexity'))).orderBy(asc(queries.text));
+    return new Map(rows.map(({ text, ...row }) => [text, row]));
+  };
+
+  it('replaces every setting, keeps the queries that stay as they were, starts the new ones with a first run and drops the rest', async () => {
+    const updatedAt = nextNow();
+    const savedAt = nextNow();
+    const workspaceId = await newWorkspace();
+    const [kept, dropped, added] = [newPhrase(), newPhrase(), newPhrase()];
+    const searchId = await save(workspaceId, search({ phrases: [kept, dropped] }), savedAt);
+    await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, savedAt);
+    const input = search({ name: 'Spas', offer: 'Hot tubs', phrases: [kept, added], lookBack: '3d', minScore: 85 });
+    const logs = captureLogs();
+    expect(await update(workspaceId, searchId, input, updatedAt, logs)).toBe(true);
+    const [row] = await searchesOf(db, captureLogs().logger, workspaceId);
+    expect(row).toMatchObject({ ...input, id: searchId, pausedAt: savedAt });
+    const links = await linksOf(searchId);
+    expect([...links.keys()].sort()).toEqual([kept, added].sort());
+    expect(links.get(kept)).toMatchObject({ joinedAt: savedAt, backfilledAt: savedAt });
+    expect(links.get(added)).toMatchObject({ joinedAt: updatedAt, backfilledAt: null });
+    expect((await freeQueriesOf(searchId)).map(query => query.text).sort()).toEqual([kept, kept, kept, added, added, added].sort());
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Search changed', workspaceId, searchId, change: 'replaced', found: true }));
+  });
+
+  it('keeps a search on its workspace’s own key, and moves it there when its plan now uses one', async () => {
+    const updatedAt = nextNow();
+    const savedAt = nextNow();
+    const phrase = newPhrase();
+    const [workspaceId, selfHosted] = [await newWorkspace(), await newWorkspace()];
+    const searchId = await save(workspaceId, search({ phrases: [phrase] }), savedAt);
+    expect((await queriesOf(searchId)).map(query => query.workspaceId)).toEqual([null]);
+    await db.update(workspaces).set({ lifetimeAt: savedAt }).where(eq(workspaces.id, workspaceId));
+    await saveOwnKey(workspaceId);
+    expect(await update(workspaceId, searchId, search({ phrases: [phrase] }), updatedAt)).toBe(true);
+    expect((await queriesOf(searchId)).map(query => query.workspaceId)).toEqual([workspaceId]);
+    await saveOwnKey(selfHosted);
+    const theirs = await saveSearch(db, captureLogs().logger, keysOf('self-hosted'), selfHosted, search({ phrases: [phrase] }), savedAt);
+    expect(await updateSearch(db, captureLogs().logger, keysOf('self-hosted'), selfHosted, theirs, search({ phrases: [phrase], frequency: '1d' }), updatedAt)).toBe(true);
+    expect((await queriesOf(theirs)).map(query => [query.workspaceId, query.frequency])).toEqual([[selfHosted, '1d']]);
+  });
+
+  it('starts a changed query from where the one it replaces left off when that is before the look-back, at most 30 days back', async () => {
+    const now = nextNow();
+    const daysBefore = (days: number) => new Date(now.getTime() - days * DAY_MS);
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    const changes: [savedDaysAgo: number, change: Partial<NewSearch>, since: Date][] = [
+      [6, { frequency: '1d', lookBack: '24h' }, daysBefore(6)],
+      [6, { exclusions: [], lookBack: '7d' }, daysBefore(7)],
+      [45, { routes: [{ provider: 'perplexity', sites: ['x'] }], lookBack: '24h' }, daysBefore(30)]
+    ];
+    for (const [savedDaysAgo, change, since] of changes) {
+      const phrase = newPhrase();
+      const searchId = await save(workspaceId, search({ phrases: [phrase], frequency: '7d' }), daysBefore(savedDaysAgo));
+      const added = newPhrase();
+      await update(workspaceId, searchId, search({ phrases: [phrase, added], frequency: '7d', ...change }), now);
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+      const byText = new Map((await queriesOf(searchId)).map(query => [query.text, query.id]));
+      expect(await runsOf(byText.get(phrase)!)).toMatchObject([{ searchId, since, until: now }]);
+      // A phrase that replaces none looks back as a new search does.
+      expect(await runsOf(byText.get(added)!)).toMatchObject([{ searchId, since: change.lookBack === '7d' ? daysBefore(7) : daysBefore(1) }]);
+    }
+  });
+
+  it('starts a query changed twice before its first run from where the first one left off', async () => {
+    const now = nextNow();
+    const daysBefore = (days: number) => new Date(now.getTime() - days * DAY_MS);
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    const phrases = [newPhrase()];
+    const weekly = search({ phrases, frequency: '7d' });
+    const searchId = await save(workspaceId, weekly, daysBefore(6));
+    await update(workspaceId, searchId, { ...weekly, frequency: '1d' }, daysBefore(1));
+    await update(workspaceId, searchId, { ...weekly, frequency: '1h' }, now);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    expect(await runsOf((await queriesOf(searchId))[0]!.id)).toMatchObject([{ searchId, since: daysBefore(6), until: now }]);
+  });
+
+  it('leaves another search’s links to a query they shared', async () => {
+    const updatedAt = nextNow();
+    const now = nextNow();
+    const phrase = newPhrase();
+    const [mine, theirs] = [await newWorkspace(), await newWorkspace()];
+    const [first, second] = [await save(mine, search({ phrases: [phrase] }), now), await save(theirs, search({ phrases: [phrase] }), now)];
+    await update(mine, first, search(), updatedAt);
+    expect((await linksOf(first)).has(phrase)).toBe(false);
+    expect((await linksOf(second)).get(phrase)).toMatchObject({ joinedAt: now });
+  });
+
+  it('changes nothing when the search is another workspace’s, is gone, is not valid or needs a key that is not there', async () => {
+    const updatedAt = nextNow();
+    const workspaceId = await newWorkspace();
+    const input = search({ minScore: 40 });
+    const searchId = await save(workspaceId, input, nextNow());
+    const before = [await searchesOf(db, captureLogs().logger, workspaceId), await linksOf(searchId)];
+    const stranger = await newWorkspace();
+    const logs = captureLogs();
+    expect(await update(stranger, searchId, search(), updatedAt, logs)).toBe(false);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Search changed', workspaceId: stranger, searchId, found: false }));
+    expect(await update(workspaceId, randomUUID(), search(), updatedAt)).toBe(false);
+    await expect(update(workspaceId, searchId, search({ phrases: [] }), updatedAt)).rejects.toThrow(/phrases/);
+    const refused = await update(workspaceId, searchId, search({ routes: [{ provider: 'tavily', sites: ['reddit'] }] }), updatedAt).catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(NoProviderKey);
+    expect(refused).toMatchObject({ workspaceId, providers: ['Tavily'] });
+    expect([await searchesOf(db, captureLogs().logger, workspaceId), await linksOf(searchId)]).toEqual(before);
+    expect(await searchesOf(db, captureLogs().logger, stranger)).toEqual([]);
+  });
+});
+
+describe('pauseSearch and deleteSearch', () => {
+  it('pause, resume and delete only the workspace’s own search, keeping what it found', async () => {
+    const now = nextNow();
+    const [workspaceId, stranger] = [await newWorkspace(), await newWorkspace()];
+    const save = () => saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now);
+    const [searchId, other] = [await save(), await save()];
+    const [find] = await db.insert(finds).values({ url: `https://example.com/${searchId}`, urlHash: randomBytes(32).toString('hex'), site: 'example.com', title: 'Need a pool' }).returning();
+    await db.insert(workspaceFinds).values({ workspaceId, findId: find!.id, searchId });
+    const paused = async () => new Map((await searchesOf(db, captureLogs().logger, workspaceId)).map(each => [each.id, each.pausedAt]));
+    const { logger, lines } = captureLogs();
+    expect(await pauseSearch(db, logger, stranger, searchId, now)).toBe(false);
+    expect(await deleteSearch(db, logger, stranger, searchId)).toBe(false);
+    expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
+    expect(await pauseSearch(db, logger, workspaceId, searchId, now)).toBe(true);
+    expect(await paused()).toEqual(new Map([[searchId, now], [other, null]]));
+    expect(await pauseSearch(db, logger, workspaceId, searchId, null)).toBe(true);
+    expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
+    expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(true);
+    expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(false);
+    expect(await paused()).toEqual(new Map([[other, null]]));
+    expect((await findsOf(workspaceId)).map(({ url, searchId: from }) => [url, from])).toEqual([[find!.url, null]]);
+    expect(lines().map(line => [line.workspaceId, line.change, line.found])).toEqual([
+      [stranger, 'paused', false],
+      [stranger, 'deleted', false],
+      [workspaceId, 'paused', true],
+      [workspaceId, 'resumed', true],
+      [workspaceId, 'deleted', true],
+      [workspaceId, 'deleted', false]
+    ]);
+  });
+});
+
+describe('saving while the unused queries are deleted', () => {
+  it('keeps a link made to an unused query just before a dispatch deletes those', async () => {
+    const now = nextNow();
+    const [phrase, workspaceId] = [newPhrase(), await newWorkspace()];
+    const old = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase] }), now);
+    const unused = [...(await queriesOf(old)), ...(await freeQueriesOf(old))].sort((a, b) => (a.hash < b.hash ? -1 : 1));
+    await deleteSearch(db, captureLogs().logger, workspaceId, old);
+    const name = `saving-${randomUUID()}`;
+    const [own, holder, observer, dispatcher] = [appConnection(name), appConnection(), appConnection(), appConnection(`${name}-dispatch`)];
+    let finish!: () => void;
+    const finishing = new Promise<void>(resolve => (finish = resolve));
+    try {
+      let hold!: () => void;
+      const held = new Promise<void>(resolve => (hold = resolve));
+      // Holds up the save at its last query, once it has linked the others.
+      const other = holder.db.transaction(async tx => {
+        await tx.select().from(queries).where(eq(queries.id, unused.at(-1)!.id)).for('update');
+        hold();
+        await finishing;
+      });
+      await held;
+      const saving = saveSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase] }), now);
+      await expect.poll(() => sessionsWaitingForLock(observer.db, name, queries), { timeout: 5_000 }).toBe(1);
+      let dispatchDone = false;
+      const dispatched = dispatchRuns(dispatcher.db, captureLogs().logger, keysOf('hosted'), now).finally(() => (dispatchDone = true));
+      // By now it has deleted the unused queries, or waits for one of these.
+      await expect.poll(async () => dispatchDone || (await sessionsWaitingForLock(observer.db, `${name}-dispatch`, queries)) === 1, { timeout: 5_000 }).toBe(true);
+      finish();
+      await other;
+      const [searchId] = await Promise.all([saving, dispatched]);
+      expect([...(await queriesOf(searchId)), ...(await freeQueriesOf(searchId))].map(query => query.hash).sort()).toEqual(unused.map(query => query.hash));
+    } finally {
+      finish();
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end(), dispatcher.pool.end()]);
+    }
+  });
+
+  it('saves searches with the same phrases in any order at once', async () => {
+    const now = nextNow();
+    const phrases = Array.from({ length: 12 }, newPhrase);
+    const saves = await Promise.all(Array.from({ length: 6 }, async (_, n) => saveSearch(db, captureLogs().logger, keysOf('hosted'), await newWorkspace(), search({ phrases: n % 2 === 0 ? phrases : phrases.toReversed() }), now)));
+    for (const searchId of saves) expect(await queriesOf(searchId)).toHaveLength(12);
   });
 });
 
@@ -221,7 +422,7 @@ describe('dispatchRuns', () => {
     expect(await runsOf(paused!.id)).toEqual([]);
     // Its first run waits until the workspace has credits.
     expect(await runsOf(unpaid!.id)).toEqual([]);
-    expect((await db.select().from(searchQueries).where(eq(searchQueries.searchId, brokeSearch)))[0]!.backfilledAt).toBeNull();
+    expect((await db.select().from(searchQueries).where(and(eq(searchQueries.searchId, brokeSearch), eq(searchQueries.queryId, unpaid!.id))))[0]!.backfilledAt).toBeNull();
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'First run waits: the search cannot take it yet', searchId: brokeSearch }));
     for (const query of [paused!, unpaid!]) expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]).toMatchObject({ nextRunAt: nextSlot(query.nextRunAt, '1h'), coveredUntil: now });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Run left out a workspace: not enough credits', queryId: unpaid!.id, workspaceId: broke, balance: 0, least: 1 }));
@@ -602,6 +803,93 @@ describe('shared queries', () => {
     expect(await db.select({ amount: creditEntries.amount, reason: creditEntries.reason }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, oneRun!.id)))).toEqual([{ amount: -1, reason: 'search run' }]);
   });
 
+  it('gives back the credits set aside for a run whose search is deleted, or edited to ask something else, while it calls', async () => {
+    const now = nextNow();
+    const endings: ((workspaceId: string, searchId: string) => Promise<unknown>)[] = [
+      (workspaceId, searchId) => deleteSearch(db, captureLogs().logger, workspaceId, searchId),
+      (workspaceId, searchId) => updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, search(), now)
+    ];
+    for (const end of endings) {
+      const workspaceId = await newWorkspace();
+      await grant(workspaceId, 5);
+      const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now);
+      const [query] = await queriesOf(searchId);
+      const [other] = await queriesOf(await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now));
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+      // Another run of the workspace still calls, and keeps what it set aside.
+      const [otherRun] = await runsOf(other!.id);
+      await db.insert(creditEntries).values({ workspaceId, amount: -1, reason: HOLD_REASON, runId: otherRun!.id });
+      const [run] = await runsOf(query!.id);
+      standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 400 });
+      const before = standIn.received().length;
+      const running = runOnce(runnerOf('hosted'), run!.id, now);
+      await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+      expect(await creditBalance(db, workspaceId)).toBe(3);
+      await end(workspaceId, searchId);
+      const logs = captureLogs();
+      await dispatchRuns(db, logs.logger, keysOf('hosted'), now);
+      await running;
+      expect(await creditBalance(db, workspaceId)).toBe(4);
+      expect(await runOnce(runnerOf('hosted'), run!.id, now)).toBeUndefined();
+      expect(await findsOf(workspaceId)).toEqual([]);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Credits given back: their runs were deleted with their query or search', workspaces: [workspaceId] }));
+    }
+  });
+
+  it('gives every workspace on a shared run its finds, scored, when one of its searches is deleted while it calls or scores', async () => {
+    const stages: [stage: 'provider' | 'claude', waitFor: () => SearchStandIn][] = [
+      ['provider', () => standIn],
+      ['claude', () => claude]
+    ];
+    for (const [stage, waitFor] of stages) {
+      const now = nextNow();
+      const [leaving, staying] = [await newWorkspace(), await newWorkspace()];
+      const shared = search({ offer: `Pools ${randomWord()}` });
+      const searchIds: string[] = [];
+      for (const workspaceId of [leaving, staying]) {
+        await grant(workspaceId, 5);
+        searchIds.push(await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, shared, new Date(now.getTime() - HOUR_MS)));
+      }
+      const [query] = await queriesOf(searchIds[0]!);
+      const [run] = await db.insert(queryRuns).values({ queryId: query!.id, searchId: null, since: new Date(now.getTime() - HOUR_MS), until: now, startedAt: now }).returning();
+      const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
+      standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(url), delayMs: stage === 'provider' ? 400 : 0 });
+      claude.answer(MESSAGES_PATH, { ...claudeAnswer(PLAIN_SCORE), delayMs: stage === 'claude' ? 400 : 0 });
+      const before = waitFor().received().length;
+      const running = runOnce(runnerOf('hosted'), run!.id, now);
+      await expect.poll(() => waitFor().received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+      expect(await deleteSearch(db, captureLogs().logger, leaving, searchIds[0]!)).toBe(true);
+      expect(await running).toMatchObject({ status: 'done', finds: 1 });
+      expect(claude.received().slice(-2).map(request => claudeRequest(request).context.offer)).toEqual([shared.offer, shared.offer]);
+      expect(await findsOf(leaving)).toMatchObject([{ url, searchId: null }]);
+      expect(await findsOf(staying)).toMatchObject([{ url, searchId: searchIds[1] }]);
+      for (const workspaceId of [leaving, staying]) expect(await creditBalance(db, workspaceId)).toBe(4);
+    }
+  });
+
+  it('gives the other workspaces of a shared run its finds when one of them is deleted while it calls', async () => {
+    const now = nextNow();
+    const [leaving, staying] = [await newWorkspace(), await newWorkspace()];
+    const shared = search({ offer: `Pools ${randomWord()}` });
+    const searchIds: string[] = [];
+    for (const workspaceId of [leaving, staying]) {
+      await grant(workspaceId, 5);
+      searchIds.push(await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, shared, new Date(now.getTime() - HOUR_MS)));
+    }
+    const [query] = await queriesOf(searchIds[1]!);
+    const [run] = await db.insert(queryRuns).values({ queryId: query!.id, searchId: null, since: new Date(now.getTime() - HOUR_MS), until: now, startedAt: now }).returning();
+    const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
+    standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(url), delayMs: 400 });
+    const before = standIn.received().length;
+    const running = runOnce(runnerOf('hosted'), run!.id, now);
+    await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+    await db.delete(workspaces).where(eq(workspaces.id, leaving));
+    expect(await running).toMatchObject({ status: 'done', finds: 1 });
+    expect(await findsOf(leaving)).toEqual([]);
+    expect(await findsOf(staying)).toMatchObject([{ url, searchId: searchIds[1] }]);
+    expect(await creditBalance(db, staying)).toBe(4);
+  });
+
   it('gives back only the credits its own attempt set aside when it fails, not those of an attempt that took over', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
@@ -679,6 +967,48 @@ describe('shared queries', () => {
       expect((await db.select().from(searchQueries).where(and(eq(searchQueries.searchId, searchId), eq(searchQueries.queryId, query!.id))))[0]!.backfilledAt).toEqual(now);
       expect(await db.select().from(creditEntries).where(eq(creditEntries.runId, run!.id))).toEqual([]);
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Run not made again: it already ended', status: 'done' }));
+    } finally {
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+    }
+  });
+
+  it('waits for a search or workspace that is being deleted, rather than deadlock, when it queues, starts, stores or fails its first run', { timeout: 20_000 }, async () => {
+    const name = `runner-deletion-${randomUUID().slice(0, 8)}`;
+    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    const attempt = (runId: string, now: Date) => runQuery(own.db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal });
+    const stages = ['queue', 'start', 'store', 'fail'] as const;
+    try {
+      for (const table of [searches, workspaces])
+        for (const stage of stages) {
+          const now = nextNow();
+          const workspaceId = await newWorkspace();
+          await grant(workspaceId, 5);
+          const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), now);
+          const [query] = await queriesOf(searchId);
+          if (stage !== 'queue') await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+          const [run] = await runsOf(query!.id);
+          const before = standIn.received().length;
+          let working: Promise<unknown> | undefined;
+          if (stage === 'store' || stage === 'fail') {
+            standIn.answer(pathOf('perplexity'), stage === 'fail' ? { status: 503, body: { error: 'busy' }, delayMs: 400 } : { ...perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`), delayMs: 400 });
+            working = attempt(run!.id, now).catch((err: unknown) => err);
+            await expect.poll(() => standIn.received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
+          }
+          await holder.db.transaction(async tx => {
+            const deleted = eq(table.id, table === searches ? searchId : workspaceId);
+            // A deletion locks its own row before those that go with it.
+            await tx.select({ id: table.id }).from(table).where(deleted).for('update');
+            working ??= (stage === 'queue' ? dispatchRuns(own.db, captureLogs().logger, keysOf('hosted'), now) : attempt(run!.id, now)).catch((err: unknown) => err);
+            await expect.poll(() => sessionsWaitingForLock(observer.db, name, table), { timeout: 5_000 }).toBe(1);
+            await tx.delete(table).where(deleted);
+          });
+          const outcome = await working;
+          if (stage === 'queue') expect(outcome).toMatchObject({ backfills: 0 });
+          else if (stage === 'fail') expect(outcome).toMatchObject({ message: expect.stringContaining('503') });
+          else expect(outcome).toBeUndefined();
+          expect(await runsOf(query!.id)).toEqual([]);
+          expect(await findsOf(workspaceId)).toEqual([]);
+        }
     } finally {
       await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
     }

@@ -4,7 +4,7 @@ import { captureLogs } from '../../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../../testing/search-stand-in.js';
 import { resolveRedirect } from '../http.js';
 import { ADAPTERS, planCalls } from '../run.js';
-import { SITE_IDS } from '../sites.js';
+import { SITE_IDS } from '../../../search/sites.js';
 import { chooseWindow, DAY_MS, HOUR_MS } from '../window.js';
 import { SEARCH_ENDPOINTS, type ParseTools, type ProviderCall, type ProviderRequest } from '../adapter.js';
 import type { Window } from '../window.js';

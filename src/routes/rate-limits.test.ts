@@ -12,6 +12,7 @@ import { outcomeOf, startWebApp, testAddress, tokenFor, webEvent, type EventOpti
 import { POST as clientErrors } from './api/client-errors/+server.js';
 import { POST as passkeySignIn } from './api/passkeys/authentication/+server.js';
 import { POST as passkeyOptions } from './api/passkeys/authentication/options/+server.js';
+import { actions as newSearch } from './app/searches/new/+page.server.js';
 import { actions as resetNew } from './reset-password/new/+page.server.js';
 import { actions as reset } from './reset-password/+page.server.js';
 import { actions as link } from './signin/link/+page.server.js';
@@ -207,6 +208,16 @@ describe('second-factor limit per account', () => {
       await app.connection.db.delete(rateLimits).where(eq(rateLimits.key, limitKey(LIMITS.secondFactorPerAccount, user.id)));
       await expectLimited(LIMITS.secondFactorPerAccount, user.id, handler, path, async () => ({ method: 'POST', token: await tokenFor(app.connection, user, 'second_factor'), form }), allowed, refusal);
     }
+  });
+});
+
+describe('phrase draft limit', () => {
+  it('limits the drafts one account asks for, whatever its address', async () => {
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const form = { name: '', offer: 'Custom pools', phrases: '', exclusions: '', lookBack: '7d', frequency: '1d', minScore: '70' };
+    const failed = (status: number, draft: string) => ({ failure: { status, data: { errors: { draft }, values: { ...form, sites: [], providers: [] } } } });
+    // The app has no Claude key here, which a draft within the limit is told and one past it is not.
+    await expectLimited(LIMITS.drafts, user.id, newSearch.draft!, '/app/searches/new?/draft', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Claude is not available yet.')), message => failed(429, message));
   });
 });
 

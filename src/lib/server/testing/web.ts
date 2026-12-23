@@ -34,8 +34,8 @@ export function refusedEmail(label: string): string {
   return `${label}-${randomUUID()}@${REFUSED_DOMAIN}`;
 }
 
-/** Starts the app as the hosted service would run, with any settings in `overrides` changed. */
-export async function startWebApp(overrides: Record<string, string | undefined> = {}): Promise<WebApp> {
+/** Starts the app as the hosted service would run, with any settings in `overrides` changed. Claude is called at `claude`, a local stand-in, or nowhere. */
+export async function startWebApp(overrides: Record<string, string | undefined> = {}, claude = 'http://127.0.0.1:1'): Promise<WebApp> {
   const logs = captureLogs();
   const catcher = await startMailCatcher({ refuse: address => address.endsWith(`@${REFUSED_DOMAIN}`) });
   const env = loadWebEnv({
@@ -53,7 +53,7 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY);
+  configureApp(env, logs.logger, TEST_COMPANY, claude);
   return {
     connection,
     catcher,
@@ -99,7 +99,7 @@ export class CookieJar {
 
 export interface EventOptions {
   method?: string;
-  form?: Record<string, string>;
+  form?: Record<string, string> | [string, string][];
   json?: unknown;
   body?: string | ReadableStream<Uint8Array>;
   token?: string;

@@ -1,0 +1,146 @@
+<script lang="ts">
+  import EstimateCard from '#lib/components/EstimateCard.svelte';
+  import { submitting } from '#lib/forms.js';
+  import { monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
+  import { phrasesIn } from '#lib/search/phrases.js';
+  import type { Builder, SearchValues } from '#lib/server/search-builder.js';
+
+  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: boolean } | null;
+  let { builder, form, saveLabel }: { builder: Builder; form: Sent; saveLabel: string } = $props();
+
+  // What the server sent back, or the search as it is saved, until the user changes a field.
+  const start = $derived(form?.values ?? builder.values);
+  let name = $derived(start.name);
+  let offer = $derived(start.offer);
+  let phrases = $derived(start.phrases);
+  let exclusions = $derived(start.exclusions);
+  let sites = $derived(start.sites);
+  let providers = $derived(start.providers);
+  let lookBack = $derived(start.lookBack);
+  let frequency = $derived(start.frequency);
+  let minScore = $derived(start.minScore);
+
+  let busy = $state(false);
+  /** The button that sent the form last. */
+  let sent = $state<'draft' | 'save'>('save');
+  let phrasesBox: HTMLTextAreaElement;
+  // Sending the form turned its fields off, which took the focus from the button; the drafted phrases are what comes next.
+  $effect(() => {
+    if (form?.drafted && sent === 'draft' && !busy) phrasesBox.focus();
+  });
+  const errors = $derived(form?.errors ?? {});
+  const phraseList = $derived(phrasesIn(phrases));
+  const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
+  /** The picked platforms the page knows: the form may send back one that is gone since, whose field then shows its error. */
+  const knownSites = $derived(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).filter(id => sites.includes(id)));
+  /** The search as an estimate counts it, on these engines. */
+  const searchOn = (picked: readonly string[]) => ({
+    everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
+    providers: builder.providers.filter(provider => picked.includes(provider.id)),
+    sites: knownSites
+  });
+  const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phraseList.length });
+  const estimate = $derived(estimateOf(providers));
+  const queries = $derived(queryCredits({ ...searchOn(providers), phrases: phraseList, exclusions: phrasesIn(exclusions) }));
+  /** What one provider takes in a run, or would take if it were picked too. */
+  const perRun = (id: string) => estimateOf([...new Set([...providers, id])]).providers.find(provider => provider.id === id)!;
+  const costOf = (provider: Builder['providers'][number]) => {
+    const { searchesPerRun, creditsPerRun } = perRun(provider.id);
+    const searches = `${searchesPerRun} ${searchesPerRun === 1 ? 'search' : 'searches'} a run`;
+    if (!builder.takesCredits) return searches;
+    return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
+  };
+  /** The fields that must change before the search is saved. The draft and the form as a whole have messages of their own. */
+  const wrongFields = $derived(Object.keys(errors).filter(field => field !== 'draft' && field !== 'form').length);
+  const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
+</script>
+
+{#snippet errorOf(field: string)}
+  {#if errors[field]}<p class="error" id="{field}-error">{errors[field]}</p>{/if}
+{/snippet}
+{#snippet alertOf(field: string)}
+  {#if errors[field]}<p class="error" role="alert">{errors[field]}</p>{/if}
+{/snippet}
+
+<form
+  method="POST"
+  action="?/save"
+  class="builder"
+  {@attach submitting(on => (busy = on), true)}
+>
+  <!-- The first submit button is the one Enter presses in a field, so saving comes before drafting. -->
+  <button class="sr-only" tabindex="-1" aria-hidden="true" disabled={busy} onclick={() => (sent = 'save')}>{saveLabel}</button>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>1. Describe the offer</legend>
+    <label>Search name <input name="name" bind:value={name} maxlength="100" required aria-invalid={errors.name ? 'true' : undefined} aria-describedby={describedBy('name')} /></label>
+    {@render errorOf('name')}
+    <label>What you sell, to whom and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
+    <p class="muted" id="offer-hint">One offer for each search works best. Name the city or region, or say “remote”.</p>
+    {@render errorOf('offer')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>2. Review buyer phrases</legend>
+    {#if builder.claudeOn}
+      <p class="muted">Claude can draft them from your offer. Its draft replaces both lists.</p>
+      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : 'Draft phrases from the offer'}</button></div>
+    {/if}
+    {@render alertOf('draft')}
+    {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
+    <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
+    {@render errorOf('phrases')}
+    <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions')}></textarea></label>
+    {@render errorOf('exclusions')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites')}>
+    <legend>3. Pick platforms</legend>
+    {#each builder.siteGroups as group (group.name)}
+      <div role="group" aria-label={group.name} class="choices">
+        <span class="muted" aria-hidden="true">{group.name}</span>
+        {#each group.sites as site (site.id)}
+          <label class="choice"><input type="checkbox" name="sites" value={site.id} bind:group={sites} /> {site.name}</label>
+        {/each}
+      </div>
+    {/each}
+    {@render errorOf('sites')}
+    <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers')} class="choices">
+      <span class="muted" aria-hidden="true">Search engines</span>
+      {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
+        <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. <span class="muted">{costOf(provider)}</span></span></label>
+      {:else}
+        <p>{builder.takesCredits ? 'No search engine is available yet.' : 'No search engine has a key.'} {#if !builder.takesCredits}<a href="/settings/keys">Save a key</a> to turn one on.{/if}</p>
+      {/each}
+    </div>
+    {@render errorOf('providers')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>4. Set look-back and schedule</legend>
+    <label>First search looks back over
+      <select name="lookBack" bind:value={lookBack} aria-describedby={describedBy('lookBack')}>{#each builder.lookBacks as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    {@render errorOf('lookBack')}
+    <label>Search again
+      <select name="frequency" bind:value={frequency} aria-describedby={describedBy('frequency')}>{#each builder.frequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    {@render errorOf('frequency')}
+    <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to hire for your offer.</p>
+    {@render errorOf('minScore')}
+  </fieldset>
+
+  {#if builder.saved}<p class="muted">Phrases, platforms or a schedule you change start with a first search over the look-back again.</p>{/if}
+
+  <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} />
+
+  {#if wrongFields > 0}<p class="error" role="alert">{sent === 'draft' ? 'Nothing was drafted' : 'The search was not saved'}. Change the {wrongFields === 1 ? 'field' : `${wrongFields} fields`} with a message.</p>{/if}
+  {@render alertOf('form')}
+  <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
+</form>
+
+<style>
+  textarea { resize: vertical; }
+</style>
