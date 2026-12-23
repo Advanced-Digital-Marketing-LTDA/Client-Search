@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { submitting } from '#lib/forms.js';
   import { pushState, turnOnPush, type PushState } from '#lib/push.js';
   let { data, form } = $props();
@@ -25,27 +25,26 @@
   }
   onMount(look);
 
+  /** Signs this browser up and sends what it answers to the server. The button is free again once that has ended. */
   async function turnOn() {
     busy = true;
     problem = '';
     try {
       const answer = await turnOnPush(data.publicKey);
       await look();
-      if (answer === null) {
-        if (!browser?.blocked) problem = 'Notifications were not allowed. Try again and choose Allow.';
+      if (answer !== null) {
+        subscription = answer;
+        // Sent once the field holds it, even when it is what this browser answered before.
+        await tick();
+        turnedOnForm.requestSubmit();
         return;
       }
-      subscription = answer;
+      if (!browser?.blocked) problem = 'Notifications were not allowed. Try again and choose Allow.';
     } catch (error) {
       problem = `This browser could not turn on notifications: ${message(error)}`;
-    } finally {
-      busy = false;
     }
+    busy = false;
   }
-  // Sent once the field holds what the browser answered.
-  $effect(() => {
-    if (subscription) turnedOnForm.requestSubmit();
-  });
 </script>
 
 <svelte:head><title>Notifications · ClientSearch</title></svelte:head>
