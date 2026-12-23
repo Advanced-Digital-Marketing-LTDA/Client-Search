@@ -45,7 +45,7 @@
   <h2>Quem trata dados para nós</h2>
   <ul>
     <li>{legal.hosting}: hospeda o app e o banco de dados.</li>
-    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, notas e resumos.</li>
+    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, tipos, idades, notas e resumos.</li>
     <li>Os serviços de busca em que suas buscas rodam (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily e Exa): recebem as frases, os sites e as datas de cada busca, nunca seu e-mail ou sua conta. No plano vitalício ou em um servidor próprio, são as suas próprias contas nesses serviços.</li>
     <li>A Anthropic, que opera a IA: recebe seu perfil de negócio, sem os dados de contato que nosso software reconhece nele e só com a informação de que há ou não links; e a oferta e as frases das suas buscas, os títulos e trechos dos posts que elas encontram, os títulos e resumos dos resultados que você marcou e, de um resultado para o qual você pediu uma ideia de resposta, o título, o tipo, o resumo, o lugar e o orçamento, sem os dados de contato e nomes que nosso software reconhece, e nunca seu e-mail ou sua conta. No plano vitalício ou em um servidor próprio, é a sua própria conta nela.</li>
     <li>A Algolia, que opera a busca do Hacker News: recebe as frases e as datas de cada busca, nunca seu e-mail ou sua conta. Os servidores do Mastodon e o Bluesky não recebem nada das suas buscas: o ClientSearch lê os posts públicos deles e faz a comparação por conta própria.</li>

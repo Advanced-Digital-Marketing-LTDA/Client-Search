@@ -45,7 +45,7 @@
   <h2>Who processes data for us</h2>
   <ul>
     <li>{legal.hosting}: hosts the app and its database.</li>
-    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, scores and summaries.</li>
+    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, kinds, ages, scores and summaries.</li>
     <li>The search services your searches run on (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily and Exa): receive each search’s phrases, sites and dates, never your email or account. On the lifetime plan or a self-hosted server, these are your own accounts with them.</li>
     <li>Anthropic, which runs the AI: receives your business profile, without the contact details our software recognizes in it and with only whether it has links; and your searches’ offers and phrases, the titles and excerpts of the posts they find, and the titles and summaries of finds you marked, and for a find you asked a reply idea for, its title, kind, summary, place and budget, with the contact details and names our software recognizes taken out, and never your email or account. On the lifetime plan or a self-hosted server, this is your own account with it.</li>
     <li>Algolia, which runs the Hacker News search: receives each search’s phrases and dates, never your email or account. Mastodon servers and Bluesky receive nothing from your searches: ClientSearch reads their public posts and matches them itself.</li>
