@@ -115,7 +115,9 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   examples: JSON.stringify(search.examples ?? [])
 });
 
-const estimated = (id: SearchProviderId): EstimatedProvider => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
+const estimated = (id: SearchProviderId): EstimatedProvider & { id: SearchProviderId } => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
+/** Every paid engine, with what it takes and what it is called. */
+export const ENGINES = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks }));
 
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
 export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
@@ -151,7 +153,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
   }
   const status = await providerKeyStatus(db, logger, keys, workspace.id);
   const isOn = (id: string) => status.some(key => key.provider === id && key.on);
-  const providers = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks, on: isOn(id) }));
+  const providers = ENGINES.map(engine => ({ ...engine, on: isOn(engine.id) }));
   const credits = takesCredits(keys, workspace);
   const others = saved.filter(each => each.id !== searchId && each.pausedAt === null);
   return {
