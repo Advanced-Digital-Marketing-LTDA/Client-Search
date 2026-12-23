@@ -2,12 +2,14 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import pg from 'pg';
 
 /** Keys whose values are credentials or session secrets, matched case-insensitively at any depth. */
-const SECRET_KEY = /(password|passwd|secret|token|apikey|api_key|api-key|authorization|cookie|privatekey|private_key|credentials?)$/i;
+const SECRET_KEY = /(password|passwd|secret|token|(api|secret|private|access|encryption)[-_]?key|authorization|cookie|credentials?)$/i;
 /** Parts of HTTP client errors that carry request headers and bodies. */
 const TRANSPORT_KEYS = new Set(['config', 'request', 'response']);
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g;
 /** The password in a URL's user info, such as postgres://role:password@host, up to the last @ before the host. */
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]*@/gi;
+/** A value given to a name inside a string, such as password=... in a connection string or token=... in an address. */
+const ASSIGNMENT = /(?<![\w-])([\w-]+)(\s*=\s*)("[^"]*"|'[^']*'|["']?[^\s&"']+)/g;
 const MAX_DEPTH = 8;
 
 export const REDACTED = '[redacted]';
@@ -16,21 +18,28 @@ export function isSecretKey(key: string): boolean {
   return SECRET_KEY.test(key);
 }
 
-/** Returns a copy safe to log: secret-named keys and auth header values are replaced, cycles and depth are bounded. */
-export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new WeakSet()): unknown {
-  if (typeof value === 'string') return value.replace(BEARER, `$1 ${REDACTED}`).replace(URL_PASSWORD, `$1${REDACTED}@`);
+function scrubText(text: string): string {
+  return text
+    .replace(BEARER, `$1 ${REDACTED}`)
+    .replace(URL_PASSWORD, `$1${REDACTED}@`)
+    .replace(ASSIGNMENT, (whole, name: string, equals: string) => (isSecretKey(name) ? `${name}${equals}${REDACTED}` : whole));
+}
+
+/** Returns a copy safe to log: secret-named keys, auth header values and secrets named inside strings are replaced, cycles and depth are bounded. */
+export function scrub(value: unknown, parents: readonly object[] = []): unknown {
+  if (typeof value === 'string') return scrubText(value);
   if (value === null || typeof value !== 'object') return value;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
-  if (seen.has(value)) return '[circular]';
-  if (depth >= MAX_DEPTH) return '[truncated]';
-  seen.add(value);
-  if (Array.isArray(value)) return value.map(item => scrub(item, depth + 1, seen));
+  if (parents.includes(value)) return '[circular]';
+  if (parents.length >= MAX_DEPTH) return '[truncated]';
+  const path = [...parents, value];
+  if (Array.isArray(value)) return value.map(item => scrub(item, path));
   const source = value instanceof Error ? errorFields(value) : (value as Record<string, unknown>);
   const out: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(source)) {
     if (isSecretKey(key)) out[key] = REDACTED;
     else if (value instanceof Error && TRANSPORT_KEYS.has(key)) out[key] = REDACTED;
-    else out[key] = scrub(inner, depth + 1, seen);
+    else out[key] = scrub(inner, path);
   }
   return out;
 }

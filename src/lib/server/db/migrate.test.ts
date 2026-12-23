@@ -66,6 +66,12 @@ describe('runMigrations', () => {
     expect(capture.lines().some(line => line.msg === 'Migrations up to date')).toBe(false);
   });
 
+  it('fails when a skipped migration has the same SQL as an applied one', async () => {
+    const { tag, when } = journal.entries[1]!;
+    const folder = copyWith([...journal.entries, added('9999_again', when + 1)], { '9999_again': readFileSync(join('drizzle', `${tag}.sql`), 'utf8') });
+    await expect(runMigrations(inject('migrationDatabaseUrl'), captureLogs('migrate').logger, folder)).rejects.toThrow(/not applied as written: 9999_again$/);
+  });
+
   it('fails when an applied migration was edited afterwards, and names only that one', async () => {
     const { tag } = journal.entries[1]!;
     const folder = copyWith(journal.entries, { [tag]: 'select 1;' });

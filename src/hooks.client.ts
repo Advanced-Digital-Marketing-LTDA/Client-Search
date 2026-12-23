@@ -27,5 +27,9 @@ function reportUncaught(error: unknown): void {
   sendUncaught(clientErrorReport({ requestId: crypto.randomUUID(), kind: 'unknown', status: undefined, url: location.href, routeId: null, error }));
 }
 
-window.addEventListener('error', event => reportUncaught(event.error ?? event.message));
-window.addEventListener('unhandledrejection', event => reportUncaught(event.reason));
+window.addEventListener('error', event => {
+  reportUncaught(event.error ?? event.message);
+});
+window.addEventListener('unhandledrejection', event => {
+  reportUncaught(event.reason);
+});

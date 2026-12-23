@@ -10,8 +10,8 @@ import { captureLogs } from './testing/log-capture.js';
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
-const secretKeys = ['password', 'Password', 'apiKey', 'api_key', 'x-api-key', 'token', 'accessToken', 'authorization', 'Authorization', 'cookie', 'set-cookie', 'clientSecret', 'privateKey', 'credentials'];
-const safeKeys = ['inputTokens', 'outputTokens', 'tokenCount', 'url', 'status', 'message', 'query', 'maxTokens'];
+const secretKeys = ['password', 'Password', 'apiKey', 'api_key', 'x-api-key', 'token', 'accessToken', 'authorization', 'Authorization', 'cookie', 'set-cookie', 'clientSecret', 'privateKey', 'private-key', 'credentials', 'secretKey', 'secret_key', 'SECRET-KEY', 'secretAccessKey', 'PROVIDER_KEY_ENCRYPTION_KEY'];
+const safeKeys = ['inputTokens', 'outputTokens', 'tokenCount', 'url', 'status', 'message', 'query', 'maxTokens', 'lookupKey', 'publicKey', 'key'];
 
 function nest(depth: number, key: string, value: unknown): unknown {
   let current: unknown = { [key]: value };
@@ -87,6 +87,19 @@ describe('scrub', () => {
     expect(scrub('call failed with Bearer abc.def-123 and Basic dXNlcjpwYXNz')).toBe(`call failed with Bearer ${REDACTED} and Basic ${REDACTED}`);
   });
 
+  it('masks the value given to a secret name inside a string, and keeps the rest', async () => {
+    expect(scrub('login failed: host=db password=hunter2 user=app')).toBe(`login failed: host=db password=${REDACTED} user=app`);
+    expect(scrub(`PGPASSWORD = "two words" and client_secret='a b' next`)).toBe(`PGPASSWORD = ${REDACTED} and client_secret=${REDACTED} next`);
+    expect(scrub('cut off at password="hunter2')).toBe(`cut off at password=${REDACTED}`);
+    expect(scrub('GET /signin/link?token=abc&next=%2Fapp failed')).toBe(`GET /signin/link?token=${REDACTED}&next=%2Fapp failed`);
+    expect(scrub('maxTokens=5 key=a status=500')).toBe('maxTokens=5 key=a status=500');
+    await fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), fc.stringMatching(/^[^\s&"']{1,40}$/), (key, secret) => {
+        expect(scrub(`a ${key}=${secret} z`)).toBe(`a ${key}=${REDACTED} z`);
+      })
+    );
+  });
+
   it('serialises errors with type, message, stack, own fields and causes, and drops HTTP client transport details', () => {
     const cause = new TypeError('socket hang up');
     const error = Object.assign(new Error('provider failed', { cause }), {
@@ -116,8 +129,20 @@ describe('scrub', () => {
     const loop: Record<string, unknown> = { name: 'loop' };
     loop.self = loop;
     expect(scrub(loop)).toEqual({ name: 'loop', self: '[circular]' });
+    const cause = new Error('inner');
+    cause.cause = new Error('outer', { cause });
+    expect(scrub(cause)).toMatchObject({ message: 'inner', cause: { message: 'outer', cause: '[circular]' } });
     expect(JSON.stringify(scrub(nest(12, 'x', 1)))).toContain('[truncated]');
     expect(JSON.stringify(scrub(nest(7, 'x', 1)))).not.toContain('[truncated]');
+  });
+
+  it('writes a value out each time it is logged, since only a value inside itself is a cycle', async () => {
+    await fc.assert(
+      fc.property(fc.dictionary(fc.constantFrom(...safeKeys), fc.integer()), fc.integer({ min: 2, max: 5 }), (shared, times) => {
+        const list = Array.from({ length: times }, () => shared);
+        expect(scrub({ list, again: { shared } })).toEqual({ list: list.map(() => ({ ...shared })), again: { shared: { ...shared } } });
+      })
+    );
   });
 
   it('keeps eight levels of nested objects and truncates the ninth', () => {
@@ -157,7 +182,7 @@ describe('scrub', () => {
   });
 
   it('keeps every error inside an AggregateError, scrubbed like the rest', () => {
-    const failed = new AggregateError([new Error('connect ECONNREFUSED ::1:5432'), new Error('refused postgres://app:hunter2hunter2@db/cs')], '');
+    const failed = new AggregateError([new Error('connect ECONNREFUSED ::1:5432'), new Error(`refused postgres://app:${crypto.randomUUID()}@db/cs`)], '');
     expect(scrub(failed)).toMatchObject({ errors: [{ message: 'connect ECONNREFUSED ::1:5432' }, { message: 'refused postgres://app:[redacted]@db/cs' }] });
   });
 });
