@@ -108,7 +108,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
 }
 
 /** Deletes each workspace's copy of a find older than the cutoff that it neither saved nor marked done, and counts them. */
-async function dropUnsaved(db: Database, cutoff: Date): Promise<number> {
+function dropUnsaved(db: Database, cutoff: Date): Promise<number> {
   const due = sql`${workspaceFinds.savedAt} is null
     and not exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId})
     and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${cutoff})`;
