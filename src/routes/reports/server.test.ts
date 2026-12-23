@@ -77,7 +77,8 @@ const ask = async (handler: unknown, user: User | undefined, params: Record<stri
   const event = await eventFor(user, params, form);
   return outcomeOf(() => (handler as Run)(event as never));
 };
-const open = async (link: string) => {
+const open = async (link: string | null) => {
+  if (link === null) throw new Error('The report has no link');
   const { pathname, search } = new URL(link, ORIGIN);
   const event = await eventFor(undefined, {}, undefined, `${pathname}${search}`);
   const logs = captureLogs();
@@ -284,7 +285,7 @@ describe('a client’s report', () => {
     await db().update(clients).set({ name: 'Acme (pays late)' }).where(eq(clients.id, client));
     await db().update(workspaceFinds).set({ status: 'hidden', statusBeforeHidden: 'opened' }).where(eq(workspaceFinds.workspaceId, owner.workspaceId));
     expect(await shownTo(owner.user, client, '1967-03')).toEqual(before);
-    expect((await open(before.link!)).outcome).toEqual({ data: { report: before.report } });
+    expect((await open(before.link)).outcome).toEqual({ data: { report: before.report } });
     // The month that is not final follows the client.
     expect((await shownTo(owner.user, client, '1967-04')).report.client).toBe('Acme (pays late)');
   });
@@ -292,13 +293,14 @@ describe('a client’s report', () => {
   it('downloads as a spreadsheet and as a PDF with its links', async () => {
     const { owner, client } = await reported();
     const { report } = await shownTo(owner.user, client, '1967-03');
+    const [first, second] = report.actions.map(({ url }) => url);
     const get = async (handler: unknown) => (await (handler as Run)((await eventFor(owner.user, { id: client, month: '1967-03' })) as never)) as Response;
     const csv = await get(getCsv);
     expect(Object.fromEntries(csv.headers)).toMatchObject({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="report-1967-03.csv"', 'cache-control': 'no-store' });
     expect(Buffer.from(await csv.arrayBuffer()).toString()).toBe(
       '\uFEFF"Date","Action","Platform","Community","Post","Post link","Own link"\r\n' +
-        `"1967-03-02","Comment","example.com","r/pools","Need a pool","${report.actions[0]!.url}",""\r\n` +
-        `"1967-03-20","Bid","example.com","","Wants a pool.","${report.actions[1]!.url}","https://pools.example/bid"\r\n`
+        `"1967-03-02","Comment","example.com","r/pools","Need a pool","${first}",""\r\n` +
+        `"1967-03-20","Bid","example.com","","Wants a pool.","${second}","https://pools.example/bid"\r\n`
     );
     const pdf = await get(getPdf);
     expect(Object.fromEntries(pdf.headers)).toMatchObject({ 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="report-1967-03.pdf"' });
@@ -315,15 +317,15 @@ describe('a client’s report', () => {
     // Asked for again, as from a second tab, it stays the same.
     await ask(reportActions.share, owner.user, params, {});
     expect((await shownTo(owner.user, client, '1967-03')).link).toBe(link);
-    const { outcome, logs } = await open(link!);
+    const { outcome, logs } = await open(link);
     expect(outcome).toEqual({ data: { report } });
-    expect(logs.raw()).not.toContain(new URL(link!).searchParams.get('token'));
+    expect(logs.raw()).not.toContain(new URL(String(link)).searchParams.get('token'));
     expect(await ask(reportActions.unshare, owner.user, params, {})).toEqual({ data: { shared: false } });
-    expect((await open(link!)).outcome).toEqual(DEAD_LINK);
+    expect((await open(link)).outcome).toEqual(DEAD_LINK);
     await ask(reportActions.share, owner.user, params, {});
     expect((await shownTo(owner.user, client, '1967-03')).link).not.toBe(link);
-    expect((await open(link!)).outcome).toEqual(DEAD_LINK);
-    const next = (await shownTo(owner.user, client, '1967-03')).link!;
+    expect((await open(link)).outcome).toEqual(DEAD_LINK);
+    const next = (await shownTo(owner.user, client, '1967-03')).link;
     await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: client });
     expect((await open(next)).outcome).toEqual(DEAD_LINK);
   });
@@ -391,7 +393,7 @@ describe('days and months', () => {
 
 describe('reportCsv', () => {
   /** Reads a file of quoted cells back, as spreadsheets do. */
-  const read = (csv: string) => csv.slice(1).split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/).slice(0, -1).map(row => [...row.matchAll(/"((?:[^"]|"")*)"/g)].map(([, text]) => text!.replaceAll('""', '"')));
+  const read = (csv: string) => csv.slice(1).split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/).slice(0, -1).map(row => [...row.matchAll(/"((?:[^"]|"")*)"/g)].map(([, text = '']) => text.replaceAll('""', '"')));
 
   it('keeps every title whole and never as a formula', async () => {
     const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', '＝', '＋', '－', '＠', 'a') }));
@@ -400,10 +402,10 @@ describe('reportCsv', () => {
       const [head, ...rows] = read(csv);
       expect(head).toHaveLength(7);
       expect(rows).toHaveLength(titles.length);
-      for (const [at, row] of rows.entries()) {
-        expect(row).toHaveLength(7);
-        const runs = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'].some(first => titles[at]!.startsWith(first));
-        expect(row[4]).toBe(runs ? `'${titles[at]}` : titles[at]);
+      for (const [at, title] of titles.entries()) {
+        expect(rows[at]).toHaveLength(7);
+        const runs = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'].some(first => title.startsWith(first));
+        expect(rows[at]?.[4]).toBe(runs ? `'${title}` : title);
       }
     }));
   });

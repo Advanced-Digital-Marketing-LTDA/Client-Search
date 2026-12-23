@@ -1,3 +1,4 @@
+import { single } from '../src/lib/server/db/rows.js';
 import { email, signInByLink } from './accounts.js';
 import { endMonth, giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
@@ -5,7 +6,7 @@ import { expect, test } from './fixtures.js';
 test('what is done for a client becomes its report of the month, to download and to share by a link', async ({ page, browser }) => {
   const user = email('reports');
   await signInByLink(page, user, 'new account');
-  const [post] = await giveFinds(user, ['Pool builder wanted']);
+  const post = single(await giveFinds(user, ['Pool builder wanted']));
   await page.goto('/app/clients/new');
   await page.getByLabel('Client name').fill('Acme Pools');
   await page.getByRole('button', { name: 'Save client' }).click();
@@ -35,20 +36,21 @@ test('what is done for a client becomes its report of the month, to download and
   await reports.getByRole('link').click();
   await expect(page.getByText('Final. Nothing in it changes any more.')).toBeVisible();
   // Fetched through the page's session, as in the privacy spec: a browser download skips the suite's X-Forwarded-For header.
-  const download = async (name: string) => (await page.request.get((await page.getByRole('link', { name }).getAttribute('href'))!)).body();
+  const download = async (name: string) => (await page.request.get(String(await page.getByRole('link', { name }).getAttribute('href')))).body();
   const pdf = await download('Download as PDF');
-  expect(pdf.toString('latin1')).toContain(`(${post!})`);
-  expect((await download('Download as CSV')).toString()).toContain(`"Pool builder wanted","${post!}","https://example.com/bid"`);
+  expect(pdf.toString('latin1')).toContain(`(${post})`);
+  expect((await download('Download as CSV')).toString()).toContain(`"Pool builder wanted","${post}","https://example.com/bid"`);
 
   await page.getByRole('button', { name: 'Make a link' }).click();
   await expect(page.getByRole('status')).toContainText('The link is on.');
   const link = await page.getByLabel('Link to this report').inputValue();
   const visitor = await browser.newContext();
   const shared = await visitor.newPage();
-  expect((await shared.goto(link))!.headers()['cache-control']).toBe('no-store');
+  const opened = await shared.goto(link);
+  expect(opened?.headers()['cache-control']).toBe('no-store');
   await expect(shared.getByRole('heading', { level: 1 })).toHaveText(/^Acme Pools, [A-Z][a-z]+ 20\d\d$/);
   await expect(shared.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
-  await expect(shared.getByRole('link', { name: 'Pool builder wanted', exact: true })).toHaveAttribute('href', post!);
+  await expect(shared.getByRole('link', { name: 'Pool builder wanted', exact: true })).toHaveAttribute('href', post);
   await expect(shared.getByRole('link', { name: 'See the bid on Pool builder wanted' })).toHaveAttribute('href', 'https://example.com/bid');
   await page.getByRole('button', { name: 'Turn the link off' }).click();
   await expect(page.getByRole('status')).toContainText('The link is off');
