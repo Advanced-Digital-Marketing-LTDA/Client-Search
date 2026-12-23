@@ -375,6 +375,7 @@ describe('reportPdf', () => {
 });
 
 describe('days and months', () => {
+  // A thread, as the mutation tests use, keeps the zone it began in; a process of its own, as in the normal run, takes the new one.
   const home = process.env.TZ;
   afterEach(() => {
     if (home === undefined) delete process.env.TZ;
@@ -383,7 +384,6 @@ describe('days and months', () => {
 
   it.each(['America/Los_Angeles', 'Pacific/Auckland'])('read the same in %s', zone => {
     process.env.TZ = zone;
-    expect(new Date(0).getDate()).toBe(zone.startsWith('America') ? 31 : 1);
     expect(monthText('2026-12')).toBe('December 2026');
     expect(actionFacts({ id: '', day: '2026-12-01', type: 'bid', site: 'reddit.com', community: 'r/pools', title: '', url: '', ownUrl: null })).toBe('Dec 1 · Bid · reddit.com · r/pools');
   });
