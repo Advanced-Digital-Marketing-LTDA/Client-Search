@@ -531,7 +531,7 @@ async function callQuery(db: Database, settings: RunnerSettings, { logger, signa
     const outcome = await FREE_SEARCHES[provider]({ logger, endpoints: settings.sources, signal, timeoutMs: CALL_TIMEOUT_MS, now }, span);
     return { found: outcome.finds.map(({ source, ...find }) => ({ ...find, site: source })), calls: 0, postsFetched: 0, unread: outcome.failures.map(failure => failure.at) };
   }
-  // Every recipient of a query on the app's keys was on them when the run began. One whose plan changed since fails this attempt, so no one's own key pays for others.
+  // Every recipient of a query on the app's keys was on them when the run began, and pays for it as it was then. If the one whose key is asked for has its own since, this attempt fails, so no one's own key pays for others.
   const keySource = query.workspaceId === null ? 'app' : 'workspace';
   const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now, keySource }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites });
   return { found: outcome.finds, calls: outcome.calls, postsFetched: outcome.postsFetched, unread: [] };
