@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { accountOf, subscribed, waitForCredits, type BillingAccount } from '#lib/server/billing/accounts.js';
-import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
+import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, whyNotOpened, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
 import { creditsLeft, grantsOf } from '#lib/server/billing/credits.js';
 import { placesFor } from '#lib/server/billing/lifetime.js';
 import { openPortal } from '#lib/server/billing/portal.js';
@@ -94,15 +94,7 @@ const topUpForm = z.object({
 });
 const buyForm = z.object({ product: z.enum(PRODUCT_IDS, 'Pick a plan or a pack.') });
 
-/** Why a checkout was not opened. */
-const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
-  subscribed: 'You already have the monthly plan.',
-  lifetime: 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.',
-  'sold-out': 'Every lifetime place is taken.',
-  opening: 'A checkout for this is opening already. Try again in five minutes.'
-};
-
-const refused = (why: keyof typeof NOT_OPENED) => formError(409, NOT_OPENED[why]);
+const refused = (why: Exclude<CheckoutStart, URL>) => formError(409, whyNotOpened(why));
 
 /** Says that Stripe's page could not be opened. Throws what is no failure of Stripe's. */
 function stripeFailed({ locals }: RequestEvent, workspace: OwnedWorkspace, err: unknown): FormFailure {

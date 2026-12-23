@@ -19,7 +19,7 @@ const payments = z.object({ data: z.array(z.object({ invoice: id })) });
 const stopBuying = ({ db, logger }: Desk, workspaceId: string) => turnOffTopUps(db, logger, workspaceId, 'a payment was refunded');
 
 /** Takes back the credits of an automatic top-up, once, after adding them when that was not done yet. */
-async function undoTopUp(desk: Desk, topUpId: string, paymentId: string): Promise<void> {
+async function undoTopUp(desk: Desk, { topUpId, paymentId }: { topUpId: string; paymentId: string }): Promise<void> {
   const { db, logger, now } = desk;
   const [topUp] = await db.select().from(topUps).where(eq(topUps.id, topUpId));
   if (!topUp) return logger.info({ topUpId }, 'Refund changes nothing: its top-up is no workspace’s');
@@ -55,7 +55,7 @@ async function undoCheckout(desk: Desk, checkout: Checkout): Promise<void> {
 }
 
 /** Takes back the credits of a month of the plan, once. */
-async function undoMonth(desk: Desk, workspaceId: string, invoiceId: string): Promise<void> {
+async function undoMonth(desk: Desk, { workspaceId, invoiceId }: { workspaceId: string; invoiceId: string }): Promise<void> {
   const { db, logger, now } = desk;
   const source = SOURCES.invoice(invoiceId);
   const notRefunded = and(eq(creditEntries.source, source), isNull(creditEntries.refundedAt));
@@ -83,7 +83,7 @@ async function undoMonthPaid(desk: Desk, paymentIntent: string): Promise<void> {
   const { data: [payment] } = await ask(logger, 'find the invoice of a payment', payments, stripe => stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntent }, limit: 1 }));
   const workspaceId = payment ? await settleInvoice(db, ask, logger, payment.invoice, now) : null;
   if (!payment || workspaceId === null) return logger.info({ paymentIntent }, 'Refund changes nothing: its payment bought nothing here');
-  await undoMonth(desk, workspaceId, payment.invoice);
+  await undoMonth(desk, { workspaceId, invoiceId: payment.invoice });
 }
 
 /** Takes back what a payment that was returned to its buyer had bought. One that bought nothing here changes nothing. */
@@ -92,7 +92,7 @@ async function undoPayment(desk: Desk, paymentIntent: string | null): Promise<vo
   if (paymentIntent === null) return logger.info('Refund changes nothing: its charge is of no payment');
   const { metadata } = await ask(logger, 'read a payment', z.object({ metadata: z.record(z.string(), z.string()) }), stripe => stripe.paymentIntents.retrieve(paymentIntent));
   const topUp = z.uuid().safeParse(metadata[TOP_UP_MARK]);
-  if (topUp.success) return undoTopUp(desk, topUp.data, paymentIntent);
+  if (topUp.success) return undoTopUp(desk, { topUpId: topUp.data, paymentId: paymentIntent });
   const checkout = await checkoutPaidIn(desk, paymentIntent);
   // The monthly plan's payments are its invoices'.
   if (checkout && checkout.product !== 'monthly') return undoCheckout(desk, checkout);

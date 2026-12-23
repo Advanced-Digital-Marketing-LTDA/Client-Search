@@ -129,6 +129,14 @@ export async function settleCheckout(db: Database, ask: AskStripe, logger: Logge
 const MODES = { monthly: 'subscription', lifetime: 'payment', pack: 'payment', card: 'setup' } as const;
 
 export type CheckoutStart = URL | 'subscribed' | 'lifetime' | 'sold-out' | 'opening';
+const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
+  subscribed: 'You already have the monthly plan.',
+  lifetime: 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.',
+  'sold-out': 'Every lifetime place is taken.',
+  opening: 'A checkout for this is opening already. Try again in five minutes.'
+};
+/** What the user is told when a checkout was not opened. */
+export const whyNotOpened = (why: Exclude<CheckoutStart, URL>) => NOT_OPENED[why];
 
 /** Whose checkout it is and what it is for. */
 interface Buying {
