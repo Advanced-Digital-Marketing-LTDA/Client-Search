@@ -4,6 +4,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { communityKey, communityOf } from '../search/communities.js';
 import { SITE_IDS, siteOf } from '../search/sites.js';
+import type { FreeSourceId } from './sources/source.js';
 import type { ActionType } from './actions.js';
 import { dayAt } from './alerts/schedule.js';
 import type { Database, Queryable } from './db/client.js';
@@ -126,11 +127,18 @@ export function groupOf(url: string): string | null {
   return key?.includes('/') ? communityOf(key).name : null;
 }
 
+/** The communities whose finds come from a free source, by their keys. */
+const FREE_SITES: Partial<Record<string, FreeSourceId>> = { 'bsky.app': 'bluesky', 'news.ycombinator.com': 'hackernews' };
+
 /** The site an ordinary post is on, called as finds call it, or by its address when they have no name for it. */
 function siteName(link: string): string {
   const url = new URL(link);
   const site = siteOf(url, SITE_IDS);
-  return site === null || site === 'web' ? url.hostname.replace(/^www\./, '') : site;
+  if (site !== null && site !== 'web') return site;
+  // Ordinary posts are only ever looked for in communities, so one on no site known here is on a Mastodon server, which goes by its address.
+  const key = communityKey({ url: link, site: 'mastodon' });
+  if (key === url.hostname && communityOf(key).name === key) return 'mastodon';
+  return FREE_SITES[key ?? ''] ?? url.hostname.replace(/^www\./, '');
 }
 
 /** What was done for a client in a month, in order, and in which communities; `ratios` are those kept with a final report, and undefined takes the ones set now. */

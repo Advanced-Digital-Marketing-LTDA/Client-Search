@@ -1,4 +1,6 @@
 User-agent: *
 # Google reads here which Android app the site vouches for.
 Allow: /.well-known/assetlinks.json
+# Shared reports ask not to be listed, which a search engine only learns by reading them.
+Allow: /reports
 Disallow: /
