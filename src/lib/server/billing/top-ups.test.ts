@@ -12,6 +12,7 @@ import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
+import { settleCheckout } from './checkouts.js';
 import { creditBalance, lockCredits, RUN_HOLD } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
@@ -137,6 +138,26 @@ describe('turning it on as something else happens', () => {
     });
     expect(await saveTopUp(db, buying, quiet(), ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, usual, new Date())).toBe('lifetime');
     expect((await accountOf(db, id))!.topUpSince).toBeNull();
+  });
+
+  it('leaves alone the card the user changed to while a slower settling of the checkout was under way', async () => {
+    const { id } = await newWorkspace(db);
+    await set(id);
+    const checkout = await openCard(id);
+    stripe.pay(checkout.sessionId!);
+    const customer = stripe.customers.get((await accountOf(db, id))!.customerId)!;
+    const slower = around({
+      'read a saved card': async ask => {
+        const card = await ask();
+        await settle(checkout);
+        customer.invoice_settings.default_payment_method = 'pm_card_mastercard';
+        return card;
+      }
+    });
+    expect(await settleCheckout(db, slower, quiet(), checkout, new Date())).toEqual({ open: false, outcome: 'paid' });
+    expect(customer.invoice_settings.default_payment_method).toBe('pm_card_mastercard');
+    expect(await stateOf(id)).toMatchObject({ on: true });
+    await turnOff(id);
   });
 
   it('fails, and says why in the logs, when Stripe names no card it saved', async () => {

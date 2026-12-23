@@ -61,11 +61,12 @@ async function close(db: Database, logger: Logger, checkout: Checkout, outcome: 
   return { open: false, outcome };
 }
 
-/** Has Stripe charge the card saved in a checkout from now on. */
-async function keepCard(db: Database, ask: AskStripe, logger: Logger, workspaceId: string, setupId: string): Promise<void> {
+/** Has Stripe charge the card saved in a checkout from now on, unless the checkout was closed meanwhile: its user may have changed to another card since. */
+async function keepCard(db: Database, ask: AskStripe, logger: Logger, { id: checkoutId, workspaceId }: Checkout, setupId: string): Promise<void> {
   const { payment_method: card } = await ask(logger, 'read a saved card', z.object({ payment_method: z.string().min(1) }), stripe => stripe.setupIntents.retrieve(setupId));
   const account = await accountOf(db, workspaceId);
   if (account === null) return logger.info({ workspaceId }, 'Saved card left alone: its workspace was deleted');
+  if ((await db.$count(checkouts, and(eq(checkouts.id, checkoutId), isNull(checkouts.closedAt)))) === 0) return logger.info({ checkoutId, workspaceId }, 'Saved card left alone: its checkout was closed meanwhile');
   await ask(logger, 'keep a card', z.object({ id: z.string() }), stripe => stripe.customers.update(account.customerId, { invoice_settings: { default_payment_method: card } }));
 }
 
@@ -97,7 +98,7 @@ async function settlePaid(db: Database, ask: AskStripe, logger: Logger, checkout
       logger.error({ checkoutId, workspaceId }, 'Checkout complete but Stripe names no card it saved');
       throw new StripeFailed(`Checkout ${checkoutId} saved no card`, undefined);
     }
-    await keepCard(db, ask, logger, workspaceId, paid.setup_intent);
+    await keepCard(db, ask, logger, checkout, paid.setup_intent);
     return close(db, logger, checkout, 'paid', now, tx => startTopUps(tx, logger, workspaceId, now));
   }
   const { kind, credits } = PRODUCTS[product];
