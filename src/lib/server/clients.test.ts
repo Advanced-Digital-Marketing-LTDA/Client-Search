@@ -1,38 +1,62 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
-import { deleteClient, saveClient } from './clients.js';
-import { actions, clientDays, clients, clientTasks, MOST_TASKS, notifications, searches, workspaceFinds } from './db/schema.js';
+import { deleteClient, saveClient, type OwnClient } from './clients.js';
+import { single } from './db/rows.js';
+import { actions, clientDays, clients, clientTasks, MOST_TASKS, notifications, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { newOwner } from './testing/alerts.js';
 import { appConnection } from './testing/database.js';
 import { newFind } from './testing/finds.js';
-import { sessionsWaitingForLock } from './testing/locks.js';
+import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 
 const { db, pool } = appConnection();
-const changing = appConnection('clientsearch-client-change');
+const WAITER = 'clientsearch-client-change';
+const changing = appConnection(WAITER);
 afterAll(() => Promise.all([pool.end(), changing.pool.end()]));
+
+const far = new Date('2460-01-01T00:00:00.000Z');
+/** Starts a change of a client that picks these searches, on a pool whose waits can be told apart. */
+const startChange = (change: string, own: OwnClient, searchIds: string[]) => {
+  const { logger } = captureLogs();
+  if (change === 'deleting') return deleteClient(changing.db, logger, own);
+  return saveClient({ db: changing.db, logger, now: new Date('2459-01-01T00:00:00.000Z') }, own, { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, searchIds, hadIds: searchIds });
+};
+const addClient = async (workspaceId: string) => single(await db.insert(clients).values({ workspaceId, name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: far }).returning({ id: clients.id })).id;
 
 it.each(['deleting', 'saving'])('%s a client locks its searches in one order, however they are stored', async change => {
   const { workspaceId } = await newOwner(db);
-  const [client] = await db.insert(clients).values({ workspaceId, name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
+  const clientId = await addClient(workspaceId);
   const [first, second] = [randomUUID(), randomUUID()].sort() as [string, string];
-  for (const id of [second, first]) await db.insert(searches).values({ id, workspaceId, clientId: client!.id, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: new Date() });
-  let changed!: Promise<unknown>;
-  await db.transaction(async tx => {
-    await tx.select().from(searches).where(eq(searches.id, first)).for('update');
-    const { logger } = captureLogs();
-    const own = { workspaceId, clientId: client!.id };
-    changed = change === 'deleting' ? deleteClient(changing.db, logger, own) : saveClient({ db: changing.db, logger, now: new Date('2459-01-01T00:00:00.000Z') }, own, { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, searchIds: [second, first], hadIds: [second, first] });
-    await expect.poll(() => sessionsWaitingForLock(db, 'clientsearch-client-change', searches), { timeout: 4000 }).toBe(1);
-    await tx.select().from(searches).where(eq(searches.id, second)).for('update', { noWait: true });
+  for (const id of [second, first]) await db.insert(searches).values({ id, workspaceId, clientId, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: new Date() });
+  const changed = await whileHeld<unknown>(db, {
+    first: tx => tx.select().from(searches).where(eq(searches.id, first)).for('update'),
+    waiter: WAITER,
+    table: searches,
+    later: () => startChange(change, { workspaceId, clientId }, [second, first]),
+    then: tx => tx.select().from(searches).where(eq(searches.id, second)).for('update', { noWait: true })
   });
-  expect(await changed).toBe(change === 'deleting' ? true : client!.id);
+  expect(changed).toBe(change === 'deleting' ? true : clientId);
   expect(await db.$count(searches, eq(searches.workspaceId, workspaceId))).toBe(2);
 });
 
+it.each(['deleting', 'saving'])('%s a client waits for the deletion of the account rather than deadlock with it', async change => {
+  const { workspaceId } = await newOwner(db);
+  const clientId = await addClient(workspaceId);
+  const changed = await whileHeld<unknown>(db, {
+    first: tx => tx.select().from(workspaces).where(eq(workspaces.id, workspaceId)).for('update'),
+    waiter: WAITER,
+    table: workspaces,
+    later: () => startChange(change, { workspaceId, clientId }, []),
+    then: async tx => {
+      await tx.select().from(clients).where(eq(clients.id, clientId)).for('update', { noWait: true });
+      await tx.delete(workspaces).where(eq(workspaces.id, workspaceId));
+    }
+  });
+  expect(changed).toBe(change === 'deleting' ? false : null);
+});
+
 describe('the database', () => {
-  const far = new Date('2460-01-01T00:00:00.000Z');
   const client = { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: far };
   const search = { name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: far } as const;
   const refusal = (constraint: string) => ({ cause: { constraint } });

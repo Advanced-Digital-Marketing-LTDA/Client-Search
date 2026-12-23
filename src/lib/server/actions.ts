@@ -2,9 +2,10 @@ import { and, eq, isNull, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
+import { holdWorkspace } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
-import { actions, actionType, clients, communityPosts, findStatus, workspaceFinds, workspaces } from './db/schema.js';
+import { actions, actionType, clients, communityPosts, findStatus, workspaceFinds } from './db/schema.js';
 import { isFinal } from './reports.js';
 
 export type ActionType = (typeof actionType.enumValues)[number];
@@ -68,9 +69,6 @@ async function holdFind(tx: Queryable, { workspaceId, findId }: OwnFind, now: Da
 /** Holds a workspace's ordinary post, so two changes at once follow each other. One its user took off the list counts as none. */
 export const holdPost = async (tx: Queryable, { workspaceId, postId }: OwnPost): Promise<boolean> =>
   (await tx.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), isNull(communityPosts.dismissedAt))).for('update')).length > 0;
-
-/** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
-const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
 
 /** Holds what something is done about. False when the workspace has none. */
 const holdTarget = (tx: Queryable, target: Target, now: Date) => ('findId' in target ? holdFind(tx, target, now) : holdPost(tx, target));

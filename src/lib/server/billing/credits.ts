@@ -46,6 +46,9 @@ export async function releaseHeld(tx: Queryable, reason: typeof REPLY_HOLD | typ
 /** Makes every other change to a workspace's plan and credits wait until this transaction ends, as runs and reply ideas do. */
 export const lockCredits = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
 
+/** Holds a workspace, so it is not deleted and none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
+export const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
   const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD]);
