@@ -526,6 +526,24 @@ describe('findTaskPosts', () => {
     expect(await creditBalance(db, own.workspaceId)).toBe(5);
   });
 
+  it('is not tried again on a key that was turned down, which would search in vain each time, and the logs say so', async () => {
+    const own = await ready();
+    const refusals = [
+      () => outside.answer(PERPLEXITY, { status: 401, body: 'no' }),
+      () => {
+        outside.answer(PERPLEXITY, found('a'));
+        outside.answer(MESSAGES_PATH, { status: 401, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'authentication_error', message: 'No.' } } });
+      }
+    ];
+    for (const refuse of refusals) {
+      refuse();
+      const logs = captureLogs();
+      await findTaskPosts(contextOf({}, logs), { ...own, needed: 1 });
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, communityId: own.communityId, msg: 'Posts not looked for before sales tasks: a key was turned down' }));
+      expect(await creditBalance(db, own.workspaceId)).toBe(5);
+    }
+  });
+
   it('is a job of the worker, which fails when the search does, so it is tried again', async () => {
     const own = await ready();
     await db.update(communities).set({ refreshedAt: null }).where(eq(communities.id, own.communityId));

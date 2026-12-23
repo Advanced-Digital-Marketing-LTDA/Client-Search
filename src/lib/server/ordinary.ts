@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
 import { communityOf } from '../search/communities.js';
 import { actionForm, holdPost, type OwnPost } from './actions.js';
-import { ClaudeDeclined } from './ai/claude.js';
+import { ClaudeDeclined, ClaudeKeyRefused } from './ai/claude.js';
 import { pickOrdinary } from './ai/ordinary.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
@@ -20,7 +20,7 @@ import { inReport } from './reports.js';
 import { creditsFor, findLink } from './runner/plan.js';
 import { CALL_TIMEOUT_MS, countUsage } from './runner/runs.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
-import { searchCommunity, type Find } from './search/run.js';
+import { searchCommunity, SearchStopped, type Find } from './search/run.js';
 import { HOUR_MS } from './search/window.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */
@@ -193,7 +193,8 @@ const taskPosts = z.object({ workspaceId: z.uuid(), communityId: z.uuid(), neede
 /**
  * Looks for ordinary posts in a community when it has fewer to answer than a client's sales tasks need. It does not when
  * stealth mode was turned off, its user never said what they can talk about there, or it was searched within `LOOK_AGAIN_MS`.
- * Throws, after logging, as `refreshPosts` does, and when another search there got in its way, so it is tried again.
+ * Throws, after logging, as `refreshPosts` does, and when another search there got in its way, so it is tried again; not
+ * when a key was turned down, which it logs.
  */
 export async function findTaskPosts(context: RefreshContext, payload: unknown): Promise<void> {
   const { db, logger, clock } = context;
@@ -206,10 +207,25 @@ export async function findTaskPosts(context: RefreshContext, payload: unknown): 
     logger.info({ workspaceId, communityId, found: community !== undefined, noTopic: topic === null, recent, waiting, needed }, 'No posts looked for before sales tasks');
     return;
   }
-  const refreshed = await refreshPosts(context, workspaceId, communityId, topic);
-  if (refreshed === 'busy' || refreshed === 'lost') throw new Error(`Another search for posts in community ${communityId} got in the way of the one before its sales tasks`);
-  if (typeof refreshed === 'string') logger.warn({ workspaceId, communityId, needed, waiting, why: refreshed }, 'Posts not looked for before sales tasks');
-  else logger.info({ workspaceId, communityId, needed, waiting, ...refreshed }, 'Posts looked for before sales tasks');
+  const about = { workspaceId, communityId, needed, waiting };
+  try {
+    logTaskPosts(logger, about, await refreshPosts(context, workspaceId, communityId, topic));
+  } catch (err) {
+    if (!turnedDown(err)) throw err;
+    // Trying again would only call the search service again; the next day's tasks do.
+    logger.error({ ...about, err }, 'Posts not looked for before sales tasks: a key was turned down');
+  }
+}
+
+/** Whether a search service or Claude turned its key down. */
+const turnedDown = (err: unknown) => err instanceof ClaudeKeyRefused || (err instanceof SearchStopped && err.keyRefused);
+
+/** Logs how a look for posts before sales tasks ended. Throws when it is worth another try. */
+function logTaskPosts(logger: Logger, about: { workspaceId: string; communityId: string; needed: number; waiting: number }, refreshed: Refreshed): void {
+  if (refreshed === 'busy') throw new Error(`Another search for posts in community ${about.communityId} got in the way of the one before its sales tasks`);
+  if (refreshed === 'lost') throw new Error(`The search for posts in community ${about.communityId} before its sales tasks took too long, or the community was deleted`);
+  if (typeof refreshed === 'string') logger.warn({ ...about, why: refreshed }, 'Posts not looked for before sales tasks');
+  else logger.info({ ...about, ...refreshed }, 'Posts looked for before sales tasks');
 }
 
 /** Gives back the credits held for searches for ordinary posts whose server stopped, and lets their communities be searched again. The worker runs it. */

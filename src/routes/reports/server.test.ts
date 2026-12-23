@@ -379,14 +379,22 @@ describe('a client’s report', () => {
       expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ actions: [{ sales: true }], communities: [] });
     });
 
-    it('names a site finds have no name for by its address', async () => {
+    it.each([
+      ['https://www.pools.example/@ana/2', 'mastodon', 'mastodon'],
+      ['https://bsky.app/profile/ana/post/2', 'bluesky', 'bluesky'],
+      ['https://news.ycombinator.com/item?id=2', 'hackernews', 'hackernews'],
+      ['https://www.quora.com/a-question', 'web', 'forums'],
+      // Finds have no name for these.
+      ['https://www.instagram.com/p/2/', 'web', 'instagram.com'],
+      ['https://www.linkedin.com/groups/9/2', 'web', 'linkedin.com']
+    ])('calls the site of an ordinary post as finds from there do: %s found as %s is on %s', async (url, foundAs, site) => {
       const owner = await newOwner();
       const client = await newClient(owner);
-      const community = { workspaceId: owner.workspaceId, communityId: await joinAt(db(), owner.workspaceId, 'https://www.pools.example/@ana/1', 'mastodon') };
-      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId: owner.workspaceId, postId: await addPost(db(), community, 'm', { url: 'https://www.pools.example/@ana/2' }) }, { type: 'reply', clientId: client, ownUrl: null });
+      const community = { workspaceId: owner.workspaceId, communityId: await joinAt(db(), owner.workspaceId, url, foundAs) };
+      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId: owner.workspaceId, postId: await addPost(db(), community, 'm', { url }) }, { type: 'reply', clientId: client, ownUrl: null });
       // A month of ordinary interactions alone gets its final report too.
       await make('1967-06-02T12:00:00Z');
-      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ final: true, actions: [{ sales: false, site: 'pools.example' }], communities: [{ sales: 0, ordinary: 1, ratio: 5 }] });
+      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ final: true, actions: [{ sales: false, site }], communities: [{ sales: 0, ordinary: 1, ratio: 5 }] });
     });
   });
 
