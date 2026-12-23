@@ -19,6 +19,7 @@ describe('the name of the Android app', () => {
   it('is the host backwards', () => {
     expect(packageNameOf('https://app.client-search.example')).toBe('example.client_search.app.clientsearch');
     expect(packageNameOf('https://4.example:8443')).toBe('example.N4.clientsearch');
+    expect(packageNameOf('https://4.client-search.example')).toBe('example.client_search.N4.clientsearch');
     expect(packageNameOf('http://localhost:3000')).toBe('localhost.clientsearch');
   });
 });

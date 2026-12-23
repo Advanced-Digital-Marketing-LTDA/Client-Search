@@ -55,7 +55,7 @@
 
 <style>
   .lead { font-size: 1.15rem; color: var(--muted); }
-  .ways { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); margin-bottom: 1rem; }
+  .ways { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); margin-bottom: 1rem; }
   h2 { margin-top: 0; }
   ol { padding-left: 1.25rem; }
 </style>

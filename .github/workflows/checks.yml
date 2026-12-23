@@ -248,8 +248,9 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
           export ANDROID_KEYSTORE_PASSWORD
           new_keystore() {
+            local name=$1
             rm -f "$ANDROID_KEYSTORE"
-            keytool -genkeypair -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch -keyalg RSA -keysize 4096 -validity 30 -dname "CN=$1"
+            keytool -genkeypair -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch -keyalg RSA -keysize 4096 -validity 30 -dname "CN=$name"
           }
           new_keystore ClientSearch
           ANDROID_CERT_SHA256=$(keytool -list -v -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch | sed -n 's/^[[:space:]]*SHA256: //p')

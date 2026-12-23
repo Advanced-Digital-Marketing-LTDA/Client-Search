@@ -2,9 +2,9 @@
 
 `/install` says how to put ClientSearch on a phone or computer. It is one web app everywhere: iPhones and iPads add it from Safari, computers from Chrome or Edge, and Android phones from Chrome or with the Android app file.
 
-The Android app opens the web app full screen in the phone's own browser (a [Trusted Web Activity](https://developer.chrome.com/docs/android/trusted-web-activity)), so it always shows what the site shows and needs a new version only when something under `android/` changes. Links to the site, such as the one that signs in by email, open in the app, and notifications come from it.
+The Android app opens the web app full screen in the phone's own browser (a [Trusted Web Activity](https://developer.chrome.com/docs/android/trusted-web-activity)), so it always shows what the site shows. It needs a new version only when something under `android/`, its icons (`static/icon-maskable-512.png` and `static/badge-96.png`) or the server's `ORIGIN` changes. Links to the site, such as the one that signs in by email, open in the app, and notifications come from it.
 
-Each server has its own app, because the app holds the server's address. Its package name is the host backwards with `clientsearch` at the end: `app.clientsearch.example` gives `example.clientsearch.app.clientsearch`. A new `ORIGIN` therefore needs a new app.
+Each server has its own app, because the app holds the server's address. Its package name is the host backwards with `clientsearch` at the end: `app.clientsearch.example` gives `example.clientsearch.app.clientsearch`. Android takes only letters, digits and underscores there, and a letter first in each part, so a dash becomes `_` and a part that starts with a digit gets `N` in front: `4.client-search.example` gives `example.client_search.N4.clientsearch`. A new `ORIGIN` therefore needs a new app.
 
 ## Set it up once
 

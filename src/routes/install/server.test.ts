@@ -15,7 +15,7 @@ it('offers the Android app to a visitor who is not signed in', async () => {
   expect(await outcomeOf(async () => load((await webEvent(app.connection, '/install')) as never))).toEqual({ data: { download } });
 });
 
-it('vouches for the app of its own host, signed with its certificate, and for no other', async () => {
+it('vouches for the app of its own host, signed with its certificate', async () => {
   const response = await GET((await webEvent(app.connection, '/.well-known/assetlinks.json')) as never);
   expect(response.headers.get('content-type')).toBe('application/json');
   expect(await response.json()).toEqual([{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: 'example.search.my.clientsearch', sha256_cert_fingerprints: [TEST_CERTIFICATE] } }]);

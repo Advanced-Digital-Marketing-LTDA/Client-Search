@@ -82,4 +82,12 @@ dependencyLocking {
 
 dependencies {
     implementation(libs.androidbrowserhelper)
+    constraints { implementation(libs.guava.android) }
+}
+
+// The tool that runs lint while the app is built, and is not in it.
+configurations.matching { it.name == "androidLintTool" }.configureEach {
+    listOf(libs.bcpkix, libs.bcprov, libs.bcutil, libs.commons.lang3, libs.guava.jre, libs.httpclient).forEach { newer ->
+        dependencyConstraints.add(project.dependencies.constraints.create(newer.get().toString()))
+    }
 }
