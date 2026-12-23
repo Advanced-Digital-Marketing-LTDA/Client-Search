@@ -7,6 +7,7 @@ import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { actionForm, LINK_LIMIT } from '#lib/server/actions.js';
+import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
@@ -353,7 +354,7 @@ describe('a find’s page', () => {
 
 describe('marking a find done', () => {
   const CLIENT = { tasksPerDay: 1, hour: 9, timeZone: 'Pacific/Kiritimati', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') };
-  const addClient = async (user: User, name = 'Acme', timeZone = CLIENT.timeZone) => (await db().insert(clients).values({ ...CLIENT, name, timeZone, workspaceId: await workspaceIdOf(user) }).returning({ id: clients.id }))[0]!.id;
+  const addClient = async (user: User, name = 'Acme', timeZone = CLIENT.timeZone) => single(await db().insert(clients).values({ ...CLIENT, name, timeZone, workspaceId: await workspaceIdOf(user) }).returning({ id: clients.id })).id;
   const OWN = 'https://reddit.com/r/pools/comments/1/x/abc';
   const done = (user: User | undefined, id: string, form: Record<string, string> = {}, logs = captureLogs()) => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '', ...form }, logs });
   const undo = (user: User | undefined, id: string) => ask(findActions.undo, user, { id, form: {} });

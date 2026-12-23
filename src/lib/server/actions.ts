@@ -2,6 +2,7 @@ import { and, eq, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
+import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, actionType, clients, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 import { isFinal } from './reports.js';
@@ -37,17 +38,26 @@ export interface DoneFields {
   ownUrl: string | null;
 }
 
-const isOf = (workspaceId: string, findId: string) => and(eq(actions.workspaceId, workspaceId), eq(actions.findId, findId));
+/** A workspace's find. */
+export interface OwnFind {
+  workspaceId: string;
+  findId: string;
+}
+
+const isOf = ({ workspaceId, findId }: OwnFind) => and(eq(actions.workspaceId, workspaceId), eq(actions.findId, findId));
 
 /** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
 const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+
+/** The date something was done where its client is; null when it was for none. */
+const dayFor = (client: { timeZone: string } | undefined, doneAt: Date) => (client ? dayAt(doneAt, client.timeZone) : null);
 
 /**
  * Marks a workspace's find done now, or changes what was said of it and keeps when it was done. Refused as 'no-find' or
  * 'no-client' when the workspace has no such find or client, as 'final' when it is in a client's report, and as
  * 'client-final' when that month's report of the client it would move to is made. The logs never hold the link.
  */
-export async function markDone(db: Queryable, logger: Logger, workspaceId: string, findId: string, { type, clientId, ownUrl }: DoneFields, now: Date): Promise<'done' | 'no-find' | 'no-client' | 'final' | 'client-final'> {
+export async function markDone({ db, logger, now }: Books, { workspaceId, findId }: OwnFind, { type, clientId, ownUrl }: DoneFields): Promise<'done' | 'no-find' | 'no-client' | 'final' | 'client-final'> {
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
     const [client] = clientId === null ? [] : await tx.select({ timeZone: clients.timeZone }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
@@ -59,12 +69,11 @@ export async function markDone(db: Queryable, logger: Logger, workspaceId: strin
       .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)))
       .returning({ findId: workspaceFinds.findId });
     if (held.length === 0) return 'no-find';
-    const [before] = await tx.select().from(actions).where(isOf(workspaceId, findId));
+    const [before] = await tx.select().from(actions).where(isOf({ workspaceId, findId }));
     if (before && (await isFinal(tx, before))) return 'final';
     const doneAt = before?.doneAt ?? now;
     // What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since.
-    const day = before && before.clientId === clientId ? before.day : client ? dayAt(doneAt, client.timeZone) : null;
-    const fields = { type, clientId, ownUrl, doneAt, day };
+    const fields = { type, clientId, ownUrl, doneAt, day: before?.clientId === clientId ? before.day : dayFor(client, doneAt) };
     if (await isFinal(tx, fields)) return 'client-final';
     await tx.insert(actions).values({ workspaceId, findId, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, actions.findId], set: fields });
     return 'done';
@@ -77,7 +86,7 @@ export async function markDone(db: Queryable, logger: Logger, workspaceId: strin
 export async function undoDone(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<'undone' | 'missing' | 'final'> {
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
-    const [action] = await tx.select().from(actions).where(isOf(workspaceId, findId)).for('update');
+    const [action] = await tx.select().from(actions).where(isOf({ workspaceId, findId })).for('update');
     if (!action) return 'missing';
     if (await isFinal(tx, action)) return 'final';
     await tx.delete(actions).where(eq(actions.id, action.id));

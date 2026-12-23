@@ -126,8 +126,15 @@ async function actionsIn(db: Queryable, clientId: string, month: string): Promis
   return rows.map(({ title, summary, ...row }) => ({ ...row, title: title ?? summary, community: communityOf(row.url) }));
 }
 
+/** A month of a workspace's client. */
+export interface ClientMonth {
+  workspaceId: string;
+  clientId: string;
+  month: string;
+}
+
 /** What was done for a workspace's client in a month, with the key of the link that shares it, or null when the workspace has no such client or nothing was done then. */
-export async function reportOf(db: Queryable, logger: Logger, workspaceId: string, clientId: string, month: string): Promise<(Report & { shareKey: string | null }) | null> {
+export async function reportOf(db: Queryable, logger: Logger, { workspaceId, clientId, month }: ClientMonth): Promise<(Report & { shareKey: string | null }) | null> {
   const [client] = await db
     .select({ name: clients.name, madeAs: clientReports.clientName, shareKey: clientReports.shareKey })
     .from(clients)
@@ -148,7 +155,7 @@ export async function sharedReport(db: Queryable, logger: Logger, shareKey: stri
 }
 
 /** Turns the link that shares a final report of a workspace's client on or off. One turned off never works again. False when there is no such report. */
-export async function shareReport(db: Database, logger: Logger, workspaceId: string, clientId: string, month: string, on: boolean): Promise<boolean> {
+export async function shareReport(db: Database, logger: Logger, { workspaceId, clientId, month }: ClientMonth, on: boolean): Promise<boolean> {
   const own = db.select({ id: clients.id }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId)));
   const rows = await db
     .update(clientReports)
