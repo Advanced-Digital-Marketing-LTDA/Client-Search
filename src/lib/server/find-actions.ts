@@ -1,7 +1,7 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
 import { appServices } from './app.js';
-import { REPLY_CREDITS, replyIdea } from './assistant.js';
+import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
 import type { Database } from './db/client.js';
@@ -11,7 +11,7 @@ import { keepFind, markFind, searchThatFound, unhideFind } from './finds.js';
 import { limitForm, LIMITS } from './limits.js';
 import { rateFind } from './runner/scoring.js';
 import { takesCredits } from './search-builder.js';
-import { ownWorkspace } from './workspaces.js';
+import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
 /** A change to one find of a workspace; false when the workspace has no such find. */
 type FindChange = (db: Database, logger: Logger, workspaceId: string, findId: string, now: Date) => Promise<boolean>;
@@ -46,6 +46,22 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
   return changeFind(event, findId, relevant ? 'relevant' : 'irrelevant', rate, 'That find, or the search that brought it, is not there any more.');
 }
 
+/** What the user is told when a find gets no reply idea. */
+function noReply(why: Extract<ReplyIdea, string>, workspace: OwnedWorkspace) {
+  switch (why) {
+    case 'missing':
+      return formError(404, GONE);
+    case 'writing':
+      return formError(409, 'This reply idea is already being written. Reload the page in a minute.');
+    case 'no-key':
+      return formError(409, missingKeys(workspace, ['Claude']));
+    case 'no-credits':
+      return formError(409, `You have no credits left. A reply idea takes ${REPLY_CREDITS}.`);
+    case 'declined':
+      return formError(422, `Claude could not write a reply idea for this find.${takesCredits(appServices().keys, workspace) ? ' No credit was taken.' : ''}`);
+  }
+}
+
 /** Has Claude write a reply idea to a find of the signed-in user's own workspace, or gives the one it wrote before. */
 export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>, findId: string) {
   const { user } = signedIn(event);
@@ -55,18 +71,7 @@ export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' |
   try {
     const idea = await replyIdea(assistantContext(event), workspace.id, findId);
     if (typeof idea === 'object') return { reply: idea.text };
-    switch (idea) {
-      case 'missing':
-        return formError(404, GONE);
-      case 'writing':
-        return formError(409, 'This reply idea is already being written. Reload the page in a minute.');
-      case 'no-key':
-        return formError(409, missingKeys(workspace, ['Claude']));
-      case 'no-credits':
-        return formError(409, `You have no credits left. A reply idea takes ${REPLY_CREDITS}.`);
-      case 'declined':
-        return formError(422, `Claude could not write a reply idea for this find.${takesCredits(appServices().keys, workspace) ? ' No credit was taken.' : ''}`);
-    }
+    return noReply(idea, workspace);
   } catch (err) {
     const { status, message } = claudeProblem(event.locals.log, err, workspace, 'Try again in a minute.');
     return formError(status, message);

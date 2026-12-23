@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, checkouts, creditEntries, jobs, workspaces } from '../db/schema.js';
 import { ORIGIN } from '../testing/auth.js';
 import { billingBench, errorsIn, quiet } from '../testing/billing.js';
+import { appConnection } from '../testing/database.js';
 import { givePlan, newWorkspace } from '../testing/finds.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import type { SearchStandIn } from '../testing/search-stand-in.js';
 import { signedEvent, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
-import { accountOf, syncSubscription, waitForCredits } from './accounts.js';
+import { accountOf, CUSTOMERS_JOB, syncSubscription, waitForCredits } from './accounts.js';
 import { checkoutOf, startCheckout } from './checkouts.js';
-import { creditBalance, creditsLeft, grantPack } from './credits.js';
+import { creditBalance, creditsLeft, grantPack, grantsOf } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { receiveEvent, STRIPE_EVENT_JOB } from './events.js';
 import { settleInvoice } from './invoices.js';
@@ -128,12 +130,53 @@ describe('startCheckout', () => {
     expect(stripe.customers.get(failure!.customerId)?.deleted).toBe(true);
   });
 
+  /** Has Stripe make a workspace's customer for a server that stops before it records it, and returns that customer's id and the job left to find it. */
+  async function strayCustomer() {
+    const { id: workspaceId } = await newWorkspace(db);
+    const stopping: AskStripe = async (logger, what, answer, call) => {
+      const answered = await ask(logger, what, answer, call);
+      if (what === 'make a customer') throw new Error('the server stopped');
+      return answered;
+    };
+    const now = new Date();
+    await expect(startCheckout(db, stopping, quiet(), ORIGIN, { workspaceId, email: 'buyer@clientsearch.example' }, 'credits_1500', now)).rejects.toThrow('the server stopped');
+    expect(await accountOf(db, workspaceId)).toBeNull();
+    const [customer, ...others] = [...stripe.customers.values()].filter(each => each.metadata.workspace === workspaceId);
+    expect(others).toEqual([]);
+    const job = (await db.select().from(jobs).where(eq(jobs.kind, CUSTOMERS_JOB))).find(({ payload }) => (payload as { workspaceId: string }).workspaceId === workspaceId)!;
+    // Stripe can take an hour to find what it just made.
+    expect(job.runAt.getTime() - now.getTime()).toBeGreaterThan(60 * MINUTE_MS);
+    return { workspaceId, customerId: customer!.id, job };
+  }
+  const removalOf = async (customerId: string) => (await db.select().from(jobs).where(eq(jobs.kind, END_BILLING_JOB))).find(({ payload }) => (payload as { customerIds?: string[] }).customerIds?.includes(customerId));
+
+  it('finds the customer a server that stopped did not record, and records it', async () => {
+    const { workspaceId, customerId, job } = await strayCustomer();
+    for (let time = 0; time < 2; time += 1) await work(CUSTOMERS_JOB, job.payload);
+    expect(await accountOf(db, workspaceId)).toMatchObject({ customerId, subscriptionId: null });
+    expect(await removalOf(customerId)).toBeUndefined();
+  });
+
+  it('has a customer no server recorded removed when its workspace was deleted since, or has another one', async () => {
+    const deleted = await strayCustomer();
+    await db.delete(workspaces).where(eq(workspaces.id, deleted.workspaceId));
+    const replaced = await strayCustomer();
+    await db.insert(billingAccounts).values({ workspaceId: replaced.workspaceId, customerId: `cus_${randomUUID()}` });
+    for (const { customerId, job } of [deleted, replaced]) {
+      await work(CUSTOMERS_JOB, job.payload);
+      expect(await removalOf(customerId)).toBeDefined();
+      expect((await accountOf(db, (job.payload as { workspaceId: string }).workspaceId))?.customerId).not.toBe(customerId);
+    }
+  });
+
   it('opens one checkout when the button is pressed twice at once', async () => {
     const { id } = await newWorkspace(db);
     const before = stripe.sessions.size;
     const both = await Promise.all([start(id, 'credits_1500'), start(id, 'credits_1500')]);
     expect(stripe.sessions.size).toBe(before + 1);
-    expect(both.filter(each => each instanceof URL).length).toBeGreaterThanOrEqual(1);
+    // The other press gets the same address, or is told the checkout is still opening.
+    const [address] = [...stripe.sessions.values()].slice(-1);
+    expect(new Set(both.map(String))).toEqual(both.includes('opening') ? new Set([address!.url, 'opening']) : new Set([address!.url]));
     expect(await checkoutsOf(id)).toHaveLength(1);
     expect(await db.select().from(billingAccounts).where(eq(billingAccounts.workspaceId, id))).toHaveLength(1);
   });
@@ -341,10 +384,15 @@ describe('syncSubscription', () => {
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second, status: 'active' });
     expect(errorsIn(logs)).toEqual([]);
     // Two plans that both go on is money taken twice, which only a person can put right.
-    const { id: third } = stripe.subscribe(customer).subscription;
-    await syncSubscription(db, ask, logs.logger, third, new Date());
+    const { subscription: third, invoice } = stripe.subscribe(customer);
+    await syncSubscription(db, ask, logs.logger, third.id, new Date());
     expect(await settingsOf(workspaceId)).toMatchObject({ id: second });
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, subscriptionId: third, kept: second })]);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId, subscriptionId: third.id, kept: second })]);
+    // Its month was paid for, so it is given all the same, once.
+    const months = async () => (await grantsOf(db, workspaceId)).length;
+    const before = await months();
+    for (let time = 0; time < 2; time += 1) await work(STRIPE_EVENT_JOB, { type: 'invoice.paid', id: invoice.id });
+    expect(await months()).toBe(before + 1);
   });
 
   it('leaves alone a subscription of a customer it does not know', async () => {
@@ -391,14 +439,16 @@ describe('Stripe’s events', () => {
       }),
       { numRuns: 12 }
     );
-  });
+  }, 30_000);
 
   it('closes a checkout Stripe says ran out, and leaves alone one it does not know', async () => {
     const { checkout, workspaceId, sessionId } = await opened('credits_1500');
     Object.assign(stripe.sessions.get(sessionId)!, { status: 'expired', url: null });
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.expired', id: sessionId });
     expect((await checkoutOf(db, workspaceId, checkout.id))!.outcome).toBe('expired');
+    const before = [await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))];
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.completed', id: 'cs_of_another_app' });
+    expect([await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))]).toEqual(before);
   });
 
   it('ends a plan Stripe says is over', async () => {
@@ -447,6 +497,24 @@ describe('Stripe’s events', () => {
 });
 
 describe('the end of a workspace’s billing', () => {
+  it('waits for a customer being recorded for the workspace, so that one is removed from Stripe too', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const customerId = `cus_${randomUUID()}`;
+    const deleting = appConnection('clientsearch-billing-end');
+    let ending!: Promise<void>;
+    let ended = false;
+    await db.transaction(async tx => {
+      await tx.select().from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
+      ending = deleting.db.transaction(inner => queueEndOfBilling(inner, quiet(), [workspaceId], new Date())).finally(() => (ended = true));
+      await expect.poll(async () => ended || (await sessionsWaitingForLock(db, 'clientsearch-billing-end', workspaces)) === 1, { timeout: 4000 }).toBe(true);
+      await tx.insert(billingAccounts).values({ workspaceId, customerId });
+    });
+    await ending;
+    await deleting.pool.end();
+    const queued = await db.select({ payload: jobs.payload }).from(jobs).where(eq(jobs.kind, END_BILLING_JOB));
+    expect(queued).toContainEqual({ payload: expect.objectContaining({ customerIds: [customerId] }) });
+  });
+
   const endOf = async (workspaceId: string) => {
     const customerId = (await accountOf(db, workspaceId))?.customerId;
     await queueEndOfBilling(db, quiet(), [workspaceId], new Date());

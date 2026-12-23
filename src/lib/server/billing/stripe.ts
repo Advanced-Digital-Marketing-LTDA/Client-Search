@@ -23,6 +23,18 @@ export class StripeFailed extends Error {
 /** Makes one request to Stripe and returns the parts of its answer `answer` names. Throws a StripeFailed, after logging why. */
 export type AskStripe = <Answer extends z.ZodType>(logger: Logger, what: string, answer: Answer, ask: (stripe: Stripe) => Promise<unknown>) => Promise<z.infer<Answer>>;
 
+/** The error to throw, after logging it, when a request to Stripe failed. */
+function refusal(logger: Logger, what: string, err: unknown): unknown {
+  if (!(err instanceof Stripe.errors.StripeError)) {
+    logger.error({ err, what }, 'Stripe could not be asked');
+    return err;
+  }
+  // Its message can quote what was sent, such as an email address. The request id finds it all in Stripe's own log.
+  const { type, code, param, statusCode, requestId } = err;
+  logger.error({ what, type, code, param, status: statusCode, stripeRequestId: requestId }, 'Stripe did not do what it was asked');
+  return new StripeFailed(`Stripe failed to ${what}`, code);
+}
+
 /** Stripe as the hosted service's own account reaches it, at `endpoint`: Stripe itself, or a stand-in for it in tests. */
 export function stripeAt(endpoint: string, secretKey: string): AskStripe {
   const { protocol, hostname, port } = new URL(endpoint);
@@ -41,11 +53,7 @@ export function stripeAt(endpoint: string, secretKey: string): AskStripe {
     try {
       answered = await ask(stripe);
     } catch (err) {
-      if (!(err instanceof Stripe.errors.StripeError)) throw err;
-      // Its message can quote what was sent, such as an email address. The request id finds it all in Stripe's own log.
-      const { type, code, param, statusCode, requestId } = err;
-      logger.error({ what, type, code, param, status: statusCode, stripeRequestId: requestId }, 'Stripe did not do what it was asked');
-      throw new StripeFailed(`Stripe failed to ${what}`, code);
+      throw refusal(logger, what, err);
     }
     const fits = answer.safeParse(answered);
     if (!fits.success) {

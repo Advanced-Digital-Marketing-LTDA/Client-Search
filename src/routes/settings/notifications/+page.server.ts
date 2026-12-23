@@ -97,7 +97,7 @@ export const actions: Actions = {
       await takeStarts(db, event.locals.log, bot, now);
       if (await linkWaits(db, event.locals.log, user.id, form.data.code, now)) return { link: shown(form.data), waiting: true };
       const chat = await chatOf(db, event.locals.log, user.id);
-      return chat && chat.endedAt === null ? { connected: true } : formError(LINK_OVER, `That link does not work any more. Each one works once, for ${LINK_MINUTES} minutes. Connect Telegram again.`);
+      return chat?.endedAt === null ? { connected: true } : formError(LINK_OVER, `That link does not work any more. Each one works once, for ${LINK_MINUTES} minutes. Connect Telegram again.`);
     });
     // Any other failure leaves the link working, so the page goes on showing it.
     if (form.ok && 'status' in result && result.status !== LINK_OVER) return fail(result.status, { ...result.data, link: shown(form.data), waiting: false });

@@ -8,7 +8,7 @@ import type { Queryable } from '../db/client.js';
 import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, telegramChats, users, workspaceFinds } from '../db/schema.js';
 import { ALERTS_JOB, builtInSchedules, jobHandlers } from '../jobs/kinds.js';
 import { failAbandonedJobs, failJob, type ClaimedJob } from '../jobs/queue.js';
-import { createMailer } from '../mail/mailer.js';
+import { createMailer, MailNotSent } from '../mail/mailer.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { ORIGIN, uniqueEmail } from '../testing/auth.js';
 import { appConnection } from '../testing/database.js';
@@ -295,6 +295,27 @@ describe('sendAlert', () => {
     expect(logs.lines()).toMatchObject([{ level: 50, msg: 'Email alert given up: a worker stopped while sending it, so it may have arrived and is not sent again', notificationId: id }]);
     expect(await one(owner)).toMatchObject({ attemptedAt: now, sentAt: null, failedAt: later });
     expect(mailsTo(owner.email)).toEqual([]);
+  });
+
+  it('frees the finds of an email that was refused after it was given up, so the next email has them', async () => {
+    const { owner, search, now, id } = await queued();
+    const logs = captureLogs();
+    const later = after(now, HOUR_MS);
+    // The worker that took the job over gives the email up while the first one still waits for the mail server.
+    const refused = async () => {
+      await send(id, later, { attempt: 2 });
+      expect(await one(owner)).toMatchObject({ failedAt: later });
+      throw new MailNotSent('new finds', 'Try again later', undefined, 451, false);
+    };
+    await send(id, now, { settings: { ...alerts, mailer: { send: refused } }, logs });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 50, msg: 'Email alert dropped: the mail server refused it after it was given up, so its finds can go in another', notificationId: id, workspaceId: owner.workspaceId, err: { responseCode: 451 } });
+    expect(await one(owner)).toBeUndefined();
+    await db.update(searches).set({ emailNextAt: later }).where(eq(searches.id, search.id));
+    await dispatchAlerts(db, quiet(), later);
+    const again = await one(owner);
+    expect(again).toMatchObject({ attemptedAt: null, failedAt: null });
+    await send(again!.id, later);
+    expect(mailsTo(owner.email)).toHaveLength(1);
   });
 
   it.each([

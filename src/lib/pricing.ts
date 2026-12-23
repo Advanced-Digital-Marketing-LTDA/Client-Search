@@ -7,6 +7,14 @@ export const PLAN_CENTS = 1_399;
 export const LIFETIME_CENTS = 7_299;
 export const LIFETIME_PLACES = 1_000;
 
+/** What a workspace is told of the lifetime places: how many are left, and that its open checkout holds one. */
+export function placesText(places: number, holdsPlace: boolean): string {
+  const count = (value: number) => value.toLocaleString('en');
+  const left = `${count(places)} of ${count(LIFETIME_PLACES)} places left.`;
+  if (holdsPlace) return `Your open checkout holds a place for you. ${places > 0 ? left : 'All other places are taken.'}`;
+  return places > 0 ? left : `All ${count(LIFETIME_PLACES)} places are taken.`;
+}
+
 export interface CreditPack {
   credits: number;
   cents: number;
@@ -32,7 +40,7 @@ export function packsFor(credits: number): { packs: { pack: CreditPack; count: n
       return { packs: PACKS.map((pack, at) => ({ pack, count: counts[at]! })).filter(each => each.count > 0), cents: PACKS.reduce((sum, pack, at) => sum + pack.cents * counts[at]!, 0) };
     })
   );
-  return choices.sort((one, other) => one.cents - other.cents)[0]!;
+  return choices.toSorted((one, other) => one.cents - other.cents)[0]!;
 }
 
 /** What a month of `credits` takes beyond the monthly plan: the credits over it or left in it, and the packs that cover what is over. */

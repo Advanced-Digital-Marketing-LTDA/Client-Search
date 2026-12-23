@@ -20,6 +20,7 @@ import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE }
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
+import { SCORES_AT_A_TIME } from './scoring.js';
 import { deleteSearch, moveSearches, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
@@ -295,7 +296,8 @@ describe('updateSearch', () => {
     const logs = captureLogs();
     expect(await update(stranger, searchId, search(), updatedAt, logs)).toBe(false);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ msg: 'Search changed', workspaceId: stranger, searchId, found: false }));
-    expect(await update(workspaceId, randomUUID(), search(), updatedAt)).toBe(false);
+    // Also in a workspace that has no key for what it asks.
+    for (const owner of [workspaceId, await newWorkspace(updatedAt)]) expect(await update(owner, randomUUID(), search(), updatedAt)).toBe(false);
     await expect(update(workspaceId, searchId, search({ phrases: [] }), updatedAt)).rejects.toThrow(/phrases/);
     const refused = await update(workspaceId, searchId, search({ routes: [{ provider: 'tavily', sites: ['reddit'] }] }), updatedAt).catch((err: unknown) => err);
     expect(refused).toBeInstanceOf(NoProviderKey);
@@ -327,14 +329,17 @@ describe('moveSearches', () => {
     const now = nextNow();
     const cases = [
       { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 2 },
+      // Its look-back was queued and not made yet.
+      { savedDaysAgo: 2, lookedBack: true, queued: true, moves: [0], since: 7 },
       { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 2 },
       { savedDaysAgo: 45, lookedBack: true, moves: [0], since: 30 },
       { savedDaysAgo: 2, lookedBack: false, moves: [1, 0], since: 7 }
     ];
-    for (const { savedDaysAgo, lookedBack, moves, since } of cases) {
+    for (const { savedDaysAgo, lookedBack, queued, moves, since } of cases) {
       const savedAt = daysBefore(now, savedDaysAgo);
       const { workspaceId, searchId } = await paidFor(search({ lookBack: '7d', frequency: '7d' }), savedAt);
       if (lookedBack) await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
+      if (queued) await db.insert(queryRuns).values({ queryId: (await queriesOf(searchId))[0]!.id, searchId, since: daysBefore(savedAt, 7), until: savedAt, startedAt: savedAt });
       for (const [step, daysAgo] of moves.entries()) await move(db, workspaceId, step % 2 === 0 ? savedAt : null, daysBefore(now, daysAgo));
       expect(await firstRunOf(searchId, now)).toMatchObject([{ searchId, since: daysBefore(now, since), until: now }]);
     }
@@ -424,7 +429,7 @@ describe('saving while the unused queries are deleted', () => {
     const unused = [...(await queriesOf(old)), ...(await freeQueriesOf(old))].sort((a, b) => (a.hash < b.hash ? -1 : 1));
     await deleteSearch(db, captureLogs().logger, workspaceId, old);
     const name = `saving-${randomUUID()}`;
-    const [own, holder, observer] = [appConnection(name), appConnection(), appConnection()];
+    const [own, holder, observer, dispatcher] = [appConnection(name), appConnection(), appConnection(), appConnection(`${name}-dispatch`)];
     let finish!: () => void;
     const finishing = new Promise<void>(resolve => (finish = resolve));
     try {
@@ -439,15 +444,17 @@ describe('saving while the unused queries are deleted', () => {
       await held;
       const saving = saveSearch(own.db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase] }), now);
       await expect.poll(() => sessionsWaitingForLock(observer.db, name, queries), { timeout: 5_000 }).toBe(1);
-      const dispatched = dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
-      await new Promise(resolve => setTimeout(resolve, 200));
+      let dispatchDone = false;
+      const dispatched = dispatchRuns(dispatcher.db, captureLogs().logger, keysOf('hosted'), now).finally(() => (dispatchDone = true));
+      // By now it has deleted the unused queries, or waits for one of these.
+      await expect.poll(async () => dispatchDone || (await sessionsWaitingForLock(observer.db, `${name}-dispatch`, queries)) === 1, { timeout: 5_000 }).toBe(true);
       finish();
       await other;
       const [searchId] = await Promise.all([saving, dispatched]);
       expect([...(await queriesOf(searchId)), ...(await freeQueriesOf(searchId))].map(query => query.hash).sort()).toEqual(unused.map(query => query.hash));
     } finally {
       finish();
-      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end()]);
+      await Promise.all([own.pool.end(), holder.pool.end(), observer.pool.end(), dispatcher.pool.end()]);
     }
   });
 
@@ -613,12 +620,12 @@ describe('runQuery', () => {
     // its workspace after, so no later test's dispatch reaches its query.
     const saved = new Date('2026-12-21T12:00:00.000Z');
     const workspaceId = await newWorkspace();
-    let queryId: string | undefined;
+    let queryIds: string[] = [];
     try {
       await grant(workspaceId, 50);
       const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'xai', sites: ['x'] }] }), saved);
       const [query] = await queriesOf(searchId);
-      queryId = query!.id;
+      queryIds = [query!, ...(await freeQueriesOf(searchId))].map(each => each.id);
       await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved);
       const [backfill] = await runsOf(query!.id);
       const post = `https://x.com/i/status/${(BigInt(saved.getTime() - HOUR_MS) - 1_288_834_974_657n) << 22n}`;
@@ -645,11 +652,12 @@ describe('runQuery', () => {
     } finally {
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
     }
-    // Its query, on the app's keys, outlives the workspace until the next dispatch finds no search on it.
-    const logs = captureLogs();
-    // With its three free-source queries.
-    expect(await dispatchRuns(db, logs.logger, keysOf('hosted'), saved)).toMatchObject({ unused: 4 });
-    expect(await db.select().from(queries).where(eq(queries.id, queryId!))).toEqual([]);
+    // Its queries, on the app's keys, outlive the workspace until the next dispatch finds no search on them. Other test
+    // files leave unused queries behind too, so the count may be higher.
+    expect(queryIds).toHaveLength(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(4);
+    expect((await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved)).unused).toBeGreaterThanOrEqual(4);
+    expect(await db.$count(queries, inArray(queries.id, queryIds))).toBe(0);
   });
 
   it('runs a lifetime workspace’s query on its own key and a self-hosted one’s on the saved key, charging neither', async () => {
@@ -1269,6 +1277,7 @@ describe('free sources', () => {
 
 describe('scoring in runs', () => {
   const claudeDown = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+  const claudeLimited = { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
   /** A workspace with credits and a search whose first run is queued. */
   const queued = async () => {
     const now = nextNow();
@@ -1361,6 +1370,72 @@ describe('scoring in runs', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Run left out a workspace: it has no key for a provider the run needs', provider: 'anthropic', queryId: query.id, workspaceId: keyless }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Run left out a workspace: its key for a provider the run needs cannot be read', provider: 'anthropic', queryId: query.id, workspaceId: unreadable }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude turned down its own key', workspaceId: refused }));
+  });
+
+  it('keeps what an attempt scored before it failed, charging nothing for it, and has the next one score only the rest', async () => {
+    const { now, workspaceId, runId, query } = await queued();
+    const answer = perplexityAnswer(...Array.from({ length: SCORES_AT_A_TIME + 2 }, () => `https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    standIn.answer(pathOf('perplexity'), answer);
+    const before = claude.received().length;
+    let scored = 0;
+    claude.respond(MESSAGES_PATH, () => ((scored += 1) > SCORES_AT_A_TIME ? claudeDown : claudeAnswer(PLAIN_SCORE)));
+    await expect(runOnce(runnerOf('hosted'), runId, now)).rejects.toThrow('Claude answered 529');
+    expect(await findsOf(workspaceId)).toHaveLength(SCORES_AT_A_TIME);
+    expect(await creditBalance(db, workspaceId)).toBe(10);
+    expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]!.coveredUntil).toEqual(query.coveredUntil);
+
+    // Claude refuses what is left, but the run brought finds already, so it takes its credits.
+    const again = claude.received().length;
+    expect(again).toBeLessThanOrEqual(before + SCORES_AT_A_TIME + 2);
+    claude.respond(MESSAGES_PATH, () => claudeAnswer('', { stop_reason: 'refusal' }));
+    standIn.answer(pathOf('perplexity'), answer);
+    expect(await runOnce(runnerOf('hosted'), runId, now)).toMatchObject({ status: 'done', finds: SCORES_AT_A_TIME, error: 'Left unscored: 2' });
+    answerScores(claude);
+    expect(claude.received()).toHaveLength(again + 2);
+    expect(await creditBalance(db, workspaceId)).toBe(9);
+  });
+
+  it('gives a free run’s finds to the rest while Claude limits one workspace’s own key, and leaves it out only on the last attempt', async () => {
+    const saved = nextNow();
+    const phrase = newPhrase();
+    const [hosted, limited] = [await newWorkspace(), await newWorkspace(saved)];
+    await givePlan(db, hosted);
+    await saveOwnKey(limited);
+    const ids = [];
+    for (const workspaceId of [hosted, limited]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, ids));
+    const query = (await freeQueriesOf(ids[0]!)).find(each => each.provider === 'hackernews')!;
+    const runAt = async (due: Date) => {
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+      return (await runsOf(query.id)).at(-1)!.id;
+    };
+    const finding = (id: string, at: Date) => {
+      standIn.answer(HN_PATH, hackerNewsAnswer([story(id, new Date(at.getTime() - 60_000), `Ask HN: ${phrase}`)]));
+      standIn.answer(HN_PATH, hackerNewsAnswer([]));
+    };
+    const limit = () => claude.respond(MESSAGES_PATH, request => (request.headers.authorization === `Bearer claude-${limited}` ? claudeLimited : claudeAnswer(PLAIN_SCORE)));
+    const first = query.nextRunAt;
+    const firstRun = await runAt(first);
+    limit();
+    const id = String(Date.now());
+    finding(id, first);
+    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Claude limits the key of 1 of the 2 workspaces the run is for');
+    expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
+    answerScores(claude);
+    finding(id, first);
+    expect(await runOnce(runnerOf('hosted'), firstRun, first)).toMatchObject({ status: 'done', finds: 1 });
+    expect(await findsOf(limited)).toMatchObject([{ url: (await findsOf(hosted))[0]!.url }]);
+
+    const second = new Date(first.getTime() + 3_600_000);
+    const secondRun = await runAt(second);
+    limit();
+    finding(`${id}1`, second);
+    const logs = captureLogs();
+    await runQuery(db, runnerOf('hosted'), { runId: secondRun }, { job: { ...jobOf(second), attempt: RUN_ATTEMPTS }, logger: logs.logger, now: second, signal: new AbortController().signal });
+    answerScores(claude);
+    expect((await runsOf(query.id)).find(run => run.id === secondRun)).toMatchObject({ status: 'done', finds: 1, error: expect.stringMatching(new RegExp(`; Claude limits the key of: ${limited}$`)) });
+    expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([2, 1]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude limits its own key', workspaceId: limited }));
   });
 
   it('charges nothing for a run whose every find Claude left unscored', async () => {

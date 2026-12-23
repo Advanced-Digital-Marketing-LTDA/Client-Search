@@ -1,5 +1,5 @@
 import type { Socket } from 'node:net';
-import { simpleParser } from 'mailparser';
+import { simpleParser, type ParsedMail } from 'mailparser';
 import { SMTPServer } from 'smtp-server';
 
 export interface CaughtMail {
@@ -10,6 +10,18 @@ export interface CaughtMail {
   html: string;
   /** Where the message says its reader unsubscribes, for one that says so. */
   unsubscribe?: string;
+}
+
+/** What a test reads of a message the server took for these addresses. */
+function caughtMail(parsed: ParsedMail, to: string[]): CaughtMail {
+  return {
+    from: parsed.from?.text ?? '',
+    to,
+    subject: parsed.subject ?? '',
+    text: parsed.text ?? '',
+    html: typeof parsed.html === 'string' ? parsed.html : '',
+    unsubscribe: (parsed.headers.get('list') as { unsubscribe?: { url?: string } } | undefined)?.unsubscribe?.url
+  };
 }
 
 export interface MailCatcher {
@@ -47,14 +59,7 @@ export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = 
     onData: (stream, session, done) => {
       simpleParser(stream).then(
         parsed => {
-          const mail = {
-            from: parsed.from?.text ?? '',
-            to: session.envelope.rcptTo.map(rcpt => rcpt.address),
-            subject: parsed.subject ?? '',
-            text: parsed.text ?? '',
-            html: typeof parsed.html === 'string' ? parsed.html : '',
-            unsubscribe: (parsed.headers.get('list') as { unsubscribe?: { url?: string } } | undefined)?.unsubscribe?.url
-          };
+          const mail = caughtMail(parsed, session.envelope.rcptTo.map(rcpt => rcpt.address));
           caught.push(mail);
           onMessage?.(mail);
           if (onceSent === 'refuse') done(Object.assign(new Error('Try again later'), { responseCode: 451 }));

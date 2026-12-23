@@ -42,9 +42,53 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspaceId: string): Omit<T, 'workspaceId'>[] =>
   rows.filter(row => row.workspaceId === workspaceId).map(({ workspaceId: _workspace, ...rest }) => rest);
 
-/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
-export async function accountExport(deps: AuthDeps, user: User) {
-  const { db } = deps;
+// A find can be told of once on each channel.
+const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
+const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
+
+/** The finds of the given workspaces, each with its score, its reply idea and when its user was told of it. */
+const findsOf = (db: Queryable, workspaceIds: string[]) =>
+  db
+    .select({
+      workspaceId: workspaceFinds.workspaceId,
+      url: finds.url,
+      site: finds.site,
+      title: finds.title,
+      snippet: finds.snippet,
+      publishedAt: finds.publishedAt,
+      firstSeenAt: finds.firstSeenAt,
+      status: workspaceFinds.status,
+      statusBeforeHidden: workspaceFinds.statusBeforeHidden,
+      notes: workspaceFinds.notes,
+      valueWonCents: workspaceFinds.valueWonCents,
+      savedAt: workspaceFinds.savedAt,
+      type: findScores.type,
+      intent: findScores.intent,
+      summary: findScores.summary,
+      location: findScores.location,
+      budget: findScores.budget,
+      scoredAt: findScores.scoredAt,
+      replyIdea: replyIdeas.text,
+      replyIdeaWrittenAt: replyIdeas.writtenAt,
+      emailedAt: notifications.sentAt,
+      notifiedAt: pushes.sentAt,
+      sentToTelegramAt: telegrams.sentAt
+    })
+    .from(workspaceFinds)
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
+    .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
+    .leftJoin(notificationFinds, and(eq(notificationFinds.workspaceId, workspaceFinds.workspaceId), eq(notificationFinds.findId, workspaceFinds.findId), eq(notificationFinds.channel, 'email')))
+    .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
+    .leftJoin(pushFinds, and(eq(pushFinds.workspaceId, workspaceFinds.workspaceId), eq(pushFinds.findId, workspaceFinds.findId), eq(pushFinds.channel, 'push')))
+    .leftJoin(pushes, eq(pushes.id, pushFinds.notificationId))
+    .leftJoin(telegramFinds, and(eq(telegramFinds.workspaceId, workspaceFinds.workspaceId), eq(telegramFinds.findId, workspaceFinds.findId), eq(telegramFinds.channel, 'telegram')))
+    .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
+    .where(inArray(workspaceFinds.workspaceId, workspaceIds))
+    .orderBy(asc(finds.firstSeenAt));
+
+/** The user's workspaces with what each holds. */
+async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
     .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt })
     .from(memberships)
@@ -52,47 +96,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .where(eq(memberships.userId, user.id))
     .orderBy(asc(workspaces.createdAt));
   const workspaceIds = workspaceRows.map(row => row.id);
-  // A find can be told of once on each channel.
-  const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
-  const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
-  const findRows = await db
-        .select({
-          workspaceId: workspaceFinds.workspaceId,
-          url: finds.url,
-          site: finds.site,
-          title: finds.title,
-          snippet: finds.snippet,
-          publishedAt: finds.publishedAt,
-          firstSeenAt: finds.firstSeenAt,
-          status: workspaceFinds.status,
-          statusBeforeHidden: workspaceFinds.statusBeforeHidden,
-          notes: workspaceFinds.notes,
-          valueWonCents: workspaceFinds.valueWonCents,
-          savedAt: workspaceFinds.savedAt,
-          type: findScores.type,
-          intent: findScores.intent,
-          summary: findScores.summary,
-          location: findScores.location,
-          budget: findScores.budget,
-          scoredAt: findScores.scoredAt,
-          replyIdea: replyIdeas.text,
-          replyIdeaWrittenAt: replyIdeas.writtenAt,
-          emailedAt: notifications.sentAt,
-          notifiedAt: pushes.sentAt,
-          sentToTelegramAt: telegrams.sentAt
-        })
-        .from(workspaceFinds)
-        .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
-        .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
-        .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
-        .leftJoin(notificationFinds, and(eq(notificationFinds.workspaceId, workspaceFinds.workspaceId), eq(notificationFinds.findId, workspaceFinds.findId), eq(notificationFinds.channel, 'email')))
-        .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
-        .leftJoin(pushFinds, and(eq(pushFinds.workspaceId, workspaceFinds.workspaceId), eq(pushFinds.findId, workspaceFinds.findId), eq(pushFinds.channel, 'push')))
-        .leftJoin(pushes, eq(pushes.id, pushFinds.notificationId))
-        .leftJoin(telegramFinds, and(eq(telegramFinds.workspaceId, workspaceFinds.workspaceId), eq(telegramFinds.findId, workspaceFinds.findId), eq(telegramFinds.channel, 'telegram')))
-        .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
-        .where(inArray(workspaceFinds.workspaceId, workspaceIds))
-        .orderBy(asc(finds.firstSeenAt));
+  const findRows = await findsOf(db, workspaceIds);
   const ratingRows = await db
     .select({ workspaceId: findRatings.workspaceId, search: searches.name, url: finds.url, relevant: findRatings.relevant, ratedAt: findRatings.ratedAt })
     .from(findRatings)
@@ -138,6 +142,25 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .from(usageDays)
     .where(inArray(usageDays.workspaceId, workspaceIds))
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  return workspaceRows.map(workspace => ({
+    ...workspace,
+    business: rowsOf(businessRows, workspace.id)[0] ?? null,
+    providerKeys: rowsOf(keyRows, workspace.id),
+    searches: rowsOf(searchRows, workspace.id),
+    finds: rowsOf(findRows, workspace.id),
+    ratings: rowsOf(ratingRows, workspace.id),
+    billing: rowsOf(billingRows, workspace.id)[0] ?? null,
+    checkouts: rowsOf(checkoutRows, workspace.id),
+    automaticTopUps: rowsOf(topUpRows, workspace.id),
+    credits: rowsOf(creditRows, workspace.id),
+    usage: rowsOf(usageRows, workspace.id)
+  }));
+}
+
+/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
+export async function accountExport(deps: AuthDeps, user: User) {
+  const { db } = deps;
+  const held = await workspacesOf(db, user);
   const [telegramChat] = await db.select({ chatId: telegramChats.chatId, createdAt: telegramChats.createdAt, failedAt: telegramChats.failedAt, endedAt: telegramChats.endedAt }).from(telegramChats).where(eq(telegramChats.userId, user.id));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
@@ -159,19 +182,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     },
-    workspaces: workspaceRows.map(workspace => ({
-      ...workspace,
-      business: rowsOf(businessRows, workspace.id)[0] ?? null,
-      providerKeys: rowsOf(keyRows, workspace.id),
-      searches: rowsOf(searchRows, workspace.id),
-      finds: rowsOf(findRows, workspace.id),
-      ratings: rowsOf(ratingRows, workspace.id),
-      billing: rowsOf(billingRows, workspace.id)[0] ?? null,
-      checkouts: rowsOf(checkoutRows, workspace.id),
-      automaticTopUps: rowsOf(topUpRows, workspace.id),
-      credits: rowsOf(creditRows, workspace.id),
-      usage: rowsOf(usageRows, workspace.id)
-    })),
+    workspaces: held,
     sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
     notificationDevices: await db
       .select({ name: pushDevices.name, createdAt: pushDevices.createdAt, failedAt: pushDevices.failedAt, endedAt: pushDevices.endedAt })
@@ -195,7 +206,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };
   await recordEvent(db, deps.logger, deps.context, { event: 'data_exported', succeeded: true, userId: user.id, at: deps.now });
-  deps.logger.debug({ userId: user.id, workspaces: result.workspaces.length, finds: findRows.length }, 'Account data exported');
+  deps.logger.debug({ userId: user.id, workspaces: held.length, finds: held.reduce((sum, workspace) => sum + workspace.finds.length, 0) }, 'Account data exported');
   return result;
 }
 

@@ -11,5 +11,5 @@ export function missingForPush({ userAgent, touchPoints, hasPush }: { userAgent:
 /** Whether a subscription was made with this public key of the app. A push service refuses what is sent to one made with another. */
 export function madeWith(publicKey: string, subscribedKey: ArrayBuffer | null): boolean {
   if (!subscribedKey) return false;
-  return btoa(String.fromCharCode(...new Uint8Array(subscribedKey))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') === publicKey;
+  return btoa(String.fromCodePoint(...new Uint8Array(subscribedKey))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '') === publicKey;
 }

@@ -16,6 +16,9 @@ export const ANSWER_TRIES = 3;
 /** Claude is busy, down or cannot be reached: the same task may work later, on any key. */
 export class ClaudeUnavailable extends Error {}
 
+/** Claude takes no more calls on this key for now: the same task may work later, and works now on another key. */
+export class ClaudeLimited extends ClaudeUnavailable {}
+
 /** Claude turned the key down, or its account may not be used: no task works on it until that is put right. */
 export class ClaudeKeyRefused extends Error {}
 
@@ -62,7 +65,7 @@ export function claudeClient(logger: Logger, endpoint: string, apiKey: string): 
 
 /**
  * Asks Claude for one structured answer and checks it against the schema. Throws, after logging, a ClaudeUnavailable
- * when no call got through, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
+ * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
  * task, turned the request down or gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
  */
 export async function askClaude<T>(client: Anthropic, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
@@ -75,7 +78,7 @@ export async function askClaude<T>(client: Anthropic, logger: Logger, signal: Ab
       logger.warn({ task: task.name, category: message.stop_details?.category }, 'Claude refused a task');
       throw new ClaudeDeclined(`Claude refused to do the task: ${task.name}`);
     }
-    const answer = reason === 'end_turn' ? readAnswer(message, task.answer) : { problem: `stopped at ${reason}` };
+    const answer = readAnswer(message, task.answer);
     if ('value' in answer) return answer.value;
     logger.warn({ task: task.name, attempt, problem: answer.problem }, 'Claude’s answer cannot be used');
     if (attempt === ANSWER_TRIES) throw new ClaudeDeclined(`Claude gave no usable answer in ${ANSWER_TRIES} tries: ${task.name}`);
@@ -113,31 +116,37 @@ async function send<T>(client: Anthropic, logger: Logger, signal: AbortSignal, t
       { signal }
     );
   } catch (err) {
-    // The parser's own error quotes what it could not read, so only the reason is kept.
-    if (err instanceof SyntaxError) throw notAMessage(logger, task.name, 'not JSON');
-    if (signal.aborted) {
-      logger.warn({ task: task.name, err }, 'Claude call stopped');
-      throw err;
-    }
-    if (!(err instanceof APIError)) {
-      logger.error({ task: task.name, err }, 'Claude call broke');
-      throw err;
-    }
-    const { status, type, requestID } = err;
-    logger.warn({ task: task.name, status, type, requestId: requestID, err }, 'Claude call failed');
-    if (err instanceof APIConnectionError) throw new ClaudeUnavailable('Claude could not be reached', { cause: err });
-    const said = `Claude answered ${status}`;
-    if (KEY_REFUSED.has(status)) throw new ClaudeKeyRefused(said, { cause: err });
-    if (REQUEST_REFUSED.has(status)) {
-      // Claude read the request and would not take it, which is a fault in what the app sent.
-      logger.error({ task: task.name, status, type, requestId: requestID }, 'Claude turned a request down');
-      throw new ClaudeDeclined(said, { cause: err });
-    }
-    throw new ClaudeUnavailable(said, { cause: err });
+    throw failureOf(logger, task.name, err, signal);
   }
   const shape = messageShape.safeParse(message);
   if (shape.success) return message;
   throw notAMessage(logger, task.name, problemsOf(shape.error));
+}
+
+/** The error a failed call is told as, after logging it. */
+function failureOf(logger: Logger, task: string, err: unknown, signal: AbortSignal): unknown {
+  // The parser's own error quotes what it could not read, so only the reason is kept.
+  if (err instanceof SyntaxError) return notAMessage(logger, task, 'not JSON');
+  if (signal.aborted) {
+    logger.warn({ task, err }, 'Claude call stopped');
+    return err;
+  }
+  if (!(err instanceof APIError)) {
+    logger.error({ task, err }, 'Claude call broke');
+    return err;
+  }
+  const { status, type, requestID } = err;
+  logger.warn({ task, status, type, requestId: requestID, err }, 'Claude call failed');
+  if (err instanceof APIConnectionError) return new ClaudeUnavailable('Claude could not be reached', { cause: err });
+  const said = `Claude answered ${status}`;
+  if (KEY_REFUSED.has(status)) return new ClaudeKeyRefused(said, { cause: err });
+  if (status === 429) return new ClaudeLimited(said, { cause: err });
+  if (REQUEST_REFUSED.has(status)) {
+    // Claude read the request and would not take it, which is a fault in what the app sent.
+    logger.error({ task, status, type, requestId: requestID }, 'Claude turned a request down');
+    return new ClaudeDeclined(said, { cause: err });
+  }
+  return new ClaudeUnavailable(said, { cause: err });
 }
 
 /** What answered is not Claude, such as a proxy's error page. */
@@ -151,6 +160,7 @@ const problemsOf = (error: z.ZodError) => error.issues.map(issue => `${issue.pat
 
 /** The answer in the message, or what is wrong with it: the fields that do not fit, never their values. */
 function readAnswer<T>(message: Anthropic.Message, schema: z.ZodType<T>): { value: T } | { problem: string } {
+  if (message.stop_reason !== 'end_turn') return { problem: `stopped at ${message.stop_reason}` };
   const text = message.content.flatMap(block => (block.type === 'text' ? [block.text] : [])).join('');
   let body: unknown;
   try {

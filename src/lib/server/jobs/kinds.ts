@@ -4,6 +4,7 @@ import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { sendTelegram, TELEGRAM_JOB } from '../alerts/telegram.js';
 import { dropLostReplies } from '../assistant.js';
 import { expirePlanCredits } from '../billing/credits.js';
+import { CUSTOMERS_JOB, settleStrayCustomers } from '../billing/accounts.js';
 import { settleOldCheckouts } from '../billing/checkouts.js';
 import { END_BILLING_JOB, endBilling } from '../billing/end.js';
 import { actOnEvent, STRIPE_EVENT_JOB } from '../billing/events.js';
@@ -53,6 +54,7 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
       else await topUpCredits(db, stripe, logger, now, signal);
     },
     [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent(db, ask(), logger, payload, now),
+    [CUSTOMERS_JOB]: async (payload, { logger, now, signal }) => settleStrayCustomers(db, ask(), logger, payload, now, signal),
     [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
   };
 }

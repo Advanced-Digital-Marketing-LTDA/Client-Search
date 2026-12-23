@@ -34,7 +34,7 @@ async function press(action: keyof typeof actions & string, user: Owned | undefi
   Object.assign(event.locals, { log: logs.logger });
   return outcomeOf(() => actions[action]!(event as never));
 }
-const open = async (user: Owned | undefined, search = '') => outcomeOf(async () => load((await webEvent(app.connection, `${PATH}${search}`, { token: user && (await tokenOf(user)) })) as never));
+const open = (user: Owned | undefined, search = '') => outcomeOf(async () => load((await webEvent(app.connection, `${PATH}${search}`, { token: user && (await tokenOf(user)) })) as never));
 const page = async (user: Owned, search = '') => {
   const shown = await open(user, search);
   if (!('data' in shown)) throw new Error(`The page did not open: ${JSON.stringify(shown)}`);
@@ -149,7 +149,7 @@ describe('buying', () => {
     const { lookupKey } = PRODUCTS.credits_10000;
     const right = stripe.prices.get(lookupKey)!;
     stripe.prices.set(lookupKey, { ...right, unit_amount: 1 });
-    expect(await press('buy', user, { product: 'credits_10000' })).toEqual(refused(502, FAILED));
+    expect(await press('buy', user, { product: 'credits_10000' })).toEqual(refused(502, 'This is not for sale right now, and this try charged nothing.'));
     stripe.prices.set(lookupKey, right);
   });
 });

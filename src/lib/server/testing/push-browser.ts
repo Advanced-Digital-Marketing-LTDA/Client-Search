@@ -19,7 +19,7 @@ export function newPushBrowser(origin: string) {
     const sealed = bytes.subarray(21 + idLength);
     const shared = hmac(hmac(secret, keys.computeSecret(sender)), 'WebPush: info\0', keys.getPublicKey(), sender, '\x01');
     const derived = hmac(salt, shared);
-    const opened = createDecipheriv('aes-128-gcm', hmac(derived, 'Content-Encoding: aes128gcm\0\x01').subarray(0, 16), hmac(derived, 'Content-Encoding: nonce\0\x01').subarray(0, 12));
+    const opened = createDecipheriv('aes-128-gcm', hmac(derived, 'Content-Encoding: aes128gcm\0\x01').subarray(0, 16), hmac(derived, 'Content-Encoding: nonce\0\x01').subarray(0, 12), { authTagLength: 16 });
     opened.setAuthTag(sealed.subarray(-16));
     const text = Buffer.concat([opened.update(sealed.subarray(0, -16)), opened.final()]);
     // The text ends with a 2 and then only padding.

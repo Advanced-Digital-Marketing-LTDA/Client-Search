@@ -75,7 +75,18 @@ interface Match {
   query: Query;
   post: BlueskyPost;
   found: FoundPost;
+  /** How often it was given out while Claude limited the own key of a workspace it is for, and whether it waits before it is tried again. */
+  tries: number;
+  resting: boolean;
 }
+
+/** How often in a row the stream failed at the same place. */
+interface Stuck {
+  cursor: number | null;
+  failures: number;
+}
+
+const failedAgain = (before: Stuck | null, cursor: number | null): Stuck => ({ cursor, failures: before !== null && before.cursor === cursor ? before.failures + 1 : 1 });
 
 /**
  * Reads Bluesky's live stream until the signal stops it, and gives each new post to every workspace with a search
@@ -87,8 +98,9 @@ interface Match {
  * read after `restartMs`; `giveUpAfter` failures in a row at the same place fail the listener. A post it cannot give
  * out is tried again as often, then logged and left out, so it never holds up the rest: its place is saved past that
  * post first, and the listener fails when the database does not take that either. A post is never left out because
- * Claude is down or turns down the app's key: it waits, with those after it, until Claude answers. Searches are read
- * again every `reloadMs`.
+ * Claude is down, or limits or turns down the app's key: it waits, with those after it, until Claude answers. While Claude
+ * limits a workspace's own key, the others get their posts and only that workspace waits: a post is tried again for it
+ * every `restartMs`, and left out for it, logged, after `giveUpAfter` tries. Searches are read again every `reloadMs`.
  */
 export async function listenToBluesky(db: Database, logger: Logger, settings: LiveSettings, signal: AbortSignal, clock: () => Date): Promise<void> {
   const waiting: Match[] = [];
@@ -133,7 +145,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       if (find === null) continue;
       while (waiting.length >= settings.mostWaiting && !stop.aborted) await once(changed, 'room');
       const { url, title, snippet, published } = find;
-      waiting.push({ query, post, found: { url, title, snippet, published, site: LIVE_SOURCE } });
+      waiting.push({ query, post, found: { url, title, snippet, published, site: LIVE_SOURCE }, tries: 0, resting: false });
       changed.emit('match');
     }
     read = post.seq;
@@ -144,45 +156,51 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
     savedAt = now;
   };
 
+  /** Listens from the cursor until the listener is stopped, or returns how the stream failed. */
+  const listen = async (cursor: number | null): Promise<JetstreamStopped | null> => {
+    try {
+      await listenToJetstream({ endpoint: settings.endpoint, logger, signal: stop, cursor, onPost, retry: settings.retry, idleMs: settings.idleMs });
+      return null;
+    } catch (err) {
+      if (!(err instanceof JetstreamStopped)) throw err;
+      return err;
+    }
+  };
   const readStream = async () => {
     let cursor = read;
-    let stuck: { cursor: number | null; failures: number } | null = null;
+    let stuck: Stuck | null = null;
     while (!stop.aborted) {
-      try {
-        await listenToJetstream({ endpoint: settings.endpoint, logger, signal: stop, cursor, onPost, retry: settings.retry, idleMs: settings.idleMs });
-      } catch (err) {
-        if (!(err instanceof JetstreamStopped)) throw err;
-        // Before any post was read there is no place to go back to but the post it failed on, which Jetstream sends again.
-        cursor = err.cursor ?? cursor ?? reading;
-        // With no room for more posts the stream runs over, which is not the stream's fault.
-        if (waiting.length >= settings.mostWaiting) stuck = null;
-        else stuck = stuck !== null && stuck.cursor === cursor ? { cursor, failures: stuck.failures + 1 } : { cursor, failures: 1 };
-        if (stuck !== null && stuck.failures >= settings.giveUpAfter) {
-          logger.error({ err, cursor, failures: stuck.failures }, 'Bluesky listener gave up: its stream failed again and again');
-          throw err;
-        }
-        logger.error({ err, cursor, waiting: waiting.length, restartMs: settings.restartMs }, 'Bluesky listener stopped on a failure; it listens again after a wait');
-        await waitFor(settings.restartMs, stop);
+      const err = await listen(cursor);
+      if (err === null) continue;
+      // Before any post was read there is no place to go back to but the post it failed on, which Jetstream sends again.
+      cursor = err.cursor ?? cursor ?? reading;
+      // With no room for more posts the stream runs over, which is not the stream's fault.
+      stuck = waiting.length >= settings.mostWaiting ? null : failedAgain(stuck, cursor);
+      if (stuck !== null && stuck.failures >= settings.giveUpAfter) {
+        logger.error({ err, cursor, failures: stuck.failures }, 'Bluesky listener gave up: its stream failed again and again');
+        throw err;
       }
+      logger.error({ err, cursor, waiting: waiting.length, restartMs: settings.restartMs }, 'Bluesky listener stopped on a failure; it listens again after a wait');
+      await waitFor(settings.restartMs, stop);
     }
   };
 
-  /** Scores and gives out posts of one query. */
-  const give = async (matches: readonly Match[]) => {
+  /** Scores and gives out posts of one query, and returns the workspaces that go without for now, since Claude limits their own key. */
+  const give = async (matches: readonly Match[]): Promise<string[]> => {
     const { query } = matches[0]!;
     const uris = matches.map(match => match.post.uri);
     const recipients = await recipientsOf(db, logger, settings.keys, query, null);
     if (recipients.length === 0) {
       logger.warn({ queryId: query.id, uris }, 'Bluesky posts dropped: no search on their query can take them');
-      return;
+      return [];
     }
-    const scored = await scoreFound(db, { logger, signal: stop, claude: settings.claude }, matches.map(match => match.found), recipients);
-    const { stored, given, expired } = await db.transaction(tx => deliver(tx, scored.finds, clock()));
-    logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired: expired + scored.expired }, 'Bluesky posts given out');
+    const { stored, given, expired, limited } = await scoreFound(db, { logger, signal: stop, claude: settings.claude, store: finds => db.transaction(tx => deliver(tx, finds, clock())) }, matches.map(match => match.found), recipients);
+    logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired, limited }, 'Bluesky posts given out');
+    return limited;
   };
   const leaveOut = async (match: Match, err: unknown, failures: number) => {
     const { seq, uri } = match.post;
-    const next = waiting[1]?.post.seq ?? read ?? seq;
+    const next = waiting.find(each => each !== match)?.post.seq ?? read ?? seq;
     try {
       await savePlace(db, logger, next, clock());
     } catch (saveError) {
@@ -191,37 +209,65 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
     }
     logger.error({ err, seq, uri, failures }, 'Bluesky post left out: it failed again and again');
   };
+  const finish = (matches: readonly Match[]) => {
+    for (const match of matches) waiting.splice(waiting.indexOf(match), 1);
+    changed.emit('room');
+  };
+  /** Has posts wait `restartMs`, behind the others, for the workspaces Claude limits, or leaves them out for those after `giveUpAfter` tries. */
+  const rest = (matches: readonly Match[], limited: readonly string[]) => {
+    const uris = (of: readonly Match[]) => of.map(match => match.post.uri);
+    for (const match of matches) match.tries += 1;
+    const over = matches.filter(match => match.tries >= settings.giveUpAfter);
+    if (over.length > 0) logger.error({ limited, uris: uris(over), tries: settings.giveUpAfter }, 'Bluesky posts left out for the workspaces whose own key Claude limits');
+    finish(over);
+    const again = matches.filter(match => match.tries < settings.giveUpAfter);
+    if (again.length === 0) return;
+    logger.warn({ limited, uris: uris(again), restartMs: settings.restartMs }, 'Bluesky posts wait for the workspaces whose own key Claude limits');
+    for (const match of again) match.resting = true;
+    // It never fails, and a stop ends it.
+    void waitFor(settings.restartMs, stop).then(() => {
+      for (const match of again) match.resting = false;
+      changed.emit('match');
+    });
+  };
+  /** Gives out a batch after `failures` in a row, and returns how many there are now: none once its posts, or the one at fault, are done with. */
+  const giveBatch = async (batch: readonly Match[], failures: number): Promise<number> => {
+    const first = batch[0]!;
+    let limited: string[];
+    try {
+      limited = await give(batch);
+    } catch (err) {
+      if (stop.aborted) {
+        logger.warn({ err, seq: first.post.seq }, 'Bluesky listener stopped while it gave out a post, which it reads again when it next starts');
+        return failures;
+      }
+      const claudeAway = err instanceof ClaudeUnavailable || err instanceof ClaudeKeyRefused;
+      const inARow = claudeAway ? failures : failures + 1;
+      if (inARow < settings.giveUpAfter) {
+        logger.error({ err, seq: first.post.seq, waiting: waiting.length, failures: inARow, restartMs: settings.restartMs }, 'Bluesky post not given out; it is tried again after a wait');
+        await waitFor(settings.restartMs, stop);
+        return inARow;
+      }
+      await leaveOut(first, err, inARow);
+      finish([first]);
+      return 0;
+    }
+    if (limited.length > 0) rest(batch, limited);
+    else finish(batch);
+    return 0;
+  };
   const giveOut = async () => {
     let failures = 0;
     while (!stop.aborted) {
-      const [first] = waiting;
+      const ready = waiting.filter(match => !match.resting);
+      const [first] = ready;
       if (first === undefined) {
         await once(changed, 'match');
         continue;
       }
       // Once a batch fails, its posts go one at a time, so the one at fault is left out alone.
-      const batch = failures > 0 ? [first] : waiting.filter(match => match.query.id === first.query.id).slice(0, SCORING_AT_ONCE);
-      let done = batch;
-      try {
-        await give(batch);
-      } catch (err) {
-        if (stop.aborted) {
-          logger.warn({ err, seq: first.post.seq }, 'Bluesky listener stopped while it gave out a post, which it reads again when it next starts');
-          return;
-        }
-        const claudeAway = err instanceof ClaudeUnavailable || err instanceof ClaudeKeyRefused;
-        if (!claudeAway) failures += 1;
-        if (failures < settings.giveUpAfter) {
-          logger.error({ err, seq: first.post.seq, waiting: waiting.length, failures, restartMs: settings.restartMs }, 'Bluesky post not given out; it is tried again after a wait');
-          await waitFor(settings.restartMs, stop);
-          continue;
-        }
-        await leaveOut(first, err, failures);
-        done = [first];
-      }
-      failures = 0;
-      for (const match of done) waiting.splice(waiting.indexOf(match), 1);
-      changed.emit('room');
+      const batch = failures > 0 ? [first] : ready.filter(match => match.query.id === first.query.id).slice(0, SCORING_AT_ONCE);
+      failures = await giveBatch(batch, failures);
     }
   };
 

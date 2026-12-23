@@ -32,20 +32,32 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await page.getByLabel('What you sell, to whom and where').fill('Pool repairs');
   await expect(figure(page, 'Finds a month, about')).toHaveCount(0);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  await button('Relevant: find 1').click();
-  await button('Relevant: find 2').click();
+  const answer = (name: string) => page.getByRole('radio', { name, exact: true });
+  await answer('Relevant: find 1').click();
+  await answer('Relevant: find 2').click();
   // A second thought replaces the first.
-  await button('Not relevant: find 2').click();
-  await expect(button('Relevant: find 1')).toHaveAttribute('aria-pressed', 'true');
-  await expect(button('Relevant: find 2')).toHaveAttribute('aria-pressed', 'false');
-  await expect(button('Not relevant: find 2')).toHaveAttribute('aria-pressed', 'true');
+  await answer('Not relevant: find 2').click();
+  await expect(answer('Relevant: find 1')).toHaveAttribute('aria-checked', 'true');
+  await expect(answer('Relevant: find 2')).toHaveAttribute('aria-checked', 'false');
+  await expect(answer('Not relevant: find 2')).toHaveAttribute('aria-checked', 'true');
   const marked = page.getByText('Claude scores this search’s finds by 2 finds you marked.');
   await expect(marked).toBeVisible();
   await button('Save search').click();
 
   const search = page.getByRole('region', { name: 'Pools' });
+  // The pause is answered only once the edit page is open, which stays.
+  const pausing = Promise.withResolvers<void>();
+  await page.route(url => url.searchParams.has('/pause'), async route => {
+    await pausing.promise;
+    await route.continue();
+  });
   await search.getByRole('button', { name: 'Pause Pools' }).click();
   await search.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(marked).toBeVisible();
+  const edited = new URL(page.url()).pathname;
+  const loaded = page.waitForResponse(response => response.url().includes('/__data.json'));
+  pausing.resolve();
+  expect(new URL((await loaded).url()).pathname).toBe(`${edited}/__data.json`);
   await expect(marked).toBeVisible();
   await button('Clear your marks').click();
   await button('Save changes').click();
@@ -75,6 +87,26 @@ test('an error while a search is built keeps what was typed, with a reference', 
   await preview.click();
   await expect(alert.filter({ hasText: 'Something went wrong' })).toHaveCount(0);
   await expect(alert.first()).toBeVisible();
+});
+
+test('an error that comes once the user has gone to another page is shown there', async ({ page, browserProblems }) => {
+  await signInByLink(page, email('searches-error-moved'), 'new account');
+  await page.goto('/app/searches');
+  await page.getByRole('link', { name: 'Build your first one' }).click();
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools');
+  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  const drop = Promise.withResolvers<void>();
+  await page.route('**/app/searches/new?/preview', async route => {
+    await drop.promise;
+    await route.abort();
+  });
+  await page.getByRole('button', { name: 'Preview this search' }).click();
+  await page.goBack();
+  await expect(page.getByRole('link', { name: 'Build your first one' })).toBeVisible();
+  drop.resolve();
+  await expect(page.getByText(/Reference: [0-9a-f-]{36}/)).toBeVisible();
+  browserProblems.length = 0;
 });
 
 test('build a search, watch its estimate, then edit, pause, resume and delete it', async ({ page }) => {
@@ -187,4 +219,19 @@ test.describe('in São Paulo', () => {
     await expect(day).toHaveValue('5');
     await expect(hour).toHaveValue('17');
   });
+});
+
+test('says to pick again when a platform on the page is no longer one, and keeps what was typed', async ({ page }) => {
+  await signInByLink(page, email('unknown-platform'), 'new account');
+  await page.goto('/settings/keys');
+  await saveKey(page, 'Perplexity');
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search name').fill('Pools');
+  await page.getByLabel('What you sell, to whom and where').fill('Custom pools for homeowners in Austin, Texas');
+  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder');
+  await page.getByRole('checkbox', { name: 'Reddit' }).evaluate(box => box.setAttribute('value', 'a-platform-of-before'));
+  await page.getByRole('button', { name: 'Save search' }).click();
+  await expect(page.getByText('Pick from the list.')).toBeVisible();
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
+  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).toBeChecked();
 });

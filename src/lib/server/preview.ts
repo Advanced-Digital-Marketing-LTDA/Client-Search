@@ -9,10 +9,11 @@ import { businessOf } from './business.js';
 import type { Database } from './db/client.js';
 import { workspaces } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
+import { PROVIDERS } from './providers/registry.js';
 import { LOOK_BACK_MS } from './runner/plan.js';
 import { CALL_TIMEOUT_MS } from './runner/runs.js';
 import { distinct, eachAtOnce, SCORING_AT_ONCE } from './runner/scoring.js';
-import { checkKeys, validSearch, type NewSearch, type ValidSearch } from './runner/searches.js';
+import { checkKeys, NoProviderKey, validSearch, type NewSearch, type ValidSearch } from './runner/searches.js';
 import { searchProvider, type Find } from './search/run.js';
 import { DAY_MS } from './search/window.js';
 
@@ -67,6 +68,32 @@ async function searchAll(context: PreviewContext, signal: AbortSignal, workspace
   return found;
 }
 
+/** Logs why a preview was not made, and returns the error to throw for it: when its time was up, one that names the step it was at. */
+function notMade({ logger, signal }: PreviewContext, workspaceId: string, at: { timeout: AbortSignal; scoring: boolean }, err: unknown): unknown {
+  const { scoring } = at;
+  const late = at.timeout.aborted && !signal.aborted;
+  logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
+  if (!late) return err;
+  return scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
+}
+
+/** Searches, and scores the newest of what it finds, within the time a preview may take. */
+async function makePreview(context: PreviewContext, workspaceId: string, search: ValidSearch): Promise<Preview> {
+  const timeout = AbortSignal.timeout(context.timeoutMs);
+  const signal = AbortSignal.any([context.signal, timeout]);
+  let scoring = false;
+  try {
+    const posts = [...distinct(await searchAll(context, signal, workspaceId, search)).values()];
+    scoring = true;
+    const finds = await scoreNewest(context, signal, workspaceId, search, posts);
+    if (posts.length > 0 && finds.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
+    signal.throwIfAborted();
+    return { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
+  } catch (err) {
+    throw notMade(context, workspaceId, { timeout, scoring }, err);
+  }
+}
+
 /**
  * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds. It stores nothing
  * and takes no credits. On the app's keys a workspace gets one, which counts only once it has finds to show;
@@ -84,23 +111,7 @@ export async function previewSearch(context: PreviewContext, workspaceId: string
     logger.info({ workspaceId }, 'Search not previewed: the workspace had its free preview');
     return 'used';
   }
-  const timeout = AbortSignal.timeout(context.timeoutMs);
-  const signal = AbortSignal.any([context.signal, timeout]);
-  let preview: Preview;
-  let scoring = false;
-  try {
-    const posts = [...distinct(await searchAll(context, signal, workspaceId, search)).values()];
-    scoring = true;
-    const finds = await scoreNewest(context, signal, workspaceId, search, posts);
-    if (posts.length > 0 && finds.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
-    signal.throwIfAborted();
-    preview = { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
-  } catch (err) {
-    const late = timeout.aborted && !context.signal.aborted;
-    logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
-    if (!late) throw err;
-    throw scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
-  }
+  const preview = await makePreview(context, workspaceId, search);
   // Another preview may have finished meanwhile, and only one is free. One with nothing to show does not count.
   if (once && preview.found > 0 && (await db.update(workspaces).set({ previewedAt: now }).where(unused).returning({ id: workspaces.id })).length === 0) {
     logger.warn({ workspaceId }, 'Preview not shown: another one of the workspace finished first');
@@ -113,7 +124,8 @@ export async function previewSearch(context: PreviewContext, workspaceId: string
 /** Has Claude score the newest posts, newest first. One it gives no usable answer for is left out, logged. */
 async function scoreNewest({ db, logger, keys, claude }: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch, posts: readonly Find[]): Promise<PreviewFind[]> {
   const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
-  if (key?.credentials.apiKey === undefined) throw new Error(`Preview for workspace ${workspaceId} refused: its Claude key was removed meanwhile`);
+  // Removed while the engines searched.
+  if (key?.credentials.apiKey === undefined) throw new NoProviderKey(workspaceId, [PROVIDERS.anthropic.name]);
   const client = claudeClient(logger, claude, key.credentials.apiKey);
   const brief = sharedBrief({ ...search, business: await businessOf(db, logger, workspaceId) });
   const newest = posts.toSorted(newestFirst).slice(0, PREVIEW_FINDS);

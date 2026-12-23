@@ -9,7 +9,7 @@ import { inboxLink, pageLink, titleOf } from '../mail/finds.js';
 import { NOTHING, type Queued } from './email.js';
 import { notifying, notifyingSearch } from './push.js';
 import { waitingFinds } from './record.js';
-import { queueMessage, sendMessage, type DueMessage, type SendOnce } from './send.js';
+import { queueMessage, sendMessage, type DueMessage, type Recorded, type SendOnce } from './send.js';
 import { callBot, TelegramRefused } from './telegram-bot.js';
 import { botOf, type TelegramSettings } from './telegram-chats.js';
 
@@ -35,13 +35,18 @@ const chatOfWorkspace = async (db: Queryable, workspaceId: string) => {
   const live = liveChats(db);
   return (await db.select().from(live).where(eq(live.workspaceId, workspaceId)))[0];
 };
+/** The chat a recorded message is for: that of its workspace's owner, unless they connected it after the message was made. */
+const chatFor = async (db: Queryable, { workspaceId, createdAt }: Recorded) => {
+  const chat = await chatOfWorkspace(db, workspaceId);
+  return chat && chat.createdAt <= createdAt ? chat : null;
+};
 
-/** Notes on a user's chat how a message to it went, unless they connected another since. */
-const mark = (db: Queryable, { userId, chatId }: { userId: string; chatId: number }, fields: { failedAt?: Date | null; endedAt?: Date }) =>
+/** Notes on a user's chat how a message to it went, unless they connected one since. */
+const mark = (db: Queryable, { userId, chatId, createdAt }: NonNullable<LiveChat>, fields: { failedAt?: Date | null; endedAt?: Date }) =>
   db
     .update(telegramChats)
     .set(fields)
-    .where(and(eq(telegramChats.userId, userId), eq(telegramChats.chatId, chatId)));
+    .where(and(eq(telegramChats.userId, userId), eq(telegramChats.chatId, chatId), eq(telegramChats.createdAt, createdAt)));
 
 export const TELEGRAMS: SendOnce = {
   channel: 'telegram',
@@ -51,8 +56,8 @@ export const TELEGRAMS: SendOnce = {
   dropped: 'its search is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
   wanted: notifying,
   notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived,
-  gaveUp: async (db, workspaceId, now) => {
-    const chat = await chatOfWorkspace(db, workspaceId);
+  gaveUp: async (db, message, now) => {
+    const chat = await chatFor(db, message);
     if (chat) await mark(db, chat, { failedAt: now });
   }
 };
@@ -104,9 +109,10 @@ const isGone = (err: unknown): boolean => err instanceof TelegramRefused && !err
 export async function sendTelegram(db: Queryable, settings: TelegramSettings, origin: string, payload: unknown, context: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
   const { logger, now } = context;
   let arrivedAt: LiveChat | undefined;
-  await sendMessage(db, TELEGRAMS, payload, context, async ({ id: notificationId, workspaceId, createdAt, search, told }) => {
-    const chat = await chatOfWorkspace(db, workspaceId);
-    if (!chat || chat.createdAt > createdAt) return null;
+  await sendMessage(db, TELEGRAMS, payload, context, async message => {
+    const { id: notificationId, workspaceId, search, told } = message;
+    const chat = await chatFor(db, message);
+    if (!chat) return null;
     /** Shows the user that a message did not come. The queue tries it again, which drops it when their chat is gone. */
     const failing = async <Result>(work: () => Promise<Result>): Promise<Result> => {
       try {

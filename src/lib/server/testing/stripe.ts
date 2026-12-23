@@ -14,6 +14,7 @@ interface Customer {
   id: string;
   email: string | null;
   invoice_settings: { default_payment_method: string | null };
+  metadata: Record<string, string>;
   deleted?: true;
 }
 interface Session {
@@ -81,7 +82,7 @@ export interface TestStripe {
   payments: Map<string, Payment>;
   /** What each product's price is; change one to have Stripe ask something else. */
   prices: Map<string, { id: string; currency: string; unit_amount: number | null; recurring: { interval: string; interval_count: number } | null }>;
-  /** Pays an open checkout, as its buyer does, or saves the given card in one that is for that, and returns it. */
+  /** Pays an open checkout, as its buyer does, or saves the given card in one that is for that, and returns it. Fails for one that is over. */
   pay: (sessionId: string, card?: TestCard) => Session;
   /** Starts a customer's monthly plan and its first invoice, paid. */
   subscribe: (customer: string, start?: number) => { subscription: Subscription; invoice: Invoice };
@@ -91,12 +92,13 @@ export interface TestStripe {
   refund: (paid: Paid, inFull?: boolean) => string;
   /** Ends a dispute over what a checkout or an invoice was paid with, and returns the dispute's id. */
   dispute: (paid: Paid, status: 'won' | 'lost') => string;
-  /** The requests of one method to one path, latest last, with their form fields. */
+  /** The requests of one method to one path, latest last, with the fields of their form or address. */
   asked: (method: string, path: string) => { fields: URLSearchParams; request: Received }[];
 }
 
 const idOf = (kind: string) => `${kind}_test_${randomUUID().replaceAll('-', '')}`;
 const failure = (status: number, code: string, message: string): Answer => ({ status, body: { error: { type: 'invalid_request_error', code, message } } });
+const fieldsOf = (request: Received) => (request.method === 'GET' ? request.query : new URLSearchParams(request.body));
 const priceIdOf = (id: ProductId) => `price_${id}`;
 
 /**
@@ -118,9 +120,10 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
     service.respond(at(name), request => {
       if (request.headers.authorization !== `Bearer ${TEST_STRIPE_KEY}`) return failure(401, 'api_key_invalid', 'Invalid API Key provided');
       const repeat = answered.get(String(request.headers['idempotency-key']));
+      // As it was then, whatever became of what it is about.
       if (repeat) return repeat;
-      const answer = answers[request.method]?.(request.method === 'GET' ? request.query : new URLSearchParams(request.body), request) ?? failure(405, 'method', `No ${request.method} at ${name}`);
-      if (request.headers['idempotency-key'] !== undefined) answered.set(String(request.headers['idempotency-key']), answer);
+      const answer = answers[request.method]?.(fieldsOf(request), request) ?? failure(405, 'method', `No ${request.method} at ${name}`);
+      if (request.headers['idempotency-key'] !== undefined) answered.set(String(request.headers['idempotency-key']), structuredClone(answer));
       return answer;
     });
 
@@ -151,6 +154,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
 
   const pay: TestStripe['pay'] = (sessionId, card = 'pm_card_visa') => {
     const session = sessions.get(sessionId)!;
+    if (session.status !== 'open') throw new Error(`Checkout ${sessionId} is ${session.status}, so it cannot be paid`);
     if (session.mode === 'setup') {
       const id = idOf('seti');
       respond(`setup_intents/${id}`, { GET: () => ({ body: { id, payment_method: card } }) });
@@ -180,7 +184,8 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
   });
   respond('customers', {
     POST: fields => {
-      const customer: Customer = { id: idOf('cus'), email: fields.get('email'), invoice_settings: { default_payment_method: null } };
+      const workspace = fields.get('metadata[workspace]');
+      const customer: Customer = { id: idOf('cus'), email: fields.get('email'), invoice_settings: { default_payment_method: null }, metadata: workspace === null ? {} : { workspace } };
       customers.set(customer.id, customer);
       respond(`customers/${customer.id}`, {
         GET: () => ({ body: customer }),
@@ -196,6 +201,13 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
         }
       });
       return { body: customer };
+    }
+  });
+  respond('customers/search', {
+    GET: fields => {
+      const [, workspace] = /^metadata\['workspace'\]:'([\w-]+)'$/.exec(fields.get('query') ?? '') ?? [];
+      if (workspace === undefined) return failure(400, 'parameter_invalid', 'The query cannot be read');
+      return { body: { object: 'search_result', has_more: false, data: [...customers.values()].filter(customer => !customer.deleted && customer.metadata.workspace === workspace) } };
     }
   });
   respond('billing_portal/sessions', { POST: fields => ({ body: { id: idOf('bps'), url: `${service.origin}${path}/portal/${fields.get('customer')}` } }) });
@@ -241,6 +253,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       };
       sessions.set(id, session);
       service.respond(`${path}/pay/${id}`, ({ method }): Answer => {
+        if (session.status !== 'open') return { status: 410, headers: { 'content-type': 'text/html' }, body: '<!doctype html><html lang="en"><title>Checkout over</title><p>This checkout is over.</p></html>' };
         if (method === 'POST') return { status: 303, headers: { location: pay(id).success_url } };
         return { headers: { 'content-type': 'text/html' }, body: '<!doctype html><html lang="en"><title>Checkout</title><link rel="icon" href="data:,"><form method="post"><button>Pay</button></form></html>' };
       });
@@ -283,7 +296,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       service
         .received()
         .filter(request => request.method === method && request.path === at(name))
-        .map(request => ({ fields: new URLSearchParams(request.body), request }))
+        .map(request => ({ fields: fieldsOf(request), request }))
   };
 }
 

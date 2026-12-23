@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, notExists, notInArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { EXAMPLES_LIMIT, ratedExample } from '../ai/score.js';
@@ -6,7 +6,7 @@ import { emailSchedule } from '../alerts/schedule.js';
 import { emailFields } from '../alerts/settings.js';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { DEFAULT_MIN_SCORE, queries, searches, searchQueries, workspaces } from '../db/schema.js';
+import { DEFAULT_MIN_SCORE, queries, queryRuns, searches, searchQueries, workspaces } from '../db/schema.js';
 import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../providers/keys.js';
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
@@ -99,15 +99,53 @@ export async function checkKeys(tx: Queryable, logger: Logger, keys: KeySettings
   return workspace.lifetimeAt !== null;
 }
 
-/** Where the queries a search runs now left off, by what they ask where, and whether they looked back already: one whose first run was not made yet is still where the query it replaced left off. */
+/** Where the queries a search runs now left off, by what they ask where, and whether they looked back already: one whose first run is not done yet, also when it is queued, is still where the query it replaced left off. */
 async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPlan) => { coveredUntil: Date; lookedBack: boolean } | undefined> {
-  const coveredUntil = sql`case when ${searchQueries.backfilledAt} is null then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
-  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil, lookedBack: sql<boolean>`${searchQueries.backfilledAt} is not null or coalesce(${searchQueries.resumes}, false)` }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
+  const onItsWay = and(eq(queryRuns.queryId, searchQueries.queryId), eq(queryRuns.searchId, searchQueries.searchId), eq(queryRuns.status, 'started'));
+  const lookedBack = and(isNotNull(searchQueries.backfilledAt), notExists(tx.select().from(queryRuns).where(onItsWay)))!;
+  const coveredUntil = sql`case when not (${lookedBack}) then least(${searchQueries.leftOffAt}, ${queries.coveredUntil}) else ${queries.coveredUntil} end`.mapWith(queries.coveredUntil);
+  const linked = await tx.select({ provider: queries.provider, text: queries.text, coveredUntil, lookedBack: sql<boolean>`(${lookedBack}) or coalesce(${searchQueries.resumes}, false)` }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, searchId));
   return plan => linked.find(query => query.provider === plan.provider && query.text === plan.text);
 }
 
 /** What of a search its queries are made from. */
 type Asking = Pick<ValidSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'> & { id: string };
+
+/** A query that searches ask, whose keys it runs on, or null for the app's, and those searches. */
+interface Asked {
+  plan: QueryPlan;
+  owner: string | null;
+  searchIds: Set<string>;
+}
+
+/** The queries these searches of a workspace ask, by their hash: one for each of a search's buyer phrases on each of its providers and each free source. */
+function askedBy(mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[]): Map<string, Asked> {
+  const asked = new Map<string, Asked>();
+  const ask = (plan: QueryPlan, owner: string | null, searchId: string) => {
+    const hash = queryHash(plan, owner);
+    const { searchIds } = asked.get(hash) ?? { searchIds: new Set<string>() };
+    asked.set(hash, { plan, owner, searchIds: searchIds.add(searchId) });
+  };
+  for (const { id, phrases, exclusions, routes, frequency } of saved)
+    for (const phrase of phrases) {
+      for (const each of routes) ask(queryPlan(phrase, exclusions, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId, id);
+      for (const source of FREE_SOURCES) ask(freeQueryPlan(phrase, exclusions, source), null, id);
+    }
+  return asked;
+}
+
+/** Stores a query, or finds the one that asks the same, and returns its id. */
+async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, now: Date): Promise<string> {
+  // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
+  const query = single(
+    await tx
+      .insert(queries)
+      .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
+      .onConflictDoUpdate({ target: queries.hash, set: { hash } })
+      .returning({ id: queries.id })
+  );
+  return query.id;
+}
 
 /**
  * Links each search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
@@ -117,42 +155,22 @@ type Asking = Pick<ValidSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency
  * have no first run. Returns how many queries they ask.
  */
 async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date, resume = false): Promise<number> {
-  const asked = new Map<string, { plan: QueryPlan; owner: string | null; searchIds: Set<string> }>();
-  const queryIds = new Map<string, string[]>();
-  const leftOffAt = new Map<string, Awaited<ReturnType<typeof leftOff>>>();
-  for (const { id, phrases, exclusions, routes, frequency } of saved) {
-    const ask = (plan: QueryPlan, owner: string | null) => {
-      const hash = queryHash(plan, owner);
-      const { searchIds } = asked.get(hash) ?? { searchIds: new Set<string>() };
-      asked.set(hash, { plan, owner, searchIds: searchIds.add(id) });
-    };
-    for (const phrase of phrases) {
-      for (const each of routes) ask(queryPlan(phrase, exclusions, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId);
-      for (const source of FREE_SOURCES) ask(freeQueryPlan(phrase, exclusions, source), null);
-    }
-    queryIds.set(id, []);
-    leftOffAt.set(id, await leftOff(tx, id));
-  }
+  const asked = askedBy(mode, workspaceId, lifetime, saved);
+  const linked = new Map<string, { before: Awaited<ReturnType<typeof leftOff>>; queryIds: string[] }>();
+  for (const { id } of saved) linked.set(id, { before: await leftOff(tx, id), queryIds: [] });
   // In one order, so two saves at once wait for each other rather than deadlock.
-  for (const [hash, { plan, owner, searchIds }] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
-    const query = single(
-      await tx
-        .insert(queries)
-        .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
-        .onConflictDoUpdate({ target: queries.hash, set: { hash } })
-        .returning({ id: queries.id })
-    );
+  for (const [hash, each] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const { plan, searchIds } = each;
+    const queryId = await queryIdOf(tx, hash, each, now);
+    const backfilledAt = plan.provider === LIVE_SOURCE ? now : null;
     for (const searchId of searchIds) {
-      queryIds.get(searchId)!.push(query.id);
-      const replaced = leftOffAt.get(searchId)!(plan);
-      await tx
-        .insert(searchQueries)
-        .values({ searchId, queryId: query.id, joinedAt: now, backfilledAt: plan.provider === LIVE_SOURCE ? now : null, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack })
-        .onConflictDoNothing();
+      const { before, queryIds } = linked.get(searchId)!;
+      queryIds.push(queryId);
+      const replaced = before(plan);
+      await tx.insert(searchQueries).values({ searchId, queryId, joinedAt: now, backfilledAt, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack }).onConflictDoNothing();
     }
   }
-  for (const [searchId, ids] of queryIds) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, ids)));
+  for (const [searchId, { queryIds }] of linked) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, queryIds)));
   return asked.size;
 }
 
@@ -173,14 +191,14 @@ export async function moveSearches(tx: Queryable, logger: Logger, workspaceId: s
  */
 export async function saveSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, input: NewSearch, now: Date): Promise<string> {
   const search = validSearch(logger, workspaceId, input);
-  return db.transaction(async tx => {
+  const saved = await db.transaction(async tx => {
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     const { id } = single(await tx.insert(searches).values({ workspaceId, ...fields, ...emailFields(email, now), notifySince: notify ? now : null }).returning({ id: searches.id }));
-    const asked = await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id, ...search }], now);
-    logger.debug({ workspaceId, searchId: id, phrases: search.phrases.length, providers: search.routes.length, queries: asked }, 'Search saved');
-    return id;
+    return { id, queries: await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id, ...search }], now) };
   });
+  logger.debug({ workspaceId, searchId: saved.id, phrases: search.phrases.length, providers: search.routes.length, queries: saved.queries }, 'Search saved');
+  return saved.id;
 }
 
 const searchOf = (workspaceId: string, searchId: string) => and(eq(searches.id, searchId), eq(searches.workspaceId, workspaceId));
@@ -194,8 +212,9 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 /** Replaces a workspace's search with another, keeping what it found, its queries that stay the same and whether it or its emails are paused. Returns false when the workspace has no such search. Throws as `saveSearch` does. */
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
-  return db.transaction(async tx => {
-    // First, for a change of plan locks the workspace and then its searches.
+  const found = await db.transaction(async tx => {
+    if ((await tx.$count(searches, searchOf(workspaceId, searchId))) === 0) return false;
+    // Before the search is locked, for a change of plan locks the workspace and then its searches.
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
     // Emails that were on stay on from when they were turned on, and one that is due still comes, so no find that waits for it is late or lost.
@@ -205,8 +224,9 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     const notifySince = notify ? sql`coalesce(${searches.notifySince}, ${now})` : null;
     const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id: searchId, ...search }], now);
-    return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
+    return updated.length > 0;
   });
+  return changed(logger, workspaceId, searchId, 'replaced', found);
 }
 
 /** Pauses a workspace's search, or lets it run again. Returns false when the workspace has no such search. */

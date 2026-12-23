@@ -9,11 +9,14 @@ import { forClaude, type ContactFree } from './strip.js';
 
 const line = (most: number) => z.string().trim().min(1).max(most);
 
+/** The longest summary that is kept. The prompt asks for a shorter one, so one that runs a little over still serves. */
+const SUMMARY_LIMIT = 400;
+
 /** What Claude says about a post, for one search. */
 export const score = z.object({
   type: z.enum(FIND_TYPES),
   intent: z.int().min(0).max(100),
-  summary: line(400),
+  summary: line(SUMMARY_LIMIT),
   location: line(120).nullable(),
   budget: line(120).nullable()
 });

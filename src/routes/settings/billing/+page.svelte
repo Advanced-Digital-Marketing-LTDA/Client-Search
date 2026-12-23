@@ -2,7 +2,7 @@
   import { dollars } from '#lib/finds.js';
   import { WAITING } from '#lib/credits.js';
   import { submitting } from '#lib/forms.js';
-  import { LIFETIME_PLACES } from '#lib/pricing.js';
+  import { placesText } from '#lib/pricing.js';
   let { data, form } = $props();
   let busy = $state('');
   const billing = $derived(data.billing);
@@ -86,13 +86,14 @@
         <p>
           When you buy it, your searches wait until you save your keys.{plan ? ' Your monthly plan ends at once.' : ''}{billing.credits.total > 0 ? ' The credits you have left are not used on it.' : ''}
         </p>
-        <p class="muted">{billing.places > 0 ? `${count(billing.places)} of ${count(LIFETIME_PLACES)} places left.` : `All ${count(LIFETIME_PLACES)} places are taken.`}</p>
+        <p class="muted">{placesText(billing.places, billing.holdsPlace)}</p>
         {#if billing.places > 0 || billing.holdsPlace}{@render buy(lifetime!, `Get the lifetime plan for ${dollars(lifetime!.cents)}`, false)}{/if}
       </section>
 
       <section class="card stack" aria-labelledby="credits">
         <h2 id="credits">Credits</h2>
-        <p class="total">{count(billing.credits.total)} {billing.credits.total === 1 ? 'credit' : 'credits'} left</p>
+        <p class="total">{count(Math.max(0, billing.credits.total))} {billing.credits.total === 1 ? 'credit' : 'credits'} left</p>
+        {#if billing.credits.total < 0}<p>You have used {count(-billing.credits.total)} more than you had. They come off the next credits you get.</p>{/if}
         {#if billing.credits.plan > 0 && planCreditsEnd}<p>{count(billing.credits.plan)} of them came with your plan and run out on {day(planCreditsEnd)}. They are used first.</p>{/if}
         {#if billing.wait !== 'none'}<p>{WAITING[billing.wait]}</p>{/if}
         <h3>Add credits</h3>

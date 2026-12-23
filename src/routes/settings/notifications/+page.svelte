@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { submitting } from '#lib/forms.js';
   import { pushState, turnOnPush, type PushState } from '#lib/push.js';
   let { data, form } = $props();
@@ -13,6 +13,8 @@
   const on = $derived(here !== undefined && here.endedAt === null && browser?.endpoint === here.endpoint);
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
 
+  const since = (device: { here: boolean; createdAt: Date }) => `${device.here ? 'this device, ' : ''}since ${day(device.createdAt)}`;
+
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   async function look() {
     try {
@@ -23,27 +25,26 @@
   }
   onMount(look);
 
+  /** Signs this browser up and sends what it answers to the server. The button is free again once that has ended. */
   async function turnOn() {
     busy = true;
     problem = '';
     try {
       const answer = await turnOnPush(data.publicKey);
       await look();
-      if (answer === null) {
-        if (!browser?.blocked) problem = 'Notifications were not allowed. Try again and choose Allow.';
+      if (answer !== null) {
+        subscription = answer;
+        // Sent once the field holds it, even when it is what this browser answered before.
+        await tick();
+        turnedOnForm.requestSubmit();
         return;
       }
-      subscription = answer;
+      if (!browser?.blocked) problem = 'Notifications were not allowed. Try again and choose Allow.';
     } catch (error) {
       problem = `This browser could not turn on notifications: ${message(error)}`;
-    } finally {
-      busy = false;
     }
+    busy = false;
   }
-  // Sent once the field holds what the browser answered.
-  $effect(() => {
-    if (subscription) turnedOnForm.requestSubmit();
-  });
 </script>
 
 <svelte:head><title>Notifications · ClientSearch</title></svelte:head>
@@ -128,14 +129,14 @@
       <form method="POST" action="?/off" class="bar" {@attach submitting(sending => (busy = sending))}>
         <input type="hidden" name="device" value={device.id} />
         <div>
-          <strong>{device.name}</strong> <span class="muted">{device.here ? 'this device, ' : ''}since {day(device.createdAt)}</span>
+          <strong>{device.name}</strong> <span class="muted">{since(device)}</span>
           {#if device.endedAt}
             <p class="error">It stopped taking notifications on {day(device.endedAt)}. Turn them on again there.</p>
           {:else if device.failedAt}
             <p class="error">The last notification could not be delivered on {day(device.failedAt)}.</p>
           {/if}
         </div>
-        <button disabled={busy}>Turn off on {device.name}</button>
+        <button disabled={busy} aria-label="Turn off on {device.name}, {since(device)}">Turn off on {device.name}</button>
       </form>
     {:else}
       <p class="muted">None yet. Signing out of a device turns off its notifications too.</p>

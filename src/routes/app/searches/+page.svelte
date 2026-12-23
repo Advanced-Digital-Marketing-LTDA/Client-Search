@@ -8,6 +8,7 @@
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
   /** The search whose deletion was called off last, whose button takes the focus back. */
   let kept = $state('');
+  const listed = new Intl.ListFormat('en');
   const credits = (value: number) => Math.round(value).toLocaleString('en');
 </script>
 
@@ -36,7 +37,7 @@
         {search.paused ? 'Paused.' : `${search.frequency}.`}
         {search.phrases} {search.phrases === 1 ? 'phrase' : 'phrases'}{#if search.estimate}, about {credits(search.estimate.credits)} credits a month{search.estimate.perPost > 0 ? `, plus ${search.estimate.perPost} for each X post read` : ''}{search.paused ? ', when it runs' : ''}{/if}.
       </p>
-      {#if search.keyless.length > 0}<p class="error">Waits for your {new Intl.ListFormat('en').format(search.keyless)} {search.keyless.length === 1 ? 'key' : 'keys'}. <a href="/settings/keys">Save your provider keys</a></p>{/if}
+      {#if search.keyless.length > 0}<p class="error">Waits for your {listed.format(search.keyless)} {search.keyless.length === 1 ? 'key' : 'keys'}. <a href="/settings/keys">Save your provider keys</a></p>{/if}
       {#if search.notifies}<p class="muted">Notifies your <a href="/settings/notifications">devices</a> of new finds.</p>{/if}
       {#if search.emails}<p class="muted">{search.emailsPaused ? `Emails paused. They came ${search.emails}.` : `Emails new finds ${search.emails}.`}</p>{/if}
       {#if search.emailFailedAt}<p class="error">An email of finds may not have reached you on {day(search.emailFailedAt)}. <a href="/app?search={search.id}">See the finds of {search.name}</a>.</p>{/if}
