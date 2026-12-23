@@ -58,7 +58,7 @@ const pressed = (worker: Worker) =>
     return opened;
   });
 
-test('turn on notifications, get one of a new find that leads to it, then turn them off', async ({ page, context }) => {
+test('turn on notifications, get one of a new find that leads to it, then turn them off and on again', async ({ page, context }) => {
   const user = email('notifications');
   const { origin } = new URL(process.env.APP_URL!);
   const pushed = newPushBrowser('https://fcm.googleapis.com');
@@ -100,10 +100,19 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Need a pool in Austin');
 
   await page.goto('/settings/notifications');
-  await devices.getByRole('button', { name: /^Turn off on Chrome on \w+, this device, since/ }).click();
-  await expect(page.getByText('Turned off.')).toBeVisible();
-  await expect(here).toContainText('Off.');
-  await expect(devices).toContainText('None yet.');
+  const turnOff = async () => {
+    await devices.getByRole('button', { name: /^Turn off on Chrome on \w+, this device, since/ }).click();
+    await expect(page.getByText('Turned off.')).toBeVisible();
+    await expect(here).toContainText('Off.');
+    await expect(devices).toContainText('None yet.');
+  };
+  await turnOff();
+  // The browser answers just as it did before, each time on the same page.
+  for (const time of ['second', 'third']) {
+    await here.getByRole('button', { name: 'Turn on notifications on this device' }).click();
+    await expect(here.getByRole('status'), `turned on a ${time} time`).toHaveText('On.');
+    await turnOff();
+  }
 });
 
 test('a device that stopped taking notifications says so and can be turned on again', async ({ page, context }) => {
