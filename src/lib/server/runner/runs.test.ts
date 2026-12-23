@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
+import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { removeProviderKey, saveProviderKey, type KeySettings } from '../providers/keys.js';
 import type { ProviderId } from '../providers/registry.js';
@@ -95,7 +96,7 @@ const story = (id: string, at: Date, title: string) => ({ objectID: id, created_
 const hackerNewsAnswer = (hits: unknown[]) => ({ body: { hits, nbHits: hits.length, page: 0, nbPages: 1, hitsPerPage: 1000 } });
 /** Makes the queued run of a query and returns it once it ended. */
 const runOnce = async (runner: RunnerSettings, runId: string, now: Date, logs = captureLogs()) => {
-  await runQuery(db, runner, { runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
+  await jobHandlers(db, runner)[RUN_JOB]!({ runId }, { job: jobOf(now), logger: logs.logger, now, signal: new AbortController().signal });
   return (await db.select().from(queryRuns).where(eq(queryRuns.id, runId)))[0]!;
 };
 
@@ -142,11 +143,18 @@ describe('saveSearch', () => {
     expect([ofFirst?.workspaceId, ofSecond?.workspaceId]).toEqual([first, second]);
   });
 
+  it('saves a search with as many buyer phrases as a draft may hold', async () => {
+    const phrases = Array.from({ length: 20 }, newPhrase);
+    const id = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, await newWorkspace(), search({ phrases }), nextNow());
+    expect((await db.select({ phrases: searches.phrases }).from(searches).where(eq(searches.id, id)))[0]).toEqual({ phrases });
+  });
+
   it('refuses, and logs, a search that is not valid or a workspace that does not exist, saving nothing', async () => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
     const refusals: [NewSearch, RegExp][] = [
       [search({ phrases: [] }), /phrases/],
+      [search({ phrases: Array.from({ length: 21 }, newPhrase) }), /phrases/],
       [search({ routes: [] }), /routes/],
       [search({ routes: [{ provider: 'xai', sites: ['reddit'] }] }), /xAI does not search Reddit/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit', 'reddit'] }] }), /names a site twice/],
@@ -208,7 +216,8 @@ describe('dispatchRuns', () => {
     const [paused] = await queriesOf(pausedSearch);
     const [unpaid] = await queriesOf(brokeSearch);
     const logs = captureLogs();
-    await dispatchRuns(db, logs.logger, keysOf('hosted'), unpaid!.nextRunAt);
+    const dueAt = unpaid!.nextRunAt;
+    await jobHandlers(db, runnerOf('hosted'))[DISPATCH_JOB]!({}, { job: jobOf(dueAt), logger: logs.logger, now: dueAt, signal: new AbortController().signal });
     expect(await runsOf(paused!.id)).toEqual([]);
     // Its first run waits until the workspace has credits.
     expect(await runsOf(unpaid!.id)).toEqual([]);

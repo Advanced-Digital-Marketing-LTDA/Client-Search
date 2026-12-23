@@ -7,7 +7,7 @@ import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
-import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -86,6 +86,7 @@ describe('accountExport', () => {
     await db.update(finds).set({ firstSeenAt: new Date(find.firstSeenAt.getTime() + 1_000) }).where(eq(finds.id, unscored.id));
     const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', scoredAt: now } as const;
     await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
+    await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
     // Another workspace's scores and ratings of the same finds are not this account's.
     const { id: elsewhere } = await newWorkspace(db);
@@ -93,6 +94,7 @@ describe('accountExport', () => {
     for (const findId of [find.id, unscored.id]) {
       await db.insert(workspaceFinds).values({ workspaceId: elsewhere, findId });
       await db.insert(findScores).values({ workspaceId: elsewhere, findId, ...score, summary: 'Theirs.' });
+      await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
       await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
     }
     const granted = new Date(now.getTime() - 60_000);
@@ -125,7 +127,7 @@ describe('accountExport', () => {
           lifetimeAt: null,
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', createdAt: saved!.createdAt, pausedAt: now }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score }, expect.objectContaining({ url: unscored.url, type: null, intent: null, summary: null, scoredAt: null })],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now }, expect.objectContaining({ url: unscored.url, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', createdAt: granted },

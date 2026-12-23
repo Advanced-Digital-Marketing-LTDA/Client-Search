@@ -1,0 +1,46 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
+import { captureLogs } from '../testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import { claudeClient, ClaudeDeclined } from './claude.js';
+import { draftSearch } from './draft.js';
+
+let standIn: SearchStandIn;
+beforeAll(async () => {
+  standIn = await startSearchStandIn();
+});
+afterAll(() => standIn.close());
+
+const phrases = (count: number) => Array.from({ length: count }, (_, n) => `looking for builder ${String.fromCharCode(97 + n)}`);
+const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
+const draft = (output: unknown, offer = 'Custom pools') => {
+  standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
+  const { logger } = captureLogs();
+  return draftSearch(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, offer);
+};
+
+describe('draftSearch', () => {
+  it('sends the offer with contact details taken out, and returns the phrases and exclusions', async () => {
+    expect(await draft(good, 'Custom pools in Austin, call 512-555-0147')).toEqual(good);
+    const asked = claudeRequest(standIn.received().at(-1)!);
+    expect(asked).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low' }, input: { offer: 'Custom pools in Austin, call [phone]' } });
+  });
+
+  it.each([[9, false], [10, true], [20, true], [21, false]])('of a draft of %i phrases, takes it: %s', async (count, taken) => {
+    const drafted = draft({ ...good, phrases: phrases(count) });
+    if (taken) expect((await drafted).phrases).toHaveLength(count);
+    else await expect(drafted).rejects.toBeInstanceOf(ClaudeDeclined);
+  });
+
+  it.each([
+    ['a phrase it repeats in other letters', { ...good, phrases: [...good.phrases.slice(1), 'LOOKING  for builder b'] }],
+    ['a phrase with no word', { ...good, phrases: [...good.phrases, '!!!'] }],
+    ['a phrase that holds a mark', { ...good, phrases: [...good.phrases, 'looking for [name]'] }],
+    ['no exclusions', { ...good, exclusions: [] }],
+    ['an exclusion it repeats', { ...good, exclusions: ['for hire', 'For Hire'] }],
+    ['an exclusion that holds a mark', { ...good, exclusions: ['for hire', '[phone]'] }],
+    ['more exclusions than a search may have', { ...good, exclusions: phrases(21) }]
+  ])('never takes %s', async (_what, output) => {
+    await expect(draft(output)).rejects.toThrow(new ClaudeDeclined('Claude gave no usable answer in 3 tries: draft a search'));
+  });
+});

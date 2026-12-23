@@ -69,6 +69,7 @@ Searches on the app's keys, on the hosted service, take credits once their run f
 | Brave, Tavily, You.com | 2 a call |
 | Gemini, Exa | 3 a call |
 | xAI | 1 for each X post read |
+| Reply idea | 1 ([SCORING.md](SCORING.md#reply-ideas)) |
 
 A workspace must hold a run's credits for every call, and one X post on xAI, before a run is made for it. Just before it calls the provider, the run locks the workspace and sets those credits aside as a `search run hold` row, so two runs made at the same time cannot spend the same credits. When the run finishes, its finds scored, the hold becomes its charge; when an attempt fails or is lost, the hold is given back. How many posts an xAI call reads is known only once it answers, so an xAI run can take a balance below zero.
 

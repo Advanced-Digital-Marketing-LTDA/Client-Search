@@ -530,7 +530,7 @@ export const queryRuns = pgTable(
   ]
 );
 
-/** A change to a workspace's credits: a grant is positive, a charge for a run negative. The balance is their sum. */
+/** A change to a workspace's credits: a grant is positive, a charge for a run or a reply idea negative. The balance is their sum. */
 export const creditEntries = pgTable(
   'credit_entries',
   {
@@ -544,6 +544,30 @@ export const creditEntries = pgTable(
     createdAt: createdAt()
   },
   table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
+);
+
+/**
+ * A suggested reply to a find, written when its workspace first asks for one and kept, so asking again costs nothing.
+ * Recorded with its charge before Claude is called: `text` is null while it is being written.
+ */
+export const replyIdeas = pgTable(
+  'reply_ideas',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    text: text('text'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    writtenAt: timestamp('written_at', { withTimezone: true }),
+    /** What it took, given back when Claude writes none; null when the workspace's plan takes no credits for it. */
+    chargeId: uuid('charge_id').references(() => creditEntries.id, { onDelete: 'set null' })
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId] }),
+    foreignKey({ name: 'reply_ideas_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade'),
+    // Deleting a charge looks for the reply ideas that name it.
+    index('reply_ideas_charge_id_idx').on(table.chargeId),
+    check('reply_ideas_written_with_text', sql`(${table.text} is null) = (${table.writtenAt} is null)`)
+  ]
 );
 
 /** Paid search calls, X posts read and credits charged, per workspace, provider and UTC day. */
