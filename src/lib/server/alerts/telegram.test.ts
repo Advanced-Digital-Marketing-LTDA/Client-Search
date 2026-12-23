@@ -337,9 +337,9 @@ describe('telegramText', () => {
     expect(over).toMatch(/\n\nThe other 1: \S+$/);
   });
 
-  it('stays within what Telegram takes, whatever the finds say', () => {
+  it('stays within what Telegram takes, whatever the finds say', async () => {
     const long = fc.string({ unit: fc.constantFrom('a', ' ', '\n', '🏊'), minLength: 1, maxLength: 3_000, size: 'max' });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.record({ title: fc.option(long), summary: long, site: fc.string({ unit: fc.constant('s'), maxLength: 253, size: 'max' }) }), { minLength: 1, maxLength: 12, size: 'max' }), fc.string({ unit: fc.constantFrom('n', '🏊'), minLength: 1, maxLength: 100, size: 'max' }), (told, name) => {
         expect(telegramText(ORIGIN, { id: randomUUID(), name }, told.map((each, at) => find(at, each))).length).toBeLessThanOrEqual(4_096);
       }),

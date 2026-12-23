@@ -61,8 +61,8 @@ describe('forClaude', () => {
   const word = fc.stringMatching(/^[a-z]{2,10}$/);
   const around = fc.array(fc.constantFrom('need', 'a', 'pool', 'builder', 'in', 'Texas', 'soon', 'budget', '$500', '$1,000', '2026-12-20', '12/20/2026'), { maxLength: 6 }).map(words => words.join(' '));
 
-  it('lets no email address or username through, wherever it is in the text', () => {
-    fc.assert(
+  it('lets no email address or username through, wherever it is in the text', async () => {
+    await fc.assert(
       fc.property(around, around, word, word, fc.constantFrom('com', 'net', 'com.br', 'io'), (before, after, user, host, ending) => {
         const text = forClaude(`${before} ${user}@${host}.${ending} ${after} @${user}9`);
         expect(text).not.toContain('@');
@@ -72,10 +72,10 @@ describe('forClaude', () => {
     );
   });
 
-  it('lets no phone number through, however it is set out', () => {
+  it('lets no phone number through, however it is set out', async () => {
     // None ends in the year of the dates around it, which stay.
     const digits = (length: number) => fc.stringMatching(new RegExp(`^[2-9]\\d{${length - 1}}$`));
-    fc.assert(
+    await fc.assert(
       fc.property(around, around, digits(3), digits(3), digits(4).filter(line => line !== '2026'), fc.constantFrom('-', '.', ' '), fc.constantFrom('', '+1 ', '1-'), (before, after, area, exchange, line, gap, country) => {
         for (const phone of [`${country}${area}${gap}${exchange}${gap}${line}`, `${country}(${area}) ${exchange}${gap}${line}`, `${area}${exchange}${line}`]) {
           const text = forClaude(`${before} ${phone} ${after}`);
@@ -90,10 +90,10 @@ describe('forClaude', () => {
     expect(forClaude('Call +1 512-555-2026 before 3 May 2026.')).toBe('Call [phone] before 3 May 2026.');
   });
 
-  it('lets no name through after words that introduce one', () => {
+  it('lets no name through after words that introduce one', async () => {
     const name = fc.stringMatching(/^[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]{2,8}$/u);
     const cue = fc.constantFrom('my name is', 'My name is', 'Regards,', 'ask for', 'Posted by', 'Meu nome é', 'Me chamo', 'Mrs.', 'Dr');
-    fc.assert(
+    await fc.assert(
       fc.property(around, around, cue, name, fc.option(name, { nil: undefined }), (before, after, cue, first, last) => {
         const text = forClaude(`${before} ${cue} ${last === undefined ? first : `${first} ${last}`}, ${after}`);
         expect(text).not.toContain(first);

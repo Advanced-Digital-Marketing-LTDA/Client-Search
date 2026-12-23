@@ -20,8 +20,8 @@ describe('routesFor', () => {
     expect(sitesOf([wide, xOnly], ['reddit'])).toEqual([['wide', ['reddit']], ['xOnly', []]]);
   });
 
-  it('searches every picked site an engine can, and no other', () => {
-    fc.assert(
+  it('searches every picked site an engine can, and no other', async () => {
+    await fc.assert(
       fc.property(anyProviders, anySites, (providers, picked) => {
         const routes = routesFor(providers, picked);
         expect(routes.map(route => route.provider)).toEqual(providers);
@@ -74,8 +74,8 @@ describe('monthlyEstimate', () => {
     expect(perPostOf(['reddit', 'x'])).toBe(1);
   });
 
-  it('never falls when a search gains a phrase or a site or runs more often, and adds up its engines', () => {
-    fc.assert(
+  it('never falls when a search gains a phrase or a site or runs more often, and adds up its engines', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 15, max: 10_080 }), fc.integer({ min: 2, max: 5 }), anyProviders, anySites, fc.constantFrom(...SITE_IDS), (phrases, minutes, factor, providers, sites, site) => {
         const search = { phrases, everyMs: minutes * factor * MINUTE, providers, sites };
         const base = monthlyEstimate(search);
@@ -102,8 +102,8 @@ describe('expectedFinds', () => {
     expect(expectedFinds({ found: 0, days: 7, scores: [] }, 0)).toBeNull();
   });
 
-  it('counts every find at a lowest score of zero, and never more at a higher one', () => {
-    fc.assert(
+  it('counts every find at a lowest score of zero, and never more at a higher one', async () => {
+    await fc.assert(
       fc.property(anyPreview, anyScore, anyScore, (preview, one, other) => {
         expect(expectedFinds(preview, 0)).toBe(Math.round((preview.found / preview.days) * MONTH_DAYS));
         expect(expectedFinds(preview, Math.max(one, other))).toBeLessThanOrEqual(expectedFinds(preview, Math.min(one, other))!);
@@ -140,9 +140,9 @@ describe('queryCredits', () => {
     }
   });
 
-  it('adds up to the search’s own estimate, and together to no less than the larger and no more than the sum', () => {
+  it('adds up to the search’s own estimate, and together to no less than the larger and no more than the sum', async () => {
     const anySearch = fc.record({ phrases: fc.uniqueArray(fc.constantFrom('a', 'b', 'c', 'd')), exclusions: fc.uniqueArray(fc.constantFrom('x', 'y')), everyMs: fc.constantFrom(15 * MINUTE, 60 * MINUTE), providers: anyProviders, sites: anySites });
-    fc.assert(
+    await fc.assert(
       fc.property(anySearch, anySearch, (one, other) => {
         const [first, second] = [one, other].map(search => monthlyEstimate({ ...search, phrases: search.phrases.length }).credits) as [number, number];
         const both = creditsTogether(queryCredits(one), queryCredits(other));
