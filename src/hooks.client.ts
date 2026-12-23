@@ -1,5 +1,6 @@
 import type { HandleClientError } from '@sveltejs/kit/hooks';
 import type { ClientErrorReport } from '#lib/client-error.js';
+import { clientErrorReport } from '#lib/client-error-report.js';
 import { statusOf } from '#lib/errors.js';
 
 function send(report: ClientErrorReport): void {
@@ -10,13 +11,19 @@ function send(report: ClientErrorReport): void {
     .catch((sendError: unknown) => console.error('Client error report could not be sent', sendError, report));
 }
 
-/** Reports every browser error to the server log, and shows the visitor a reference that matches the log line. */
+/** Reports errors SvelteKit catches, such as in navigation and rendering, and shows the visitor a reference that matches the log line. */
 export const handleError: HandleClientError = ({ kind, error, event }) => {
   const requestId = crypto.randomUUID();
   const status = statusOf(kind, error);
   console.error('Client error', { requestId, kind, status, error });
-  const err = error instanceof Error ? error : undefined;
-  const message = err?.message ?? (typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error));
-  send({ requestId, kind, status, url: event.url.href.slice(0, 2000), routeId: event.route.id, message: message.slice(0, 2000), stack: err?.stack?.slice(0, 8000) });
+  send(clientErrorReport({ requestId, kind, status, url: event.url.href, routeId: event.route.id, error }));
   return kind === 'unknown' ? { message: 'Something went wrong', requestId } : { requestId };
 };
+
+/** Reports an error nothing caught, such as in a click handler or timer, which SvelteKit never passes to handleError. The browser already prints it. */
+function reportUncaught(error: unknown): void {
+  send(clientErrorReport({ requestId: crypto.randomUUID(), kind: 'unknown', status: undefined, url: location.href, routeId: null, error }));
+}
+
+window.addEventListener('error', event => reportUncaught(event.error ?? event.message));
+window.addEventListener('unhandledrejection', event => reportUncaught(event.reason));

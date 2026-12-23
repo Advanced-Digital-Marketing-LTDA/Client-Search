@@ -1,0 +1,53 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { clientErrorReport } from './client-error-report.js';
+import { CLIENT_ERROR_MAX_BYTES } from './client-error-limits.js';
+import { clientErrorSchema } from './client-error.js';
+
+const requestId = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const base = { requestId, kind: 'unknown' as const, status: undefined, url: 'https://a.example/x', routeId: '/x' };
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+function errorWith(message: string, stack: string): Error {
+  const error = new Error(message);
+  error.stack = stack;
+  return error;
+}
+
+describe('clientErrorReport', () => {
+  it('leaves the single-use token of an emailed link out of the address, and keeps the rest', () => {
+    const report = (url: string) => clientErrorReport({ requestId: crypto.randomUUID(), kind: 'unknown', status: undefined, url, routeId: null, error: 'x' }).url;
+    expect(report('https://a.example/signin/link?token=s3cretlink&next=%2Fapp')).toBe('https://a.example/signin/link?token=redacted&next=%2Fapp');
+    expect(report('https://a.example/app?page=2')).toBe('https://a.example/app?page=2');
+  });
+
+  it('keeps an ordinary error whole', () => {
+    expect(clientErrorReport({ ...base, status: 500, error: errorWith('Broken "thing"', 'Error: Broken\n    at a.js:1:2') })).toEqual({ requestId, kind: 'unknown', status: 500, url: 'https://a.example/x', routeId: '/x', message: 'Broken "thing"', stack: 'Error: Broken\n    at a.js:1:2' });
+  });
+
+  it('describes thrown values that are not errors, without a stack', () => {
+    expect(clientErrorReport({ ...base, error: { message: 'from an app error' } })).toMatchObject({ message: 'from an app error', stack: undefined });
+    expect(clientErrorReport({ ...base, error: 'plain text' }).message).toBe('plain text');
+    expect(clientErrorReport({ ...base, error: null }).message).toBe('null');
+    expect(clientErrorReport({ ...base, routeId: null, error: 7 })).toMatchObject({ message: '7', routeId: null });
+  });
+
+  it('cuts long text at its limit and never through a character', () => {
+    const report = clientErrorReport({ ...base, routeId: 'r'.repeat(300), url: `https://a.example/${'u'.repeat(3000)}`, error: errorWith('m'.repeat(2500), 's'.repeat(9000)) });
+    expect([report.routeId?.length, report.url.length, report.message.length, report.stack?.length]).toEqual([200, 2000, 2000, 8000]);
+    expect(clientErrorReport({ ...base, error: `${'m'.repeat(1999)}😀` }).message).toBe('m'.repeat(1999));
+  });
+
+  it('builds a report the server accepts for any text in any language', () => {
+    const text = (maxLength: number) => fc.oneof(fc.string({ unit: 'binary', maxLength }), fc.tuple(fc.constantFrom('日', '😀', '\u0001', '"', '\ud800', 'é'), fc.nat(maxLength)).map(([unit, count]) => unit.repeat(count)));
+    fc.assert(
+      fc.property(text(3000), text(9000), text(3000), fc.option(text(400)), (message, stack, url, routeId) => {
+        const report = clientErrorReport({ ...base, url, routeId, error: errorWith(message, stack) });
+        expect(clientErrorSchema.safeParse(report).success).toBe(true);
+        expect(bytes(report)).toBeLessThanOrEqual(CLIENT_ERROR_MAX_BYTES);
+        expect(message.startsWith(report.message)).toBe(true);
+        expect(stack.startsWith(report.stack ?? 'missing')).toBe(true);
+      })
+    );
+  });
+});

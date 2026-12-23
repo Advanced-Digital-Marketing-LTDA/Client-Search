@@ -2,7 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { isHttpError } from '@sveltejs/kit';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error.js';
+import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error-limits.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { localsFor, requestEvent } from '#lib/server/testing/request-event.js';
 import { startWebApp, testAddress, type WebApp } from '#lib/server/testing/web.js';

@@ -1,4 +1,5 @@
-import { CLIENT_ERROR_MAX_BYTES, clientErrorSchema } from '#lib/client-error.js';
+import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error-limits.js';
+import { clientErrorSchema } from '#lib/client-error.js';
 import { reportFor } from '#lib/errors.js';
 import { httpError } from '#lib/server/http-error.js';
 import { LIMITS, limitRequest } from '#lib/server/limits.js';

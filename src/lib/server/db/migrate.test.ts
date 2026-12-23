@@ -6,7 +6,20 @@ import { captureLogs } from '../testing/log-capture.js';
 import { ownerConnection } from '../testing/database.js';
 import { runMigrations } from './migrate.js';
 
-const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: { tag: string }[] };
+const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[] };
+
+type Entry = (typeof journal.entries)[number];
+
+/** A copy of the real migrations folder with other journal entries, and some of its SQL files written anew. */
+function copyWith(entries: Entry[], sql: Record<string, string>): string {
+  const folder = mkdtempSync(join(tmpdir(), 'cs-migrations-'));
+  mkdirSync(join(folder, 'meta'));
+  writeFileSync(join(folder, 'meta', '_journal.json'), JSON.stringify({ version: '7', dialect: 'postgresql', entries }));
+  for (const { tag } of entries) writeFileSync(join(folder, `${tag}.sql`), sql[tag] ?? readFileSync(join('drizzle', `${tag}.sql`)));
+  return folder;
+}
+
+const added = (tag: string, when: number): Entry => ({ idx: journal.entries.length, version: '7', when, tag, breakpoints: true });
 
 describe('runMigrations', () => {
   it('has applied every migration in the journal, and running again changes nothing and says so', async () => {
@@ -30,12 +43,7 @@ describe('runMigrations', () => {
   });
 
   it('rolls back a migration that fails part way, and closes its connection', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'cs-migrations-'));
-    mkdirSync(join(folder, 'meta'));
-    const entries = [...journal.entries, { idx: journal.entries.length, version: '7', when: Date.now() + 86_400_000, tag: '9999_fails', breakpoints: true }];
-    writeFileSync(join(folder, 'meta', '_journal.json'), JSON.stringify({ version: '7', dialect: 'postgresql', entries }));
-    for (const entry of journal.entries) writeFileSync(join(folder, `${entry.tag}.sql`), readFileSync(join('drizzle', `${entry.tag}.sql`)));
-    writeFileSync(join(folder, '9999_fails.sql'), 'create table rollback_probe (id integer);\n--> statement-breakpoint\nselect 1 / 0;');
+    const folder = copyWith([...journal.entries, added('9999_fails', Date.now() + 86_400_000)], { '9999_fails': 'create table rollback_probe (id integer);\n--> statement-breakpoint\nselect 1 / 0;' });
 
     await expect(runMigrations(inject('migrationDatabaseUrl'), captureLogs('migrate').logger, folder)).rejects.toThrow(/^Failed query: \nselect 1 \/ 0;/);
     const { pool } = ownerConnection();
@@ -49,5 +57,18 @@ describe('runMigrations', () => {
     } finally {
       await pool.end();
     }
+  });
+
+  it('fails when a migration is older than one already applied, instead of skipping it and reporting success', async () => {
+    const folder = copyWith([...journal.entries, added('9999_late', journal.entries[0]!.when + 1)], { '9999_late': 'create table late_probe (id integer);' });
+    const capture = captureLogs('migrate');
+    await expect(runMigrations(inject('migrationDatabaseUrl'), capture.logger, folder)).rejects.toThrow('The database does not match the migrations folder; not applied as written: 9999_late');
+    expect(capture.lines().some(line => line.msg === 'Migrations up to date')).toBe(false);
+  });
+
+  it('fails when an applied migration was edited afterwards, and names only that one', async () => {
+    const { tag } = journal.entries[1]!;
+    const folder = copyWith(journal.entries, { [tag]: 'select 1;' });
+    await expect(runMigrations(inject('migrationDatabaseUrl'), captureLogs('migrate').logger, folder)).rejects.toThrow(new RegExp(`not applied as written: ${tag}$`));
   });
 });

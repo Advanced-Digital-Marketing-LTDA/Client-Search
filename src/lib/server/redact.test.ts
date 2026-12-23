@@ -155,4 +155,9 @@ describe('scrub', () => {
     expect(scrub(42)).toBe(42);
     expect(scrub(undefined)).toBeUndefined();
   });
+
+  it('keeps every error inside an AggregateError, scrubbed like the rest', () => {
+    const failed = new AggregateError([new Error('connect ECONNREFUSED ::1:5432'), new Error('refused postgres://app:hunter2hunter2@db/cs')], '');
+    expect(scrub(failed)).toMatchObject({ errors: [{ message: 'connect ECONNREFUSED ::1:5432' }, { message: 'refused postgres://app:[redacted]@db/cs' }] });
+  });
 });
