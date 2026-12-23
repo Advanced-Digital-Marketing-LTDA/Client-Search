@@ -17,7 +17,7 @@ afterAll(() => app.close());
 
 const open = async (token?: string) => outcomeOf(async () => load((await webEvent(app.connection, '/pricing', { token })) as never));
 
-it('shows anyone the lifetime places left as they are, what each engine takes and what a month of each schedule does', async () => {
+it('shows anyone the lifetime places left as they are and how often each schedule runs in a month', async () => {
   const { db } = app.connection;
   const { logger } = captureLogs();
   const { id } = await newWorkspace(db);
