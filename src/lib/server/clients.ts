@@ -75,7 +75,8 @@ export async function saveClient({ db, logger, now }: Omit<Desk, 'ask'>, { works
     await attachSearches({ db: tx, logger, now }, { workspaceId, clientId: held.id }, { searchIds, hadIds });
     return held.id;
   });
-  logger.debug({ workspaceId, clientId: saved, asked: clientId, tasksPerDay: fields.tasksPerDay, searches: searchIds.length }, saved === null ? 'Client not saved: the workspace has no such client' : 'Client saved');
+  if (saved === null) logger.warn({ workspaceId, clientId }, 'Client not saved: the workspace has no such client');
+  else logger.debug({ workspaceId, clientId: saved, asked: clientId, tasksPerDay: fields.tasksPerDay, searches: searchIds.length }, 'Client saved');
   return saved;
 }
 
@@ -88,7 +89,8 @@ export async function deleteClient(db: Queryable, logger: Logger, { workspaceId,
     await tx.delete(clients).where(eq(clients.id, clientId));
     return true;
   });
-  logger.debug({ workspaceId, clientId }, found ? 'Client deleted' : 'Client not deleted: the workspace has no such client');
+  if (found) logger.debug({ workspaceId, clientId }, 'Client deleted');
+  else logger.warn({ workspaceId, clientId }, 'Client not deleted: the workspace has no such client');
   return found;
 }
 

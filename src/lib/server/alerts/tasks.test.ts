@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
 import { saveClient } from '../clients.js';
 import type { Queryable } from '../db/client.js';
-import { clientDays, clients, clientTasks, findStatus, jobs, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
+import { clientDays, clients, clientTasks, findStatus, jobs, MOST_TASKS, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
@@ -59,7 +59,7 @@ const messagesOf = (tx: Queryable, workspaceId: string) => tx.select().from(noti
 // Dispatching reaches every client whose tasks are due, so each test runs in a transaction that is undone.
 describe('dispatchTasks', () => {
   it('never picks a find twice, nor more a day than asked for, nor a worse one before a better one', async () => {
-    const step = fc.record({ scores: fc.array(fc.integer({ min: 60, max: 100 }), { maxLength: 4 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: 3 }), runs: fc.integer({ min: 1, max: 2 }) });
+    const step = fc.record({ scores: fc.array(fc.integer({ min: 60, max: 100 }), { maxLength: 8 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: MOST_TASKS }), runs: fc.integer({ min: 1, max: 2 }) });
     await fc.assert(
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), steps =>
         unseen(db, async tx => {
