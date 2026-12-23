@@ -18,7 +18,8 @@ The worker is a second process from the same Docker image as the web server. It 
 2. Under **General**, set **Custom Docker Options** to `--entrypoint "node build/cli/worker.js"` ([Coolify: Custom Docker options](https://coolify.io/docs/applications/builds/custom-docker-options)). Leave the domain empty: the worker serves no pages.
 3. Give it the environment variables in [ENVIRONMENT.md](ENVIRONMENT.md#worker), and the same CA file mount as the web server (see [DATABASE.md](DATABASE.md)).
 4. Keep the image's health check. The worker answers `GET /healthz` on `PORT` with `ok` while its heartbeat is recent and 503 once it is not, so Coolify sees a stuck worker as unhealthy.
-5. Deploy it. Its log shows `Worker started` with the job kinds and schedules it runs.
+5. Set **Source commit availability** to **Available during build** under **Advanced**, **Build**, as the image needs it.
+6. Deploy it, once the web server of the same version is healthy, since that one applies the migrations. Its log shows `Worker started` with the job kinds and schedules it runs.
 
 Run one worker. More can run side by side, since each job is leased to one of them.
 
