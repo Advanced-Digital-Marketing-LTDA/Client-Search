@@ -3,10 +3,10 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
 import { creditEntries, finds, findScores, queries, searches, usageDays, workspaceFinds, workspaces } from './db/schema.js';
-import { saveProviderKey } from './providers/keys.js';
+import { removeProviderKey, saveProviderKey } from './providers/keys.js';
 import { PREVIEW_FINDS, previewSearch, PreviewTooLate, type PreviewContext } from './preview.js';
 import { SearchStopped } from './search/run.js';
-import type { NewSearch } from './runner/searches.js';
+import { NoProviderKey, type NewSearch } from './runner/searches.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from './testing/claude-stand-in.js';
 import { appConnection } from './testing/database.js';
 import { newWorkspace, randomWord } from './testing/finds.js';
@@ -160,6 +160,18 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => ({ status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }));
     await expect(previewSearch(contextOf(), id, searchFor())).rejects.toBeInstanceOf(ClaudeUnavailable);
     expect(await previewedAt(id)).toBeNull();
+  });
+
+  it('names the Claude key when it is removed while the engines search', async () => {
+    const { id } = await newWorkspace(db);
+    const context = contextOf({ keys: { mode: 'self-hosted', appKeys: {}, sealKey: Buffer.alloc(32) } });
+    for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, context.logger, context.keys.sealKey, id, provider, { apiKey: randomWord() }, NOW);
+    engines.respond(PERPLEXITY, () => ({ ...found([{ id: 'one' }]), delayMs: 500 }));
+    const before = engines.received().length;
+    const failure = previewSearch(context, id, searchFor()).catch((err: unknown) => err);
+    await expect.poll(() => engines.received().length, { timeout: 5_000 }).toBe(before + 1);
+    await removeProviderKey(db, context.logger, id, 'anthropic');
+    expect(await failure).toMatchObject({ constructor: NoProviderKey, workspaceId: id, providers: ['Anthropic (Claude)'] });
   });
 
   it('blames Claude when it is what takes too long', async () => {
