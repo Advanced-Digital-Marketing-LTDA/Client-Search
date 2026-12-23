@@ -22,8 +22,8 @@ describe('madeWith', () => {
   const key = fc.uint8Array({ minLength: 65, maxLength: 65 });
   const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 
-  it('knows a subscription made with the key of the app from one made with another or with none', () => {
-    fc.assert(
+  it('knows a subscription made with the key of the app from one made with another or with none', async () => {
+    await fc.assert(
       fc.property(key, key, (own, other) => {
         fc.pre(text(own) !== text(other));
         return madeWith(text(own), own.slice().buffer) && !madeWith(text(own), other.slice().buffer);

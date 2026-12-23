@@ -471,7 +471,7 @@ describe('marking a find done', () => {
     const id = await addFind(user);
     const client = await addClient(user);
     await done(user, id, { client });
-    expect(await deleteClient(app.connection.db, quiet(), await workspaceIdOf(user), client)).toBe(true);
+    expect(await deleteClient(app.connection.db, quiet(), { workspaceId: await workspaceIdOf(user), clientId: client })).toBe(true);
     expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null }]);
   });
 });
@@ -669,8 +669,8 @@ describe('findForm', () => {
     expect(centsOf(value)).toEqual(expected);
   });
 
-  it('reads back every amount of cents exactly', () => {
-    fc.assert(
+  it('reads back every amount of cents exactly', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: MOST_WON * 100 }), cents => {
         expect(centsOf(`${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`)).toBe(cents);
       })

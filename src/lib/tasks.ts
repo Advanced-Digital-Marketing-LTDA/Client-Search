@@ -1,8 +1,8 @@
-/** How many sales tasks a client got on a day, and why when they are fewer than it asks for. */
+/** How many sales tasks a client got on a day, and that no other find was there when they are fewer than it asks for. */
 export function tasksText({ wanted, picked }: { wanted: number; picked: number }): string {
   const tasks = (count: number) => `${count} sales ${count === 1 ? 'task' : 'tasks'}`;
   if (picked >= wanted) return `${tasks(picked)}.`;
-  return picked === 0 ? 'No sales tasks: its searches had no new find to pick.' : `${picked} of ${tasks(wanted)}: its searches had no other new find to pick.`;
+  return picked === 0 ? 'No sales tasks: there was no find to pick.' : `${picked} of ${tasks(wanted)}: there was no other find to pick.`;
 }
 
 /** The names of a client's searches, with those that are paused, which bring it no tasks. */

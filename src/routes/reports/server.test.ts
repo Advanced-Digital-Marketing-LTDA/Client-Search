@@ -131,7 +131,7 @@ describe('making reports', () => {
     await expect(make('1963-04-02T12:00:00Z', logs.logger)).rejects.toThrow('Failed to make the reports of a client for 1 of');
     expect(await reportsOf(broken, fine)).toEqual([[fine, '1963-03-01']]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'One item of a job failed; the others go on', item: expect.objectContaining({ clientId: broken }) }));
-    await deleteClient(db(), quiet(), owner.workspaceId, broken);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: broken });
   });
 
   it('stops when the job must', async () => {
@@ -224,7 +224,7 @@ describe('making reports', () => {
     const find = await addFind(owner);
     await mark(owner, find, client, '1960-01-10T12:00:00Z');
     await make('1960-02-02T12:00:00Z');
-    await deleteClient(db(), quiet(), owner.workspaceId, client);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: client });
     expect(await ask(loadFind, owner.user, { id: find })).toMatchObject({ data: { find: { final: false } } });
     expect(await ask(findActions.undo, owner.user, { id: find }, {})).toEqual({ data: { did: 'undo' } });
   });
@@ -241,7 +241,7 @@ describe('making reports', () => {
     // A client deleted meanwhile gets none, and stops nobody else's.
     const gone = await newClient(owner, 'Gone');
     await mark(owner, undone, gone, '1966-01-11T12:00:00Z');
-    await whileHeld(db(), WAITER, tx => deleteClient(tx, quiet(), owner.workspaceId, gone), clients, making);
+    await whileHeld(db(), WAITER, tx => deleteClient(tx, quiet(), { workspaceId: owner.workspaceId, clientId: gone }), clients, making);
     expect(await reportsOf(client, gone)).toEqual([[client, '1966-01-01']]);
   });
 });
@@ -324,7 +324,7 @@ describe('a client’s report', () => {
     expect((await shownTo(owner.user, client, '1967-03')).link).not.toBe(link);
     expect((await open(link!)).outcome).toEqual(DEAD_LINK);
     const next = (await shownTo(owner.user, client, '1967-03')).link!;
-    await deleteClient(db(), quiet(), owner.workspaceId, client);
+    await deleteClient(db(), quiet(), { workspaceId: owner.workspaceId, clientId: client });
     expect((await open(next)).outcome).toEqual(DEAD_LINK);
   });
 

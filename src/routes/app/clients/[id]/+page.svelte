@@ -1,5 +1,7 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
+  import ClientWarnings from '#lib/components/ClientWarnings.svelte';
+  import CreditWait from '#lib/components/CreditWait.svelte';
   import FindFacts from '#lib/components/FindFacts.svelte';
   import { actionsText } from '#lib/reports.js';
   import { dayText, monthText } from '#lib/text.js';
@@ -18,10 +20,12 @@
     <a class="button" href={resolve('/app/clients/[id]/edit', { id: client.id })}>Edit {client.name}</a>
   </header>
   <p>{client.tasksPerDay === 1 ? '1 sales task' : `${client.tasksPerDay} sales tasks`} a day at {client.at}. Next: {next}.</p>
-  {#if data.searches.length === 0}
+  <ClientWarnings {client} reachable={data.reachable} />
+  {#if client.searches.length === 0}
     <p class="card">No search finds tasks for {client.name} yet. <a href="/app/searches/new?client={client.id}">Build one</a> or <a href={resolve('/app/clients/[id]/edit', { id: client.id })}>pick from those you have</a>.</p>
   {:else}
-    <p class="muted">From {searchNames(data.searches)}.</p>
+    <p class="muted">From {searchNames(client.searches)}.</p>
+    <CreditWait wait={data.wait} />
   {/if}
   <section aria-labelledby="reports">
     <h2 id="reports">Monthly reports</h2>

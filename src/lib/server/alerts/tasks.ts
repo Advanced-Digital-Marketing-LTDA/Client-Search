@@ -16,13 +16,13 @@ export const FRESH_DAYS = 7;
 /** The first time after `now` that a client's tasks of a day are picked and told of. */
 export const nextTasksAt = (now: Date, { hour, timeZone }: { hour: number; timeZone: string }) => nextEmailAt(now, { frequency: '1d', hour, timeZone });
 
-/** How many of a client's days, one at most, are this one: its tasks were picked. */
-const daysHad = (db: Queryable, clientId: string, day: string) => db.$count(clientDays, and(eq(clientDays.clientId, clientId), eq(clientDays.day, day)));
+/** Whether a client had its tasks of this day or of a later one, as when its time zone was moved west since. */
+const hadDay = async (db: Queryable, clientId: string, day: string) => (await db.$count(clientDays, and(eq(clientDays.clientId, clientId), gte(clientDays.day, day)))) > 0;
 
-/** The first time after `now`, by a client's new hour, of a day whose tasks it did not get yet. */
+/** The first time after `now`, by a client's new hour, of a day after the last whose tasks it got. */
 export async function nextDayAt(db: Queryable, clientId: string, now: Date, clock: { hour: number; timeZone: string }): Promise<Date> {
   let next = nextTasksAt(now, clock);
-  while ((await daysHad(db, clientId, dayAt(next, clock.timeZone))) > 0) next = nextTasksAt(next, clock);
+  while (await hadDay(db, clientId, dayAt(next, clock.timeZone))) next = nextTasksAt(next, clock);
   return next;
 }
 
@@ -87,10 +87,12 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
     return NOTHING;
   }
   const { workspaceId, tasksPerDay: wanted, timeZone, notify, email } = client;
-  const day = dayAt(lastDue(client, now), timeZone);
+  const due = lastDue(client, now);
+  if (due > client.nextAt) logger.warn({ clientId, from: client.nextAt, to: due }, 'Sales tasks of earlier days skipped: they were due while no worker ran');
+  const day = dayAt(due, timeZone);
   await tx.update(clients).set({ nextAt: nextTasksAt(now, client) }).where(eq(clients.id, clientId));
-  if ((await daysHad(tx, clientId, day)) > 0) {
-    logger.debug({ clientId, day }, 'Sales tasks not picked: the client has those of this day, since its hour was changed');
+  if (await hadDay(tx, clientId, day)) {
+    logger.debug({ clientId, day }, 'Sales tasks not picked: the client has those of this day or a later one, since its hour or time zone was changed');
     return NOTHING;
   }
   const findIds = await bestFinds(tx, clientId, wanted, now);
@@ -100,7 +102,10 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
   await tx.insert(clientTasks).values(findIds.map(findId => ({ workspaceId, findId, clientId, day })));
   const teller = { id: clientId, workspaceId, client: true };
   let messages = 0;
-  if (notify) messages += (await queueTaskPush(tx, logger, teller, findIds, now)) + (await queueTaskTelegram(tx, logger, teller, findIds, now));
+  if (notify) {
+    messages += (await queueTaskPush(tx, logger, teller, findIds, now)) + (await queueTaskTelegram(tx, logger, teller, findIds, now));
+    if (messages === 0) logger.warn({ clientId, day, tasks: findIds.length }, 'Sales tasks sent to no device or Telegram chat: the client’s owner has none that takes notifications');
+  }
   if (email) {
     await queueMessage(tx, logger, EMAILS, teller, findIds, now);
     messages += 1;
