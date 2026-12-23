@@ -1,11 +1,11 @@
 // Puts TLS in front of the app under test, since Android takes an app's address only over HTTPS.
-// node e2e/https-front.mjs <port> <the app's port> <key file> <certificate file>
+// node e2e/https-front.mjs <port> <the app's port>, in the folder of its https.key and https.crt
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { createServer } from 'node:tls';
 
-const [port, appPort, key, cert] = process.argv.slice(2);
-createServer({ key: readFileSync(key), cert: readFileSync(cert) }, caller => {
+const [port, appPort] = process.argv.slice(2);
+createServer({ key: readFileSync('https.key'), cert: readFileSync('https.crt') }, caller => {
   const app = connect(Number(appPort), '127.0.0.1');
   // The caller sees the connection break, and this process stops with the cause.
   app.on('error', cause => {

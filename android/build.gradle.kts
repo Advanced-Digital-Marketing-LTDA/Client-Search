@@ -20,6 +20,7 @@ abstract class WebIcons : DefaultTask() {
     @get:OutputDirectory
     abstract val resources: DirectoryProperty
 
+    /** Copies the app's icon and its notification badge into the resources of the Android app. */
     @TaskAction
     fun take() {
         val images = resources.get().dir("drawable-nodpi").asFile
