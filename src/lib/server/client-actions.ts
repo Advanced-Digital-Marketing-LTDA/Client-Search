@@ -1,5 +1,6 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
+import { addressOf } from '../address.js';
 import { failedEmails } from './alerts/email.js';
 import { HOURS, isTimeZone, TIME_ZONES } from './alerts/schedule.js';
 import { isReachable } from './alerts/tasks.js';
@@ -118,5 +119,5 @@ export async function saveClientAction(event: Event & Pick<RequestEvent, 'reques
     throw err;
   }
   if (saved === null) httpError(event.locals, 404, 'Not Found');
-  redirect(303, `/app/clients/${saved}`);
+  redirect(303, addressOf(['app', 'clients', saved]));
 }

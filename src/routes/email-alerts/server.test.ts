@@ -81,7 +81,7 @@ describe('the links in emails of new finds', () => {
     expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
   });
 
-  it('stop the emails of their client alone, or with those of every search', async () => {
+  it('stop the emails of their client alone, which only its own page turns on again, or with those of every search', async () => {
     const [{ id }, { id: elsewhere }] = [await newWorkspace(app.connection.db), await newWorkspace(app.connection.db)];
     const newClient = async (name: string, workspaceId: string) => single(await app.connection.db.insert(clients).values({ workspaceId, name, tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: true, nextAt: FAR }).returning());
     const [client, other, theirs] = [await newClient('Acme', id), await newClient('Best', id), await newClient('Else', elsewhere)];
