@@ -11,13 +11,13 @@
   const posts = $derived(usage.engines.some(engine => engine.posts > 0));
 </script>
 
-{#snippet meter(id: string, label: string, total: number, { used, expected }: { used: number; expected: number })}
+{#snippet meter(id: string, label: string, unit: string, total: number, { used, expected }: { used: number; expected: number })}
   <div class="stack">
     <h2 {id}>{label}</h2>
     <p class="total">{count(total)}</p>
     {#if expected > 0}
       <meter aria-label="{label} so far, beside the estimate" min="0" max={Math.max(used, expected)} value={used}>{count(used)}</meter>
-      <p>Your running searches are estimated to take {count(expected)} in {month}. Searches took {count(used)} so far.</p>
+      <p>{unit} your running searches are estimated to take in {month}: {count(expected)}. Taken by searches so far: {count(used)}.</p>
     {/if}
   </div>
 {/snippet}
@@ -30,11 +30,11 @@
   <p>What {data.workspace} used in {month}, in UTC.</p>
   <section class="card stack" aria-label="This month">
     {#if data.credits}
-      {@render meter('credits', 'Credits used', usage.credits.total, usage.credits)}
+      {@render meter('credits', 'Credits used', 'Credits', usage.credits.total, usage.credits)}
       {#if usage.credits.perPost > 0}<p>Each X post read takes {usage.credits.perPost} {usage.credits.perPost === 1 ? 'credit' : 'credits'} more than the estimate.</p>{/if}
       {#if usage.replies > 0}<p>Reply ideas took {count(usage.replies)}, outside the estimate.</p>{/if}
     {/if}
-    {@render meter('searches', 'Searches on paid engines', usage.searches.used, usage.searches)}
+    {@render meter('searches', 'Searches on paid engines', 'Engine searches', usage.searches.used, usage.searches)}
     {#if usage.searches.expected === 0}<p>You have no running searches on paid engines.</p>{/if}
     {#if usage.paused > 0}<p>{usage.paused === 1 ? 'Your paused search is' : `Your ${count(usage.paused)} paused searches are`} not in the estimate.</p>{/if}
     <p>Searches count once their run is done. Previews do not count.</p>
