@@ -149,12 +149,17 @@ test('a list opened while a find is still being saved stays open and shows it', 
   await expect(page).toHaveURL(/show=saved$/);
 });
 
-test('a find marked as contacted before finds could be marked done keeps that until it is changed', async ({ page }) => {
-  const address = email('contacted');
+/** Signs in a new user and opens a find of theirs that was marked as contacted before finds could be marked done. */
+async function openContacted(page: Page, user: string) {
+  const address = email(user);
   await signInByLink(page, address, 'new account');
   await giveFinds(address, ['Pool builder wanted'], { status: 'contacted' });
   await page.goto('/app?show=done');
   await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+}
+
+test('a find marked as contacted before finds could be marked done keeps that until it is changed', async ({ page }) => {
+  await openContacted(page, 'contacted');
   const stands = page.getByLabel('Where it stands');
   await expect(stands).toHaveValue('contacted');
   await page.getByLabel('Notes (optional)').fill('Call on Monday');
@@ -169,11 +174,7 @@ test('a find marked as contacted before finds could be marked done keeps that un
 });
 
 test('a find marked as contacted before and then marked done can still have its progress saved', async ({ page }) => {
-  const address = email('contacted-done');
-  await signInByLink(page, address, 'new account');
-  await giveFinds(address, ['Pool builder wanted'], { status: 'contacted' });
-  await page.goto('/app?show=done');
-  await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  await openContacted(page, 'contacted-done');
   await page.getByLabel('What you did').selectOption('Comment');
   await page.getByRole('button', { name: 'Mark done' }).click();
   await expect(page.getByRole('status')).toContainText('Marked done.');
