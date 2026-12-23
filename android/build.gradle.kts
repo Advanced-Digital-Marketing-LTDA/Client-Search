@@ -1,7 +1,7 @@
 import java.net.URI
 
 plugins {
-    id("com.android.application") version "9.5.3"
+    alias(libs.plugins.android.application)
 }
 
 /** A value build.sh passes; a build without it stops here. */
@@ -63,6 +63,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs["release"]
         }
     }
@@ -73,6 +74,12 @@ androidComponents {
     onVariants { it.sources.res?.addGeneratedSourceDirectory(webIcons, WebIcons::resources) }
 }
 
+// Every library, those of the libraries too, is of the version in gradle.lockfile.
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+}
+
 dependencies {
-    implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.8.0")
+    implementation(libs.androidbrowserhelper)
 }

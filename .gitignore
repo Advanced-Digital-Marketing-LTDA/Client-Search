@@ -10,3 +10,5 @@ reports/
 test-results/
 android/.gradle/
 android/clientsearch.apk
+*.jks
+*.keystore

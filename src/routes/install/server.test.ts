@@ -11,7 +11,7 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-it('offers the Android app to anyone', async () => {
+it('offers the Android app to a visitor who is not signed in', async () => {
   expect(await outcomeOf(async () => load((await webEvent(app.connection, '/install')) as never))).toEqual({ data: { download } });
 });
 

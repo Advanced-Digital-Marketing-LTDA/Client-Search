@@ -14,10 +14,8 @@ test('a visitor learns how to get the app, which the browser can install, and si
 
 test('the hosted service offers its Android app for download', async ({ page }) => {
   await page.goto(new URL('/install', hosted).href);
-  const asked = new Promise<string>(done => page.route('https://downloads.example/**', async route => {
-    done(route.request().url());
-    await route.fulfill({ body: 'app', headers: { 'content-type': 'application/vnd.android.package-archive', 'content-disposition': 'attachment' } });
-  }));
+  await page.route('https://downloads.example/**', route => route.fulfill({ body: 'app', headers: { 'content-type': 'application/vnd.android.package-archive', 'content-disposition': 'attachment' } }));
+  const asked = page.waitForRequest('https://downloads.example/**');
   await page.getByRole('link', { name: 'Download for Android' }).click();
-  expect(await asked).toBe('https://downloads.example/clientsearch.apk');
+  expect((await asked).url()).toBe('https://downloads.example/clientsearch.apk');
 });

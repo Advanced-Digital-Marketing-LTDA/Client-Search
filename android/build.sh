@@ -22,10 +22,10 @@ keystore=$(realpath "$ANDROID_KEYSTORE")
 cd "$(dirname "$0")"
 
 # The server says which app it vouches for. Any other would show the browser's address bar and open none of its links.
-links=$(curl --fail --silent --show-error --max-time 30 "$ORIGIN/.well-known/assetlinks.json") || fail "$ORIGIN vouches for no app. Set ANDROID_CERT_SHA256 on the server first"
+links=$(curl --fail --silent --show-error --max-time 30 "$ORIGIN/.well-known/assetlinks.json") || fail "$ORIGIN/.well-known/assetlinks.json could not be read, for the reason above. A 404 means the server vouches for no app: set ANDROID_CERT_SHA256 on it first"
 package=$(jq --exit-status --raw-output '.[0].target.package_name' <<< "$links") || fail "$ORIGIN names no app it vouches for: $links"
 vouched=$(jq --exit-status --raw-output '.[0].target.sha256_cert_fingerprints[0]' <<< "$links") || fail "$ORIGIN names no certificate it vouches for: $links"
-certificate=$(keytool -list -v -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch) || fail "The keystore could not be read: $certificate"
+certificate=$(keytool -list -v -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch) || fail "The keystore $keystore could not be read: $certificate"
 signer=$(sed -n 's/^[[:space:]]*SHA256: //p' <<< "$certificate")
 [[ $signer == "$vouched" ]] || fail "$ORIGIN vouches for the certificate $vouched, but this keystore's is $signer"
 
@@ -40,9 +40,11 @@ holds() {
 }
 signature=$("$tools/apksigner" verify --print-certs clientsearch.apk)
 holds "$signature" "certificate SHA-256 digest: $(tr -d ':' <<< "$vouched" | tr '[:upper:]' '[:lower:]')"
-holds "$("$tools/aapt2" dump badging clientsearch.apk)" "package: name='$package' versionCode='$VERSION_CODE'"
+badging=$("$tools/aapt2" dump badging clientsearch.apk)
+holds "$badging" "package: name='$package' versionCode='$VERSION_CODE'"
 manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml clientsearch.apk)
 holds "$manifest" "=\"$ORIGIN/app\""
 holds "$manifest" ":host(0x01010028)=\"${ORIGIN#https://}\""
-holds "$("$tools/aapt2" dump strings clientsearch.apk)" "\"site\": \"$ORIGIN\""
+strings=$("$tools/aapt2" dump strings clientsearch.apk)
+holds "$strings" "\"site\": \"$ORIGIN\""
 echo "Built android/clientsearch.apk: version $VERSION_CODE of $package, for $ORIGIN"

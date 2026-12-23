@@ -112,6 +112,16 @@ Both are optional, and read by the web server only. [ANDROID.md](ANDROID.md) has
 | `ANDROID_CERT_SHA256` | The SHA-256 fingerprint of the certificate the Android app is signed with, as `keytool` shows it. The server vouches for that app at `/.well-known/assetlinks.json`, so Android shows it without an address bar and opens the site's links in it. |
 | `ANDROID_APP_URL` | The `https://` address the app is downloaded from. `/install` offers it once it is set. Needs `ANDROID_CERT_SHA256`. |
 
+`android/build.sh` reads these to build the app, and the server never does. The **Android app** workflow sets them from the repository's settings that [ANDROID.md](ANDROID.md) lists.
+
+| Variable | What it does |
+| --- | --- |
+| `ORIGIN` | The server's address, which the app opens. |
+| `VERSION_CODE` | The app's version, a whole number higher than the last one's. |
+| `ANDROID_KEYSTORE` | The path of the keystore file that signs the app. |
+| `ANDROID_KEYSTORE_PASSWORD` | Its password. |
+| `ANDROID_HOME` | The path of the Android SDK. |
+
 ## Behind Coolify's proxy
 
 Read by the Node adapter. Without them, the audit log records the proxy's address instead of the visitor's, and the rate limits count every visitor as one. The app refuses to start with an `https` `ORIGIN` and no `ADDRESS_HEADER`.

@@ -35,20 +35,14 @@ Each server has its own app, because the app holds the server's address. Its pac
 
 For a new version, run the workflow again.
 
+The build takes only the library versions in `android/gradle.lockfile`. After changing a version in `android/gradle/libs.versions.toml`, run the `./gradlew` line of `android/build.sh` once with `--write-locks` and commit the lockfiles.
+
 ## Google's developer verification
 
 Google asks developers to verify who they are and to register each app's package name and signing key. Since 30 September 2026 this applies to apps from the large app stores in Brazil, Indonesia, Singapore and Thailand; apps downloaded from a website are not affected yet, and Google plans to extend it worldwide in 2027 ([Google's FAQ](https://developer.android.com/developer-verification/guides/faq)). Register the app in the Android Developer Console before then, so phones keep installing it without extra steps.
 
 ## Build it by hand
 
-`android/build.sh` builds `android/clientsearch.apk`. It needs Java 17 or later, `curl`, `jq` and the Android SDK with platform 37, and these variables:
-
-| Variable | Value |
-| --- | --- |
-| `ORIGIN` | The server's address. |
-| `VERSION_CODE` | A whole number higher than the last version's. |
-| `ANDROID_KEYSTORE` | The path of the keystore file. |
-| `ANDROID_KEYSTORE_PASSWORD` | Its password. |
-| `ANDROID_HOME` | The path of the Android SDK. |
+`android/build.sh` builds `android/clientsearch.apk`. It needs Java 17 or later, `curl`, `jq`, the Android SDK with platform 37 and the variables under [Android app](ENVIRONMENT.md#android-app).
 
 It asks the server which app it vouches for, and stops unless the keystore's certificate is that one.
