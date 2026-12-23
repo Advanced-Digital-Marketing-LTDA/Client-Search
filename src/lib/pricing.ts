@@ -1,3 +1,5 @@
+import { count } from './text.js';
+
 /** Credits the monthly plan holds each month. The terms state them and the price: change either and LEGAL_VERSION changes too. */
 export const PLAN_CREDITS = 2_000;
 /** What the monthly plan costs each month. */
@@ -9,7 +11,6 @@ export const LIFETIME_PLACES = 1_000;
 
 /** What a workspace is told of the lifetime places: how many are left, and that its open checkout holds one. */
 export function placesText(places: number, holdsPlace: boolean): string {
-  const count = (value: number) => value.toLocaleString('en');
   const left = `${count(places)} of ${count(LIFETIME_PLACES)} places left.`;
   if (holdsPlace) return `Your open checkout holds a place for you. ${places > 0 ? left : 'All other places are taken.'}`;
   return places > 0 ? left : `All ${count(LIFETIME_PLACES)} places are taken.`;
