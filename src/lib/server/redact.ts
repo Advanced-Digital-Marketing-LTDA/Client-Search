@@ -8,9 +8,13 @@ const TRANSPORT_KEYS = new Set(['config', 'request', 'response']);
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g;
 /** The password in a URL's user info, such as postgres://role:password@host, up to the last @ before the host. */
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]*@/gi;
-/** A value given to a name inside a string, such as password=... in a connection string or token=... in an address. */
-const ASSIGNMENT = /(?<![\w-])([\w-]+)(\s*=\s*)("[^"]*"|'[^']*'|["']?[^\s&"']+)/g;
+/** A name given a value inside a string, such as password= in a connection string, token= in an address or "token": in JSON. */
+const NAMED = /(?<![\w-])([\w-]+)(?:\s*=|\\?"\s*:)\s*/g;
+/** The value that follows: in quotes, up to the closing one or the end of a text cut off inside them, or up to a space or the & between query parameters. */
+const VALUE = /\\"[^]*?(?:\\"|$)|"(?:[^"\\]|\\[^])*(?:"|\\?$)|'(?:[^'\\]|\\[^])*(?:'|\\?$)|[^\s&]+/y;
 const MAX_DEPTH = 8;
+/** Objects written for one log line. Objects that link to each other are written once per path, which grows without this limit. */
+const MAX_OBJECTS = 10_000;
 
 export const REDACTED = '[redacted]';
 
@@ -18,30 +22,51 @@ export function isSecretKey(key: string): boolean {
   return SECRET_KEY.test(key);
 }
 
-function scrubText(text: string): string {
-  return text
-    .replace(BEARER, `$1 ${REDACTED}`)
-    .replace(URL_PASSWORD, `$1${REDACTED}@`)
-    .replace(ASSIGNMENT, (whole, name: string, equals: string) => (isSecretKey(name) ? `${name}${equals}${REDACTED}` : whole));
+/** Replaces the values that follow secret names inside a string. */
+function maskNamed(text: string): string {
+  let masked = '';
+  let end = 0;
+  for (const match of text.matchAll(NAMED)) {
+    if (match.index < end || !isSecretKey(match[1] ?? '')) continue;
+    const start = match.index + match[0].length;
+    VALUE.lastIndex = start;
+    if (!VALUE.test(text)) continue;
+    masked += text.slice(end, start) + REDACTED;
+    end = VALUE.lastIndex;
+  }
+  return masked + text.slice(end);
 }
 
-/** Returns a copy safe to log: secret-named keys, auth header values and secrets named inside strings are replaced, cycles and depth are bounded. */
-export function scrub(value: unknown, parents: readonly object[] = []): unknown {
+function scrubText(text: string): string {
+  return maskNamed(text.replace(BEARER, `$1 ${REDACTED}`).replace(URL_PASSWORD, `$1${REDACTED}@`));
+}
+
+function isHidden(owner: object, key: string): boolean {
+  return isSecretKey(key) || (owner instanceof Error && TRANSPORT_KEYS.has(key));
+}
+
+function scrubObject(value: object, parents: readonly object[], count: { objects: number }): unknown {
+  if (parents.includes(value)) return '[circular]';
+  if (parents.length >= MAX_DEPTH || count.objects >= MAX_OBJECTS) return '[truncated]';
+  count.objects += 1;
+  const path = [...parents, value];
+  if (Array.isArray(value)) return value.map(item => scrubValue(item, path, count));
+  const source = value instanceof Error ? errorFields(value) : (value as Record<string, unknown>);
+  const out: Record<string, unknown> = {};
+  for (const [key, inner] of Object.entries(source)) out[key] = isHidden(value, key) ? REDACTED : scrubValue(inner, path, count);
+  return out;
+}
+
+function scrubValue(value: unknown, parents: readonly object[], count: { objects: number }): unknown {
   if (typeof value === 'string') return scrubText(value);
   if (value === null || typeof value !== 'object') return value;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
-  if (parents.includes(value)) return '[circular]';
-  if (parents.length >= MAX_DEPTH) return '[truncated]';
-  const path = [...parents, value];
-  if (Array.isArray(value)) return value.map(item => scrub(item, path));
-  const source = value instanceof Error ? errorFields(value) : (value as Record<string, unknown>);
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(source)) {
-    if (isSecretKey(key)) out[key] = REDACTED;
-    else if (value instanceof Error && TRANSPORT_KEYS.has(key)) out[key] = REDACTED;
-    else out[key] = scrub(inner, path);
-  }
-  return out;
+  return scrubObject(value, parents, count);
+}
+
+/** Returns a copy safe to log: secret-named keys, auth header values and secrets named inside strings are replaced, and cycles, depth and size are bounded. */
+export function scrub(value: unknown): unknown {
+  return scrubValue(value, [], { objects: 0 });
 }
 
 function errorFields(error: Error): Record<string, unknown> {

@@ -93,9 +93,31 @@ describe('scrub', () => {
     expect(scrub('cut off at password="hunter2')).toBe(`cut off at password=${REDACTED}`);
     expect(scrub('GET /signin/link?token=abc&next=%2Fapp failed')).toBe(`GET /signin/link?token=${REDACTED}&next=%2Fapp failed`);
     expect(scrub('maxTokens=5 key=a status=500')).toBe('maxTokens=5 key=a status=500');
+    expect(scrub('token=&next=/app')).toBe('token=&next=/app');
+    expect(scrub('PUSH_PRIVATE_KEY: must be 32 bytes')).toBe('PUSH_PRIVATE_KEY: must be 32 bytes');
     await fc.assert(
-      fc.property(fc.constantFrom(...secretKeys), fc.stringMatching(/^[^\s&"']{1,40}$/), (key, secret) => {
+      fc.property(fc.constantFrom(...secretKeys), fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/), (key, secret) => {
         expect(scrub(`a ${key}=${secret} z`)).toBe(`a ${key}=${REDACTED} z`);
+      })
+    );
+  });
+
+  it('masks a secret named inside another value, in quotes or in JSON', () => {
+    expect(scrub('url=https://a.example/verify?token=abc123 failed')).toBe(`url=https://a.example/verify?token=${REDACTED} failed`);
+    expect(scrub('dsn="host=db password=hunter2"')).toBe(`dsn="host=db password=${REDACTED}`);
+    expect(scrub('password="a\\"b c" next')).toBe(`password=${REDACTED} next`);
+    expect(scrub('password=\\"a b\\" next')).toBe(`password=${REDACTED} next`);
+    expect(scrub('answered 400 {"password": "a b","status":400}')).toBe(`answered 400 {"password": ${REDACTED},"status":400}`);
+    expect(scrub('{\\"token\\":\\"a b\\",\\"id\\":1}')).toBe(`{\\"token\\":${REDACTED},\\"id\\":1}`);
+  });
+
+  it('masks every part of a quoted secret, whatever it holds and even when the text is cut off inside it', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), fc.string({ unit: 'binary' }), fc.nat(), (key, secret, cut) => {
+        const json = JSON.stringify({ [key]: secret });
+        expect(scrub(json)).toBe(`{"${key}":${REDACTED}}`);
+        const start = json.indexOf(':') + 2;
+        expect(scrub(json.slice(0, start + (cut % (json.length - 1 - start))))).toBe(`{"${key}":${REDACTED}`);
       })
     );
   });
@@ -143,6 +165,16 @@ describe('scrub', () => {
         expect(scrub({ list, again: { shared } })).toEqual({ list: list.map(() => ({ ...shared })), again: { shared: { ...shared } } });
       })
     );
+  });
+
+  it('stops after 10,000 objects, so that objects which all link to each other cannot fill the log', () => {
+    const list = Array.from({ length: 10_001 }, () => ({ x: 1 }));
+    const out = scrub(list) as unknown[];
+    expect(out[9_998]).toEqual({ x: 1 });
+    expect(out.slice(9_999)).toEqual(['[truncated]', '[truncated]']);
+    const linked: Record<string, unknown>[] = Array.from({ length: 12 }, () => ({}));
+    for (const each of linked) linked.forEach((other, at) => (each[`to${at}`] = other));
+    expect(JSON.stringify(scrub(linked)).length).toBeLessThan(5_000_000);
   });
 
   it('keeps eight levels of nested objects and truncates the ninth', () => {
