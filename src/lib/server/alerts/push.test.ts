@@ -308,6 +308,13 @@ describe('pushMessage', () => {
     expect(pushMessage('t', client, [task('1')])).toEqual({ title: 'Pool 1', body: 'Sales task · Score 88 · reddit.com · Acme', path: '/app/finds/1', tag: 't' });
   });
 
+  it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {
+    const told = Array.from({ length: MOST_TASKS }, (_each, at) => ({ id: `${at}`, title: 'Pool'.split('').join('\u0001'.repeat(100)), summary: '', site: 'reddit.com', score: 88 }));
+    const message = pushMessage('t', { id: 'c', name: 'Acme', client: true }, told);
+    expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
+    expect(message.body).toMatch(/^1\. P o o l\n2\. P o o l\n/);
+  });
+
   it('always fits in what a push service takes, whatever the finds and the search are called', async () => {
     const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength, size: 'max' });
     await fc.assert(

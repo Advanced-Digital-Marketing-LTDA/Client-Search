@@ -26,6 +26,9 @@ export const PRODUCTS = {
 export const PRODUCT_IDS = Object.keys(PRODUCTS) as [ProductId, ...ProductId[]];
 export const PACK_IDS = PRODUCT_IDS.filter(id => PRODUCTS[id].kind === 'pack') as [PackId, ...PackId[]];
 
+/** How many credits a pack holds. */
+export const creditsIn = (pack: PackId) => PRODUCTS[pack].credits;
+
 export const kindOf = (purchase: Purchase) => (purchase === 'card' ? 'card' : PRODUCTS[purchase].kind);
 
 const prices = z.object({

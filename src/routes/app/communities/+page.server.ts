@@ -16,7 +16,7 @@ export const actions: Actions = {
     const form = await readForm(event.request, ratioForm);
     if (!form.ok) return form.failure;
     const { community, ratio } = form.data;
-    if (await setRatio(webDatabase().db, event.locals.log, workspace.id, community, ratio)) return { changed: community };
+    if (await setRatio(webDatabase().db, event.locals.log, { workspaceId: workspace.id, communityId: community, ratio })) return { changed: community };
     event.locals.log.warn({ workspaceId: workspace.id, communityId: community }, 'Ratio not changed: the workspace has no such community');
     return formError(404, 'That community is not there any more.');
   }

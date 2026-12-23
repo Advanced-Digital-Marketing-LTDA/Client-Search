@@ -8,3 +8,7 @@ build/
 /reports/
 .stryker-tmp/
 test-results/
+android/.gradle/
+android/clientsearch.apk
+*.jks
+*.keystore

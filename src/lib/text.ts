@@ -9,3 +9,6 @@ export const monthText = (month: string) => new Date(`${month}-01T00:00:00Z`).to
 
 /** A date such as 2026-12-23 as people read it. */
 export const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+/** A number as people read it, such as 1,500. */
+export const count = (value: number): string => value.toLocaleString('en');

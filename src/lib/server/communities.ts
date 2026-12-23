@@ -67,7 +67,7 @@ export const ratioForm = z.object({
 });
 
 /** Sets how many ordinary interactions go before each sales reply in a workspace's community. False when it has no such community. */
-export async function setRatio(db: Queryable, logger: Logger, workspaceId: string, communityId: string, ratio: number): Promise<boolean> {
+export async function setRatio(db: Queryable, logger: Logger, { workspaceId, communityId, ratio }: { workspaceId: string; communityId: string; ratio: number }): Promise<boolean> {
   const changed = await db.update(communities).set({ ratio }).where(and(eq(communities.id, communityId), eq(communities.workspaceId, workspaceId))).returning({ id: communities.id });
   logger.debug({ workspaceId, communityId, ratio, found: changed.length > 0 }, 'Community ratio set');
   return changed.length > 0;
