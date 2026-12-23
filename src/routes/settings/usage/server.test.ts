@@ -25,16 +25,17 @@ describe('the usage page', () => {
     const { workspaceId } = user;
     await db.insert(creditEntries).values({ workspaceId, amount: 40, reason: `test grant ${randomUUID()}` });
     await db.insert(usageDays).values({ workspaceId, day: isoDay(new Date()), provider: 'exa', calls: 2, postsFetched: 0, credits: 6 });
-    const used = { usage: { engines: [{ id: 'exa', searches: 2, credits: 6 }], credits: { used: 6 } } };
-    expect(await open(user)).toMatchObject({ data: { ...used, left: 40 } });
+    const used = { usage: { engines: [{ id: 'exa', searches: 2, credits: 6 }], credits: { total: 6 } } };
+    expect(await open(user)).toMatchObject({ data: { ...used, credits: { left: 40, wait: 'none' } } });
     await db.update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, workspaceId));
-    expect(await open(user)).toMatchObject({ data: { ...used, left: null } });
+    expect(await open(user)).toMatchObject({ data: { ...used, credits: null } });
   });
 
-  it('is for the workspace’s owner', async () => {
+  it('is for the workspace’s owner, signed in', async () => {
     const { db } = app.connection;
     const [owner, member] = [await newOwner(db), await newOwner(db)];
     await db.update(memberships).set({ workspaceId: owner.workspaceId, role: 'member' }).where(eq(memberships.userId, member.userId));
     expect(await open(member)).toEqual({ error: { status: 403, message: 'Only the workspace’s owner can see and change its usage.' } });
+    await expect(open()).rejects.toThrow('A guarded route ran without a session');
   });
 });

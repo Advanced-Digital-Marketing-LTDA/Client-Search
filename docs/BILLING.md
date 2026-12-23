@@ -1,6 +1,6 @@
 # Billing
 
-The hosted service sells a monthly plan, a lifetime plan and credit packs through Stripe. A self-hosted server sells nothing, and refuses to start with Stripe's settings. The code is in `src/lib/server/billing`, the page is Settings, Plan and credits (`src/routes/settings/billing`), and what each product costs and holds is in `src/lib/pricing.ts`. The public page `/pricing` shows it with the credits each engine takes, and is a 404 on a self-hosted server. Settings, Usage (`src/lib/server/usage.ts`), on every server, sets what a workspace used this calendar month (UTC) beside what its running searches are estimated to take in 30 days.
+The hosted service sells a monthly plan, a lifetime plan and credit packs through Stripe. A self-hosted server sells nothing, and refuses to start with Stripe's settings. The code is in `src/lib/server/billing`, the page is Settings, Plan and credits (`src/routes/settings/billing`), and what each product costs and holds is in `src/lib/pricing.ts`. The public page `/pricing` shows it with the credits each engine takes, and is a 404 on a self-hosted server. Settings, Usage (`src/lib/server/usage.ts`), on every server, sets what a workspace used this calendar month (UTC) beside what its running searches are estimated to take in a whole month.
 
 ## What is sold
 

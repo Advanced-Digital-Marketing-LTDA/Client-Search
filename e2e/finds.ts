@@ -48,10 +48,12 @@ export async function overdraw(email: string, credits: number): Promise<void> {
   });
 }
 
-/** Counts searches a user's workspace sent today to an engine that takes 3 credits each, as a finished run does. */
-export async function useEngine(email: string, provider: 'exa' | 'gemini', calls: number): Promise<void> {
+/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 3 credits each and wrote a reply idea so far this month. */
+export async function useExa(email: string, calls: number): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
-    await db.insert(usageDays).values({ ...owned, day: new Date().toISOString().slice(0, 10), provider, calls, postsFetched: 0, credits: calls * 3 });
+    await db.insert(searches).values({ ...owned, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [{ provider: 'exa', sites: ['reddit'] }], lookBack: '24h', frequency: '1d' });
+    await db.insert(usageDays).values({ ...owned, day: new Date().toISOString().slice(0, 10), provider: 'exa', calls, postsFetched: 0, credits: calls * 3 });
+    await db.insert(creditEntries).values([{ ...owned, amount: 100, reason: 'test grant' }, { ...owned, amount: -calls * 3, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
   });
 }
 

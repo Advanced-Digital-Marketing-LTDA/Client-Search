@@ -59,7 +59,7 @@
       <thead><tr><th scope="col">What</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each data.engines as engine (engine.id)}
-          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search` : `${credits(engine.perPost)} for each X post read`}</td></tr>
+          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.eachSite ? ', and each site is a search of its own' : ''}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
         {/each}
         <tr><th scope="row">Reply idea</th><td>{credits(data.replyCredits)}</td></tr>
         <tr><th scope="row">Bluesky, Hacker News and Mastodon</th><td>Free</td></tr>
@@ -70,7 +70,7 @@
 
   <section class="card stack" aria-labelledby="month">
     <h2 id="month">What a month takes</h2>
-    <p>One phrase on one engine at 1 credit a search, for {data.monthDays} days. The search builder shows the estimate for yours before you save it.</p>
+    <p>One phrase that takes one search at 1 credit each time it runs, for {data.monthDays} days. The search builder shows the estimate for yours before you save it.</p>
     <table>
       <thead><tr><th scope="col">It runs</th><th scope="col">Credits a month</th></tr></thead>
       <tbody>
@@ -82,7 +82,7 @@
 
 <style>
   .lead { font-size: 1.15rem; color: var(--muted); }
-  .plans { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); margin-bottom: 1rem; }
+  .plans { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); margin-bottom: 1rem; }
   .plans .card { margin: 0; align-content: start; }
   .card p, ul { margin: 0; }
   ul { padding-left: 1.1rem; }

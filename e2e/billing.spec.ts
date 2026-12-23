@@ -1,5 +1,5 @@
 import { email, signInByLink } from './accounts.js';
-import { overdraw, useEngine } from './finds.js';
+import { overdraw, useExa } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 // Only the hosted service sells anything, so this runs against a second app, in that mode.
@@ -44,17 +44,24 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await page.goto('/');
   await page.getByRole('link', { name: 'See the pricing' }).click();
   await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'Every hour 720' })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Exa 3 credits a search', exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'xAI 1 credit for each X post read' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Create your account' }).click();
   await expect(page).toHaveURL(/\/signup$/);
   const user = email('usage');
   await signInByLink(page, user, 'new account');
   await page.getByRole('link', { name: 'Usage' }).click();
-  await expect(page.getByText('You have no running searches on paid engines.').first()).toBeVisible();
-  await useEngine(user, 'exa', 1_234);
+  await expect(page.getByText('You have no running searches on paid engines.')).toBeVisible();
+  await useExa(user, 10);
   await page.reload();
-  await expect(page.getByRole('row', { name: 'Exa 1,234 0 3,702' })).toBeVisible();
+  const now = new Date();
+  const days = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+  await expect(page.getByText(new RegExp(`estimated to take ${days * 3} in \\w+ \\d{4}\\. 30 are used so far\\.`))).toBeVisible();
+  await expect(page.getByText(new RegExp(`estimated to take ${days} in \\w+ \\d{4}\\. 10 are used so far\\.`))).toBeVisible();
+  await expect(page.getByText('69 credits left.')).toBeVisible();
+  await expect(page.getByRole('row', { name: `Exa 10 ${days} 30` })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Reply ideas 1' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

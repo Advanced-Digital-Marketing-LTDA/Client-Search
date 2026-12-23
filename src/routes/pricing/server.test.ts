@@ -17,7 +17,7 @@ afterAll(() => app.close());
 
 const open = async (token?: string) => outcomeOf(async () => load((await webEvent(app.connection, '/pricing', { token })) as never));
 
-it('shows anyone the lifetime places left as they are, and what a month of each schedule takes', async () => {
+it('shows anyone the lifetime places left as they are, what each engine takes and what a month of each schedule does', async () => {
   const { db } = app.connection;
   const { logger } = captureLogs();
   const { id } = await newWorkspace(db);
@@ -33,4 +33,21 @@ it('shows anyone the lifetime places left as they are, and what a month of each 
   expect(await outcomeOf(async () => loadHome((await webEvent(app.connection, '/')) as never))).toEqual({ data: { sells: true } });
   expect(await open()).toMatchObject({ data: { signedIn: false, frequencies: expect.arrayContaining([{ id: '15m', label: 'Every 15 minutes', runs: 2_880 }, { id: '1h', label: 'Every hour', runs: 720 }, { id: '7d', label: 'Every week', runs: 4 }]) } });
   expect(await open(await tokenFor(app.connection, { id: (await newOwner(db)).userId }))).toMatchObject({ data: { signedIn: true } });
+});
+
+it('names the credits each engine takes, as a run is charged them', async () => {
+  const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perPost: number; eachSite: boolean }[]; replyCredits: number } }).data;
+  expect(Object.fromEntries(engines.map(({ id, perCall, perPost, eachSite }) => [id, [perCall, perPost, eachSite]]))).toEqual({
+    perplexity: [1, 0, false],
+    brightdata: [1, 0, true],
+    dataforseo: [1, 0, true],
+    parallel: [1, 0, false],
+    brave: [2, 0, true],
+    tavily: [2, 0, false],
+    youcom: [2, 0, false],
+    gemini: [3, 0, false],
+    exa: [3, 0, false],
+    xai: [0, 1, false]
+  });
+  expect(replyCredits).toBe(1);
 });

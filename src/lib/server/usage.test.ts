@@ -38,12 +38,13 @@ describe('usageOf', () => {
       ],
       replies: 2,
       searches: { used: 9, expected: 0 },
-      credits: { used: 31, expected: 0, perPost: 0 }
+      credits: { total: 31, used: 14, expected: 0, perPost: 0 }
     });
-    expect(await read(id, new Date('2026-12-31T12:00:00.000Z'))).toMatchObject({ month: new Date('2026-12-01T00:00:00.000Z'), engines: [], replies: 0, credits: { used: 0 } });
+    await use(id, [{ day: '2026-12-31', provider: 'exa', calls: 1, postsFetched: 0, credits: 3 }, { day: '2027-01-01', provider: 'exa', calls: 9, postsFetched: 0, credits: 27 }]);
+    expect(await read(id, new Date('2026-12-31T12:00:00.000Z'))).toMatchObject({ month: new Date('2026-12-01T00:00:00.000Z'), engines: [{ id: 'exa', searches: 1 }], replies: 0, credits: { total: 3 } });
   });
 
-  it('sets it beside what the running searches take in 30 days, a query two of them share once, without the paused ones', async () => {
+  it('sets it beside what the running searches take in the whole month, a query two of them share once, without the paused ones', async () => {
     const { id } = await newWorkspace(db);
     await search(id);
     // Shares its first phrase with the one above.
@@ -51,7 +52,7 @@ describe('usageOf', () => {
     // Every site is one search on Brave, for each phrase.
     await search(id, { routes: [{ provider: 'brave', sites: ['reddit', 'upwork'] }, { provider: 'xai', sites: ['x'] }], frequency: '12h' });
     await search(id, { frequency: '15m', pausedAt: NOW });
-    expect(await read(id)).toMatchObject({
+    expect(await read(id, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({
       engines: [
         { id: 'perplexity', searches: 0, expected: 90 },
         { id: 'xai', searches: 0, expected: 120 },
@@ -61,6 +62,11 @@ describe('usageOf', () => {
       credits: { used: 0, expected: 90 + 480, perPost: 1 },
       paused: 1
     });
+    expect(await read(id)).toMatchObject({ searches: { expected: 465 }, credits: { expected: 589 } });
+    // A weekly search runs 4.29 times in 30 days: 8.57 searches of two phrases, 17.14 credits.
+    const { id: weekly } = await newWorkspace(db);
+    await search(weekly, { routes: [{ provider: 'brave', sites: ['reddit'] }], frequency: '7d' });
+    expect(await read(weekly, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 9 }, credits: { expected: 17 } });
   });
 
   it('has totals that are the sums of its engines, whatever was used', async () => {
@@ -71,7 +77,7 @@ describe('usageOf', () => {
         if (days.length > 0) await use(id, days.map(each => ({ ...each, day: `2026-05-${String(each.day).padStart(2, '0')}` })));
         const usage = await read(id);
         const total = (of: 'calls' | 'credits') => days.reduce((sum, day) => sum + day[of], 0);
-        expect([usage.searches.used, usage.credits.used]).toEqual([total('calls'), total('credits')]);
+        expect([usage.searches.used, usage.credits.total]).toEqual([total('calls'), total('credits')]);
         for (const { id: engine, posts } of usage.engines) expect(posts).toBe(days.filter(({ provider }) => provider === engine).reduce((sum, { postsFetched }) => sum + postsFetched, 0));
         expect(usage.engines).toHaveLength(new Set(days.map(({ provider }) => provider)).size);
       }),
