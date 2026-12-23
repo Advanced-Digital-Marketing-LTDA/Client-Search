@@ -8,6 +8,7 @@ import { eachAlone } from '../jobs/each-alone.js';
 import { isLifetime } from '../providers/keys.js';
 import { accountOf, customerOf, subscribed, syncSubscription } from './accounts.js';
 import { grantPack, lockCredits, SOURCES } from './credits.js';
+import type { Desk } from './desk.js';
 import { queueEnd } from './end.js';
 import { settleInvoice } from './invoices.js';
 import { freePlace, holdPlace, startLifetime } from './lifetime.js';
@@ -199,6 +200,14 @@ function nameCheckout(db: Database, logger: Logger, checkout: Checkout, sessionI
   });
 }
 
+/** The address of the checkout a workspace has open for a product, 'opening' while it has none yet, or null when none is open. */
+async function openAlready({ db, ask, logger, now }: Desk, { workspaceId, product }: Buying): Promise<URL | 'opening' | null> {
+  const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
+  if (!earlier) return null;
+  const state = await settleCheckout(db, ask, logger, earlier, now);
+  return state.open ? (state.url ?? 'opening') : null;
+}
+
 /**
  * Opens Stripe's checkout for a product, or to save a card, or the one the workspace already has open for it, and returns its address.
  * A workspace with a monthly plan cannot buy another, and one with the lifetime plan nothing at all. A checkout for the
@@ -207,11 +216,8 @@ function nameCheckout(db: Database, logger: Logger, checkout: Checkout, sessionI
  */
 export async function startCheckout(db: Database, ask: AskStripe, logger: Logger, origin: string, buyer: { workspaceId: string; email: string }, product: Purchase, now: Date): Promise<CheckoutStart> {
   const { workspaceId, email } = buyer;
-  const [earlier] = await db.select().from(checkouts).where(and(eq(checkouts.workspaceId, workspaceId), eq(checkouts.product, product), isNull(checkouts.closedAt)));
-  if (earlier) {
-    const state = await settleCheckout(db, ask, logger, earlier, now);
-    if (state.open) return state.url ?? 'opening';
-  }
+  const already = await openAlready({ db, ask, logger, now }, { workspaceId, product });
+  if (already) return already;
   const before = await planAgainst(db, logger, { workspaceId, product });
   if (before) return before;
   const price = product === 'card' ? null : await priceOf(ask, logger, product);

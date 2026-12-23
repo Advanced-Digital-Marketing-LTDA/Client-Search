@@ -2,12 +2,12 @@ import { redirect, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
-import { accountOf, subscribed, waitForCredits } from '#lib/server/billing/accounts.js';
+import { accountOf, subscribed, waitForCredits, type BillingAccount } from '#lib/server/billing/accounts.js';
 import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
 import { creditsLeft, grantsOf } from '#lib/server/billing/credits.js';
 import { placesFor } from '#lib/server/billing/lifetime.js';
 import { openPortal } from '#lib/server/billing/portal.js';
-import { PACK_IDS, PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
+import { creditsIn, PACK_IDS, PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
 import { StripeFailed } from '#lib/server/billing/stripe.js';
 import { saveTopUp } from '#lib/server/billing/top-up-settings.js';
 import { topUpOf, turnOffTopUps } from '#lib/server/billing/top-ups.js';
@@ -20,28 +20,43 @@ import type { Actions, PageServerLoad } from './$types';
 
 type Billing = NonNullable<ReturnType<typeof appServices>['billing']>;
 
-/** How the checkout the user comes back from went, after giving the workspace what it paid for, or whether it saved their card. Null when the page was opened without one. */
-async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | 'card' | 'card-unknown' | 'no-card' | NonNullable<Checkout['outcome']> | null> {
-  const { log } = event.locals;
-  const id = event.url.searchParams.get(CHECKOUT_PARAM);
+type Outcome = 'open' | 'unknown' | NonNullable<Checkout['outcome']>;
+
+/** The checkout the user comes back from, or null when the page was opened without one. One that is not their workspace's is a 404. */
+async function checkoutFrom({ url, locals }: RequestEvent, workspace: OwnedWorkspace): Promise<Checkout | null> {
+  const id = url.searchParams.get(CHECKOUT_PARAM);
   if (id === null) return null;
   const checkout = z.uuid().safeParse(id).success ? await checkoutOf(webDatabase().db, workspace.id, id) : null;
-  if (checkout === null) {
-    log.warn({ workspaceId: workspace.id }, 'Checkout come back from is not one of the workspace’s');
-    httpError(event.locals, 404, 'That checkout was not found.');
-  }
+  if (checkout !== null) return checkout;
+  locals.log.warn({ workspaceId: workspace.id }, 'Checkout come back from is not one of the workspace’s');
+  return httpError(locals, 404, 'That checkout was not found.');
+}
+
+/** What the page tells of a checkout that went so: of one that saves a card, whether it did. */
+function toldOf({ product }: Checkout, outcome: Outcome): Outcome | 'card' | 'card-unknown' | 'no-card' {
+  if (product !== 'card') return outcome;
+  if (outcome === 'unknown') return 'card-unknown';
+  return outcome === 'paid' ? 'card' : 'no-card';
+}
+
+/** How the checkout the user comes back from went, after giving the workspace what it paid for, or whether it saved their card. Null when the page was opened without one. */
+async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<ReturnType<typeof toldOf> | null> {
+  const { log } = event.locals;
+  const checkout = await checkoutFrom(event, workspace);
+  if (checkout === null) return null;
   await limitRequest(event, [[LIMITS.billing, signedIn(event).user.id]]);
   try {
     const state = await settleCheckout(webDatabase().db, ask, log, checkout, new Date());
-    const outcome = state.open ? 'open' : state.outcome;
-    if (checkout.product === 'card') return outcome === 'paid' ? 'card' : 'no-card';
-    return outcome;
+    return toldOf(checkout, state.open ? 'open' : state.outcome);
   } catch (err) {
     if (!(err instanceof StripeFailed)) throw err;
     log.error({ err, checkoutId: checkout.id }, 'Checkout come back from could not be looked up');
-    return checkout.product === 'card' ? 'card-unknown' : 'unknown';
+    return toldOf(checkout, 'unknown');
   }
 }
+
+/** The monthly plan a workspace is on, which one with the lifetime plan is not, or null. */
+const planOf = ({ lifetime }: OwnedWorkspace, account: BillingAccount | null) => (!lifetime && account && subscribed(account) ? { status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt } : null);
 
 export const load: PageServerLoad = async event => {
   const { billing } = appServices();
@@ -52,7 +67,7 @@ export const load: PageServerLoad = async event => {
   // Read once the checkout is settled, which can have given it the lifetime plan.
   const workspace = await ownWorkspace(event, 'plan and credits');
   const account = await accountOf(db, workspace.id);
-  const plan = !workspace.lifetime && account && subscribed(account) ? { status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt } : null;
+  const plan = planOf(workspace, account);
   const [credits, grants] = [await creditsLeft(db, workspace.id), await grantsOf(db, workspace.id)];
   log.debug({ workspaceId: workspace.id, plan: plan?.status ?? null, credits: credits.total, checkout }, 'Plan and credits read');
   return {
@@ -87,12 +102,22 @@ const NOT_OPENED: Record<Exclude<CheckoutStart, URL>, string> = {
   opening: 'A checkout for this is opening already. Try again in five minutes.'
 };
 
+const refused = (why: keyof typeof NOT_OPENED) => formError(409, NOT_OPENED[why]);
+
+/** Says that Stripe's page could not be opened. Throws what is no failure of Stripe's. */
+function stripeFailed({ locals }: RequestEvent, workspace: OwnedWorkspace, err: unknown): FormFailure {
+  if (!(err instanceof StripeFailed || err instanceof PriceUnfit)) throw err;
+  locals.log.error({ err, workspaceId: workspace.id }, 'Stripe’s page could not be opened');
+  // Trying again does not help until the price in Stripe is put right.
+  if (err instanceof PriceUnfit) return formError(502, 'This is not for sale right now, and this try charged nothing.');
+  return formError(502, 'Stripe did not open its page, and this try charged nothing. Try again in a minute.');
+}
+
 /** Runs a step on the billing of the workspace of its owner, who goes on to the page of Stripe's it returns, or says why it could not. */
 async function toStripe(event: RequestEvent, step: (billing: Billing, workspace: OwnedWorkspace) => Promise<URL | FormFailure | { saved: true }>) {
-  const { log } = event.locals;
   const { billing } = appServices();
   if (billing === null) {
-    log.warn('Billing refused: this server sells nothing');
+    event.locals.log.warn('Billing refused: this server sells nothing');
     return formError(404, 'This server sells no plans or credits.');
   }
   const workspace = await ownWorkspace(event, 'plan and credits');
@@ -102,11 +127,7 @@ async function toStripe(event: RequestEvent, step: (billing: Billing, workspace:
   try {
     next = await step(billing, workspace);
   } catch (err) {
-    if (!(err instanceof StripeFailed || err instanceof PriceUnfit)) throw err;
-    log.error({ err, workspaceId: workspace.id }, 'Stripe’s page could not be opened');
-    // Trying again does not help until the price in Stripe is put right.
-    if (err instanceof PriceUnfit) return formError(502, 'This is not for sale right now, and this try charged nothing.');
-    return formError(502, 'Stripe did not open its page, and this try charged nothing. Try again in a minute.');
+    return stripeFailed(event, workspace, err);
   }
   if (next instanceof URL) redirect(303, next, { external: true });
   return next;
@@ -122,7 +143,7 @@ export const actions: Actions = {
       }
       const { email } = signedIn(event).user;
       const started = await startCheckout(webDatabase().db, ask, event.locals.log, appServices().origin, { workspaceId: workspace.id, email }, form.data.product, new Date());
-      return started instanceof URL ? started : formError(409, NOT_OPENED[started]);
+      return started instanceof URL ? started : refused(started);
     }),
   topUp: event =>
     toStripe(event, async ({ ask }, workspace) => {
@@ -133,15 +154,15 @@ export const actions: Actions = {
         return form.failure;
       }
       const { pack, below, most } = form.data;
-      const { credits } = PRODUCTS[pack];
+      const credits = creditsIn(pack);
       if (below > credits) {
         log.warn({ workspaceId: workspace.id, pack, below }, 'Automatic top-up not set: one pack would not bring the credits back up');
         return fieldError(400, 'below', `Type ${credits.toLocaleString('en')} or less, the credits in the pack.`, { pack, below: String(below), most: String(most) });
       }
       const { email } = signedIn(event).user;
-      const saved = await saveTopUp(webDatabase().db, ask, log, appServices().origin, { workspaceId: workspace.id, email }, form.data, new Date());
+      const saved = await saveTopUp({ db: webDatabase().db, ask, logger: log, now: new Date() }, { workspaceId: workspace.id, email, origin: appServices().origin }, form.data);
       if (saved === 'on') return { saved: true };
-      return saved instanceof URL ? saved : formError(409, NOT_OPENED[saved]);
+      return saved instanceof URL ? saved : refused(saved);
     }),
   // Asks nothing of Stripe, so no one who pressed the other buttons too often is kept from stopping what charges them.
   stopTopUp: async event => {
