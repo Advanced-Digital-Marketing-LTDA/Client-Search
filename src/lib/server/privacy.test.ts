@@ -63,6 +63,17 @@ describe('workspaceName', () => {
   });
 });
 
+/** Gives a workspace a plan, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first. */
+async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: string; elsewhere: string; granted: Date; now: Date }) {
+  const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
+  const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  await db.insert(billingAccounts).values([{ workspaceId, ...billing }, { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }]);
+  await db.insert(checkouts).values([{ workspaceId, ...bought }, { workspaceId: elsewhere, product: 'monthly', startedAt: granted }]);
+  await db.insert(topUps).values([{ workspaceId, ...toppedUp }, { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }]);
+  return { billing, bought, toppedUp };
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -134,21 +145,7 @@ describe('accountExport', () => {
       { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
       { workspaceId, amount: -1, reason: 'search run', createdAt: now }
     ]);
-    const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
-    await db.insert(billingAccounts).values([
-      { workspaceId, ...billing },
-      { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }
-    ]);
-    const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
-    await db.insert(checkouts).values([
-      { workspaceId, ...bought },
-      { workspaceId: elsewhere, product: 'monthly', startedAt: granted }
-    ]);
-    const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
-    await db.insert(topUps).values([
-      { workspaceId, ...toppedUp },
-      { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }
-    ]);
+    const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
     await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
     const other = await newUser();
     await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });

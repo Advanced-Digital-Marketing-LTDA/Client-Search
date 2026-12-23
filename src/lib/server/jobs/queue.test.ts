@@ -26,8 +26,8 @@ describe('retryDelayMs', () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8, 9].map(retryDelayMs)).toEqual([30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000, 3_600_000]);
   });
 
-  it('never waits less than before or more than the longest wait', () => {
-    fc.assert(
+  it('never waits less than before or more than the longest wait', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 1_000 }), attempt => {
         expect(retryDelayMs(attempt + 1)).toBeGreaterThanOrEqual(retryDelayMs(attempt));
         expect(retryDelayMs(attempt)).toBeLessThanOrEqual(LONGEST_RETRY_MS);
