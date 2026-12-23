@@ -37,7 +37,7 @@
       </ul>
       <p>You pay for a pack once, and its credits never expire. Buy one on top of the monthly plan, or on its own.</p>
       <p>Your plan credits are used first.</p>
-      <p>You can turn on automatic top-up, which buys a pack for you when your credits run low. It is off until you do, and you set how many packs a month it can buy.</p>
+      <p>Save a card and turn on automatic top-up to have a pack bought for you when your credits run low. It is off until you do, and you set how many packs a month it can buy.</p>
     </section>
 
     <section class="card stack" aria-labelledby="lifetime">
