@@ -79,6 +79,11 @@ async function begin(tx: Queryable, { logger, clock }: RefreshContext, asked: { 
   // Read once its turn has come, since a search counts as lost by how long ago it started.
   const startedAt = clock();
   if (community.refreshingAt !== null && startedAt.getTime() - community.refreshingAt.getTime() < REFRESH_LOST_MS) return 'busy';
+  if (community.refreshingAt !== null) {
+    // Before this one's credits are held, since what the lost one still holds may be the last.
+    await releaseHeld(tx, POSTS_HOLD, and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.createdAt, community.refreshingAt)));
+    logger.warn({ workspaceId, communityId, startedAt: community.refreshingAt }, 'A search for ordinary posts was lost with its server; its credits are given back');
+  }
   const chargeId = credits > 0 ? await holdCredits(tx, logger, { workspaceId, credits, reason: POSTS_HOLD }, startedAt) : null;
   if (credits > 0 && chargeId === null) return 'no-credits';
   await tx.update(communities).set({ topic, refreshingAt: startedAt }).where(eq(communities.id, communityId));
