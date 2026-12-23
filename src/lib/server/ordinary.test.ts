@@ -10,9 +10,9 @@ import { jobHandlers } from './jobs/kinds.js';
 import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, LOOK_AGAIN_MS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext } from './ordinary.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
 import type { ProviderId } from './providers/registry.js';
-import { findLink } from './runner/plan.js';
-import { SEARCH_ENDPOINTS } from './search/adapter.js';
-import { SearchStopped } from './search/run.js';
+import { CREDITS, findLink } from './runner/plan.js';
+import { SEARCH_ENDPOINTS, type SearchProviderId } from './search/adapter.js';
+import { looksForAny, SearchStopped } from './search/run.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { NO_EMAILS } from './testing/alerts.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
@@ -128,25 +128,27 @@ describe('refreshPosts', () => {
   });
 
   it('runs once at a time for a community, until one is so old that its server must have stopped', async () => {
-    const own = await newCommunity();
+    const own = await newCommunity(1);
     outside.answer(PERPLEXITY, found('slow'));
     outside.answer(MESSAGES_PATH, { ...pick(1), delayMs: 800 });
     const before = outside.received().length;
     const logs = captureLogs();
     const first = refresh(contextOf({}, logs), own);
     await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 2), { timeout: 5_000, interval: 5 });
-    expect(await creditBalance(db, own.workspaceId)).toBe(4);
+    expect(await creditBalance(db, own.workspaceId)).toBe(0);
     expect(await refresh(contextOf({ clock: () => after(REFRESH_LOST_MS - 1) }), own)).toBe('busy');
     outside.answer(PERPLEXITY, found('next'));
     outside.answer(MESSAGES_PATH, pick(1));
-    expect(await refresh(contextOf({ clock: () => after(REFRESH_LOST_MS) }), own)).toEqual({ added: 1 });
+    // The credit the lost one held pays for the next.
+    const takeover = captureLogs();
+    expect(await refresh(contextOf({ clock: () => after(REFRESH_LOST_MS) }, takeover), own)).toEqual({ added: 1 });
+    expect(takeover.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'A search for ordinary posts was lost with its server; its credits are given back', ...own }));
     // The first one finds that it was taken over, and leaves what the later one did.
     expect(await first).toBe('lost');
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Ordinary posts not kept: their community was deleted, or the search took so long that it counted as lost' }));
     expect(await titles(own.workspaceId, own.communityId)).toEqual(['Post next']);
     expect(await rowOf(own.communityId)).toMatchObject({ refreshingAt: null, refreshedAt: after(REFRESH_LOST_MS) });
-    // Only the later one is charged; the worker gives back what the first one held.
-    expect(await reasons(own.workspaceId)).toEqual(['ordinary posts', 'ordinary posts hold', 'test grant']);
+    expect(await reasons(own.workspaceId)).toEqual(['ordinary posts', 'test grant']);
   });
 
   it('is not stopped by a late failure of a search it took over from', async () => {
@@ -303,6 +305,19 @@ describe('postsService', () => {
     expect(await on('exa', 'brave')).toEqual({ provider: 'brave', source: 'app', credits: 2 });
     expect(await on('perplexity', 'dataforseo')).toMatchObject({ provider: 'dataforseo' });
     expect(await on('xai', 'gemini', 'anthropic')).toBeNull();
+  });
+
+  it('takes the fewest credits any of the keys allows, whichever they are', async () => {
+    const { id } = await newWorkspace(db);
+    const services = Object.keys(CREDITS) as SearchProviderId[];
+    await fc.assert(
+      fc.asyncProperty(fc.subarray(services), async withKey => {
+        const picked = await postsService(db, quiet(), { ...hosted, appKeys: Object.fromEntries(withKey.map(provider => [provider, { apiKey: 'key' }])) }, id);
+        const fit = withKey.filter(looksForAny);
+        expect(picked?.credits).toBe(fit.length === 0 ? undefined : Math.min(...fit.map(provider => CREDITS[provider].perCall)));
+        if (picked) expect(fit).toContain(picked.provider);
+      })
+    );
   });
 });
 

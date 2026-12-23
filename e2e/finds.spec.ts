@@ -168,6 +168,21 @@ test('a find marked as contacted before finds could be marked done keeps that un
   await expect(stands.getByRole('option', { name: 'Contacted' })).toHaveCount(0);
 });
 
+test('a find marked as contacted before and then marked done can still have its progress saved', async ({ page }) => {
+  const address = email('contacted-done');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted'], { status: 'contacted' });
+  await page.goto('/app?show=done');
+  await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  await page.getByLabel('What you did').selectOption('Comment');
+  await page.getByRole('button', { name: 'Mark done' }).click();
+  await expect(page.getByRole('status')).toContainText('Marked done.');
+  await expect(page.getByLabel('Where it stands')).toHaveValue('opened');
+  await page.getByLabel('Notes (optional)').fill('Call on Monday');
+  await page.getByRole('button', { name: 'Save your progress' }).click();
+  await expect(page.getByRole('status')).toHaveText('Your changes are saved.');
+});
+
 test.describe('a refused change', () => {
   // A value that is not an amount answers 400.
   test.use({ allowedStatuses: [400] });
@@ -186,6 +201,22 @@ test.describe('a refused change', () => {
     await expect(page.getByRole('button', { name: 'Unsave this find' })).toBeVisible();
     await expect(page.getByLabel('Notes')).toHaveValue('Called twice');
     await expect(page.getByLabel('Value won')).toHaveValue('a lot');
+  });
+
+  test('to what was done says what is wrong with the link and keeps what was typed', async ({ page }) => {
+    const address = email('done-refused');
+    await signInByLink(page, address, 'new account');
+    await giveFinds(address, ['Pool builder wanted']);
+    await page.reload();
+    await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+    const [type, link] = [page.getByLabel('What you did'), page.getByLabel('Link to your own')];
+    await type.selectOption('Bid');
+    await link.fill('https://localhost/mine');
+    await page.getByRole('button', { name: 'Mark done' }).click();
+    await expect(link).toHaveAccessibleDescription(/^Use the full link, starting with https:\/\//);
+    await expect(link).toHaveValue('https://localhost/mine');
+    await expect(type).toHaveValue('bid');
+    await expect(page.getByRole('heading', { name: 'Mark done' })).toBeVisible();
   });
 });
 

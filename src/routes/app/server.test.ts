@@ -259,7 +259,7 @@ describe('the buttons of a find in the list', () => {
     for (const button of ['save', 'unsave', 'hide', 'unhide'] as const) {
       const logs = captureLogs();
       expect(await press(stranger, button, id, logs)).toEqual(GONE);
-      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find not changed: the workspace has no such find, or not the search a mark needs', workspaceId: await workspaceIdOf(stranger), findId: id, change: button }));
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find not changed: the workspace has no such find, or it was not marked done, or the search a mark needs is gone', workspaceId: await workspaceIdOf(stranger), findId: id, change: button }));
       expect(await press(owner, button, randomUUID())).toEqual(GONE);
       expect(await press(owner, button, 'all')).toEqual({ failure: { status: 400, data: { errors: { find: 'Pick a find from the list.' }, values: { find: 'all' } } } });
       expect(await press(member, button, id)).toEqual(NOT_OWNER);
@@ -492,6 +492,13 @@ describe('actionForm', () => {
 
   it('takes an address in another alphabet', () => {
     expect(link('https://пример.рф/a')).toMatchObject({ success: true });
+  });
+
+  it('refuses control characters, which the database cannot hold or a browser would drop', async () => {
+    await fc.assert(fc.property(fc.integer({ min: 0, max: 31 }), code => {
+      expect(link(`https://a.example/${String.fromCharCode(code)}b`).success).toBe(false);
+    }));
+    expect(link('https://a.example/\u007fb').success).toBe(false);
   });
 
   it.each(['https://localhost/a', 'reddit.com/r/pools', 'data:text/html,hi', 'ftp://a.example/x', 'https://', 'mailto:a@b.example'])('refuses %s', url => {

@@ -494,7 +494,7 @@ describe('reportCsv', () => {
   const read = (csv: string) => csv.slice(1).split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/).slice(0, -1).map(row => [...row.matchAll(/"((?:[^"]|"")*)"/g)].map(([, text]) => text!.replaceAll('""', '"')));
 
   it('keeps every title whole and never as a formula', async () => {
-    const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', 'a') }));
+    const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', '＝', '＋', '－', '＠', 'a') }));
     await fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 5 }), titles => {
       const csv = reportCsv({ client: 'Acme', month: '2027-01', final: true, communities: [], actions: titles.map(title => ({ id: '', sales: true, day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title, url: 'https://a.example', ownUrl: null })) });
       const [head, ...rows] = read(csv);
@@ -502,7 +502,8 @@ describe('reportCsv', () => {
       expect(rows).toHaveLength(titles.length);
       for (const [at, row] of rows.entries()) {
         expect(row).toHaveLength(8);
-        expect(row[5]).toBe(/^[=+\-@\t\r]/.test(titles[at]!) ? `'${titles[at]}` : titles[at]);
+        const runs = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'].some(first => titles[at]!.startsWith(first));
+        expect(row[5]).toBe(runs ? `'${titles[at]}` : titles[at]);
       }
     }));
   });

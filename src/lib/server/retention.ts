@@ -115,7 +115,7 @@ async function dropUnsaved(db: Database, cutoff: Date): Promise<number> {
   return deleteStillDue(db, tx => tx.select({ findId: workspaceFinds.findId }).from(workspaceFinds).where(due).orderBy(workspaceFinds.workspaceId, workspaceFinds.findId).for('update'), tx => tx.delete(workspaceFinds).where(due).returning({ findId: workspaceFinds.findId }));
 }
 
-/** Deletes the ordinary posts older than the cutoff that nobody marked done, and counts them. A search looks back a week, so it finds none of them again. */
+/** Deletes the ordinary posts older than the cutoff that nobody marked done, and counts them. A search looks back a week, so it finds none of them again that has a date. */
 async function dropUnanswered(db: Database, cutoff: Date): Promise<number> {
   const due = sql`${communityPosts.createdAt} < ${cutoff} and not exists (select 1 from ${actions} where ${actions.workspaceId} = ${communityPosts.workspaceId} and ${actions.postId} = ${communityPosts.id})`;
   return deleteStillDue(db, tx => tx.select({ id: communityPosts.id }).from(communityPosts).where(due).orderBy(communityPosts.id).for('update'), tx => tx.delete(communityPosts).where(due).returning({ id: communityPosts.id }));

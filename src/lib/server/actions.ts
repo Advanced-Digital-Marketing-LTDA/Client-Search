@@ -12,7 +12,8 @@ export type ActionType = (typeof actionType.enumValues)[number];
 /** The longest link to the user's own comment, bid or post, in characters. */
 export const LINK_LIMIT = 2_000;
 
-const webLink = z.string().max(LINK_LIMIT).pipe(z.url({ protocol: /^https?$/, hostname: /\./ }));
+// Control characters are refused: the database cannot hold a zero byte, and browsers drop line breaks from an address.
+const webLink = z.string().max(LINK_LIMIT).regex(/^\P{Cc}*$/u).pipe(z.url({ protocol: /^https?$/, hostname: /\./ }));
 
 /** What the form that marks a find done must hold; an empty client or link is none. */
 export const actionForm = z.object({
@@ -98,7 +99,7 @@ export async function markDone({ db, logger, now }: Books, target: Target, { typ
     await tx.insert(actions).values({ ...target, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, 'findId' in target ? actions.findId : actions.postId], set: fields });
     return 'done';
   });
-  logger.debug({ ...target, clientId, type, linked: ownUrl !== null, result }, 'Marked done');
+  logger.debug({ ...target, clientId, type, linked: ownUrl !== null, result }, 'Tried to mark done');
   return result;
 }
 
