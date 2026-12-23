@@ -21,7 +21,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 
 ## Set up Stripe
 
-1. Make a product for each plan and one for each pack, each with one price in US dollars: exactly the price above, with its lookup key. The monthly plan's recurs every month; the others are paid once. The app looks each price up when a user buys, and refuses to sell, logged at `error` with what it found, when Stripe asks anything else.
+1. Make a product for each plan and one for each pack, each with one price in US dollars: exactly the price above, with its lookup key. The monthly plan's recurs every month; the others are paid once. The app looks each price up when a user buys and before an automatic top-up, and refuses to sell, logged at `error` with what it found, when Stripe asks anything else.
 2. Under Settings, Billing, Customer portal, turn the portal on. Let customers update their payment method, see their invoices, and cancel **at the end of the billing period**. Leave changes of plan off.
 3. Under Developers, Webhooks, add an endpoint at `<ORIGIN>/api/stripe/events` with these events: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`.
 4. Set `STRIPE_SECRET_KEY` on the web server and the worker, and the endpoint's signing secret as `STRIPE_WEBHOOK_SECRET` on the web server ([ENVIRONMENT.md](ENVIRONMENT.md#billing)). A restricted key needs to read and write Customers, Checkout Sessions, Customer portal, Subscriptions and Payment Intents, and to read Prices, Invoices, Charges, Disputes and Setup Intents.
@@ -38,7 +38,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 
 1. Turning it on sends the user to Stripe's page to save a card, in a checkout of its own (`checkouts.product` is `card`). The app makes that card the customer's default in Stripe and turns top-up on. A customer whose default card was not refused needs no second visit. The user can also change the default card in Stripe's customer portal.
 2. Every 5 minutes the `top-ups` job looks for workspaces with top-up on and too few credits. It records the purchase in `top_ups`, then has Stripe charge the default card, marked with the record's id as `clientsearch_top_up`, and adds the credits. Stripe emails the user a receipt.
-3. When Stripe's answer is lost, the next run finds the charge by its mark, so a card is charged once. Right before it charges, the worker checks again that top-up is on, credits are low and the month's most is not reached. A top-up still open when its month ends is dropped.
+3. When Stripe's answer is lost, the next run finds the charge by its mark, so a card is charged once. Right before it charges, the worker checks again that top-up is on, credits are low and the month's most is not reached. A top-up still open when its month ends is dropped. One still being paid when the workspace gets the lifetime plan is ended.
 4. A card that is refused, needs its user there, or is gone turns top-up off, and the page asks for another card. So does a refund of any payment for credits, with no new card needed, and buying the lifetime plan.
 
 ## Stripe's events
@@ -63,6 +63,9 @@ Deleting an account queues an `end-billing` job in the same transaction. It clos
 | `A checkout was paid before it could be closed: refund it in Stripe` | `error` | Its account was deleted, or its workspace got the lifetime plan, moments before. Refund the checkout it names. |
 | `A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe` | `error` | Refund the checkout or invoice its `source` names. |
 | `A top-up was paid but its credits could not be added: refund it in Stripe` | `error` | Its account was deleted meanwhile. Refund the payment it names. |
+| `A top-up was charged more than once: refund all but one of its payments in Stripe` | `error` | Refund all but one of the payments it names. |
+| `The charge of a top-up cannot be read, so how it went is not known` | `error` | Look the payment up in Stripe by its `clientsearch_top_up` mark. The worker tries again every 5 minutes and does not charge the card. |
+| `Payments of a customer skipped: they cannot be read` | `warn` | Nothing, unless it repeats: Stripe's answers may have changed. |
 | `Top-up charged without a receipt: Stripe has no email address of its customer` | `warn` | Add the address to the customer in Stripe. |
 | `Top-up not paid: the card was refused or there is none` | `warn` | Nothing: the page asks the user for another card. |
 | `Refund in part: what the payment bought stays` | `warn` | Refund the rest in Stripe if it should not. |

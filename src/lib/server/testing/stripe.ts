@@ -80,6 +80,10 @@ export interface TestStripe {
   invoices: Map<string, Invoice>;
   /** The charges the app made of saved cards. */
   payments: Map<string, Payment>;
+  /** Has the charges of a customer's saved card take their time from now on: each is still being paid when Stripe answers. */
+  takeTime: (customer: string) => void;
+  /** Ends the charges of a customer that are still being paid, and has later ones take no time. */
+  finish: (customer: string, status: 'succeeded' | 'canceled') => void;
   /** What each product's price is; change one to have Stripe ask something else. */
   prices: Map<string, { id: string; currency: string; unit_amount: number | null; recurring: { interval: string; interval_count: number } | null }>;
   /** Pays an open checkout, as its buyer does, or saves the given card in one that is for that, and returns it. Fails for one that is over. */
@@ -116,6 +120,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
   const prices: TestStripe['prices'] = new Map(
     Object.entries(PRODUCTS).map(([id, { lookupKey, cents, kind }]) => [lookupKey, { id: priceIdOf(id as ProductId), currency: 'usd', unit_amount: cents, recurring: kind === 'monthly' ? { interval: 'month', interval_count: 1 } : null }])
   );
+  const slow = new Set<string>();
   const answered = new Map<string, Answer>();
   const at = (name: string) => `${path}/v1/${name}`;
   const respond = (name: string, answers: Partial<Record<string, (fields: URLSearchParams, request: Received) => Answer>>) =>
@@ -222,7 +227,12 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
     GET: fields => list([...invoices.values()].filter(invoice => invoice.payment_intent === fields.get('payment[payment_intent]')).map(invoice => ({ invoice: invoice.id })))
   });
   respond('payment_intents', {
-    GET: fields => list([...payments.values()].filter(payment => payment.customer === fields.get('customer') && payment.created >= Number(fields.get('created[gte]')))),
+    GET: fields => {
+      const made = [...payments.values()].filter(payment => payment.customer === fields.get('customer') && payment.created >= Number(fields.get('created[gte]'))).sort((a, b) => b.created - a.created);
+      const from = made.findIndex(({ id }) => id === fields.get('starting_after')) + 1;
+      const to = from + Number(fields.get('limit') ?? 10);
+      return { body: { object: 'list', has_more: to < made.length, data: made.slice(from, to) } };
+    },
     POST: fields => {
       const card = fields.get('payment_method') as TestCard;
       const payment: Payment = {
@@ -230,7 +240,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
         customer: fields.get('customer')!,
         payment_method: card,
         amount: Number(fields.get('amount')),
-        status: CARDS[card],
+        status: slow.has(fields.get('customer')!) ? 'processing' : CARDS[card],
         created: Math.floor(Date.now() / 1000),
         receipt_email: fields.get('receipt_email'),
         metadata: Object.fromEntries([...fields].filter(([name]) => name.startsWith('metadata[')).map(([name, value]) => [name.slice('metadata['.length, -1), value]))
@@ -239,7 +249,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       respond(`payment_intents/${payment.id}/cancel`, {
         POST: () => (payment.status === 'canceled' || payment.status === 'succeeded' ? failure(400, 'payment_intent_unexpected_state', `A payment that is ${payment.status} cannot be canceled`) : { body: Object.assign(payment, { status: 'canceled' }) })
       });
-      return payment.status === 'succeeded' ? { body: payment } : { status: 402, body: { error: { type: 'card_error', code: 'card_declined', message: 'Your card was declined.', payment_intent: payment } } };
+      return payment.status === 'succeeded' || payment.status === 'processing' ? { body: payment } : { status: 402, body: { error: { type: 'card_error', code: 'card_declined', message: 'Your card was declined.', payment_intent: payment } } };
     }
   });
   respond('checkout/sessions', {
@@ -284,6 +294,11 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
     subscriptions,
     invoices,
     payments,
+    takeTime: customer => slow.add(customer),
+    finish: (customer, status) => {
+      slow.delete(customer);
+      for (const payment of payments.values()) if (payment.customer === customer && payment.status === 'processing') payment.status = status;
+    },
     prices,
     pay,
     subscribe,

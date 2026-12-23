@@ -23,9 +23,8 @@ export async function saveTopUp(db: Database, ask: AskStripe, logger: Logger, or
   logger.info({ workspaceId, pack, below, most, on: since !== null }, 'Automatic top-up set');
   if (since !== null) return 'on';
   if ((await cardRefusedAt(db, workspaceId)) !== null || (await savedCard(ask, logger, customerId)).card === null) return startCheckout(db, ask, logger, origin, buyer, 'card', now);
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
-    await startTopUps(tx, logger, workspaceId, now);
+    return (await startTopUps(tx, logger, workspaceId, now)) ? 'on' : 'lifetime';
   });
-  return 'on';
 }

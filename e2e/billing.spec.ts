@@ -36,14 +36,23 @@ test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, 
   await page.getByLabel('When fewer credits are left than').fill('6000');
   await page.getByRole('button', { name: 'Turn on automatic top-up' }).click();
   await expect(page.getByText('Type 5,000 or less, the credits in the pack.')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Automatic top-up was not saved. Change the field with a message.');
   await expect(page.getByLabel('Pack to buy')).toHaveValue('credits_5000');
   await page.getByLabel('When fewer credits are left than').fill('300');
   // The connection drops while the form is on its way.
   await page.route('**/settings/billing?/topUp', route => route.abort());
   await page.getByRole('button', { name: 'Turn on automatic top-up' }).click();
-  await expect(page.getByRole('alert')).toHaveText(/^Something went wrong\. Nothing you typed was lost, so try again\./);
+  await expect(page.getByRole('alert').first()).toHaveText(/^Something went wrong\. Nothing you typed was lost, so try again\./);
   await expect(page.getByLabel('When fewer credits are left than')).toHaveValue('300');
   await page.unroute('**/settings/billing?/topUp');
+  // The form that was refused and the one whose connection dropped, and nothing else.
+  await expect.poll(() => [...browserProblems].sort()).toEqual([
+    expect.stringMatching(/^console error: Client error .* TypeError: Failed to fetch/),
+    expect.stringMatching(/^console error: Failed to load resource: net::ERR_FAILED at .*\?\/topUp$/),
+    expect.stringMatching(/^console error: Failed to load resource: .* status of 400 .*\?\/topUp$/),
+    expect.stringMatching(/^request failed: POST .*\?\/topUp net::ERR_FAILED$/),
+    expect.stringMatching(/^response 400: POST .*\?\/topUp$/)
+  ]);
   browserProblems.length = 0;
   await page.getByRole('button', { name: 'Turn on automatic top-up' }).click();
   await page.getByRole('button', { name: 'Pay', exact: true }).click();

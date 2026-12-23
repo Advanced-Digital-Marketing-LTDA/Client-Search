@@ -6,7 +6,7 @@ import { eachAlone } from '../jobs/each-alone.js';
 import { isLifetime } from '../providers/keys.js';
 import { accountOf, type BillingAccount } from './accounts.js';
 import { creditBalance, grantPack, lockCredits, SOURCES } from './credits.js';
-import { PRODUCTS, type PackId } from './products.js';
+import { priceOf, PRODUCTS, type PackId } from './products.js';
 import type { AskStripe } from './stripe.js';
 import { chargeCard, endCharge, findCharge, paidInVain, savedCard } from './top-up-charges.js';
 
@@ -22,11 +22,15 @@ export interface TopUpSettings {
 /** How long after a worker set out to charge a card Stripe may still make the charge: past the lease of its job and every request it sent. */
 const CHARGING_MS = 15 * 60_000;
 
-/** Turns automatic top-up on as the workspace last set it, unless it has the lifetime plan. The caller has locked its credits. */
-export async function startTopUps(tx: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<void> {
-  if (await isLifetime(tx, logger, workspaceId)) return logger.info({ workspaceId }, 'Automatic top-up stays off: the workspace has the lifetime plan');
+/** Turns automatic top-up on as the workspace last set it, or returns false when it has the lifetime plan. The caller has locked its credits. */
+export async function startTopUps(tx: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<boolean> {
+  if (await isLifetime(tx, logger, workspaceId)) {
+    logger.info({ workspaceId }, 'Automatic top-up stays off: the workspace has the lifetime plan');
+    return false;
+  }
   await tx.update(billingAccounts).set({ topUpSince: now }).where(and(eq(billingAccounts.workspaceId, workspaceId), isNull(billingAccounts.topUpSince)));
   logger.info({ workspaceId }, 'Automatic top-up is on');
+  return true;
 }
 
 /** Turns automatic top-up off, keeping how it was set. */
@@ -96,17 +100,18 @@ async function close(tx: Queryable, logger: Logger, { id: topUpId, workspaceId, 
 }
 
 /** Closes a top-up whose card was refused, or is gone. It is not charged again until the user turns automatic top-up on again. */
-async function refuse(tx: Queryable, logger: Logger, topUp: TopUp, status: string, now: Date): Promise<void> {
+async function refuse(tx: Queryable, logger: Logger, topUp: TopUp, { paymentId, status }: { paymentId: string | null; status: string }, now: Date): Promise<void> {
   const { id: topUpId, workspaceId } = topUp;
   if (!(await close(tx, logger, topUp, 'failed', now))) return;
-  logger.warn({ topUpId, workspaceId, status }, 'Top-up not paid: the card was refused or there is none');
+  logger.warn({ topUpId, workspaceId, paymentId, status }, 'Top-up not paid: the card was refused or there is none');
   await stopTopUps(tx, logger, workspaceId, 'its card was refused');
 }
 
 /**
- * Settles, right before the card would be charged, that it is to be, and returns when a worker set out to do that. A
- * top-up not needed any more, begun in a month that is over or with no card to charge is closed and returns null. So
- * does one that another worker may be charging meanwhile, which is left open for the next run.
+ * Settles, right before the card would be charged, that it is to be, and returns when a worker set out to do that:
+ * another one's time when that may be charging it still, for Stripe then takes both for one request. A top-up not needed
+ * any more, begun in a month that is over or with no card to charge returns null and is closed, or left open for the
+ * next run while another worker may be charging it.
  */
 const setOut = (db: Database, logger: Logger, topUp: TopUp, card: string | null, now: Date): Promise<Date | null> =>
   db.transaction(async tx => {
@@ -126,7 +131,7 @@ const setOut = (db: Database, logger: Logger, topUp: TopUp, card: string | null,
       return now;
     }
     if (charging) logger.info({ topUpId, workspaceId, chargingAt }, 'Top-up left open: its card may be being charged');
-    else if (needed) await refuse(tx, logger, topUp, 'no card', now);
+    else if (needed) await refuse(tx, logger, topUp, { paymentId: null, status: 'no card' }, now);
     else await close(tx, logger, topUp, 'expired', now);
     return null;
   });
@@ -145,7 +150,8 @@ const give = (db: Database, logger: Logger, topUp: TopUp, paymentId: string, now
 /**
  * Charges the workspace's saved card for a top-up and adds the pack's credits, both once: a charge made before, by a
  * worker that stopped or lost Stripe's answer, is found by its mark. One not charged yet that is not needed any more is
- * closed. Throws, after logging, when Stripe can't say how the charge went; the next run then looks again.
+ * closed. Nothing is charged while Stripe's own price for the pack is not what the app says it costs. Throws, after
+ * logging, then and when Stripe can't say how the charge went; the next run looks again.
  */
 export async function settleTopUp(db: Database, ask: AskStripe, logger: Logger, topUp: TopUp, now: Date): Promise<void> {
   const { id: topUpId, workspaceId, pack, startedAt } = topUp;
@@ -154,18 +160,21 @@ export async function settleTopUp(db: Database, ask: AskStripe, logger: Logger, 
   const charged = { topUpId, customerId: account.customerId, startedAt };
   let charge = await findCharge(ask, logger, charged);
   if (charge === null) {
+    await priceOf(ask, logger, pack);
     const { card, email } = await savedCard(ask, logger, account.customerId);
     const chargingAt = await setOut(db, logger, topUp, card, now);
     if (chargingAt === null) return;
     charge = await chargeCard(ask, logger, charged, { card: card!, email, pack, chargingAt });
   }
   const { id: paymentId, status } = charge;
-  if (status === 'processing') return logger.info({ topUpId, workspaceId, paymentId }, 'Top-up is being paid');
+  const unwanted = status === 'processing' && (await isLifetime(db, logger, workspaceId));
+  if (status === 'processing' && !unwanted) return logger.info({ topUpId, workspaceId, paymentId }, 'Top-up is being paid');
   if (status === 'succeeded') return give(db, logger, topUp, paymentId, now);
   await endCharge(ask, logger, charge);
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
-    await refuse(tx, logger, topUp, status, now);
+    if (unwanted) await close(tx, logger, topUp, 'expired', now);
+    else await refuse(tx, logger, topUp, { paymentId, status }, now);
   });
 }
 

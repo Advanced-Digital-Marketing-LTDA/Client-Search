@@ -1,5 +1,6 @@
 <script lang="ts">
   import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import RefusedFields from '#lib/components/RefusedFields.svelte';
   import { dollars } from '#lib/finds.js';
   import { WAITING } from '#lib/credits.js';
   import { submitting } from '#lib/forms.js';
@@ -131,6 +132,7 @@
           <label>Packs a month, at most <input name="most" type="number" min="1" max="30" step="1" required value={typed.most} {...described('most')} /></label>
           {#if errors.most}<p class="error" id="most-error">{errors.most}</p>{/if}
           <p class="muted">{topUp?.on ? 'Save' : 'Turn it on'}, and you let ClientSearch charge the card Stripe keeps for you, without asking each time, until you turn this off. Stripe emails you a receipt for each charge.</p>
+          <RefusedFields {errors} besides={['form']} refused="Automatic top-up was not saved" />
           <button disabled={busy !== ''}>{busy === 'topUp' ? 'Saving…' : topUp?.on ? 'Save automatic top-up' : 'Turn on automatic top-up'}</button>
         </form>
       </section>

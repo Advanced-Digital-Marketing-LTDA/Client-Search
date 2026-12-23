@@ -25,6 +25,7 @@ async function undoTopUp(db: Database, ask: AskStripe, logger: Logger, topUpId: 
   const [topUp] = await db.select().from(topUps).where(eq(topUps.id, topUpId));
   if (!topUp) return logger.info({ topUpId }, 'Refund changes nothing: its top-up is no workspace’s');
   const { workspaceId } = topUp;
+  if (topUp.closedAt !== null && topUp.outcome !== 'paid') return logger.info({ topUpId, workspaceId, outcome: topUp.outcome }, 'Refund changes nothing: its top-up is not one that is paid');
   await stopBuying(db, logger, workspaceId);
   if (topUp.closedAt === null) await settleTopUp(db, ask, logger, topUp, now);
   await db.transaction(async tx => {
@@ -38,8 +39,9 @@ async function undoTopUp(db: Database, ask: AskStripe, logger: Logger, topUpId: 
 
 /** Takes back a pack's credits or the lifetime plan, once, after giving what was not given yet. */
 async function undoCheckout(db: Database, ask: AskStripe, logger: Logger, checkout: Checkout, now: Date): Promise<void> {
-  await settleCheckout(db, ask, logger, checkout, now);
   const { id: checkoutId, workspaceId, sessionId, product } = checkout;
+  const state = await settleCheckout(db, ask, logger, checkout, now);
+  if (state.open || state.outcome !== 'paid') return logger.info({ checkoutId, workspaceId, open: state.open }, 'Refund changes nothing: its checkout is not one that is paid');
   await stopBuying(db, logger, workspaceId);
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);

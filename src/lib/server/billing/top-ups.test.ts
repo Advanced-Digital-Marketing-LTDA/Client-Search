@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, like, sql } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, creditEntries, jobs, topUps, workspaces } from '../db/schema.js';
@@ -56,8 +56,18 @@ const around =
   };
 const lost = () => Promise.reject(new StripeFailed('lost', undefined));
 const CHARGE = 'charge a top-up';
-/** Has a charge still be on its way when Stripe answers. */
-const processing = around({ [CHARGE]: async ask => Object.assign((await ask()) as object, { status: 'processing' }) });
+/** Has the charges of a workspace's card take their time. */
+async function takeTime(workspaceId: string) {
+  const { customerId } = (await accountOf(db, workspaceId))!;
+  stripe.takeTime(customerId);
+  return customerId;
+}
+/** A charge of a customer's card as Stripe keeps it, made for nothing the app knows unless told otherwise. */
+function chargeIn(customer: string, fields: Partial<TestStripe['payments'] extends Map<string, infer Payment> ? Payment : never> = {}) {
+  const payment = { id: `pi_${randomUUID()}`, customer, payment_method: 'pm_card_visa', amount: 999, status: 'succeeded', created: Math.floor(Date.now() / 1000), receipt_email: null, metadata: {}, ...fields };
+  stripe.payments.set(payment.id, payment);
+  return payment;
+}
 const openTopUp = async (workspaceId: string, fields: Partial<typeof topUps.$inferInsert> = {}) => (await db.insert(topUps).values({ workspaceId, pack: 'credits_1500', startedAt: new Date(), ...fields }).returning())[0]!;
 const grant = (workspaceId: string, amount: number) => db.insert(creditEntries).values({ workspaceId, amount, reason: 'test grant' });
 const PAID_IN_VAIN = 'A top-up was paid but its credits could not be added: refund it in Stripe';
@@ -111,6 +121,32 @@ describe('turning automatic top-up on', () => {
     await work(END_BILLING_JOB, ends[0]!.payload, new Date(), logs);
     expect((await accountOf(db, other))!.topUpSince).toBeNull();
     expect(errorsIn(logs)).toEqual([]);
+  });
+});
+
+describe('turning it on as something else happens', () => {
+  it('says so when the workspace bought the lifetime plan while its card was looked up', async () => {
+    const id = await toppedUp();
+    await turnOff(id);
+    const buying = around({
+      'read a customer': async ask => {
+        await db.update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, id));
+        return ask();
+      }
+    });
+    expect(await saveTopUp(db, buying, quiet(), ORIGIN, { workspaceId: id, email: 'buyer@clientsearch.example' }, usual, new Date())).toBe('lifetime');
+    expect((await accountOf(db, id))!.topUpSince).toBeNull();
+  });
+
+  it('fails, and says why in the logs, when Stripe names no card it saved', async () => {
+    const { id } = await newWorkspace(db);
+    await set(id);
+    const checkout = await openCard(id);
+    stripe.pay(checkout.sessionId!).setup_intent = null;
+    const logs = captureLogs();
+    await expect(settle(checkout, new Date(), logs)).rejects.toThrow(StripeFailed);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ checkoutId: checkout.id, workspaceId: id })]);
+    expect((await accountOf(db, id))!.topUpSince).toBeNull();
   });
 });
 
@@ -329,8 +365,7 @@ describe('the worker’s top-ups', () => {
   it('find a charge Stripe’s slower clock dates before the top-up', async () => {
     const id = await toppedUp();
     const topUp = await openTopUp(id);
-    const payment = { id: `pi_${randomUUID()}`, customer: (await accountOf(db, id))!.customerId, payment_method: 'pm_card_visa', amount: 999, status: 'succeeded', created: Math.floor(topUp.startedAt.getTime() / 1000) - 240, receipt_email: null, metadata: { clientsearch_top_up: topUp.id } };
-    stripe.payments.set(payment.id, payment);
+    const payment = chargeIn((await accountOf(db, id))!.customerId, { created: Math.floor(topUp.startedAt.getTime() / 1000) - 240, metadata: { clientsearch_top_up: topUp.id } });
     await run();
     expect(await paymentsOf(id)).toEqual([payment]);
     expect(await creditBalance(db, id)).toBe(1_500);
@@ -338,10 +373,15 @@ describe('the worker’s top-ups', () => {
 
   it('wait for a charge that is being paid, and drop one not made yet that is not needed any more', async () => {
     const id = await toppedUp();
-    await work('top-ups', {}, new Date(), captureLogs(), processing);
-    expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
-    expect(await creditBalance(db, id)).toBe(0);
+    const customer = await takeTime(id);
+    for (let time = 0; time < 2; time += 1) {
+      await run();
+      expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
+      expect(await creditBalance(db, id)).toBe(0);
+    }
+    stripe.finish(customer, 'succeeded');
     await run();
+    expect(await paymentsOf(id)).toHaveLength(1);
     expect(await creditBalance(db, id)).toBe(1_500);
     for (const change of [{ topUpSince: null }, { topUpPack: 'credits_5000' as const }, {}]) {
       const other = await toppedUp();
@@ -353,6 +393,82 @@ describe('the worker’s top-ups', () => {
       expect(await paymentsOf(other)).toEqual([]);
       await turnOff(other);
     }
+  });
+
+  it('find their charge behind the many a customer made since', async () => {
+    const id = await toppedUp();
+    const topUp = await openTopUp(id);
+    const { customerId } = (await accountOf(db, id))!;
+    const created = Math.floor(topUp.startedAt.getTime() / 1000);
+    chargeIn(customerId, { created, metadata: { clientsearch_top_up: topUp.id } });
+    for (let each = 1; each <= 120; each += 1) chargeIn(customerId, { created: created + each });
+    await run();
+    expect(await paymentsOf(id)).toHaveLength(121);
+    expect(await creditBalance(db, id)).toBe(1_500);
+  });
+
+  it('skip a charge of the customer that cannot be read, and never charge again while their own cannot', async () => {
+    const id = await toppedUp();
+    const { customerId } = (await accountOf(db, id))!;
+    chargeIn(customerId, { status: 'odd' });
+    const logs = captureLogs();
+    await run(new Date(), logs);
+    expect(await creditBalance(db, id)).toBe(1_500);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, customerId, skipped: 1, unread: ['status: invalid_value'] }));
+    const other = await toppedUp();
+    const topUp = await openTopUp(other);
+    const own = chargeIn((await accountOf(db, other))!.customerId, { status: 'odd', metadata: { clientsearch_top_up: topUp.id } });
+    await expect(run()).rejects.toThrow('Failed to top up a workspace for 1 of 1');
+    expect(await paymentsOf(other)).toEqual([own]);
+    expect(await stateOf(other)).toMatchObject({ on: true, buying: true });
+    stripe.payments.get(own.id)!.status = 'succeeded';
+    await run();
+    expect(await creditBalance(db, other)).toBe(1_500);
+  });
+
+  it('say as an error when Stripe charged one twice, and add its credits once', async () => {
+    const id = await toppedUp();
+    const topUp = await openTopUp(id);
+    const { customerId } = (await accountOf(db, id))!;
+    const metadata = { clientsearch_top_up: topUp.id };
+    const now = Math.floor(Date.now() / 1000);
+    const paid = [chargeIn(customerId, { metadata, created: now }), chargeIn(customerId, { metadata, created: now + 1 })];
+    // One that was refused is no money taken, and never hides the one that was paid.
+    chargeIn(customerId, { metadata, created: now + 2, status: 'canceled' });
+    const logs = captureLogs();
+    await run(new Date(), logs);
+    expect(await creditBalance(db, id)).toBe(1_500);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ topUpId: topUp.id, paymentIds: expect.arrayContaining(paid.map(({ id }) => id)), msg: 'A top-up was charged more than once: refund all but one of its payments in Stripe' })]);
+    expect(errorsIn(logs)[0]!.paymentIds).toHaveLength(2);
+  });
+
+  it('charge nothing while Stripe asks another price for the pack than the page says', async () => {
+    const id = await toppedUp();
+    const price = stripe.prices.get(PRODUCTS.credits_1500.lookupKey)!;
+    price.unit_amount = 1_099;
+    const logs = captureLogs();
+    try {
+      await expect(run(new Date(), logs)).rejects.toThrow('Failed to top up a workspace for 1 of 1');
+    } finally {
+      price.unit_amount = PRODUCTS.credits_1500.cents;
+    }
+    expect(await paymentsOf(id)).toEqual([]);
+    expect(errorsIn(logs)).toContainEqual(expect.objectContaining({ msg: 'Stripe’s price for a product is missing or is not what the app says it costs' }));
+    await run();
+    expect(await creditBalance(db, id)).toBe(1_500);
+  });
+
+  it('end a charge that is still being paid once the workspace has the lifetime plan', async () => {
+    const id = await toppedUp();
+    await takeTime(id);
+    await run();
+    await bought('lifetime', id);
+    const logs = captureLogs();
+    await run(new Date(), logs);
+    expect(await paymentsOf(id)).toMatchObject([{ status: 'canceled' }]);
+    expect(await topUpsOf(id)).toMatchObject([{ outcome: 'expired' }]);
+    expect(await creditBalance(db, id)).toBe(0);
+    expect(errorsIn(logs)).toEqual([]);
   });
 
   it('go on with the other workspaces when one fails', async () => {
@@ -381,9 +497,12 @@ describe('the worker’s top-ups', () => {
       const id = await toppedUp();
       const { customerId } = (await accountOf(db, id))!;
       const topUp = await openTopUp(id);
-      if (status !== null) await work('top-ups', {}, new Date(), captureLogs(), processing);
+      if (status !== null) {
+        stripe.takeTime(customerId);
+        await run();
+      }
+      if (status === 'succeeded' || status === 'canceled') stripe.finish(customerId, status);
       const [payment] = await paymentsOf(id);
-      if (status !== null) payment!.status = status;
       await db.transaction(async tx => {
         await queueEndOfBilling(tx, quiet(), [id], new Date());
         await tx.delete(workspaces).where(eq(workspaces.id, id));
@@ -398,9 +517,14 @@ describe('the worker’s top-ups', () => {
   });
 
   it('have nothing to do on a self-hosted server', async () => {
+    const id = await toppedUp();
     const logs = captureLogs();
     await work('top-ups', {}, new Date(), logs, null);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'No credits to top up: this server sells nothing' }));
+    expect(await topUpsOf(id)).toEqual([]);
+    expect(await paymentsOf(id)).toEqual([]);
+    expect(await stateOf(id)).toMatchObject({ on: true, buying: false });
+    await turnOff(id);
   });
 
   it('never leave a workspace low below its most, nor buy past it, whatever it spends', async () => {
@@ -441,9 +565,25 @@ describe('a refund', () => {
     expect(await paymentsOf(id)).toHaveLength(1);
   });
 
+  it('told of again leaves on what the user turned on since', async () => {
+    const id = await toppedUp();
+    await run();
+    const [payment] = await paymentsOf(id);
+    const topUpCharge = stripe.refund({ payment_intent: payment!.id });
+    const packCharge = stripe.refund((await bought('credits_1500', id)).paid);
+    for (const charge of [topUpCharge, packCharge]) await refund(charge);
+    expect(await stateOf(id)).toMatchObject({ on: false });
+    expect(await set(id)).toBe('on');
+    for (const charge of [topUpCharge, packCharge]) await refund(charge);
+    expect(await stateOf(id)).toMatchObject({ on: true });
+    await turnOff(id);
+  });
+
   it('of a top-up not settled yet leaves nothing of it', async () => {
     const id = await toppedUp();
-    await work('top-ups', {}, new Date(), captureLogs(), processing);
+    const customer = await takeTime(id);
+    await run();
+    stripe.finish(customer, 'succeeded');
     const [payment] = await paymentsOf(id);
     await refund(stripe.refund({ payment_intent: payment!.id }));
     expect(await creditBalance(db, id)).toBe(0);
@@ -479,10 +619,12 @@ describe('a refund', () => {
   });
 
   it('of a top-up of a deleted workspace changes nothing', async () => {
-    const payment = { id: 'pi_gone', customer: 'cus_gone', payment_method: 'pm_card_visa', amount: 999, status: 'succeeded', created: 1, receipt_email: null, metadata: { clientsearch_top_up: randomUUID() } };
-    stripe.payments.set(payment.id, payment);
+    const topUpId = randomUUID();
+    const payment = chargeIn('cus_gone', { metadata: { clientsearch_top_up: topUpId } });
     const logs = captureLogs();
     await work(STRIPE_EVENT_JOB, { type: 'charge.refunded', id: stripe.refund({ payment_intent: payment.id }) }, new Date(), logs);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Refund changes nothing: its top-up is no workspace’s' }));
+    expect(await db.$count(topUps, eq(topUps.id, topUpId))).toBe(0);
+    expect(await db.$count(creditEntries, like(creditEntries.source, `%${payment.id}`))).toBe(0);
   });
 });

@@ -10,7 +10,9 @@ const CLOCK_MS = 5 * 60_000;
 
 const id = z.string().min(1);
 const customer = z.object({ email: z.string().nullable(), invoice_settings: z.object({ default_payment_method: z.object({ id, type: z.string() }).nullable() }) });
-const payment = z.object({ id, status: id, metadata: z.record(z.string(), z.string()) });
+/** Every status Stripe gives a payment. */
+const status = z.enum(['requires_payment_method', 'requires_confirmation', 'requires_action', 'requires_capture', 'processing', 'canceled', 'succeeded']);
+const payment = z.object({ id, status, metadata: z.record(z.string(), z.string()) });
 export type TopUpCharge = z.infer<typeof payment>;
 
 /** A top-up and the customer in Stripe it charges. */
@@ -27,11 +29,36 @@ export async function savedCard(ask: AskStripe, logger: Logger, customerId: stri
   return { card: kept?.type === 'card' ? kept.id : null, email };
 }
 
-/** The charge Stripe made for a top-up, found by its mark, or null when it made none. */
-export async function findCharge(ask: AskStripe, logger: Logger, { topUpId, customerId, startedAt }: Charged): Promise<TopUpCharge | null> {
+/** The payments of a customer that can be read. The rest are counted in the logs. Throws, after logging, when one of those is of this top-up, for its card could be charged again. */
+function readable(logger: Logger, { topUpId, customerId }: Charged, made: readonly unknown[]): TopUpCharge[] {
+  const unread: string[] = [];
+  const read = made.flatMap(each => {
+    const fits = payment.safeParse(each);
+    if (fits.success) return [fits.data];
+    unread.push(...fits.error.issues.map(({ path, code }) => `${path.join('.')}: ${code}`));
+    if (!JSON.stringify(each).includes(topUpId)) return [];
+    logger.error({ topUpId, customerId, unread }, 'The charge of a top-up cannot be read, so how it went is not known');
+    throw new StripeFailed(`The charge of top-up ${topUpId} cannot be read`, undefined);
+  });
+  if (read.length < made.length) logger.warn({ customerId, skipped: made.length - read.length, unread }, 'Payments of a customer skipped: they cannot be read');
+  return read;
+}
+
+/** The charge Stripe made for a top-up, found by its mark, the one that was paid if it made several, or null when it made none. */
+export async function findCharge(ask: AskStripe, logger: Logger, charged: Charged): Promise<TopUpCharge | null> {
+  const { topUpId, customerId, startedAt } = charged;
   const created = { gte: Math.floor((startedAt.getTime() - CLOCK_MS) / 1000) };
-  const { data } = await ask(logger, 'find the charge of a top-up', z.object({ data: z.array(payment) }), stripe => stripe.paymentIntents.list({ customer: customerId, created, limit: 100 }));
-  return data.find(({ metadata }) => metadata[TOP_UP_MARK] === topUpId) ?? null;
+  const made = await ask(logger, 'find the charge of a top-up', z.array(z.unknown()), async stripe => {
+    const all: unknown[] = [];
+    for await (const each of stripe.paymentIntents.list({ customer: customerId, created, limit: 100 })) all.push(each);
+    return all;
+  });
+  const own = readable(logger, charged, made).filter(({ metadata }) => metadata[TOP_UP_MARK] === topUpId);
+  const paid = own.filter(({ status }) => status === 'succeeded');
+  if (paid.length > 1) logger.error({ topUpId, paymentIds: paid.map(each => each.id) }, 'A top-up was charged more than once: refund all but one of its payments in Stripe');
+  const charge = paid[0] ?? own[0] ?? null;
+  logger.debug({ topUpId, customerId, payments: made.length, paymentId: charge?.id ?? null, status: charge?.status ?? null }, 'Charge of a top-up looked up');
+  return charge;
 }
 
 /** Charges a card for a top-up, once for each `chargingAt`, and returns the charge, also one that was refused. */
@@ -40,7 +67,7 @@ export async function chargeCard(ask: AskStripe, logger: Logger, charged: Charge
   const { cents, credits } = PRODUCTS[pack];
   if (email === null) logger.warn({ topUpId, customerId }, 'Top-up charged without a receipt: Stripe has no email address of its customer');
   try {
-    return await ask(logger, 'charge a top-up', payment, stripe =>
+    const made = await ask(logger, 'charge a top-up', payment, stripe =>
       stripe.paymentIntents.create(
         {
           amount: cents,
@@ -57,6 +84,8 @@ export async function chargeCard(ask: AskStripe, logger: Logger, charged: Charge
         { idempotencyKey: `top-up:${topUpId}:${chargingAt.getTime()}` }
       )
     );
+    logger.info({ topUpId, customerId, paymentId: made.id, status: made.status }, 'Card charged for a top-up');
+    return made;
   } catch (err) {
     if (!(err instanceof StripeFailed)) throw err;
     // Stripe answers a refused card with an error, and keeps the charge that says so.
@@ -69,6 +98,7 @@ export async function chargeCard(ask: AskStripe, logger: Logger, charged: Charge
 /** Ends a charge that is not paid, so that it never can be. */
 export async function endCharge(ask: AskStripe, logger: Logger, { id: paymentId, status }: TopUpCharge): Promise<void> {
   if (status !== 'canceled') await ask(logger, 'end the charge of a top-up', payment, stripe => stripe.paymentIntents.cancel(paymentId));
+  logger.info({ paymentId, was: status }, 'Charge of a top-up ended');
 }
 
 /** Says that a person must refund a top-up that was paid though its credits have nowhere to go. */

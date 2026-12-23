@@ -48,7 +48,7 @@ export async function checkoutOf(db: Database, workspaceId: string, id: string):
 }
 
 /** Closes a checkout and then runs `give`, unless it was closed meanwhile. One for the lifetime plan that was not paid frees its place. */
-async function close(db: Database, logger: Logger, checkout: Checkout, outcome: NonNullable<Checkout['outcome']>, now: Date, give: (tx: Queryable) => Promise<void> = async () => {}): Promise<CheckoutState> {
+async function close(db: Database, logger: Logger, checkout: Checkout, outcome: NonNullable<Checkout['outcome']>, now: Date, give: (tx: Queryable) => Promise<unknown> = async () => {}): Promise<CheckoutState> {
   const { id: checkoutId, workspaceId, product } = checkout;
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
@@ -93,7 +93,10 @@ async function settlePaid(db: Database, ask: AskStripe, logger: Logger, checkout
     throw new StripeFailed(`Checkout ${checkoutId} is complete but not paid`, undefined);
   }
   if (product === 'card') {
-    if (paid.setup_intent === null) throw new Error(`Checkout ${checkoutId} saved no card`);
+    if (paid.setup_intent === null) {
+      logger.error({ checkoutId, workspaceId }, 'Checkout complete but Stripe names no card it saved');
+      throw new StripeFailed(`Checkout ${checkoutId} saved no card`, undefined);
+    }
     await keepCard(db, ask, logger, workspaceId, paid.setup_intent);
     return close(db, logger, checkout, 'paid', now, tx => startTopUps(tx, logger, workspaceId, now));
   }
