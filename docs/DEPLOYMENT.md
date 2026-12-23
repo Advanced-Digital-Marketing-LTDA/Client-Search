@@ -67,6 +67,25 @@ Point an uptime monitor at `/healthz` and `/healthz/worker`.
 
 Coolify tells the team when a backup fails, so turn on one of its notification channels. The random keys are in no backup, which is why they belong in a password manager.
 
+### The list of deleted accounts
+
+A restore must delete again the accounts deleted since the backup, also when the damaged database and the app's logs are gone. So copy the ids of deleted accounts to the bucket every 10 minutes, from the server itself:
+
+1. Install [rclone](https://rclone.org/s3/#cloudflare-r2) on the server and run `rclone config` as root to add the bucket under the name `backups`. An R2 key that reaches one bucket alone needs `no_check_bucket = true`.
+2. Save this as `/usr/local/bin/clientsearch-deletions`, with the database's container name and the bucket's name, and make it executable:
+
+   ```bash
+   #!/bin/bash
+   set -euo pipefail
+   list=$(docker exec <container> psql --username postgres --dbname clientsearch --no-align --tuples-only --set ON_ERROR_STOP=1 \
+     --command "select details->>'userId', created_at from security_events where event = 'account_deleted' and succeeded and created_at > now() - interval '31 days' order by created_at desc")
+   printf '%s\n' "$list" | rclone rcat "backups:<bucket>/deletions/<container>/$(date -u +%F).txt"
+   ```
+
+3. Add `/etc/cron.d/clientsearch-deletions` with the line `*/10 * * * * root systemd-cat -t clientsearch-deletions /usr/local/bin/clientsearch-deletions`. A failed run shows its error in `journalctl -t clientsearch-deletions`.
+4. In the bucket's settings, delete objects under `deletions/` after 30 days.
+5. Ten minutes later, see that the day's file is in the bucket.
+
 ## 6. Restore
 
 Coolify's **Import backup** button makes the superuser the owner of every table. ClientSearch then cannot read its data or apply migrations. Restore as the owner role instead, which gives both roles their privileges again.
@@ -105,12 +124,12 @@ clientsearch() {
 
 ### The drill
 
-A backup that was never restored is not known to work. Before launch and every three months, restore the newest one into a new database. Write down the date, how long it took and which backup it was. Then delete that database, the downloaded file and `restore.env`.
+A backup that was never restored is not known to work. Before launch and every three months, restore the newest one into a new database. Write down the date, how long it took and which backup it was. See, too, that the newest list of deleted accounts is from the last 10 minutes. Then delete that database, the downloaded file and `restore.env`.
 
 ### After a loss
 
 1. Stop the worker and the web server, so nothing is written meanwhile. Save the web server's log first, since stopping deletes it.
-2. If the damaged database still answers, back it up once more, and list the accounts deleted since the backup you will restore: `select details->>'userId', created_at from security_events where event = 'account_deleted' and succeeded order by created_at desc`. If it does not, the saved log has an `Account deleted` line with the `userId` of each.
+2. If the damaged database still answers, back it up once more, and list the accounts deleted since the backup you will restore: `select details->>'userId', created_at from security_events where event = 'account_deleted' and succeeded order by created_at desc`. If it does not, take them from the newest [list of deleted accounts](#the-list-of-deleted-accounts) in the bucket. Those of the last 10 minutes are in the saved log, as `Account deleted` lines with the `userId`.
 3. [Restore into a new database](#restore-into-a-new-database).
 4. Delete those accounts again, before the worker can send them anything. A backup from before the deletion brings back their billing too, so this also queues the job that ends it in Stripe, as the app does when a user deletes an account. For each:
 
@@ -146,7 +165,7 @@ A backup that was never restored is not known to work. Before launch and every t
 
    Keep the addresses it prints for step 8.
 6. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
-7. Give the new database its own [backup schedule](#5-backups). It has none until you do.
+7. Give the new database its own [backup schedule](#5-backups), and put its container's name in the script that lists deleted accounts. Until you do, it has neither.
 8. On the hosted service, go through Stripe from the backup's time on:
    - Under Developers, Webhooks, send these events again: `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`. Customers the backup knows get their months back, and what was refunded is taken back again.
    - The app has no record of the packs, automatic top-ups' too, lifetime plans and first monthly plans bought since. Cancel those subscriptions and refund those payments in Stripe, and tell their buyers.
