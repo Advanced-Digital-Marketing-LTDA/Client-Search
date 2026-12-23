@@ -1,4 +1,4 @@
-import { onFilter, type SiteFilter } from './sites.js';
+import { onFilter } from './sites.js';
 
 /** A place people post in and expect others to take part before they sell: a subreddit, a group, or a whole site without either. */
 export interface Community {
@@ -6,8 +6,6 @@ export interface Community {
   url: string;
   /** Its own rules, or those of its site; null for a site whose rules have no public page. */
   rulesUrl: string | null;
-  /** The part of the web its posts are on. */
-  filter: SiteFilter;
   /** How many ordinary interactions go before each sales reply there, until the user picks another number. */
   ratio: number;
 }
@@ -36,6 +34,11 @@ const WHOLE = [
   { domains: ['indiehackers.com'], name: 'Indie Hackers', rules: null }
 ] as const;
 
+/** A group's name as the grouped sites write it. A subreddit called u_ and a name is one user's own page. */
+const GROUP_NAME = /^(?!u_)[\w.-]{1,100}$/;
+/** Where the whole sites keep their job ads, on which a pitch is expected. */
+const JOBS = '/jobs';
+
 const isOn = (url: URL, domain: string) => onFilter(url, { domain, path: null });
 
 /**
@@ -47,11 +50,12 @@ export function communityKey({ url: link, site }: { url: string; site: string })
   for (const { domain, start } of GROUPED) {
     if (!isOn(url, domain) || !url.pathname.startsWith(start)) continue;
     const [group] = url.pathname.slice(start.length).split('/');
-    // Reddit and Facebook take a group's name in any case.
-    if (group) return `${domain}${start}${group.toLowerCase()}`;
+    // The sites take a group's name in any case.
+    const name = group!.toLowerCase();
+    return GROUP_NAME.test(name) ? `${domain}${start}${name}` : null;
   }
   const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));
-  if (whole) return whole.domains[0];
+  if (whole) return url.pathname.startsWith(JOBS) ? null : whole.domains[0];
   return site === 'mastodon' ? url.hostname : null;
 }
 
@@ -64,9 +68,9 @@ export function communityOf(key: string): Community {
     if (!grouped) throw new Error(`No community has the key ${key}`);
     const path = `${key.slice(slash)}/`;
     const url = new URL(path, `https://www.${domain}`);
-    return { name: grouped.name(key.slice(slash + grouped.start.length)), url: url.href, rulesUrl: new URL(grouped.rules, url).href, filter: { domain, path }, ratio: grouped.ratio };
+    return { name: grouped.name(key.slice(slash + grouped.start.length)), url: url.href, rulesUrl: new URL(grouped.rules, url).href, ratio: grouped.ratio };
   }
   const url = new URL(`https://${domain}`);
   const whole = WHOLE.find(({ domains }) => domains[0] === domain);
-  return { name: whole?.name ?? domain, url: url.href, rulesUrl: whole ? whole.rules : new URL('/about', url).href, filter: { domain, path: null }, ratio: OTHER_RATIO };
+  return { name: whole?.name ?? domain, url: url.href, rulesUrl: whole ? whole.rules : new URL('/about', url).href, ratio: OTHER_RATIO };
 }

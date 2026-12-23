@@ -121,7 +121,7 @@ export async function giveFinds(email: string, titles: readonly string[], { emai
     for (const [at, title] of titles.entries()) {
       const { id, url } = await newFind(db);
       const link = subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${id}/` : url;
-      const communityIn = await joinCommunities(db, [{ url: link, site: 'reddit', workspaceIds: [owned.workspaceId] }]);
+      const communityIn = await joinCommunities(db, captureLogs().logger, [{ url: link, site: 'reddit', workspaceIds: [owned.workspaceId] }]);
       await db.update(finds).set({ url: link, title, publishedAt: new Date(Date.now() - (at + 1) * 3_600_000) }).where(eq(finds.id, id));
       await db.insert(workspaceFinds).values({ ...owned, findId: id, searchId: search!.id, status, communityId: communityIn(owned.workspaceId, { url: link, site: 'reddit' }) });
       await db.insert(findScores).values({ ...owned, findId: id, type: 'request', intent: 90 - at, summary: 'Wants a pool built.', location: 'Austin', budget: '$50,000', scoredAt: new Date() });

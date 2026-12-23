@@ -16,7 +16,7 @@ const placeOf = ({ workspaceId, key }: Placed) => `${workspaceId} ${key}`;
  * Adds the communities of posts to the workspaces that get them, unless they have them, and returns a way to look up the
  * id of a post's community in one of those workspaces: null for a post in none. The workspaces must be locked.
  */
-export async function joinCommunities(tx: Queryable, posts: readonly { url: string; site: string; workspaceIds: readonly string[] }[]): Promise<(workspaceId: string, post: { url: string; site: string }) => string | null> {
+export async function joinCommunities(tx: Queryable, logger: Logger, posts: readonly { url: string; site: string; workspaceIds: readonly string[] }[]): Promise<(workspaceId: string, post: { url: string; site: string }) => string | null> {
   const wanted = new Map<string, Placed>();
   for (const post of posts) {
     const key = communityKey(post);
@@ -26,13 +26,17 @@ export async function joinCommunities(tx: Queryable, posts: readonly { url: stri
   const placed = [...wanted].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, place]) => place);
   const ids = new Map<string, string>();
   if (placed.length > 0) {
-    await tx.insert(communities).values(placed.map(place => ({ ...place, ratio: communityOf(place.key).ratio }))).onConflictDoNothing();
+    const joined = await tx.insert(communities).values(placed.map(place => ({ ...place, ratio: communityOf(place.key).ratio }))).onConflictDoNothing().returning({ id: communities.id });
+    logger.debug({ workspaceIds: [...new Set(placed.map(place => place.workspaceId))], joined: joined.length }, 'Communities joined');
     const rows = await tx.select().from(communities).where(or(...placed.map(({ workspaceId, key }) => and(eq(communities.workspaceId, workspaceId), eq(communities.key, key)))));
     for (const row of rows) ids.set(placeOf(row), row.id);
   }
   return (workspaceId, post) => {
     const key = communityKey(post);
-    return key === null ? null : ids.get(placeOf({ workspaceId, key }))!;
+    if (key === null) return null;
+    const id = ids.get(placeOf({ workspaceId, key }));
+    if (id === undefined) throw new Error(`Community ${key} of workspace ${workspaceId} was not joined`);
+    return id;
   };
 }
 

@@ -2,6 +2,8 @@ import { email, signInByLink } from './accounts.js';
 import { giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
 
+test.use({ allowedStatuses: [400, 404] });
+
 test('the communities finds come from show their rules, the replies made there and how much to take part first', async ({ page }) => {
   const user = email('communities');
   await signInByLink(page, user, 'new account');
@@ -18,6 +20,22 @@ test('the communities finds come from show their rules, the replies made there a
   await ratio.fill('4');
   await pools.getByRole('button', { name: 'Save the number for r/pools' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved: 4 before each sales reply in r/pools.');
+  // A refused number shows what is wrong in its own card only.
+  await giveFinds(user, ['Spa builder wanted'], { subreddit: 'spas' });
+  await page.reload();
+  const spas = page.getByRole('region', { name: 'r/spas' });
+  const other = spas.getByLabel('Ordinary interactions before each sales reply in r/spas');
+  await other.evaluate(input => input.removeAttribute('max'));
+  await other.fill('51');
+  await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Use a whole number from 1 to 50.');
+  await expect(spas.getByRole('alert')).toBeVisible();
+  await expect(other).toHaveValue('51');
+  await expect(ratio).toHaveValue('4');
+  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => (input.value = crypto.randomUUID()));
+  await other.fill('6');
+  await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
+  await expect(page.getByRole('alert')).toHaveText('That community is not there any more.');
   await page.reload();
   await expect(ratio).toHaveValue('4');
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
@@ -31,7 +31,7 @@ async function newOwner() {
 async function addFind(workspaceId: string, url: string) {
   const { id } = await newFind(db());
   const place = { url, site: 'web' };
-  const communityIn = await joinCommunities(db(), [{ ...place, workspaceIds: [workspaceId] }]);
+  const communityIn = await joinCommunities(db(), quiet(), [{ ...place, workspaceIds: [workspaceId] }]);
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, communityId: communityIn(workspaceId, place) });
   return id;
 }
@@ -62,6 +62,21 @@ describe('the communities of a workspace', () => {
       { id: expect.any(String), name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9, replies: 2, lastReplyAt: new Date('2026-12-02T12:00:00Z') },
       { id: expect.any(String), name: 'Hacker News', url: 'https://news.ycombinator.com/', rulesUrl: 'https://news.ycombinator.com/newsguidelines.html', ratio: 5, replies: 0, lastReplyAt: null }
     ]);
+  });
+
+  it('list the newest first where no reply was made, and stay as their user set them once their finds are gone', async () => {
+    const { user, workspaceId } = await newOwner();
+    for (const [at, url] of ['https://news.ycombinator.com/item?id=1', 'https://x.com/ana/status/1', 'https://www.quora.com/q'].entries()) {
+      await addFind(workspaceId, url);
+      await db().update(communities).set({ createdAt: new Date(Date.UTC(2026, 11, [2, 3, 1][at])) }).where(and(eq(communities.workspaceId, workspaceId), eq(communities.key, ['news.ycombinator.com', 'x.com', 'quora.com'][at]!)));
+    }
+    const listed = await listedTo(user);
+    expect(listed.map(({ name }) => name)).toEqual(['X', 'Hacker News', 'Quora']);
+    await ask(actions.ratio, user, { community: listed[0]!.id, ratio: '12' });
+    await db().delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
+    expect(await listedTo(user)).toEqual([{ ...listed[0]!, ratio: 12 }, listed[1], listed[2]]);
+    await addFind(workspaceId, 'https://x.com/ana/status/2');
+    expect((await listedTo(user))[0]).toMatchObject({ id: listed[0]!.id, ratio: 12 });
   });
 
   it('take the number of ordinary interactions their user picks, and keep it when more finds come', async () => {

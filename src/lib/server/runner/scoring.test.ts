@@ -56,7 +56,7 @@ const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind =
   const { snippet: _snippet, ...kept } = post;
   return { ...kept, urlHash: findLink(post.url).urlHash, scores };
 };
-const give = (recipient: Recipient, post: FoundPost, score: Score = PLAIN_SCORE) => deliver(db, [scoredFind(post, [{ recipient, score }])], NOW);
+const give = (recipient: Recipient, post: FoundPost, score: Score = PLAIN_SCORE) => deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient, score }])], NOW);
 const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
 
 describe('scoreFound', () => {
@@ -203,7 +203,7 @@ describe('deliver', () => {
     const [post, expired] = [newPost({ published: { at: NOW, precision: 'time' } }), newPost()];
     await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
     const mine: Score = { type: 'gig', intent: 71, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000' };
-    expect(await deliver(db, [scoredFind(post, [{ recipient: first, score: mine }, { recipient: second, score: PLAIN_SCORE }]), scoredFind(expired, [{ recipient: first, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
+    expect(await deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient: first, score: mine }, { recipient: second, score: PLAIN_SCORE }]), scoredFind(expired, [{ recipient: first, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
     expect(await give(first, post, { ...mine, intent: 1 })).toEqual({ stored: 1, given: 0, expired: 0 });
     const findId = await findIdOf(post);
     expect(await db.select().from(findScores).where(eq(findScores.workspaceId, first.workspaceId))).toEqual([{ workspaceId: first.workspaceId, findId, ...mine, scoredAt: NOW }]);
@@ -273,7 +273,7 @@ describe('rateFind', () => {
     const [post, theirs, unscored] = [newPost(), newPost(), newPost()];
     await give(mine, post);
     await give(other, theirs);
-    await deliver(db, [scoredFind(unscored, [])], NOW);
+    await deliver(db, captureLogs().logger, [scoredFind(unscored, [])], NOW);
     await db.insert(workspaceFinds).values({ workspaceId: mine.workspaceId, findId: await findIdOf(unscored) });
     for (const [workspaceId, searchId, found] of [
       [mine.workspaceId, other.searchId, post],
@@ -301,16 +301,26 @@ describe('rateFind', () => {
 
   it('gives each find with the community it is in, one for each workspace, and adds none for a find that expired', async () => {
     const [first, second] = [await newRecipient(), await newRecipient()];
-    const posts = [newPost(), newPost({ url: `https://old.reddit.com/r/Pools/comments/${randomUUID()}` }), newPost({ url: `https://x.com/ana/status/${randomUUID()}`, site: 'x' }), newPost({ url: `https://www.upwork.com/jobs/${randomUUID()}`, site: 'upwork' })];
+    const posts = [newPost(), newPost({ url: `https://old.reddit.com/r/Pools/comments/${randomUUID()}` }), newPost({ url: `https://x.com/ana/status/${randomUUID()}`, site: 'x' }), newPost({ url: `https://mastodon.example/@ana/${randomUUID()}`, site: 'mastodon' }), newPost({ url: `https://www.upwork.com/jobs/${randomUUID()}`, site: 'upwork' })];
+    const keys = ['reddit.com/r/pools', 'reddit.com/r/pools', 'x.com', 'mastodon.example', null];
     const expired = newPost({ url: `https://www.quora.com/${randomUUID()}`, site: 'forums' });
     await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
     const scores = [first, second].map(recipient => ({ recipient, score: PLAIN_SCORE }));
-    await deliver(db, [...posts, expired].map(post => scoredFind(post, scores)), NOW);
+    const logs = captureLogs();
+    await deliver(db, logs.logger, [...posts, expired].map(post => scoredFind(post, scores)), NOW);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Communities joined', workspaceIds: expect.arrayContaining([first.workspaceId, second.workspaceId]), joined: 6 }));
     for (const { workspaceId } of [first, second]) {
       const given = await db.select({ url: finds.url, of: communities.workspaceId, key: communities.key }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).leftJoin(communities, eq(communities.id, workspaceFinds.communityId)).where(eq(workspaceFinds.workspaceId, workspaceId));
-      expect(new Map(given.map(({ url, of, key }) => [url, [of, key]]))).toEqual(new Map(posts.map(({ url }, at) => [url, at < 2 ? [workspaceId, 'reddit.com/r/pools'] : at === 2 ? [workspaceId, 'x.com'] : [null, null]])));
-      expect((await db.select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key))).toEqual([{ key: 'reddit.com/r/pools', ratio: 9 }, { key: 'x.com', ratio: 5 }]);
+      expect(new Map(given.map(({ url, of, key }) => [url, [of, key]]))).toEqual(new Map(posts.map(({ url }, at) => [url, [keys[at] === null ? null : workspaceId, keys[at]]])));
+      expect((await db.select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key))).toEqual([{ key: 'mastodon.example', ratio: 5 }, { key: 'reddit.com/r/pools', ratio: 9 }, { key: 'x.com', ratio: 5 }]);
     }
+  });
+
+  it('says so rather than leave out a community that was not joined', async () => {
+    const { workspaceId } = await newRecipient();
+    const post = { url: 'https://x.com/ana/status/1', site: 'x' };
+    const communityIn = await joinCommunities(db, captureLogs().logger, [{ ...post, workspaceIds: [] }]);
+    expect(() => communityIn(workspaceId, post)).toThrow(`Community x.com of workspace ${workspaceId} was not joined`);
   });
 
   it('adds the same communities as another run at once, whatever order each found them in', async () => {
@@ -318,8 +328,8 @@ describe('rateFind', () => {
     const waiting = appConnection('clientsearch-communities-waiter');
     try {
       const inOrder = (...groups: string[]) => groups.map(group => ({ url: `https://www.reddit.com/r/${group}/`, site: 'reddit', workspaceIds: [workspaceId] }));
-      const later = () => joinCommunities(waiting.db, inOrder('spas', 'pools'));
-      const communityIn = await whileHeld(db, 'clientsearch-communities-waiter', tx => joinCommunities(tx, inOrder('pools')), communities, later, tx => joinCommunities(tx, inOrder('spas')));
+      const later = () => joinCommunities(waiting.db, captureLogs().logger, inOrder('spas', 'pools'));
+      const communityIn = await whileHeld(db, 'clientsearch-communities-waiter', tx => joinCommunities(tx, captureLogs().logger, inOrder('pools')), communities, later, tx => joinCommunities(tx, captureLogs().logger, inOrder('spas')));
       const rows = await db.select().from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key);
       expect(rows.map(({ key }) => key)).toEqual(['reddit.com/r/pools', 'reddit.com/r/spas']);
       expect(inOrder('pools', 'spas').map(post => communityIn(workspaceId, post))).toEqual(rows.map(({ id }) => id));

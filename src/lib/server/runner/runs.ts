@@ -399,11 +399,11 @@ async function giveFind(tx: Queryable, { findId, scores, communityIn }: { findId
  * score and its community to the workspaces it was scored for, unless they got it meanwhile. A workspace keeps its finds when their search
  * was deleted meanwhile, as it keeps those from before; one deleted itself gets none.
  */
-export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now: Date): Promise<Given> {
+export async function deliver(tx: Queryable, logger: Logger, scored: readonly ScoredFind[], now: Date): Promise<Given> {
   const expired = new Set(await expiredAmong(tx, scored.map(find => find.urlHash)));
   const kept = await keep(tx, scored.flatMap(find => find.scores.map(({ recipient }) => recipient)));
   const lasting = scored.filter(find => !expired.has(find.urlHash));
-  const communityIn = await joinCommunities(tx, lasting.map(({ url, site, scores }) => ({ url, site, workspaceIds: scores.map(({ recipient }) => recipient.workspaceId).filter(id => kept.workspaces.has(id)) })));
+  const communityIn = await joinCommunities(tx, logger, lasting.map(({ url, site, scores }) => ({ url, site, workspaceIds: scores.map(({ recipient }) => recipient.workspaceId).filter(id => kept.workspaces.has(id)) })));
   let given = 0;
   for (const { url, urlHash, site, title, published, scores } of lasting) {
     await tx
@@ -568,7 +568,7 @@ async function stillOurs(tx: Queryable, { logger, run, holds }: Attempt, recipie
 async function giveGroup(tx: Queryable, attempt: Attempt, recipients: readonly Recipient[], scored: readonly ScoredFind[]): Promise<Given> {
   await stillOurs(tx, attempt, recipients);
   const { logger, run, now } = attempt;
-  const group = await deliver(tx, scored, now);
+  const group = await deliver(tx, attempt.logger, scored, now);
   await tx.update(queryRuns).set({ finds: sql`coalesce(${queryRuns.finds}, 0) + ${group.stored}` }).where(eq(queryRuns.id, run.id));
   logger.debug({ runId: run.id, ...group }, 'Run gave out finds');
   return group;
