@@ -163,11 +163,19 @@ A backup that was never restored is not known to work. Before launch and every t
      --command "update billing_accounts b set top_up_since = null from memberships m join users u on u.id = m.user_id where m.workspace_id = b.workspace_id and m.role = 'owner' and b.top_up_since is not null returning u.email"
    ```
 
-   Keep the addresses it prints for step 8.
-6. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
-7. Give the new database its own [backup schedule](#5-backups), and put its container's name in the script that lists deleted accounts. Until you do, it has neither.
-8. On the hosted service, go through Stripe from the backup's time on:
+   Keep the addresses it prints for step 9.
+6. Turn off every link that shares a client's report, also before the web server starts. The backup may hold links that users turned off since, which must never work again:
+
+   ```sh
+   docker exec -i <container> psql --username postgres --dbname clientsearch --command 'set role clientsearch_app' \
+     --command "update client_reports r set share_key = null from clients c join memberships m using (workspace_id) join users u on u.id = m.user_id where c.id = r.client_id and m.role = 'owner' and r.share_key is not null returning u.email, r.client_name, r.month"
+   ```
+
+   Tell those users that they can share the reports again with a new link.
+7. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
+8. Give the new database its own [backup schedule](#5-backups), and put its container's name in the script that lists deleted accounts. Until you do, it has neither.
+9. On the hosted service, go through Stripe from the backup's time on:
    - Under Developers, Webhooks, send these events again: `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`. Customers the backup knows get their months back, and what was refunded is taken back again.
    - The app has no record of the packs, automatic top-ups' too, lifetime plans and first monthly plans bought since. Cancel those subscriptions and refund those payments in Stripe, and tell their buyers.
    - When that is done, tell the users whose addresses step 5 printed that automatic top-up is off, and that they can turn it on again at `/settings/billing`.
-9. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
+10. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
