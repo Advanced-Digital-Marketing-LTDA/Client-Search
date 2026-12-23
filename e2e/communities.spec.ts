@@ -1,6 +1,7 @@
 import { email, signInByLink } from './accounts.js';
 import { giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
+import { saveKey } from './keys.js';
 
 test.use({ allowedStatuses: [400, 404] });
 
@@ -46,4 +47,57 @@ test('the communities finds come from show their rules, the replies made there a
   await expect(page.getByRole('status')).toContainText('Marked done.');
   await page.goto('/app/communities');
   await expect(pools).toContainText('1 sales reply, the last just now.');
+});
+
+test('in stealth mode a find is locked until its user took part in the community', async ({ page }) => {
+  const user = email('stealth');
+  await signInByLink(page, user, 'new account');
+  await giveFinds(user, ['Pool builder wanted', 'Pool plaster wanted'], { subreddit: 'pools' });
+  await page.goto('/settings/keys');
+  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
+  await page.goto('/app/communities');
+  await page.getByRole('button', { name: 'Turn stealth mode on' }).click();
+  await expect(page.getByRole('heading', { name: 'Stealth mode is on' })).toBeVisible();
+  await page.getByLabel('Ordinary interactions before each sales reply in r/pools').fill('2');
+  await page.getByRole('button', { name: 'Save the number for r/pools' }).click();
+  await expect(page.getByRole('status')).toContainText('Saved: 2');
+
+  await page.goto('/app');
+  await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  const locked = page.getByRole('region', { name: 'Locked by stealth mode' });
+  await expect(locked).toContainText('You have done 0 of the 2 ordinary interactions');
+  await expect(page.getByRole('button', { name: 'Write a reply idea' })).toBeHidden();
+  const find = page.url();
+  await locked.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
+  await expect(page.getByText('No posts yet.')).toBeVisible();
+  await page.getByLabel('What you can talk about here').fill('pool care');
+  await page.getByRole('button', { name: 'Look for posts' }).click();
+  await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
+
+  const [first, second] = [page.getByRole('article', { name: 'Pool wanted in Austin' }), page.getByRole('article', { name: 'Pool tiles for sale' })];
+  await expect(first.getByRole('link', { name: 'Open post Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
+  const link = first.getByLabel('Link to yours (optional)');
+  await link.evaluate(input => input.setAttribute('type', 'text'));
+  await link.fill('my comment');
+  await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
+  await expect(first.getByRole('alert')).toContainText('Use the full link');
+  await link.fill('https://www.reddit.com/r/pools/comments/0/mine');
+  await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
+  await expect(page.getByRole('status')).toContainText('Marked done.');
+  await expect(page.getByText('1 of 2 ordinary interactions done.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open yours on Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/mine');
+  await second.getByRole('button', { name: 'Mark done: Pool tiles for sale' }).click();
+  await expect(page.getByText('2 of 2 ordinary interactions done. You can reply to sell here now.')).toBeVisible();
+  await expect(page.getByText('Nothing left to answer.')).toBeVisible();
+
+  await page.goto(find);
+  await expect(page.getByRole('button', { name: 'Write a reply idea' })).toBeVisible();
+  await page.goto('/app/communities');
+  await page.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
+  await page.getByRole('button', { name: 'Undo Pool tiles for sale' }).click();
+  await expect(second).toBeVisible();
+  await second.getByRole('button', { name: 'Not for me: Pool tiles for sale' }).click();
+  await expect(page.getByRole('status')).toHaveText('Taken off your list.');
+  await page.goto(find);
+  await expect(locked).toContainText('You have done 1 of the 2');
 });

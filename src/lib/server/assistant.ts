@@ -7,11 +7,10 @@ import { draftSearch, type Draft, type Tried } from './ai/draft.js';
 import { writeReply } from './ai/reply.js';
 import { businessOf } from './business.js';
 import type { Database, Queryable } from './db/client.js';
-import { single } from './db/rows.js';
-import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
+import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
-import { creditBalance, REPLY_HOLD } from './billing/credits.js';
+import { holdCredits, lockCredits, releaseHeld, REPLY_HOLD } from './billing/credits.js';
 import { offer as searchOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */
@@ -36,7 +35,7 @@ export interface AssistantContext {
 }
 
 /** Claude on the key the workspace's plan uses, or null, after logging, when it has none. */
-async function claudeOf({ db, logger, keys, claude }: AssistantContext, workspaceId: string): Promise<{ client: Anthropic; source: KeySource } | null> {
+export async function claudeOf({ db, logger, keys, claude }: Pick<AssistantContext, 'db' | 'logger' | 'keys' | 'claude'>, workspaceId: string): Promise<{ client: Anthropic; source: KeySource } | null> {
   const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
   if (key?.credentials.apiKey === undefined) {
     logger.warn({ workspaceId }, 'Claude not asked: the workspace has no Claude key');
@@ -46,7 +45,7 @@ async function claudeOf({ db, logger, keys, claude }: AssistantContext, workspac
 }
 
 /** Makes a call to Claude that ends when the caller stops it or its time is up, which counts as Claude being unavailable. */
-async function inTime<T>({ signal, timeoutMs }: AssistantContext, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function inTime<T>({ signal, timeoutMs }: Pick<AssistantContext, 'signal' | 'timeoutMs'>, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const timeout = AbortSignal.timeout(timeoutMs);
   try {
     return await call(AbortSignal.any([signal, timeout]));
@@ -77,12 +76,6 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
   }
 }
 
-/** Gives back the given credits held for reply ideas; one whose reply was written is no longer held. Returns their workspaces. */
-async function releaseHeld(tx: Queryable, which: SQL | undefined): Promise<string[]> {
-  const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, REPLY_HOLD))).returning({ workspaceId: creditEntries.workspaceId });
-  return released.map(({ workspaceId }) => workspaceId);
-}
-
 /**
  * Gives back what the given reply ideas that have no text took, and deletes them. Returns their finds. The holds go
  * first, as they do wherever both are changed: deleting a hold also changes its reply idea, so two sessions that took
@@ -90,7 +83,7 @@ async function releaseHeld(tx: Queryable, which: SQL | undefined): Promise<strin
  */
 async function dropUnwritten(tx: Queryable, which: SQL | undefined): Promise<string[]> {
   const unwritten = and(which, isNull(replyIdeas.text));
-  await releaseHeld(tx, inArray(creditEntries.id, tx.select({ id: replyIdeas.chargeId }).from(replyIdeas).where(unwritten)));
+  await releaseHeld(tx, REPLY_HOLD, inArray(creditEntries.id, tx.select({ id: replyIdeas.chargeId }).from(replyIdeas).where(unwritten)));
   const dropped = await tx.delete(replyIdeas).where(unwritten).returning({ findId: replyIdeas.findId });
   return dropped.map(({ findId }) => findId);
 }
@@ -106,7 +99,7 @@ export async function dropLostReplies(db: Database, logger: Logger, now: Date): 
   const lost = lostStart(now);
   const { findIds, workspaceIds } = await db.transaction(async tx => {
     // The holds go first, for a reply that is being stored settles its hold before it is written.
-    const workspaceIds = await releaseHeld(tx, lte(creditEntries.createdAt, lost));
+    const workspaceIds = await releaseHeld(tx, REPLY_HOLD, lte(creditEntries.createdAt, lost));
     return { workspaceIds, findIds: await dropUnwritten(tx, lte(replyIdeas.startedAt, lost)) };
   });
   if (findIds.length + workspaceIds.length > 0) logger.warn({ findIds, workspaceIds }, 'Reply ideas were lost while they were written; their credits are given back');
@@ -147,17 +140,6 @@ function missing(logger: Logger, ask: Ask): 'missing' {
   return 'missing';
 }
 
-/** Holds a reply idea's credit and returns the hold's id, or null when the workspace has too few. */
-async function holdCredit(tx: Queryable, logger: Logger, ask: Ask, now: Date): Promise<string | null> {
-  const { workspaceId } = ask;
-  const balance = await creditBalance(tx, workspaceId);
-  if (balance < REPLY_CREDITS) {
-    logger.info({ ...ask, balance }, 'No reply idea: not enough credits');
-    return null;
-  }
-  return single(await tx.insert(creditEntries).values({ workspaceId, amount: -REPLY_CREDITS, reason: REPLY_HOLD, createdAt: now }).returning({ id: creditEntries.id })).id;
-}
-
 /** A reply idea this ask writes, and the credit held for it, if it takes one. */
 interface Begun {
   chargeId: string | null;
@@ -167,7 +149,7 @@ interface Begun {
 /** Records that this ask writes the reply idea and holds its credit, or tells why it does not write one. */
 async function beginReply(tx: Queryable, { logger, clock }: AssistantContext, ask: Ask, source: KeySource): Promise<ReplyIdea | Begun> {
   // Two asks at once, or an ask and a run, wait for each other here, so they never spend the same credit.
-  await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, ask.workspaceId)).for('no key update');
+  await lockCredits(tx, ask.workspaceId);
   // Read once its turn has come, since a reply counts as lost by how long ago it started.
   const startedAt = clock();
   const [kept] = await tx.select({ findId: findScores.findId }).from(findScores).where(scoreOf(ask)).for('key share');
@@ -179,7 +161,7 @@ async function beginReply(tx: Queryable, { logger, clock }: AssistantContext, as
     logger.debug({ ...ask, written: earlier.text !== null }, 'Reply idea not started: an earlier ask came first');
     return earlier.text === null ? 'writing' : { text: earlier.text };
   }
-  const chargeId = source === 'app' ? await holdCredit(tx, logger, ask, startedAt) : null;
+  const chargeId = source === 'app' ? await holdCredits(tx, logger, { workspaceId: ask.workspaceId, credits: REPLY_CREDITS, reason: REPLY_HOLD }, startedAt) : null;
   if (source === 'app' && chargeId === null) return 'no-credits';
   await tx.insert(replyIdeas).values({ ...ask, startedAt, chargeId });
   return { chargeId, startedAt };
@@ -204,7 +186,7 @@ async function dropReply({ db, logger }: AssistantContext, ask: Ask, begun: Begu
   try {
     await db.transaction(async tx => {
       // By its own id, since the row is gone when its find was deleted meanwhile.
-      if (chargeId !== null) await releaseHeld(tx, eq(creditEntries.id, chargeId));
+      if (chargeId !== null) await releaseHeld(tx, REPLY_HOLD, eq(creditEntries.id, chargeId));
       await tx.delete(replyIdeas).where(stillWriting(ask, begun));
     });
   } catch (cause) {

@@ -19,12 +19,12 @@ describe('ownedWorkspaceOf', () => {
     const user = await newUser();
     const id = await ownedBy(user.id);
     const logs = captureLogs();
-    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: false, previewed: false });
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: false, previewed: false, stealth: false });
     expect(logs.lines()).toMatchObject([{ level: 20, msg: 'Owned workspace read', userId: user.id, workspaceId: id }]);
     await db.update(workspaces).set({ previewedAt: new Date() }).where(eq(workspaces.id, id));
-    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: false, previewed: true });
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: false, previewed: true, stealth: false });
     await db.update(workspaces).set({ previewedAt: null, lifetimeAt: new Date() }).where(eq(workspaces.id, id));
-    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: true, previewed: false });
+    expect(await ownedWorkspaceOf(db, logs.logger, user.id)).toEqual({ id, name: 'My workspace', lifetime: true, previewed: false, stealth: false });
   });
 
   it('gives null for a user who only belongs to another’s workspace', async () => {

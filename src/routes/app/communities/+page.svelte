@@ -18,11 +18,20 @@
   <p>The subreddits, groups and social sites your finds come from. People there welcome those who take part, so read each one’s rules and join its ordinary talk before you reply to sell.</p>
   {#if form?.errors && !form.errors.ratio}<p class="error" role="alert">{form.errors.form ?? form.errors.community}</p>{/if}
   <BrokenForm error={broken} />
+  <section class="card stack" aria-labelledby="stealth-title">
+    <h2 id="stealth-title">Stealth mode is {data.stealth ? 'on' : 'off'}</h2>
+    <p>With stealth mode on, a find from one of these communities stays locked, with no reply idea, until you have done that community’s number of ordinary interactions since your last sales reply there. You do them by hand, from your own account.</p>
+    <form method="POST" action={data.stealth ? '?/off' : '?/on'} {@attach submitting(on => (busy = on), error => (broken = error))}>
+      <button class={data.stealth ? undefined : 'primary'} disabled={busy}>Turn stealth mode {data.stealth ? 'off' : 'on'}</button>
+    </form>
+  </section>
   {#each data.communities as community (community.id)}
     <section class="card stack" aria-labelledby="community-{community.id}">
       <h2 id="community-{community.id}">{community.name}</h2>
+      <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply' : ''}.</p>
       <p>{community.lastReplyAt ? `${repliesText(community.replies)}, the last ${ago(community.lastReplyAt, data.now)}.` : 'No sales reply marked done yet.'}</p>
       <p class="actions">
+        <a class="button primary" href="/app/communities/{community.id}">Find posts to answer in {community.name}</a>
         <a class="button" href={community.url} target="_blank" rel="noopener noreferrer nofollow">Open {community.name}</a>
         {#if community.rulesUrl}<a class="button" href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a>{/if}
       </p>

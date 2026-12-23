@@ -41,7 +41,15 @@
   {#if did}<p class="success" role="status">{did}</p>{/if}
 
   {#key find.id}
-    <FindReply reply={find.reply ?? form?.reply} pastWork={data.pastWork} credits={data.replyCredits} />
+    {#if data.lock}
+      <section class="card stack" aria-labelledby="lock-title">
+        <h2 id="lock-title">Locked by stealth mode</h2>
+        <p>You have done {data.lock.ordinary} of the {data.lock.ratio} ordinary interactions that go before a sales reply in {data.lock.name}. The reply idea opens once you have done them all.</p>
+        <p><a class="button" href="/app/communities/{data.lock.id}">Find posts to answer in {data.lock.name}</a></p>
+      </section>
+    {:else}
+      <FindReply reply={find.reply ?? form?.reply} pastWork={data.pastWork} credits={data.replyCredits} />
+    {/if}
     <FindDone {find} clients={data.clients} now={data.now} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
     <FindProgress {find} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
   {/key}
@@ -49,5 +57,6 @@
 
 <style>
   h1 { font-size: 1.5rem; overflow-wrap: anywhere; }
+  section p { margin: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 </style>

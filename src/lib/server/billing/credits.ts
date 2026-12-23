@@ -13,9 +13,10 @@ const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
 /** The reason of the credits a refunded payment takes back. */
 const REFUND_REASON = 'refund';
-/** The reasons of the credits set aside for a run and for a reply idea until each is done and charged. */
+/** The reasons of the credits set aside for a run, for a reply idea and for a search for ordinary posts until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
+export const POSTS_HOLD = 'ordinary posts hold';
 
 /** A workspace's credits: its grants less its charges. */
 export async function creditBalance(db: Queryable, workspaceId: string): Promise<number> {
@@ -26,12 +27,28 @@ export async function creditBalance(db: Queryable, workspaceId: string): Promise
   return value;
 }
 
+/** Sets credits aside for the given reason and returns the hold's id, or null, after logging, when the workspace has too few. The caller has locked its credits. */
+export async function holdCredits(tx: Queryable, logger: Logger, { workspaceId, credits, reason }: { workspaceId: string; credits: number; reason: typeof REPLY_HOLD | typeof POSTS_HOLD }, now: Date): Promise<string | null> {
+  const balance = await creditBalance(tx, workspaceId);
+  if (balance < credits) {
+    logger.info({ workspaceId, reason, credits, balance }, 'Credits not held: the workspace has too few');
+    return null;
+  }
+  return single(await tx.insert(creditEntries).values({ workspaceId, amount: -credits, reason, createdAt: now }).returning({ id: creditEntries.id })).id;
+}
+
+/** Gives back the credits held for the given reason that `which` picks; what was charged is no longer held. Returns their workspaces. */
+export async function releaseHeld(tx: Queryable, reason: typeof REPLY_HOLD | typeof POSTS_HOLD, which: SQL | undefined): Promise<string[]> {
+  const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, reason))).returning({ workspaceId: creditEntries.workspaceId });
+  return released.map(({ workspaceId }) => workspaceId);
+}
+
 /** Makes every other change to a workspace's plan and credits wait until this transaction ends, as runs and reply ideas do. */
 export const lockCredits = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
 
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
-  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD]);
+  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD]);
   const { charged, held } = single(
     await db
       .select({ charged: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where not ${isHold}), 0)`, held: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where ${isHold}), 0)` })

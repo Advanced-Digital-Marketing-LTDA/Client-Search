@@ -12,6 +12,9 @@ export const STATUS_NAMES: Record<FindStatus, string> = { new: 'New', opened: 'O
 /** What each thing a user can do about a find is called. */
 export const ACTION_NAMES: Record<ActionType, string> = { comment: 'Comment', bid: 'Bid', reply: 'Reply', message: 'Message', post: 'Post' };
 
+/** What a user can do about an ordinary post, where there is nothing to bid on. */
+export const ORDINARY_TYPES = ['comment', 'reply', 'post', 'message'] as const satisfies readonly ActionType[];
+
 /** What a page says once a find's button did its work. */
 export const DONE: Record<FindButton, string> = { save: 'Saved. It stays until you unsave it.', unsave: 'Unsaved. Unless you marked it done, the daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', hide: 'Hidden. It is in the Hidden list.', unhide: 'Unhidden. It stands where it did before.' };
 

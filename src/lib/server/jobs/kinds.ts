@@ -3,6 +3,7 @@ import { EMAIL_JOB, sendAlert } from '../alerts/email.js';
 import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { sendTelegram, TELEGRAM_JOB } from '../alerts/telegram.js';
 import { dropLostReplies } from '../assistant.js';
+import { dropLostRefreshes } from '../ordinary.js';
 import { expirePlanCredits } from '../billing/credits.js';
 import { CUSTOMERS_JOB, settleStrayCustomers } from '../billing/accounts.js';
 import { settleOldCheckouts } from '../billing/checkouts.js';
@@ -22,7 +23,7 @@ const DAY_SECONDS = 86_400;
 /** The job that queues the search runs that are due. */
 export const DISPATCH_JOB = 'search-dispatch';
 
-/** The job that gives back the credits of reply ideas whose server stopped while it wrote them. */
+/** The job that gives back the credits of reply ideas and searches for ordinary posts whose server stopped meanwhile. */
 const LOST_REPLIES_JOB = 'lost-replies';
 
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
@@ -76,6 +77,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     },
     [LOST_REPLIES_JOB]: async (_payload, { logger, now }) => {
       await dropLostReplies(db, logger, now);
+      await dropLostRefreshes(db, logger, now);
     },
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
     [ALERTS_JOB]: async (_payload, { logger, now }) => {

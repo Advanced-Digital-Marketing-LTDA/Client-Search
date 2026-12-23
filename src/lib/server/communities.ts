@@ -1,9 +1,9 @@
-import { and, count, desc, eq, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, max, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { communityKey, communityOf } from '../search/communities.js';
 import type { Queryable } from './db/client.js';
-import { actions, communities, MOST_ORDINARY, workspaceFinds } from './db/schema.js';
+import { actions, communities, communityPosts, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
 
 /** A workspace and a community it has or gets. */
 interface Placed {
@@ -40,22 +40,69 @@ export async function joinCommunities(tx: Queryable, logger: Logger, posts: read
   };
 }
 
-/** A workspace's communities with the sales replies made in each, the ones replied in last first, then the newest. */
-export async function communitiesOf(db: Queryable, logger: Logger, workspaceId: string) {
-  const lastReplyAt = max(actions.doneAt);
-  const rows = await db
-    .select({ id: communities.id, key: communities.key, ratio: communities.ratio, replies: count(actions.id), lastReplyAt })
+/** Each of a workspace's communities with the sales replies made in it, and the ordinary interactions done there since the last. */
+function standings(db: Queryable, workspaceId: string) {
+  const sales = db
+    .select({ communityId: workspaceFinds.communityId, replies: count().as('replies'), lastReplyAt: max(actions.doneAt).as('last_reply_at') })
+    .from(actions)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, actions.workspaceId), eq(workspaceFinds.findId, actions.findId)))
+    .where(eq(actions.workspaceId, workspaceId))
+    .groupBy(workspaceFinds.communityId)
+    .as('sales');
+  const ordinary = db
+    .select({ communityId: communityPosts.communityId, done: count().as('done') })
+    .from(actions)
+    .innerJoin(communityPosts, and(eq(communityPosts.workspaceId, actions.workspaceId), eq(communityPosts.id, actions.postId)))
+    .leftJoin(sales, eq(sales.communityId, communityPosts.communityId))
+    .where(and(eq(actions.workspaceId, workspaceId), or(isNull(sales.lastReplyAt), gt(actions.doneAt, sales.lastReplyAt))))
+    .groupBy(communityPosts.communityId)
+    .as('ordinary');
+  return db
+    .select({ id: communities.id, key: communities.key, ratio: communities.ratio, topic: communities.topic, refreshedAt: communities.refreshedAt, ordinary: sql<number>`coalesce(${ordinary.done}, 0)`.mapWith(Number), replies: sql<number>`coalesce(${sales.replies}, 0)`.mapWith(Number), lastReplyAt: sales.lastReplyAt })
     .from(communities)
-    .leftJoin(workspaceFinds, eq(workspaceFinds.communityId, communities.id))
-    .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(eq(communities.workspaceId, workspaceId))
-    .groupBy(communities.id)
-    .orderBy(sql`${lastReplyAt} desc nulls last`, desc(communities.createdAt), communities.key);
+    .leftJoin(sales, eq(sales.communityId, communities.id))
+    .leftJoin(ordinary, eq(ordinary.communityId, communities.id))
+    .orderBy(sql`${sales.lastReplyAt} desc nulls last`, desc(communities.createdAt), communities.key);
+}
+
+const named = <C extends { key: string }>({ key, ...row }: C) => {
+  const { name, url, rulesUrl } = communityOf(key);
+  return { ...row, name, url, rulesUrl };
+};
+
+/** A workspace's communities with what its user did in each, the ones replied in last first, then the newest. */
+export async function communitiesOf(db: Queryable, logger: Logger, workspaceId: string) {
+  const rows = await standings(db, workspaceId).where(eq(communities.workspaceId, workspaceId));
   logger.debug({ workspaceId, communities: rows.length }, 'Communities read');
-  return rows.map(({ key, ...row }) => {
-    const { name, url, rulesUrl } = communityOf(key);
-    return { ...row, name, url, rulesUrl };
-  });
+  return rows.map(named);
+}
+
+/** One community of a workspace with what its user did there, or null when the workspace has no such community. */
+export async function communityWith(db: Queryable, logger: Logger, workspaceId: string, communityId: string) {
+  const [row] = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), eq(communities.id, communityId)));
+  logger.debug({ workspaceId, communityId, found: row !== undefined }, 'Community read');
+  return row ? named(row) : null;
+}
+
+/** Why a workspace's find is locked: stealth mode is on, it is not marked done, and its user did fewer ordinary interactions in its community than go before a sales reply there. Null for one that is not. */
+export async function lockOf(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<{ id: string; name: string; ratio: number; ordinary: number } | null> {
+  const [find] = await db
+    .select({ communityId: workspaceFinds.communityId, stealthSince: workspaces.stealthSince, action: actions.id })
+    .from(workspaceFinds)
+    .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
+    .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
+  const held = find !== undefined && find.stealthSince !== null && find.action === null && find.communityId !== null;
+  const community = held ? await communityWith(db, logger, workspaceId, find.communityId!) : null;
+  const locked = community !== null && community.ordinary < community.ratio;
+  logger.debug({ workspaceId, findId, locked }, 'Lock of a find read');
+  return locked ? { id: community.id, name: community.name, ratio: community.ratio, ordinary: community.ordinary } : null;
+}
+
+/** Turns stealth mode of a workspace on or off. Turned on again while it is on, it keeps since when. */
+export async function setStealth(db: Queryable, logger: Logger, workspaceId: string, on: boolean, now: Date): Promise<void> {
+  await db.update(workspaces).set({ stealthSince: on ? sql`coalesce(${workspaces.stealthSince}, ${now})` : null }).where(eq(workspaces.id, workspaceId));
+  logger.info({ workspaceId, on }, 'Stealth mode set');
 }
 
 const RATIO_ERROR = `Use a whole number from 1 to ${MOST_ORDINARY}.`;

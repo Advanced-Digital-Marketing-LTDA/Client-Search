@@ -1,10 +1,12 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
-import { actionForm, markDone, undoDone } from './actions.js';
+import type { z } from 'zod';
+import { actionForm, markDone, undoDone, type Target } from './actions.js';
 import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
+import { lockOf } from './communities.js';
 import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import { fieldError, formError, readForm } from './forms.js';
@@ -53,15 +55,18 @@ const FINAL = 'This is in a report that is final, so it stays as it is.';
 export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
   const workspace = await ownWorkspace(event, 'finds');
   const form = await readForm(event.request, actionForm);
-  if (!form.ok) return form.failure;
-  const { type, client, link } = form.data;
-  const marked = await markDone(webDatabase().db, event.locals.log, workspace.id, findId, { type, clientId: client, ownUrl: link }, new Date());
+  return form.ok ? markTarget(event, workspace, { findId }, form.data, GONE) : form.failure;
+}
+
+/** Marks a find or an ordinary post of a workspace done as a form said, or tells why not; `gone` says that it is not there. */
+export async function markTarget(event: Pick<RequestEvent, 'locals'>, workspace: OwnedWorkspace, target: Target, { type, client, link }: z.infer<typeof actionForm>, gone: string) {
+  const marked = await markDone(webDatabase().db, event.locals.log, workspace.id, target, { type, clientId: client, ownUrl: link }, new Date());
   if (marked === 'done') return { did: 'done' as const };
-  event.locals.log.warn({ workspaceId: workspace.id, findId, clientId: client, why: marked }, 'Find not marked done');
+  event.locals.log.warn({ workspaceId: workspace.id, ...target, clientId: client, why: marked }, 'Not marked done');
   const typed = { type, link: link ?? '' };
   switch (marked) {
-    case 'no-find':
-      return formError(404, GONE);
+    case 'missing':
+      return formError(404, gone);
     case 'no-client':
       return fieldError(409, 'client', 'That client is not there any more. Reload the page and pick another.', typed);
     case 'client-final':
@@ -73,11 +78,15 @@ export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>
 
 /** Forgets what the signed-in user did about a find of their own workspace. */
 export async function undoAction(event: Pick<RequestEvent, 'locals'>, findId: string) {
-  const workspace = await ownWorkspace(event, 'finds');
-  const undone = await undoDone(webDatabase().db, event.locals.log, workspace.id, findId);
+  return undoTarget(event, await ownWorkspace(event, 'finds'), { findId }, 'That find is not marked done any more.');
+}
+
+/** Forgets what the user did about a find or an ordinary post of a workspace, or tells why not; `gone` says that it is not marked done. */
+export async function undoTarget(event: Pick<RequestEvent, 'locals'>, workspace: OwnedWorkspace, target: Target, gone: string) {
+  const undone = await undoDone(webDatabase().db, event.locals.log, workspace.id, target);
   if (undone === 'undone') return { did: 'undo' as const };
-  event.locals.log.warn({ workspaceId: workspace.id, findId, why: undone }, 'Find not undone');
-  return undone === 'final' ? formError(409, FINAL) : formError(404, 'That find is not marked done any more.');
+  event.locals.log.warn({ workspaceId: workspace.id, ...target, why: undone }, 'Not undone');
+  return undone === 'final' ? formError(409, FINAL) : formError(404, gone);
 }
 
 /** What the user is told when a find gets no reply idea. */
@@ -100,6 +109,8 @@ function noReply(why: Extract<ReplyIdea, string>, workspace: OwnedWorkspace) {
 export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' | 'request' | 'locals' | 'setHeaders'>, findId: string) {
   const { user } = signedIn(event);
   const workspace = await ownWorkspace(event, 'finds');
+  const lock = await lockOf(webDatabase().db, event.locals.log, workspace.id, findId);
+  if (lock) return formError(409, `This find is locked until you have done ${lock.ratio} ordinary interactions in ${lock.name}. You have done ${lock.ordinary}.`);
   const limited = await limitForm(event, [[LIMITS.replies, user.id]]);
   if (limited) return limited;
   try {

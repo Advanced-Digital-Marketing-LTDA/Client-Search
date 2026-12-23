@@ -63,7 +63,7 @@ async function addFind({ workspaceId }: Owner, post: { title?: string | null; ur
   await db().insert(findScores).values({ workspaceId, findId: id, type: 'request', intent: 90, summary: 'Wants a pool.', location: null, budget: null, scoredAt: new Date() });
   return id;
 }
-const mark = ({ workspaceId }: Owner, findId: string, clientId: string | null, at: string, fields: Partial<DoneFields> = {}) => markDone(db(), quiet(), workspaceId, findId, { type: 'comment', ownUrl: null, clientId, ...fields }, new Date(at));
+const mark = ({ workspaceId }: Owner, findId: string, clientId: string | null, at: string, fields: Partial<DoneFields> = {}) => markDone(db(), quiet(), workspaceId, { findId }, { type: 'comment', ownUrl: null, clientId, ...fields }, new Date(at));
 const make = (now: string, logger = quiet(), signal = new AbortController().signal) => makeReports(db(), logger, new Date(now), signal);
 const reportsOf = async (...clientIds: string[]) => (await db().select().from(clientReports).where(inArray(clientReports.clientId, clientIds)).orderBy(clientReports.month)).map(({ clientId, month }) => [clientId, month]);
 
@@ -212,9 +212,9 @@ describe('making reports', () => {
     const [reported, late] = [await addFind(owner), await addFind(owner)];
     await mark(owner, reported, client, '1961-01-10T12:00:00Z');
     const making = (tx: Queryable) => makeReports(tx, quiet(), new Date('1961-02-01T12:00:00Z'), new AbortController().signal);
-    expect(await whileHeld(db(), WAITER, making, workspaces, () => undoDone(waiting.db, quiet(), owner.workspaceId, reported))).toBe('final');
+    expect(await whileHeld(db(), WAITER, making, workspaces, () => undoDone(waiting.db, quiet(), owner.workspaceId, { findId: reported }))).toBe('final');
     await db().delete(clientReports).where(eq(clientReports.clientId, client));
-    expect(await whileHeld(db(), WAITER, making, workspaces, () => markDone(waiting.db, quiet(), owner.workspaceId, late, { type: 'bid', clientId: client, ownUrl: null }, new Date('1961-01-31T23:59:00Z')))).toBe('client-final');
+    expect(await whileHeld(db(), WAITER, making, workspaces, () => markDone(waiting.db, quiet(), owner.workspaceId, { findId: late }, { type: 'bid', clientId: client, ownUrl: null }, new Date('1961-01-31T23:59:00Z')))).toBe('client-final');
     expect((await shownTo(owner.user, client, '1961-01')).report.actions).toHaveLength(1);
   });
 
@@ -235,7 +235,7 @@ describe('making reports', () => {
     const [undone, kept] = [await addFind(owner), await addFind(owner)];
     await mark(owner, undone, client, '1966-01-10T12:00:00Z');
     const making = () => makeReports(waiting.db, quiet(), new Date('1966-02-01T12:00:00Z'), new AbortController().signal);
-    await whileHeld(db(), WAITER, tx => undoDone(tx, quiet(), owner.workspaceId, undone), workspaces, making);
+    await whileHeld(db(), WAITER, tx => undoDone(tx, quiet(), owner.workspaceId, { findId: undone }), workspaces, making);
     expect(await reportsOf(client)).toEqual([]);
     await mark(owner, kept, client, '1966-01-11T12:00:00Z');
     // A client deleted meanwhile gets none, and stops nobody else's.

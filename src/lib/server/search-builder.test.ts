@@ -23,7 +23,7 @@ const refusal = (changes: Partial<SearchValues>, errors: Record<string, string>)
 
 describe('takesCredits', () => {
   it('is only for a workspace on the hosted service that did not buy the lifetime plan', () => {
-    const takes = (mode: KeySettings['mode'], lifetime: boolean) => takesCredits({ mode, appKeys: {}, sealKey: Buffer.alloc(32) }, { id: 'w1', name: 'Pools', lifetime, previewed: false });
+    const takes = (mode: KeySettings['mode'], lifetime: boolean) => takesCredits({ mode, appKeys: {}, sealKey: Buffer.alloc(32) }, { id: 'w1', name: 'Pools', lifetime, previewed: false, stealth: false });
     expect([takes('hosted', false), takes('hosted', true), takes('self-hosted', false), takes('self-hosted', true)]).toEqual([true, false, false, false]);
   });
 });

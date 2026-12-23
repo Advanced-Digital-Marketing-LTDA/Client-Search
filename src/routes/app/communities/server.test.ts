@@ -1,21 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { joinCommunities } from '#lib/server/communities.js';
-import { communities, memberships, workspaceFinds } from '#lib/server/db/schema.js';
+import { creditBalance } from '#lib/server/billing/credits.js';
+import { saveBusiness } from '#lib/server/business.js';
+import { communities, communityPosts, creditEntries, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newFind } from '#lib/server/testing/finds.js';
+import { LIMITS } from '#lib/server/limits.js';
+import { claudeAnswer, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
+import { actions as postActions, load as loadPosts } from './[id]/+page.server.js';
 
 let app: WebApp;
+let outside: SearchStandIn;
 beforeAll(async () => {
-  app = await startWebApp();
+  outside = await startSearchStandIn();
+  app = await startWebApp({ ANTHROPIC_API_KEY: 'claude-app' }, { claude: outside.origin, search: outside.endpoints });
 });
-afterAll(() => app.close());
+afterAll(async () => {
+  await app.close();
+  await outside.close();
+});
 
 const db = () => app.connection.db;
 const quiet = () => captureLogs().logger;
@@ -35,10 +46,11 @@ async function addFind(workspaceId: string, url: string) {
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, communityId: communityIn(workspaceId, place) });
   return id;
 }
-const reply = (workspaceId: string, findId: string, at: string) => markDone(db(), quiet(), workspaceId, findId, { type: 'comment', clientId: null, ownUrl: null }, new Date(at));
+const reply = (workspaceId: string, findId: string, at: string) => markDone(db(), quiet(), workspaceId, { findId }, { type: 'comment', clientId: null, ownUrl: null }, new Date(at));
 
-async function ask(handler: unknown, user: User | undefined, form?: Record<string, string>): Promise<Outcome> {
+async function ask(handler: unknown, user: User | undefined, form?: Record<string, string>, id?: string): Promise<Outcome> {
   const event = await webEvent(app.connection, '/app/communities', { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
+  Object.assign(event, { params: { id } });
   return outcomeOf(() => (handler as (event: never) => unknown)(event as never));
 }
 type Listed = { id: string; name: string; ratio: number };
@@ -58,9 +70,9 @@ describe('the communities of a workspace', () => {
     await reply(workspaceId, second, '2026-12-02T12:00:00Z');
     await reply(workspaceId, onX, '2026-12-03T12:00:00Z');
     expect(await listedTo(user)).toEqual([
-      { id: expect.any(String), name: 'X', url: 'https://x.com/', rulesUrl: 'https://help.x.com/en/rules-and-policies/x-rules', ratio: 5, replies: 1, lastReplyAt: new Date('2026-12-03T12:00:00Z') },
-      { id: expect.any(String), name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9, replies: 2, lastReplyAt: new Date('2026-12-02T12:00:00Z') },
-      { id: expect.any(String), name: 'Hacker News', url: 'https://news.ycombinator.com/', rulesUrl: 'https://news.ycombinator.com/newsguidelines.html', ratio: 5, replies: 0, lastReplyAt: null }
+      { id: expect.any(String), name: 'X', url: 'https://x.com/', rulesUrl: 'https://help.x.com/en/rules-and-policies/x-rules', ratio: 5, topic: null, refreshedAt: null, ordinary: 0, replies: 1, lastReplyAt: new Date('2026-12-03T12:00:00Z') },
+      { id: expect.any(String), name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9, topic: null, refreshedAt: null, ordinary: 0, replies: 2, lastReplyAt: new Date('2026-12-02T12:00:00Z') },
+      { id: expect.any(String), name: 'Hacker News', url: 'https://news.ycombinator.com/', rulesUrl: 'https://news.ycombinator.com/newsguidelines.html', ratio: 5, topic: null, refreshedAt: null, ordinary: 0, replies: 0, lastReplyAt: null }
     ]);
   });
 
@@ -106,5 +118,148 @@ describe('the communities of a workspace', () => {
     expect(await ask(load, member.user)).toEqual(NOT_OWNER);
     expect(await ask(actions.ratio, member.user, { community: id, ratio: '3' })).toEqual(NOT_OWNER);
     await expect(ask(load, undefined)).rejects.toThrow(SIGNED_OUT);
+  });
+});
+
+describe('stealth mode', () => {
+  it('is off until the workspace’s owner turns it on, and keeps since when', async () => {
+    const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
+    const isOn = async (as: User) => ((await ask(load, as)) as { data: { stealth: boolean } }).data.stealth;
+    const since = async () => (await db().select({ at: workspaces.stealthSince }).from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.at;
+    expect(await isOn(user)).toBe(false);
+    expect(await ask(actions.on, user, {})).toEqual({ data: { stealth: true } });
+    expect([await isOn(user), await isOn(other.user)]).toEqual([true, false]);
+    const first = await since();
+    await ask(actions.on, user, {});
+    expect(await since()).toEqual(first);
+    expect(await ask(actions.off, user, {})).toEqual({ data: { stealth: false } });
+    expect(await isOn(user)).toBe(false);
+    await expect(ask(actions.on, undefined, {})).rejects.toThrow(SIGNED_OUT);
+  });
+});
+
+describe('the ordinary posts of a community', () => {
+  const PERPLEXITY = '/perplexity/search';
+  const found = (...ids: string[]) => outside.answer(PERPLEXITY, { body: { results: ids.map(id => ({ title: `Post ${id}`, url: `https://www.reddit.com/r/pools/comments/${id}/`, snippet: 'Why is it green?', date: null })) } });
+  const picked = (...posts: number[]) => outside.answer(MESSAGES_PATH, claudeAnswer({ posts: posts.map(post => ({ post, summary: 'Asks why it is green.' })) }));
+  interface Page {
+    community: { ordinary: number };
+    toAnswer: { id: string; title: string }[];
+    waiting: number;
+    answered: { id: string; title: string; type: string; ownUrl: string | null }[];
+    credits: number;
+    topic: string;
+  }
+  /** An owner with credits and the community r/pools. */
+  async function newCommunity(credits = 3) {
+    const owner = await newOwner();
+    await addFind(owner.workspaceId, 'https://www.reddit.com/r/pools/comments/0');
+    if (credits > 0) await db().insert(creditEntries).values({ workspaceId: owner.workspaceId, amount: credits, reason: 'test grant' });
+    return { ...owner, id: (await listedTo(owner.user))[0]!.id };
+  }
+  const pageOf = async (user: User, id: string) => ((await ask(loadPosts, user, undefined, id)) as { data: Page }).data;
+  const look = (user: User | undefined, id: string, topic = 'pool care') => ask(postActions.refresh, user, { topic }, id);
+  const refused = (status: number, message: string, values: Record<string, string> = {}, field = 'form') => ({ failure: { status, data: { errors: { [field]: message }, values } } });
+  const GONE = refused(404, 'That post is not on your list any more.');
+
+  it('are looked for on what the user can talk about, answered by hand and counted', async () => {
+    const { user, workspaceId, id } = await newCommunity();
+    expect(await pageOf(user, id)).toMatchObject({ toAnswer: [], waiting: 0, answered: [], credits: 1, topic: '' });
+    await saveBusiness(db(), quiet(), workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: null, area: null, portfolio: [] }, new Date());
+    expect((await pageOf(user, id)).topic).toBe('Pools');
+    found('a', 'b', 'c');
+    picked(1, 2, 3);
+    expect(await look(user, id, ' pool care ')).toEqual({ data: { added: 3 } });
+    expect(await creditBalance(db(), workspaceId)).toBe(2);
+    const before = await pageOf(user, id);
+    expect(before).toMatchObject({ topic: 'pool care', waiting: 3 });
+    const idOf = (title: string) => before.toAnswer.find(post => post.title === title)!.id;
+    const done = (post: string, link = '') => ask(postActions.done, user, { post, type: 'comment', link }, id);
+    expect(await done(idOf('Post a'), 'https://www.reddit.com/r/pools/comments/a/mine')).toEqual({ data: { did: 'done' } });
+    expect(await ask(postActions.dismiss, user, { post: idOf('Post b') }, id)).toEqual({ data: { did: 'dismiss' } });
+    expect(await pageOf(user, id)).toMatchObject({ community: { ordinary: 1 }, waiting: 1, toAnswer: [{ title: 'Post c' }], answered: [{ title: 'Post a', type: 'comment', ownUrl: 'https://www.reddit.com/r/pools/comments/a/mine' }] });
+    expect(await ask(postActions.undo, user, { post: idOf('Post a') }, id)).toEqual({ data: { did: 'undo' } });
+    expect(await pageOf(user, id)).toMatchObject({ community: { ordinary: 0 }, waiting: 2, answered: [] });
+    expect(await ask(postActions.undo, user, { post: idOf('Post a') }, id)).toEqual(refused(404, 'That post is not marked done any more.'));
+    // One taken off the list cannot be done, nor taken off again once it is gone.
+    expect(await done(idOf('Post b'))).toEqual({ failure: { status: 404, data: { errors: { form: 'That post is not on your list any more.' }, values: {} } } });
+    expect(await ask(postActions.dismiss, user, { post: randomUUID() }, id)).toEqual(GONE);
+  });
+
+  it('refuse what the form may not hold', async () => {
+    const { user, id } = await newCommunity();
+    const before = outside.received().length;
+    expect(await look(user, id, ' ')).toEqual(refused(400, 'Say what you can talk about there.', { topic: ' ' }, 'topic'));
+    expect(await look(user, id, 'a'.repeat(101))).toMatchObject({ failure: { status: 400, data: { errors: { topic: 'Use 100 characters or fewer.' } } } });
+    expect(outside.received()).toHaveLength(before);
+    const post = randomUUID();
+    expect(await ask(postActions.done, user, { post, type: 'bid', link: 'pools' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { type: 'Pick what you did.', link: expect.stringContaining('Use the full link') }, values: { post, type: 'bid', link: 'pools' } } } });
+    for (const action of [postActions.done, postActions.undo, postActions.dismiss]) expect(await ask(action, user, { post: 'x', type: 'comment' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { post: 'Pick a post from the list.' } } } });
+  });
+
+  it('say why none were looked for, and take no credits for it', async () => {
+    const topic = 'pool care';
+    const { user, workspaceId, id } = await newCommunity(1);
+    outside.answer(PERPLEXITY, { status: 500, body: 'down' });
+    expect(await look(user, id)).toEqual(refused(503, 'Perplexity could not run the search. Try again in a minute. No credits were taken.', { topic }));
+    found('a');
+    outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await look(user, id)).toEqual(refused(422, 'Claude could not pick posts from what this search found. Reword what you can talk about and try again.', { topic }));
+    found('a');
+    outside.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });
+    expect(await look(user, id)).toEqual(refused(503, 'Claude is busy or down. Try again in a minute.', { topic }));
+    expect(await creditBalance(db(), workspaceId)).toBe(1);
+    await db().update(communities).set({ refreshingAt: new Date() }).where(eq(communities.id, id));
+    expect(await look(user, id)).toEqual(refused(409, 'A search for posts here is still running. Reload the page in a minute.', { topic }));
+    const poor = await newCommunity(0);
+    expect(await look(poor.user, poor.id)).toEqual(refused(409, 'You have too few credits left for this search.', { topic }));
+    // On the lifetime plan the keys are the user's own, and none is saved.
+    await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, poor.workspaceId));
+    expect(await look(poor.user, poor.id)).toEqual(refused(409, 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.', { topic }));
+    expect(await pageOf(poor.user, poor.id)).toMatchObject({ credits: 0 });
+  });
+
+  it('are looked for a limited number of times an hour', async () => {
+    const { user, id } = await newCommunity(0);
+    for (let at = 0; at < LIMITS.ordinaryPosts.max; at += 1) expect(await look(user, id)).toMatchObject({ failure: { status: 409 } });
+    expect(await look(user, id)).toMatchObject({ failure: { status: 429, data: { values: { topic: 'pool care' } } } });
+  });
+
+  it('stop being looked for when the user leaves, and take no credits for it', async () => {
+    const { user, workspaceId, id } = await newCommunity(1);
+    const leaving = new AbortController();
+    outside.answer(PERPLEXITY, { body: { results: [] }, delayMs: 2_000 });
+    const event = await webEvent(app.connection, '/app', { method: 'POST', token: await tokenFor(app.connection, user), form: { topic: 'pool care' } });
+    Object.assign(event, { params: { id }, request: new Request(event.request, { signal: leaving.signal }) });
+    const before = outside.received().length;
+    const asked = outcomeOf(() => (postActions.refresh as (event: never) => unknown)(event as never));
+    asked.catch(() => undefined);
+    await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
+    expect(await creditBalance(db(), workspaceId)).toBe(0);
+    leaving.abort();
+    await asked.catch(() => undefined);
+    expect(await creditBalance(db(), workspaceId)).toBe(1);
+  });
+
+  it('are for the workspace’s owner only', async () => {
+    const [owner, other, member] = [await newCommunity(), await newCommunity(), await newOwner()];
+    const [post] = await db().insert(communityPosts).values({ workspaceId: owner.workspaceId, communityId: owner.id, url: 'https://www.reddit.com/r/pools/comments/z', urlHash: 'z', title: 'Post z', summary: 'Asks.' }).returning({ id: communityPosts.id });
+    const form = { post: post!.id, type: 'comment', link: '' };
+    const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
+    expect(await ask(loadPosts, other.user, undefined, owner.id)).toEqual(NOT_FOUND);
+    expect(await ask(loadPosts, owner.user, undefined, 'x')).toEqual(NOT_FOUND);
+    expect(await look(other.user, owner.id)).toEqual(refused(404, 'That community is not there any more.', { topic: 'pool care' }));
+    expect(await ask(postActions.done, other.user, form, owner.id)).toEqual(GONE);
+    expect(await ask(postActions.dismiss, other.user, form, owner.id)).toEqual(GONE);
+    expect(await ask(postActions.done, owner.user, form, owner.id)).toEqual({ data: { did: 'done' } });
+    expect(await ask(postActions.undo, other.user, form, owner.id)).toMatchObject({ failure: { status: 404 } });
+    expect((await pageOf(owner.user, owner.id)).answered).toMatchObject([{ title: 'Post z' }]);
+    await db().update(memberships).set({ workspaceId: owner.workspaceId, role: 'member' }).where(eq(memberships.userId, member.user.id));
+    for (const handler of [actions.on, actions.off, postActions.refresh, postActions.done, postActions.undo, postActions.dismiss]) {
+      expect(await ask(handler, member.user, { ...form, topic: 'x' }, owner.id)).toEqual(NOT_OWNER);
+      await expect(ask(handler, undefined, { ...form, topic: 'x' }, owner.id)).rejects.toThrow(SIGNED_OUT);
+    }
+    expect(await ask(loadPosts, member.user, undefined, owner.id)).toEqual(NOT_OWNER);
+    await expect(ask(loadPosts, undefined, undefined, owner.id)).rejects.toThrow(SIGNED_OUT);
   });
 });

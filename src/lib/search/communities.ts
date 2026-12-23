@@ -1,4 +1,4 @@
-import { onFilter } from './sites.js';
+import { onFilter, type SiteFilter } from './sites.js';
 
 /** A place people post in and expect others to take part before they sell: a subreddit, a group, or a whole site without either. */
 export interface Community {
@@ -8,6 +8,10 @@ export interface Community {
   rulesUrl: string | null;
   /** How many ordinary interactions go before each sales reply there, until the user picks another number. */
   ratio: number;
+  /** The part of the web its posts are on. */
+  filter: SiteFilter;
+  /** The group's own name in its address, or null for a whole site. */
+  group: string | null;
 }
 
 /** Reddit's own rule of thumb. */
@@ -59,6 +63,9 @@ export function communityKey({ url: link, site }: { url: string; site: string })
   return site === 'mastodon' ? url.hostname : null;
 }
 
+/** Whether a link is in the community a key names. A Mastodon server's key is its host, which no other community's is. */
+export const isIn = (key: string, url: string): boolean => communityKey({ url, site: 'mastodon' }) === key;
+
 /** The community a key names. */
 export function communityOf(key: string): Community {
   const slash = key.indexOf('/');
@@ -68,9 +75,10 @@ export function communityOf(key: string): Community {
     if (!grouped) throw new Error(`No community has the key ${key}`);
     const path = `${key.slice(slash)}/`;
     const url = new URL(path, `https://www.${domain}`);
-    return { name: grouped.name(key.slice(slash + grouped.start.length)), url: url.href, rulesUrl: new URL(grouped.rules, url).href, ratio: grouped.ratio };
+    const group = key.slice(slash + grouped.start.length);
+    return { name: grouped.name(group), url: url.href, rulesUrl: new URL(grouped.rules, url).href, ratio: grouped.ratio, filter: { domain, path }, group };
   }
   const url = new URL(`https://${domain}`);
   const whole = WHOLE.find(({ domains }) => domains[0] === domain);
-  return { name: whole?.name ?? domain, url: url.href, rulesUrl: whole ? whole.rules : new URL('/about', url).href, ratio: OTHER_RATIO };
+  return { name: whole?.name ?? domain, url: url.href, rulesUrl: whole ? whole.rules : new URL('/about', url).href, ratio: OTHER_RATIO, filter: { domain, path: null }, group: null };
 }

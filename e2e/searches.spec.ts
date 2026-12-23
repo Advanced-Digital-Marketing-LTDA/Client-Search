@@ -2,15 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { email, signInByLink } from './accounts.js';
 import { expect, test } from './fixtures.js';
+import { saveKey } from './keys.js';
 
 // A search with nothing filled in answers 400, and one with no key 409.
 test.use({ allowedStatuses: [400, 409] });
-
-async function saveKey(page: Page, provider: string) {
-  await page.getByLabel(`${provider} API key`, { exact: true }).fill(`key-${randomUUID()}`);
-  await page.getByRole('button', { name: `Save ${provider} key` }).click();
-  await expect(page.getByRole('status')).toHaveText(`Saved the ${provider} key.`);
-}
 
 /** A figure of the estimate card, by its label. */
 const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
