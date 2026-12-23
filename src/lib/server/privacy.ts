@@ -92,7 +92,7 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
     .orderBy(asc(finds.firstSeenAt));
 
 /** The clients of these workspaces and the days they had tasks. */
-async function clientsIn(db: Queryable, workspaceIds: string[]) {
+async function clientsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
   const clientRows = await db
     .select({ workspaceId: clients.workspaceId, name: clients.name, tasksPerDay: clients.tasksPerDay, hour: clients.hour, timeZone: clients.timeZone, notify: clients.notify, email: clients.email, createdAt: clients.createdAt })
     .from(clients)
@@ -108,7 +108,7 @@ async function clientsIn(db: Queryable, workspaceIds: string[]) {
 }
 
 /** The billing accounts and purchases of these workspaces. */
-async function billingIn(db: Queryable, ownedIds: string[]) {
+async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
   const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
   const checkoutRows = await db
     .select({ workspaceId: checkouts.workspaceId, product: checkouts.product, sessionId: checkouts.sessionId, startedAt: checkouts.startedAt, outcome: checkouts.outcome, closedAt: checkouts.closedAt })
@@ -158,13 +158,13 @@ async function workspacesOf(db: Queryable, user: User) {
     .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
-  const { clientRows, clientDayRows } = await clientsIn(db, workspaceIds);
+  const { clientRows, clientDayRows } = await clientsIn(db, { workspaceIds });
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
     .where(inArray(creditEntries.workspaceId, workspaceIds))
     .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
-  const { billingRows, checkoutRows, topUpRows } = await billingIn(db, ownedIds);
+  const { billingRows, checkoutRows, topUpRows } = await billingIn(db, { ownedIds });
   const usageRows = await db
     .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
     .from(usageDays)
