@@ -124,7 +124,10 @@ A backup that was never restored is not known to work. Before launch and every t
      select 'end-billing', jsonb_build_object(
        'customerIds', jsonb_agg(customer_id),
        'sessionIds', (select coalesce(jsonb_agg(session_id), '[]') from checkouts
-         where workspace_id in (select workspace_id from gone) and closed_at is null and session_id is not null)
+         where workspace_id in (select workspace_id from gone) and closed_at is null and session_id is not null),
+       'topUps', (select coalesce(jsonb_agg(jsonb_build_object('topUpId', t.id, 'customerId', b.customer_id, 'startedAt', t.started_at)), '[]')
+         from top_ups t join billing_accounts b using (workspace_id)
+         where workspace_id in (select workspace_id from gone) and t.closed_at is null)
      ), now(), 50
      from billing_accounts where workspace_id in (select workspace_id from gone) having count(*) > 0;
    delete from email_tokens where email = (select email from users where id = :'user');

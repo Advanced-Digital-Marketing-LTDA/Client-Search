@@ -20,6 +20,8 @@ import { whyUnread } from './unread.js';
 import type { OwnedWorkspace } from './workspaces.js';
 
 export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '1d': 'Every day', '7d': 'Every week' };
+/** How often a search can run, as the user picks it. */
+export const SCHEDULES = FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] }));
 /** How often each search emails its new finds, as its user picks it. */
 export const EMAIL_LABELS: Record<EmailFrequency, string> = { ...FREQUENCY_LABELS, immediate: 'Immediately, one email per find' };
 /** The hours of a day as clocks show them, from 12 AM. */
@@ -113,7 +115,9 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   examples: JSON.stringify(search.examples ?? [])
 });
 
-const estimated = (id: SearchProviderId): EstimatedProvider => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
+const estimated = (id: SearchProviderId): EstimatedProvider & { id: SearchProviderId } => ({ id, sitesPerCall: ADAPTERS[id].sitesPerCall, paths: ADAPTERS[id].paths, sites: ADAPTERS[id].sites, ...CREDITS[id] });
+/** Every paid engine, with what it takes and what it is called. */
+export const ENGINES = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks }));
 
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
 export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
@@ -126,6 +130,14 @@ export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusi
   );
   const queries: QueryCredits = Object.assign({}, ...estimates.map(each => each.queries));
   return { credits: creditsTogether(queries), perPost: Math.max(0, ...estimates.map(each => each.perPost)), queries };
+}
+
+/** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
+export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
+  const queries = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1 }] }))
+  );
+  return creditsTogether(...queries);
 }
 
 /** Whether the workspace's searches run on the app's keys and take credits. */
@@ -141,7 +153,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
   }
   const status = await providerKeyStatus(db, logger, keys, workspace.id);
   const isOn = (id: string) => status.some(key => key.provider === id && key.on);
-  const providers = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks, on: isOn(id) }));
+  const providers = ENGINES.map(engine => ({ ...engine, on: isOn(engine.id) }));
   const credits = takesCredits(keys, workspace);
   const others = saved.filter(each => each.id !== searchId && each.pausedAt === null);
   return {
@@ -151,7 +163,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     claudeOn: isOn('anthropic'),
     siteGroups: SITE_GROUPS.map(group => ({ name: group.name, sites: group.sites.map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
-    frequencies: FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] })),
+    frequencies: SCHEDULES,
     emailFrequencies: EMAIL_FREQUENCIES.map(id => ({ id, label: EMAIL_LABELS[id] })),
     hours: HOURS,
     weekdays: WEEKDAYS,

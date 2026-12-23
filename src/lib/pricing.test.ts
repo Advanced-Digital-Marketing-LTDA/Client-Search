@@ -29,8 +29,8 @@ describe('packsFor', () => {
     expect(picked(20_001)).toEqual([[[1_500, 1], [10_000, 2]], 12_597]);
   });
 
-  it('always holds enough credits, for the least money any packs could', () => {
-    fc.assert(
+  it('always holds enough credits, for the least money any packs could', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 60_000 }), credits => {
         const { packs, cents } = packsFor(credits);
         expect(packs.reduce((sum, { pack, count }) => sum + pack.credits * count, 0)).toBeGreaterThanOrEqual(credits);

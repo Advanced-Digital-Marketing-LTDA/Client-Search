@@ -37,7 +37,7 @@ docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t clientsearch .
 docker run --rm -p 127.0.0.1:3000:3000 -e ORIGIN=http://localhost:3000 -e DATABASE_URL=... -e SMTP_URL=... -e EMAIL_FROM=... -e TOTP_ENCRYPTION_KEY=... -e PUSH_PRIVATE_KEY=... -e ADMIN_EMAILS=... -e DEPLOYMENT_MODE=self-hosted -e PROVIDER_KEY_ENCRYPTION_KEY=... clientsearch
 ```
 
-Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); putting it online, its backups and restoring one are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); the database setup, the daily retention sweep and the incident register are in [docs/DATABASE.md](docs/DATABASE.md); the worker and its job queue are in [docs/WORKER.md](docs/WORKER.md); the emails and notifications of new finds are in [docs/ALERTS.md](docs/ALERTS.md); the plan, the credit packs and Stripe are in [docs/BILLING.md](docs/BILLING.md).
+Every environment variable is listed in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md); putting it online, its backups and restoring one are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); the database setup, the daily retention sweep and the incident register are in [docs/DATABASE.md](docs/DATABASE.md); the worker and its job queue are in [docs/WORKER.md](docs/WORKER.md); the emails and notifications of new finds are in [docs/ALERTS.md](docs/ALERTS.md); the plan, the credit packs and Stripe are in [docs/BILLING.md](docs/BILLING.md); the Android app is in [docs/ANDROID.md](docs/ANDROID.md).
 
 ## Logs
 

@@ -111,8 +111,8 @@ describe('searchIn', () => {
     refusal({ sites: ['x', 'reddit', 'web'], providers: ['xai'] }, { sites: 'None of your search engines searches Reddit, Open web. Pick an engine that does, or clear them.' });
   });
 
-  it('gives only searches that can be saved, on every picked engine and site', () => {
-    fc.assert(
+  it('gives only searches that can be saved, on every picked engine and site', async () => {
+    await fc.assert(
       fc.property(
         fc.record({ sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS)), providers: fc.uniqueArray(fc.constantFrom(...providerIds)), lookBack: fc.constantFrom(...LOOK_BACKS), frequency: fc.constantFrom(...FREQUENCIES), minScore: fc.integer({ min: -5, max: 105 }).map(String), phrases: fc.string(), exclusions: fc.string() }),
         picked => {

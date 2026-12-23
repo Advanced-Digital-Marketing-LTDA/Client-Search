@@ -521,8 +521,8 @@ describe('findForm', () => {
     expect(centsOf(value)).toEqual(expected);
   });
 
-  it('reads back every amount of cents exactly', () => {
-    fc.assert(
+  it('reads back every amount of cents exactly', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: MOST_WON * 100 }), cents => {
         expect(centsOf(`${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`)).toBe(cents);
       })
