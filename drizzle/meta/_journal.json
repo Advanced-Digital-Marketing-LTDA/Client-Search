@@ -211,6 +211,13 @@
       "when": 1798040037991,
       "tag": "0029_month_refunds",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798041485088,
+      "tag": "0030_clients",
+      "breakpoints": true
     }
   ]
 }

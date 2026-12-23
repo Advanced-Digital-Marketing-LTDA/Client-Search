@@ -6,6 +6,13 @@ import { ofScore, scoredEnough } from '../finds.js';
 
 export type AlertChannel = (typeof notifications.$inferSelect)['channel'];
 
+/** What a message tells of: the new finds of a search, or a client's sales tasks of a day. */
+export interface Teller {
+  id: string;
+  workspaceId: string;
+  client: boolean;
+}
+
 /** When a search was last set to tell of its finds on each channel: it tells of none that came before. */
 const SINCE = { email: searches.emailSince, push: searches.notifySince, telegram: searches.notifySince } as const;
 
@@ -35,14 +42,13 @@ export async function waitingFinds(tx: Queryable, searchId: string, channel: Ale
   return waiting.map(({ findId }) => findId);
 }
 
-/** Which finds a recorded message still tells of: its own, without those from before its search was last set to tell of them, such as after it was turned off and on again. */
+/** Which finds a recorded message still tells of: its own, without those from before the search it is of was last set to tell of them, such as after it was turned off and on again. */
 export const toldBy = (notificationId: string, channel: AlertChannel): SQL =>
-  sql`${notificationFinds.notificationId} = ${notificationId} and ${workspaceFinds.createdAt} >= (select ${SINCE[channel]} from ${searches} inner join ${notifications} on ${notifications.searchId} = ${searches.id} where ${notifications.id} = ${notificationId})`;
+  sql`${notificationFinds.notificationId} = ${notificationId} and not exists (select 1 from ${searches} inner join ${notifications} on ${notifications.searchId} = ${searches.id} where ${notifications.id} = ${notificationId} and ${workspaceFinds.createdAt} < ${SINCE[channel]})`;
 
 /** Records a message that tells a workspace of these finds, before it is sent, and returns its id. */
-export async function recordMessage(tx: Queryable, search: { id: string; workspaceId: string }, channel: AlertChannel, findIds: readonly string[], now: Date): Promise<string> {
-  const { workspaceId } = search;
-  const { id } = single(await tx.insert(notifications).values({ workspaceId, searchId: search.id, channel, createdAt: now }).returning({ id: notifications.id }));
+export async function recordMessage(tx: Queryable, { id: tellerId, workspaceId, client }: Teller, channel: AlertChannel, findIds: readonly string[], now: Date): Promise<string> {
+  const { id } = single(await tx.insert(notifications).values({ workspaceId, ...(client ? { clientId: tellerId } : { searchId: tellerId }), channel, createdAt: now }).returning({ id: notifications.id }));
   await tx.insert(notificationFinds).values(findIds.map(findId => ({ workspaceId, findId, channel, notificationId: id })));
   return id;
 }

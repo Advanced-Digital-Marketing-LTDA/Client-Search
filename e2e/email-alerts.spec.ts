@@ -44,7 +44,7 @@ test('a new find arrives by email, and the email’s links pause its search’s 
 test.describe('with a link that names no search', () => {
   test('the page says so and offers nothing to press', async ({ page }) => {
     await page.goto(`/email-alerts?token=${randomUUID()}&do=stop`);
-    await expect(page.getByRole('alert')).toHaveText('This link does not work. Open the newest email, or sign in and change your emails under Searches.');
+    await expect(page.getByRole('alert')).toHaveText('This link does not work. Open the newest email, or sign in and change your emails under Searches or Clients.');
     await expect(page.getByRole('button')).toHaveCount(0);
   });
 });

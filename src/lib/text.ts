@@ -4,5 +4,8 @@ export function shortened(text: string, longest: number): string {
   return characters.length > longest ? `${characters.slice(0, longest - 1).join('')}…` : text;
 }
 
+/** A date such as 2026-12-23 as people read it. */
+export const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
 /** A number as people read it, such as 1,500. */
 export const count = (value: number): string => value.toLocaleString('en');

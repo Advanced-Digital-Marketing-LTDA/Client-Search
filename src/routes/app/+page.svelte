@@ -40,6 +40,7 @@
     <h1>Your finds</h1>
     <nav aria-label="Account">
       <a href="/app/searches">Searches</a>
+      <a href="/app/clients">Clients</a>
       <a href="/settings/business">Business profile</a>
       <a href="/settings/notifications">Notifications</a>
       <a href="/settings/security">Security settings</a>

@@ -4,7 +4,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -77,6 +77,13 @@ export async function endChat(email: string): Promise<void> {
 export async function moveDevices(email: string, endpoint: string): Promise<void> {
   await inWorkspaceOf(email, async db => {
     await db.update(pushDevices).set({ endpoint }).where(inArray(pushDevices.sessionId, sessionsOf(db, email)));
+  });
+}
+
+/** Makes the sales tasks of a user's clients due now, as their hour does. */
+export async function makeTasksDue(email: string): Promise<void> {
+  await inWorkspaceOf(email, async (db, { workspaceId }) => {
+    await db.update(clients).set({ nextAt: new Date() }).where(eq(clients.workspaceId, workspaceId));
   });
 }
 

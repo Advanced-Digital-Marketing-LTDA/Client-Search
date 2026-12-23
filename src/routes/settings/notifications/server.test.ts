@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { memberships, searches } from '#lib/server/db/schema.js';
+import { clients, memberships, searches } from '#lib/server/db/schema.js';
 import { newOwner, TEST_PUSH } from '#lib/server/testing/alerts.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { newPushBrowser } from '#lib/server/testing/push-browser.js';
@@ -48,7 +48,7 @@ describe('the notifications page', () => {
   it('turns notifications on for the browser that asks and off for any device of its user', async () => {
     const phone = await signIn();
     const laptop = await signIn(phone);
-    expect(await page(phone)).toEqual({ data: { publicKey: TEST_PUSH.publicKey, devices: [], telegram: { ready: true, own: false, unreadable: false, chat: null }, searches: 0, notifying: [] } });
+    expect(await page(phone)).toEqual({ data: { publicKey: TEST_PUSH.publicKey, devices: [], telegram: { ready: true, own: false, unreadable: false, chat: null }, searches: 0, notifying: [], clients: [] } });
     const pushed = newPushBrowser(FCM);
     expect((await turnOn(phone, pushed)).outcome).toEqual({ data: { turnedOn: true } });
     const [device] = await devicesOn(phone);
@@ -58,11 +58,13 @@ describe('the notifications page', () => {
     expect(await devicesOn(phone)).toEqual([]);
   });
 
-  it('names the searches of the workspace that notify its owner, and which of them are paused', async () => {
+  it('names the searches and clients of the workspace that notify its owner, and which of them are paused', async () => {
     const owner = await newOwner(app.connection.db);
     const search = { workspaceId: owner.workspaceId, phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', notifySince: new Date() } as const;
     await app.connection.db.insert(searches).values([{ ...search, name: 'Pools' }, { ...search, name: 'Ponds', pausedAt: new Date() }, { ...search, name: 'Spas', notifySince: null }].map((each, at) => ({ ...each, createdAt: new Date(at), phrases: [...each.phrases], exclusions: [], routes: [] })));
-    expect(await page(await signIn(owner))).toMatchObject({ data: { searches: 3, notifying: [{ name: 'Pools', paused: false }, { name: 'Ponds', paused: true }] } });
+    const client = { workspaceId: owner.workspaceId, tasksPerDay: 1, hour: 9, timeZone: 'UTC', email: true, nextAt: new Date('2460-01-01T00:00:00.000Z') };
+    await app.connection.db.insert(clients).values([{ ...client, name: 'Acme', notify: true }, { ...client, name: 'Best', notify: false }]);
+    expect(await page(await signIn(owner))).toMatchObject({ data: { searches: 3, notifying: [{ name: 'Pools', paused: false }, { name: 'Ponds', paused: true }], clients: ['Acme'] } });
   });
 
   it('refuses what is not a subscription, or one on a service it does not know, and logs neither address', async () => {

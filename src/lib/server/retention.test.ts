@@ -5,7 +5,7 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -126,7 +126,7 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, notifications: 1, finishedJobs: 2, workerHeartbeats: 1 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, notifications: 1, clientDays: 0, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
@@ -164,7 +164,21 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, finishedJobs: 0, workerHeartbeats: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
+  });
+
+  it('deletes a client’s day over 90 days old once none of its tasks is left', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const [client] = await db.insert(clients).values({ workspaceId, name: 'Acme', tasksPerDay: 2, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
+    const [emptied, stillHeld, cutoffDay] = [UNSAVED_FIND_DAYS + 1, UNSAVED_FIND_DAYS + 2, UNSAVED_FIND_DAYS].map(days => daysBefore(days).toISOString().slice(0, 10)) as [string, string, string];
+    await db.insert(clientDays).values([emptied, stillHeld, cutoffDay].map(day => ({ clientId: client!.id, day, wanted: 2, picked: 1 })));
+    for (const [day, foundDaysAgo] of [[emptied, UNSAVED_FIND_DAYS + 1], [stillHeld, 10]] as const) {
+      const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(foundDaysAgo) });
+      await db.insert(workspaceFinds).values({ workspaceId, findId });
+      await db.insert(clientTasks).values({ workspaceId, findId, clientId: client!.id, day });
+    }
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, clientDays: 1 });
+    expect((await db.select({ day: clientDays.day }).from(clientDays).where(eq(clientDays.clientId, client!.id))).map(({ day }) => day).sort()).toEqual([stillHeld, cutoffDay].sort());
   });
 
   it('stops between steps once the job running it is told to stop', async () => {

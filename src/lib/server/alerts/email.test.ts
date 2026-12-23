@@ -23,7 +23,7 @@ import { dispatchAlerts } from './dispatch.js';
 import { EMAIL_JOB, failedEmails, MOST_AT_ONCE, sendAlert, type EmailSettings } from './email.js';
 import type { EmailSchedule } from './schedule.js';
 import { SEND_ATTEMPTS } from './send.js';
-import { emailFields, emailScheduleOf, pauseEmails, searchOfEmailKey, stopEmails } from './settings.js';
+import { emailFields, emailScheduleOf, pauseEmails, senderOfEmailKey, stopEmails } from './settings.js';
 
 const { db, pool } = appConnection();
 let catcher: MailCatcher;
@@ -186,7 +186,7 @@ describe('dispatchAlerts', () => {
       const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now }, tx);
       const channelsOf = async (findId: string) => (await tx.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, findId))).map(row => row.channel).sort();
       const first = await foundIn(tx, search, now);
-      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, telegrams: 1, finds: 3 });
+      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, telegrams: 1, finds: 3, clients: 0, tasks: 0 });
       expect(await channelsOf(first)).toEqual(['email', 'push', 'telegram']);
       await tx.update(searches).set({ emailFrequency: '1d', emailHour: 1, emailTimeZone: 'Mars/Olympus' }).where(eq(searches.id, search.id));
       const second = await foundIn(tx, search, now);
@@ -327,7 +327,7 @@ describe('sendAlert', () => {
     await db.update(searches).set(change).where(eq(searches.id, search.id));
     const logs = captureLogs();
     await send(id, now, { logs });
-    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed' }]);
+    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search or client is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed' }]);
     expect(await told(owner.workspaceId)).toEqual([]);
     expect(mailsTo(owner.email)).toEqual([]);
   });
@@ -494,10 +494,10 @@ describe('pausing and turning off', () => {
     const now = nextNow();
     const owner = await newOwner();
     const search = await emailing(owner, DAILY, now, { emailPausedAt: now });
-    const looked = { id: search.id, workspaceId: owner.workspaceId, name: 'Pools' };
-    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: true, anyOn: true, pausedAt: now });
+    const looked = { id: search.id, workspaceId: owner.workspaceId, name: 'Pools', client: false };
+    expect(await senderOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: true, anyOn: true, pausedAt: now });
     await stopEmails(db, quiet(), owner.workspaceId);
-    expect(await searchOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: false, anyOn: false, pausedAt: null });
-    expect(await searchOfEmailKey(db, quiet(), randomUUID())).toBeNull();
+    expect(await senderOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: false, anyOn: false, pausedAt: null });
+    expect(await senderOfEmailKey(db, quiet(), randomUUID())).toBeNull();
   });
 });

@@ -38,7 +38,7 @@ function listed({ show }: FindQuery): SQL {
   return show === 'saved' ? sql`${workspaceFinds.savedAt} is not null` : eq(workspaceFinds.status, show);
 }
 
-const shown = {
+export const shown = {
   id: finds.id,
   url: finds.url,
   site: finds.site,

@@ -123,6 +123,11 @@
       <p>{data.searches === 0 ? 'You have no searches yet.' : 'None of your searches notifies you.'}</p>
     {/if}
     <p>{#if data.searches === 0}<a href="/app/searches/new">Build your first search</a>{:else}<a href="/app/searches">Choose in each search’s settings</a>{/if}</p>
+    {#if data.clients.length > 0}
+      <h3>Clients whose daily sales tasks notify you</h3>
+      <ul>{#each data.clients as name, at (at)}<li>{name}</li>{/each}</ul>
+      <p><a href="/app/clients">See your clients</a></p>
+    {/if}
   </section>
 
   <section class="card stack" aria-labelledby="devices-heading">

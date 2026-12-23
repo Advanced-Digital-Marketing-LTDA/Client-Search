@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { FREQUENCY_MS } from '../runner/plan.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
-import { EMAIL_FREQUENCIES, emailSchedule, isTimeZone, nextEmailAt, WEEKDAYS, type EmailSchedule } from './schedule.js';
+import { dayAt, EMAIL_FREQUENCIES, emailSchedule, isTimeZone, nextEmailAt, WEEKDAYS, type EmailSchedule } from './schedule.js';
 
 const at = (time: string) => new Date(time);
 const daily = (hour: number, timeZone: string): EmailSchedule => ({ frequency: '1d', hour, timeZone });
@@ -89,6 +89,13 @@ describe('nextEmailAt', () => {
         }
       })
     );
+  });
+});
+
+describe('dayAt', () => {
+  it('is the date the clocks of a zone show, whatever the date is in UTC', () => {
+    const at = new Date('2026-12-24T02:30:00Z');
+    expect([dayAt(at, 'America/Sao_Paulo'), dayAt(at, 'UTC'), dayAt(new Date('2026-12-31T12:00:00Z'), 'Pacific/Kiritimati')]).toEqual(['2026-12-23', '2026-12-24', '2027-01-01']);
   });
 });
 

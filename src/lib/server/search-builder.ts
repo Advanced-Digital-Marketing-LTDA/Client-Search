@@ -4,8 +4,10 @@ import { z } from 'zod';
 import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
 import { phrasesIn } from '../search/phrases.js';
 import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
-import { EMAIL_FREQUENCIES, emailSchedule, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
+import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
 import { emailScheduleOf } from './alerts/settings.js';
+import { waitForCredits } from './billing/accounts.js';
+import { clientsOf } from './clients.js';
 import type { Queryable } from './db/client.js';
 import { DEFAULT_MIN_SCORE } from './db/schema.js';
 import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
@@ -13,7 +15,7 @@ import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
-import { buyerPhrase, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
+import { buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
 import { whyUnread } from './unread.js';
@@ -24,8 +26,6 @@ export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 mi
 export const SCHEDULES = FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] }));
 /** How often each search emails its new finds, as its user picks it. */
 export const EMAIL_LABELS: Record<EmailFrequency, string> = { ...FREQUENCY_LABELS, immediate: 'Immediately, one email per find' };
-/** The hours of a day as clocks show them, from 12 AM. */
-const HOURS = Array.from({ length: 24 }, (_, hour) => new Date(Date.UTC(2000, 0, 1, hour)).toLocaleTimeString('en-US', { timeStyle: 'short', timeZone: 'UTC' }));
 
 /** When a search emails its new finds, as part of a sentence, or null when it emails none. */
 export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHour' | 'emailWeekday' | 'emailTimeZone'>): string | null {
@@ -34,7 +34,7 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
   if (schedule.frequency === 'immediate') return 'immediately';
   const every = FREQUENCY_LABELS[schedule.frequency].toLowerCase();
   if (!('hour' in schedule)) return every;
-  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${HOURS[schedule.hour]} (${schedule.timeZone.replaceAll('_', ' ')})`;
+  return `every ${'weekday' in schedule ? WEEKDAYS[schedule.weekday] : 'day'} at ${hourText(schedule)}`;
 }
 
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
@@ -46,8 +46,6 @@ const SITE_GROUPS: readonly { name: string; sites: readonly SiteId[] }[] = [
   { name: 'Forums and Q&A', sites: ['forums'] },
   { name: 'Open web', sites: ['web'] }
 ];
-
-const TIME_ZONES = ['UTC', ...Intl.supportedValuesOf('timeZone')];
 
 const PROVIDER_IDS = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -68,6 +66,8 @@ export interface SearchValues {
   emailWeekday: string;
   emailTimeZone: string;
   notify: boolean;
+  /** The id of the client it is for, or empty. What it emails and notifies then counts for nothing. */
+  client: string;
   /** The finds of its previews the user marked relevant or not, as JSON. */
   examples: string;
 }
@@ -92,6 +92,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
     minScore: String(DEFAULT_MIN_SCORE),
     ...NO_EMAIL,
     notify: true,
+    client: '',
     examples: '[]'
   };
 };
@@ -112,6 +113,7 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   emailWeekday: String(search.emailWeekday ?? NO_EMAIL.emailWeekday),
   emailTimeZone: search.emailTimeZone ?? NO_EMAIL.emailTimeZone,
   notify: search.notifySince !== null,
+  client: search.clientId ?? '',
   examples: JSON.stringify(search.examples ?? [])
 });
 
@@ -143,12 +145,22 @@ export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclus
 /** Whether the workspace's searches run on the app's keys and take credits. */
 export const takesCredits = (keys: KeySettings, workspace: OwnedWorkspace) => keys.mode === 'hosted' && !workspace.lifetime;
 
-/** What the builder shows for a new search, or for the saved one `searchId` names. Null when the workspace has no such search. */
-export async function builderFor(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace, searchId: string | null) {
+/** What keeps a workspace's searches from running: a lack of credits, or for each search the names of the keys it has none of. */
+export async function waitsOf(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace) {
+  if (takesCredits(keys, workspace)) return { wait: await waitForCredits(db, workspace.id), keylessFor: (): string[] => [] };
+  // On a hosted plan the keys are the app's, which its user can do nothing about.
+  const status = await providerKeyStatus(db, logger, keys, workspace.id);
+  return { wait: 'none' as const, keylessFor: ({ routes }: Pick<SavedSearch, 'routes'>) => keylessOf(status, routes) };
+}
+
+/** What the builder shows for a new search, or for the saved one `searchId` names. A new one starts for the client `forClient` names. Null when the workspace has no such search or client. */
+export async function builderFor(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace, searchId: string | null, forClient: string | null = null) {
   const saved = await searchesOf(db, logger, workspace.id);
+  const clients = await clientsOf(db, logger, workspace.id);
   const search = saved.find(each => each.id === searchId);
-  if (searchId !== null && !search) {
-    logger.info({ workspaceId: workspace.id, searchId }, 'Search builder not shown: the workspace has no such search');
+  const missing = [[searchId, saved], [forClient, clients]] as const;
+  if (missing.some(([asked, held]) => asked !== null && !held.some(({ id }) => id === asked))) {
+    logger.info({ workspaceId: workspace.id, searchId, clientId: forClient }, 'Search builder not shown: the workspace has no such search or client');
     return null;
   }
   const status = await providerKeyStatus(db, logger, keys, workspace.id);
@@ -158,7 +170,8 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
   const others = saved.filter(each => each.id !== searchId && each.pausedAt === null);
   return {
     saved: search !== undefined,
-    values: search ? savedValues(search) : blankSearch(providers),
+    values: search ? savedValues(search) : { ...blankSearch(providers), client: forClient ?? '' },
+    clients: clients.map(({ id, name }) => ({ id, name })),
     providers,
     claudeOn: isOn('anthropic'),
     siteGroups: SITE_GROUPS.map(group => ({ name: group.name, sites: group.sites.map(id => ({ id, name: SITES[id].name })) })),
@@ -236,10 +249,12 @@ const searchForm = z
     emailWeekday: z.string(),
     emailTimeZone: z.string(),
     notify: z.boolean(),
+    client: z.union([z.literal(''), z.uuid('Pick from the list.')]),
     examples: markedFinds
   })
-  .transform(({ sites, providers, minScore, emailFrequency, emailHour, emailWeekday, emailTimeZone, ...rest }, context): ValidSearch => {
-    const email = emailIn({ emailFrequency, emailHour, emailWeekday, emailTimeZone }, context);
+  .transform(({ sites, providers, minScore, emailFrequency, emailHour, emailWeekday, emailTimeZone, notify, client, ...rest }, context): ValidSearch => {
+    const clientId = client === '' ? null : client;
+    const email = clientId !== null ? null : emailIn({ emailFrequency, emailHour, emailWeekday, emailTimeZone }, context);
     const routes = routesFor(providers.map(estimated), sites).map(({ provider, sites: searched }) => ({ provider: provider.id as SearchProviderId, sites: searched }));
     const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
     if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `None of your search engines searches ${unsearched.map(site => SITES[site].name).join(', ')}. Pick an engine that does, or clear ${unsearched.length === 1 ? 'it' : 'them'}.` });
@@ -249,7 +264,7 @@ const searchForm = z
       const { name } = PROVIDERS[provider];
       context.addIssue({ code: 'custom', path: ['providers'], message: only === undefined ? `${name} has no platform left to search. Pick another platform, or clear ${name}.` : `${name} searches only ${only}. Pick ${only}, or clear ${name}.` });
     }
-    return { ...rest, routes, minScore: Number(minScore), email };
+    return { ...rest, routes, minScore: Number(minScore), email, notify: notify && clientId === null, clientId };
   });
 
 /** Reads the builder's fields as they were typed. A field that was not sent reads as empty. */
@@ -259,7 +274,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;

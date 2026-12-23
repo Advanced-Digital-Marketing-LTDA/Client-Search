@@ -2,7 +2,8 @@
   import { submitting } from '#lib/forms.js';
   let { data, form } = $props();
   let busy = $state(false);
-  const title = $derived(data.stop ? 'Unsubscribe from email alerts' : 'Pause email alerts');
+  const sender = $derived(data.sender);
+  const title = $derived(data.stop ? 'Unsubscribe from email alerts' : sender?.client ? 'Stop the emails of a client' : 'Pause email alerts');
   /** The page of a choice for this link, which the answer to its form needs in its address too. */
   const choice = (action: 'pause' | 'stop') => new URLSearchParams({ token: data.token, do: action });
 </script>
@@ -20,26 +21,31 @@
   <h1>{title}</h1>
   {#if form?.errors}
     <p class="error" role="alert">{form.errors.form ?? form.errors.token}</p>
-  {:else if !data.search}
+  {:else if !sender}
     <p class="error" role="alert">{data.noSuchLink}</p>
   {/if}
-  {#if data.search}
-    {#if !data.search.on}
-      <p class="success" role="status">“{data.search.name}” sends you no emails.{data.search.anyOn ? '' : ' All your email alerts are off.'}</p>
-    {:else if data.search.paused && !data.stop}
-      <p class="success" role="status">Emails from “{data.search.name}” are paused.</p>
+  {#if sender}
+    {#if !sender.on}
+      <p class="success" role="status">“{sender.name}” sends you no emails.{sender.anyOn ? '' : ' All your email alerts are off.'}</p>
+    {:else if sender.paused && !data.stop}
+      <p class="success" role="status">Emails from “{sender.name}” are paused.</p>
     {/if}
-    {#if data.stop && data.search.anyOn}
-      <p>ClientSearch will email you no more finds, from any of your searches. Your searches keep running.</p>
+    {#if data.stop && sender.anyOn}
+      <p>ClientSearch will email you no more finds, from any of your searches or for any client. Your searches keep running, and each client still gets its daily tasks in the app.</p>
       {@render act('stop', 'Turn off all email alerts')}
-      {#if data.search.on && !data.search.paused}<p><a href="/email-alerts?{choice('pause')}">Pause only the emails from “{data.search.name}”</a></p>{/if}
-    {:else if data.search.anyOn}
-      {#if data.search.on && !data.search.paused}
-        <p>Your search “{data.search.name}” will stop emailing you its finds until you resume its emails. It keeps running.</p>
-        {@render act('pause', `Pause emails from “${data.search.name}”`)}
+      {#if sender.on && !sender.paused}<p><a href="/email-alerts?{choice('pause')}">{sender.client ? 'Stop only the emails for' : 'Pause only the emails from'} “{sender.name}”</a></p>{/if}
+    {:else if sender.anyOn}
+      {#if sender.on && !sender.paused}
+        {#if sender.client}
+          <p>ClientSearch will no longer email you the sales tasks of “{sender.name}”. They stay in the app, where you can turn the emails on again.</p>
+          {@render act('pause', `Stop emails for “${sender.name}”`)}
+        {:else}
+          <p>Your search “{sender.name}” will stop emailing you its finds until you resume its emails. It keeps running.</p>
+          {@render act('pause', `Pause emails from “${sender.name}”`)}
+        {/if}
       {/if}
       <p><a href="/email-alerts?{choice('stop')}">Unsubscribe from all email alerts</a></p>
     {/if}
   {/if}
-  <p><a href="/app/searches">Choose what each search emails you</a></p>
+  <p><a href="/app/searches">Choose what each search emails you</a> or <a href="/app/clients">what each client does</a></p>
 </main>

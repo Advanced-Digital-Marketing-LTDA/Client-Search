@@ -2,11 +2,11 @@ import { and, asc, desc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Queryable } from '../db/client.js';
-import { finds, findScores, jobs, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
+import { clients, finds, findScores, jobs, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
-import { recordMessage, toldBy, type AlertChannel } from './record.js';
+import { recordMessage, toldBy, type AlertChannel, type Teller } from './record.js';
 
 /** How many times a message is tried: over about 5 hours, so one outlasts a server that is down for a while. */
 export const SEND_ATTEMPTS = 12;
@@ -25,7 +25,7 @@ export interface SendOnce {
   taker: string;
   /** Why a message is dropped, for the logs. */
   dropped: string;
-  /** What holds for a search that still sends messages on this channel. */
+  /** What holds for a search or client that still sends messages on this channel. */
   wanted: SQL | undefined;
   /** Whether an error says for certain that a message did not go out. */
   notSent: (err: unknown) => boolean;
@@ -33,11 +33,11 @@ export interface SendOnce {
   gaveUp?: (db: Queryable, message: Recorded, now: Date) => Promise<unknown>;
 }
 
-/** Records a message that tells of these finds of a search and queues its sending. */
-export async function queueMessage(tx: Queryable, logger: Logger, { channel, job, label }: SendOnce, search: { id: string; workspaceId: string }, findIds: readonly string[], now: Date): Promise<void> {
-  const notificationId = await recordMessage(tx, search, channel, findIds, now);
+/** Records a message that tells of these finds of a search or client and queues its sending. */
+export async function queueMessage(tx: Queryable, logger: Logger, { channel, job, label }: SendOnce, teller: Teller, findIds: readonly string[], now: Date): Promise<void> {
+  const notificationId = await recordMessage(tx, teller, channel, findIds, now);
   await enqueueJob(tx, logger, { kind: job, payload: { notificationId }, runAt: now, dedupeKey: `${job}:${notificationId}`, maxAttempts: SEND_ATTEMPTS });
-  logger.debug({ searchId: search.id, notificationId, finds: findIds.length }, `${label} queued`);
+  logger.debug({ [teller.client ? 'clientId' : 'searchId']: teller.id, notificationId, finds: findIds.length }, `${label} queued`);
 }
 
 /** Records as failed the messages whose job ran out of tries, however it ended. */
@@ -67,9 +67,16 @@ const stillTold = (db: Queryable, notificationId: string, channel: AlertChannel)
     .where(and(toldBy(notificationId, channel), ne(workspaceFinds.status, 'hidden')))
     .orderBy(desc(findScores.intent), asc(finds.id));
 
-/** A recorded message that is due, with its search and what it tells of. */
+/** The search or client a message is of, as the message names it and links to it. */
+export interface Sender {
+  id: string;
+  name: string;
+  client: boolean;
+}
+
+/** A recorded message that is due, with who sends it and what it tells of. */
 export interface DueMessage extends Recorded {
-  search: typeof searches.$inferSelect;
+  from: Sender & { emailKey: string | null };
   told: Awaited<ReturnType<typeof stillTold>>;
 }
 
@@ -122,7 +129,7 @@ async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: 
 }
 
 /**
- * Sends one recorded message. One its user no longer wants, since they paused or turned off the search's messages, also
+ * Sends one recorded message. One its user no longer wants, since they paused or turned off the search's or client's messages, also
  * when they resumed them since, or hid its finds, is dropped with its record, so a find that was never told of can still
  * be. One that was refused is tried again. One whose worker stopped or whose connection broke while sending it may have
  * arrived, so it is not sent again, and is recorded as failed. `ready` makes the message before it counts as tried and
@@ -134,23 +141,25 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
   const { notificationId } = payloadOf.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
-    .select({ notification: notifications, search: searches, wanted: sql<boolean>`${wanted}` })
+    .select({ notification: notifications, search: searches, client: clients, wanted: sql<boolean>`${wanted}` })
     .from(notifications)
     .leftJoin(searches, eq(searches.id, notifications.searchId))
+    .leftJoin(clients, eq(clients.id, notifications.clientId))
     .where(isThis);
   if (!row) {
     logger.info({ notificationId }, `${label} not sent: its workspace was deleted or its finds expired`);
     return;
   }
-  const { notification, search } = row;
-  const { workspaceId } = notification;
+  const { notification, search, client } = row;
+  const { workspaceId, searchId, clientId } = notification;
+  const sender = search ?? client;
   if (await isOver(db, channel, notification, context)) return;
   const told = await stillTold(db, notificationId, channel.channel);
-  const send = search && row.wanted && told.length > 0 ? await ready({ ...notification, search, told }) : null;
+  const send = sender && row.wanted && told.length > 0 ? await ready({ ...notification, from: { id: sender.id, name: sender.name, emailKey: sender.emailKey, client: client !== null }, told }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
-    logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, `${label} dropped: ${dropped}`);
+    logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);
     return;
   }
-  if (await sendIt(db, channel, notification, send, context)) logger.info({ notificationId, workspaceId, searchId: notification.searchId, finds: told.length }, `${label} sent`);
+  if (await sendIt(db, channel, notification, send, context)) logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} sent`);
 }
