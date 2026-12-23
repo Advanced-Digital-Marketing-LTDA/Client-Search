@@ -71,7 +71,7 @@
 
   <section class="card stack" aria-labelledby="month">
     <h2 id="month">What a month takes</h2>
-    <p>One phrase that takes one search at 1 credit each time it runs, for {data.monthDays} days. The search builder shows the estimate for yours before you save it.</p>
+    <p>On average in {data.monthDays} days, for one phrase that takes one search at 1 credit each time it runs. The search builder shows the estimate for yours before you save it.</p>
     <Table>
       <thead><tr><th scope="col">It runs</th><th scope="col">Credits a month</th></tr></thead>
       <tbody>

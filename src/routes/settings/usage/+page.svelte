@@ -16,7 +16,7 @@
     <h2 {id}>{label}</h2>
     <p class="total">{count(total)}</p>
     {#if expected > 0}
-      <meter aria-label="{label} by searches" min="0" max={Math.max(used, expected)} value={used}>{count(used)}</meter>
+      <meter aria-label="{label} so far, beside the estimate" min="0" max={Math.max(used, expected)} value={used}>{count(used)}</meter>
       <p>Your running searches are estimated to take {count(expected)} in {month}. Searches took {count(used)} so far.</p>
     {/if}
   </div>
@@ -34,7 +34,7 @@
       {#if usage.credits.perPost > 0}<p>Each X post read takes {usage.credits.perPost} {usage.credits.perPost === 1 ? 'credit' : 'credits'} more than the estimate.</p>{/if}
       {#if usage.replies > 0}<p>Reply ideas took {count(usage.replies)}, outside the estimate.</p>{/if}
     {/if}
-    {@render meter('searches', 'Paid searches', usage.searches.used, usage.searches)}
+    {@render meter('searches', 'Searches on paid engines', usage.searches.used, usage.searches)}
     {#if usage.searches.expected === 0}<p>You have no running searches on paid engines.</p>{/if}
     {#if usage.paused > 0}<p>{usage.paused === 1 ? 'Your paused search is' : `Your ${count(usage.paused)} paused searches are`} not in the estimate.</p>{/if}
     <p>Searches count once their run is done. Previews do not count.</p>
