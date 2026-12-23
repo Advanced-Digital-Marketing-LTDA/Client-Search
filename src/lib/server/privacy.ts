@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -150,6 +150,11 @@ async function workspacesOf(db: Queryable, user: User) {
     .innerJoin(clients, eq(clients.id, clientReports.clientId))
     .where(inArray(clients.workspaceId, workspaceIds))
     .orderBy(asc(clientReports.month), asc(clientReports.clientName));
+  const communityRows = await db
+    .select({ workspaceId: communities.workspaceId, community: communities.key, ordinaryBeforeEachReply: communities.ratio, createdAt: communities.createdAt })
+    .from(communities)
+    .where(inArray(communities.workspaceId, workspaceIds))
+    .orderBy(asc(communities.key));
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
@@ -179,6 +184,7 @@ async function workspacesOf(db: Queryable, user: User) {
     clients: rowsOf(clientRows, workspace.id),
     clientDays: rowsOf(clientDayRows, workspace.id),
     clientReports: rowsOf(reportRows, workspace.id),
+    communities: rowsOf(communityRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),
     billing: rowsOf(billingRows, workspace.id)[0] ?? null,

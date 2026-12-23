@@ -25,6 +25,26 @@ export const workspaces = pgTable('workspaces', {
   previewedAt: timestamp('previewed_at', { withTimezone: true })
 });
 
+/** The most ordinary interactions a user can ask of themselves before each sales reply in a community. */
+export const MOST_ORDINARY = 50;
+
+/** The communities a workspace's finds come from, such as a subreddit, with how much its user takes part in each before replying to sell. */
+export const communities = pgTable(
+  'communities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** Which community it is, such as reddit.com/r/pools: see `communityOf`. */
+    key: text('key').notNull(),
+    /** How many ordinary interactions go before each sales reply. */
+    ratio: integer('ratio').notNull(),
+    createdAt: createdAt()
+  },
+  table => [unique('communities_workspace_key_unique').on(table.workspaceId, table.key), check('communities_ratio', sql`${table.ratio} between 1 and ${sql.raw(String(MOST_ORDINARY))}`)]
+);
+
 /** A public post, job or gig, stored once by its normalised URL and shared by every workspace that finds it. */
 export const finds = pgTable(
   'finds',
@@ -66,12 +86,15 @@ export const workspaceFinds = pgTable(
     savedAt: timestamp('saved_at', { withTimezone: true }),
     /** The search that brought the find to this workspace first; null once that search is deleted. */
     searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
+    /** The community the post is in; null for one in none. */
+    communityId: uuid('community_id').references(() => communities.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     index('workspace_finds_find_id_idx').on(table.findId),
+    index('workspace_finds_community_id_idx').on(table.communityId),
     index('workspace_finds_search_id_idx').on(table.searchId, table.createdAt),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
     check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`),

@@ -1,0 +1,49 @@
+<script lang="ts">
+  import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import { ago } from '#lib/finds.js';
+  import { submitting } from '#lib/forms.js';
+  let { data, form } = $props();
+  let busy = $state(false);
+  let broken = $state<App.Error | null>(null);
+  /** The community whose ratio the last save was refused for. */
+  const refused = $derived(form?.errors?.ratio ? form.values?.community : undefined);
+  const repliesText = (replies: number) => `${replies.toLocaleString('en')} sales ${replies === 1 ? 'reply' : 'replies'}`;
+</script>
+
+<svelte:head><title>Your communities · ClientSearch</title></svelte:head>
+
+<main class="medium">
+  <p><a href="/app">Back to your finds</a></p>
+  <h1>Your communities</h1>
+  <p>The subreddits, groups and social sites your finds come from. People there welcome those who take part, so read each one’s rules and join its ordinary talk before you reply to sell.</p>
+  {#if form?.errors && !form.errors.ratio}<p class="error" role="alert">{form.errors.form ?? form.errors.community}</p>{/if}
+  <BrokenForm error={broken} />
+  {#each data.communities as community (community.id)}
+    <section class="card stack" aria-labelledby="community-{community.id}">
+      <h2 id="community-{community.id}">{community.name}</h2>
+      <p>{community.lastReplyAt ? `${repliesText(community.replies)}, the last ${ago(community.lastReplyAt, data.now)}.` : 'No sales reply marked done yet.'}</p>
+      <p class="actions">
+        <a class="button" href={community.url} target="_blank" rel="noopener noreferrer nofollow">Open {community.name}</a>
+        {#if community.rulesUrl}<a class="button" href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a>{/if}
+      </p>
+      <form method="POST" action="?/ratio" class="actions" {@attach submitting(on => (busy = on), error => (broken = error))}>
+        <input type="hidden" name="community" value={community.id} />
+        <label>
+          Ordinary interactions before each sales reply in {community.name}
+          <input name="ratio" type="number" min="1" max={data.mostOrdinary} required value={refused === community.id ? form?.values?.ratio : community.ratio} aria-invalid={refused === community.id ? 'true' : undefined} aria-describedby={refused === community.id ? 'ratio-error' : undefined} />
+        </label>
+        <button disabled={busy} aria-label="Save the number for {community.name}">Save</button>
+      </form>
+      {#if refused === community.id}<p class="error" id="ratio-error" role="alert">{form?.errors?.ratio}</p>{/if}
+      {#if form?.changed === community.id && !broken}<p class="success" role="status">Saved: {community.ratio} before each sales reply in {community.name}.</p>{/if}
+    </section>
+  {:else}
+    <p>No communities yet. Each subreddit, group or social site one of your finds comes from shows here. <a href="/app/searches">See your searches</a></p>
+  {/each}
+</main>
+
+<style>
+  h2, .button { overflow-wrap: anywhere; }
+  section p { margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+</style>

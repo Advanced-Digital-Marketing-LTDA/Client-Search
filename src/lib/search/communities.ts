@@ -1,0 +1,72 @@
+import { onFilter, type SiteFilter } from './sites.js';
+
+/** A place people post in and expect others to take part before they sell: a subreddit, a group, or a whole site without either. */
+export interface Community {
+  name: string;
+  url: string;
+  /** Its own rules, or those of its site; null for a site whose rules have no public page. */
+  rulesUrl: string | null;
+  /** The part of the web its posts are on. */
+  filter: SiteFilter;
+  /** How many ordinary interactions go before each sales reply there, until the user picks another number. */
+  ratio: number;
+}
+
+/** Reddit's own rule of thumb. */
+const REDDIT_RATIO = 9;
+/** Keeps sales replies at about 17% of what a user writes. */
+const OTHER_RATIO = 5;
+
+/** The sites whose posts are in groups with an address of their own, by the start of that address. */
+const GROUPED = [
+  { domain: 'reddit.com', start: '/r/', name: (group: string) => `r/${group}`, rules: 'about/rules/', ratio: REDDIT_RATIO },
+  { domain: 'facebook.com', start: '/groups/', name: (group: string) => `Facebook group ${group}`, rules: 'about/', ratio: OTHER_RATIO },
+  { domain: 'linkedin.com', start: '/groups/', name: (group: string) => `LinkedIn group ${group}`, rules: '', ratio: OTHER_RATIO }
+] as const;
+
+/** The sites that are one community each. A second domain is another name of the first. */
+const WHOLE = [
+  { domains: ['x.com', 'twitter.com'], name: 'X', rules: 'https://help.x.com/en/rules-and-policies/x-rules' },
+  { domains: ['linkedin.com'], name: 'LinkedIn', rules: 'https://www.linkedin.com/legal/professional-community-policies' },
+  { domains: ['instagram.com'], name: 'Instagram', rules: 'https://transparency.meta.com/policies/community-standards/' },
+  { domains: ['threads.com', 'threads.net'], name: 'Threads', rules: 'https://transparency.meta.com/policies/community-standards/' },
+  { domains: ['bsky.app'], name: 'Bluesky', rules: 'https://bsky.social/about/support/community-guidelines' },
+  { domains: ['news.ycombinator.com'], name: 'Hacker News', rules: 'https://news.ycombinator.com/newsguidelines.html' },
+  { domains: ['quora.com'], name: 'Quora', rules: 'https://help.quora.com/hc/en-us/articles/360000470706-Platform-Policies' },
+  { domains: ['indiehackers.com'], name: 'Indie Hackers', rules: null }
+] as const;
+
+const isOn = (url: URL, domain: string) => onFilter(url, { domain, path: null });
+
+/**
+ * The key of the community a post is in, such as reddit.com/r/pools or x.com, or null for one in none: on a job board or
+ * marketplace, where a pitch is expected, or on another site. A Mastodon server is a community, whatever its address.
+ */
+export function communityKey({ url: link, site }: { url: string; site: string }): string | null {
+  const url = new URL(link);
+  for (const { domain, start } of GROUPED) {
+    if (!isOn(url, domain) || !url.pathname.startsWith(start)) continue;
+    const [group] = url.pathname.slice(start.length).split('/');
+    // Reddit and Facebook take a group's name in any case.
+    if (group) return `${domain}${start}${group.toLowerCase()}`;
+  }
+  const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));
+  if (whole) return whole.domains[0];
+  return site === 'mastodon' ? url.hostname : null;
+}
+
+/** The community a key names. */
+export function communityOf(key: string): Community {
+  const slash = key.indexOf('/');
+  const domain = slash < 0 ? key : key.slice(0, slash);
+  if (slash >= 0) {
+    const grouped = GROUPED.find(each => each.domain === domain && key.startsWith(each.start, slash));
+    if (!grouped) throw new Error(`No community has the key ${key}`);
+    const path = `${key.slice(slash)}/`;
+    const url = new URL(path, `https://www.${domain}`);
+    return { name: grouped.name(key.slice(slash + grouped.start.length)), url: url.href, rulesUrl: new URL(grouped.rules, url).href, filter: { domain, path }, ratio: grouped.ratio };
+  }
+  const url = new URL(`https://${domain}`);
+  const whole = WHOLE.find(({ domains }) => domains[0] === domain);
+  return { name: whole?.name ?? domain, url: url.href, rulesUrl: whole ? whole.rules : new URL('/about', url).href, filter: { domain, path: null }, ratio: OTHER_RATIO };
+}

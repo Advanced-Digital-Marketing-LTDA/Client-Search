@@ -5,10 +5,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
-import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
+import { joinCommunities } from '../communities.js';
+import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
+import { whileHeld } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink } from './plan.js';
@@ -295,5 +297,34 @@ describe('rateFind', () => {
     await db.insert(findRatings).values({ ...rating, searchId: mine.searchId });
     await db.delete(searches).where(eq(searches.id, mine.searchId));
     expect(await db.select().from(findRatings).where(eq(findRatings.workspaceId, mine.workspaceId))).toEqual([]);
+  });
+
+  it('gives each find with the community it is in, one for each workspace, and adds none for a find that expired', async () => {
+    const [first, second] = [await newRecipient(), await newRecipient()];
+    const posts = [newPost(), newPost({ url: `https://old.reddit.com/r/Pools/comments/${randomUUID()}` }), newPost({ url: `https://x.com/ana/status/${randomUUID()}`, site: 'x' }), newPost({ url: `https://www.upwork.com/jobs/${randomUUID()}`, site: 'upwork' })];
+    const expired = newPost({ url: `https://www.quora.com/${randomUUID()}`, site: 'forums' });
+    await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
+    const scores = [first, second].map(recipient => ({ recipient, score: PLAIN_SCORE }));
+    await deliver(db, [...posts, expired].map(post => scoredFind(post, scores)), NOW);
+    for (const { workspaceId } of [first, second]) {
+      const given = await db.select({ url: finds.url, of: communities.workspaceId, key: communities.key }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).leftJoin(communities, eq(communities.id, workspaceFinds.communityId)).where(eq(workspaceFinds.workspaceId, workspaceId));
+      expect(new Map(given.map(({ url, of, key }) => [url, [of, key]]))).toEqual(new Map(posts.map(({ url }, at) => [url, at < 2 ? [workspaceId, 'reddit.com/r/pools'] : at === 2 ? [workspaceId, 'x.com'] : [null, null]])));
+      expect((await db.select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key))).toEqual([{ key: 'reddit.com/r/pools', ratio: 9 }, { key: 'x.com', ratio: 5 }]);
+    }
+  });
+
+  it('adds the same communities as another run at once, whatever order each found them in', async () => {
+    const { workspaceId } = await newRecipient();
+    const waiting = appConnection('clientsearch-communities-waiter');
+    try {
+      const inOrder = (...groups: string[]) => groups.map(group => ({ url: `https://www.reddit.com/r/${group}/`, site: 'reddit', workspaceIds: [workspaceId] }));
+      const later = () => joinCommunities(waiting.db, inOrder('spas', 'pools'));
+      const communityIn = await whileHeld(db, 'clientsearch-communities-waiter', tx => joinCommunities(tx, inOrder('pools')), communities, later, tx => joinCommunities(tx, inOrder('spas')));
+      const rows = await db.select().from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key);
+      expect(rows.map(({ key }) => key)).toEqual(['reddit.com/r/pools', 'reddit.com/r/spas']);
+      expect(inOrder('pools', 'spas').map(post => communityIn(workspaceId, post))).toEqual(rows.map(({ id }) => id));
+    } finally {
+      await waiting.pool.end();
+    }
   });
 });

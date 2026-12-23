@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { waitForCredits } from '../billing/accounts.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
 import type { Database, Queryable } from '../db/client.js';
+import { joinCommunities } from '../communities.js';
 import { single } from '../db/rows.js';
 import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
@@ -381,11 +382,11 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
 }
 
 /** Gives a stored find with its score to the workspaces it was scored for that still exist and do not have it yet, and returns how many got it. */
-async function giveFind(tx: Queryable, { findId, scores }: { findId: string; scores: ScoredFind['scores'] }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<number> {
+async function giveFind(tx: Queryable, { findId, scores, communityIn }: { findId: string; scores: ScoredFind['scores']; communityIn: (workspaceId: string) => string | null }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<number> {
   let given = 0;
   for (const { recipient: { workspaceId, searchId }, score } of scores) {
     if (!kept.workspaces.has(workspaceId)) continue;
-    const added = await tx.insert(workspaceFinds).values({ workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
+    const added = await tx.insert(workspaceFinds).values({ workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null, communityId: communityIn(workspaceId) }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
     if (added.length === 0) continue;
     await tx.insert(findScores).values({ workspaceId, findId, ...score, scoredAt: now });
     given += 1;
@@ -395,22 +396,23 @@ async function giveFind(tx: Queryable, { findId, scores }: { findId: string; sco
 
 /**
  * Stores scored finds once each, leaving out any whose link a retention sweep expired meanwhile, and gives each with its
- * score to the workspaces it was scored for, unless they got it meanwhile. A workspace keeps its finds when their search
+ * score and its community to the workspaces it was scored for, unless they got it meanwhile. A workspace keeps its finds when their search
  * was deleted meanwhile, as it keeps those from before; one deleted itself gets none.
  */
 export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now: Date): Promise<Given> {
   const expired = new Set(await expiredAmong(tx, scored.map(find => find.urlHash)));
   const kept = await keep(tx, scored.flatMap(find => find.scores.map(({ recipient }) => recipient)));
+  const lasting = scored.filter(find => !expired.has(find.urlHash));
+  const communityIn = await joinCommunities(tx, lasting.map(({ url, site, scores }) => ({ url, site, workspaceIds: scores.map(({ recipient }) => recipient.workspaceId).filter(id => kept.workspaces.has(id)) })));
   let given = 0;
-  for (const { url, urlHash, site, title, published, scores } of scored) {
-    if (expired.has(urlHash)) continue;
+  for (const { url, urlHash, site, title, published, scores } of lasting) {
     await tx
       .insert(finds)
       .values({ url, urlHash, site, title: title?.trim() ? title : null, publishedAt: published?.at ?? null, firstSeenAt: now })
       .onConflictDoNothing({ target: finds.urlHash });
     const [stored] = await tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, urlHash));
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);
-    given += await giveFind(tx, { findId: stored.id, scores }, kept, now);
+    given += await giveFind(tx, { findId: stored.id, scores, communityIn: workspaceId => communityIn(workspaceId, { url, site }) }, kept, now);
   }
   return { stored: scored.length - expired.size, given, expired: expired.size };
 }

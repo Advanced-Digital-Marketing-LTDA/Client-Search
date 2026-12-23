@@ -41,7 +41,7 @@ export async function inWorkspace(db: Queryable, userId: string): Promise<boolea
 }
 
 /** The workspace the signed-in user owns, whose searches, finds or plan only they may see and change. A member of another's is refused. */
-export async function ownWorkspace(event: Pick<RequestEvent, 'locals'>, what: 'searches' | 'finds' | 'clients' | 'plan and credits'): Promise<OwnedWorkspace> {
+export async function ownWorkspace(event: Pick<RequestEvent, 'locals'>, what: 'searches' | 'finds' | 'clients' | 'communities' | 'plan and credits'): Promise<OwnedWorkspace> {
   const { user } = signedIn(event);
   const workspace = await ownedWorkspaceOf(webDatabase().db, event.locals.log, user.id);
   if (workspace) return workspace;

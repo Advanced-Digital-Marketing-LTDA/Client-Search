@@ -12,7 +12,7 @@ import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
 import { actionFacts } from '#lib/reports.js';
 import { monthText } from '#lib/text.js';
 import { reportCsv, reportPdf } from '#lib/server/report-files.js';
-import { communityOf, makeReports, type Report } from '#lib/server/reports.js';
+import { groupOf, makeReports, type Report } from '#lib/server/reports.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
 import { appConnection } from '#lib/server/testing/database.js';
 import { newFind } from '#lib/server/testing/finds.js';
@@ -408,18 +408,18 @@ describe('reportCsv', () => {
   });
 });
 
-describe('communityOf', () => {
+describe('groupOf', () => {
   it.each([
     ['https://www.reddit.com/r/pools/comments/1/x', 'r/pools'],
     ['https://reddit.com/r/pools', 'r/pools'],
-    ['https://www.facebook.com/groups/123/posts/4', 'groups/123'],
-    ['https://www.linkedin.com/groups/9/', 'groups/9'],
+    ['https://www.facebook.com/groups/123/posts/4', 'Facebook group 123'],
+    ['https://www.linkedin.com/groups/9/', 'LinkedIn group 9'],
     ['https://www.reddit.com/user/pools', null],
     ['https://www.reddit.com/r/', null],
     ['https://notreddit.com/r/pools', null],
     ['https://www.facebook.com/r/pools', null],
     ['https://news.ycombinator.com/item?id=1', null]
-  ])('of %s is %s', (url, community) => {
-    expect(communityOf(url)).toBe(community);
+  ])('of %s is %s', (url, group) => {
+    expect(groupOf(url)).toBe(group);
   });
 });

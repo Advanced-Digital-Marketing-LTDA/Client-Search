@@ -10,7 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -109,6 +109,7 @@ describe('accountExport', () => {
     const [mine, theirs, best] = await db.insert(clients).values([{ ...client, workspaceId, nextAt: farOff }, { ...client, name: 'Theirs', workspaceId: elsewhere, nextAt: farOff }, { ...client, name: 'Best', workspaceId, nextAt: farOff, createdAt: new Date(now.getTime() + 1_000) }]).returning({ id: clients.id });
     for (const { id: clientId } of [mine!, theirs!]) await db.insert(clientDays).values({ clientId, day: '2026-12-21', wanted: 2, picked: 1 });
     await db.insert(clientTasks).values([{ workspaceId, findId: find.id, clientId: mine!.id, day: '2026-12-21' }, { workspaceId: elsewhere, findId: find.id, clientId: theirs!.id, day: '2026-12-21' }]);
+    await db.insert(communities).values([{ workspaceId, key: 'x.com', ratio: 5, createdAt: now }, { workspaceId, key: 'reddit.com/r/pools', ratio: 12, createdAt: now }, { workspaceId: elsewhere, key: 'quora.com', ratio: 5 }]);
     await db.insert(clientReports).values([{ clientId: mine!.id, clientName: 'Acme then', month: '2026-11-01', shareKey: randomUUID(), createdAt: now }, { clientId: best!.id, clientName: 'Best', month: '2026-12-01', createdAt: now }, { clientId: theirs!.id, clientName: 'Theirs', month: '2026-12-01', createdAt: now }]);
     const bid = { findId: find.id, type: 'bid', doneAt: used, day: '2026-12-21' } as const;
     await db.insert(actions).values([{ ...bid, workspaceId, clientId: best!.id, ownUrl: 'https://pools.example/bid' }, { ...bid, workspaceId: elsewhere, clientId: theirs!.id, ownUrl: 'https://theirs.example' }]);
@@ -182,6 +183,7 @@ describe('accountExport', () => {
           clients: [client, { ...client, name: 'Best', createdAt: new Date(now.getTime() + 1_000) }],
           clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }],
           clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true }, { client: 'Best', month: '2026-12-01', createdAt: now, shared: false }],
+          communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, createdAt: now }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: used, doneAs: 'bid', doneFor: 'Best', ownUrl: 'https://pools.example/bid' }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
