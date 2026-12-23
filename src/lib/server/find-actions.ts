@@ -53,7 +53,7 @@ export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>
   const form = await readForm(event.request, actionForm);
   if (!form.ok) return form.failure;
   const { type, client, link } = form.data;
-  const marked = await markDone(webDatabase().db, event.locals.log, workspace.id, findId, { type, clientId: client, ownUrl: link }, new Date());
+  const marked = await markDone({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, { workspaceId: workspace.id, findId }, { type, clientId: client, ownUrl: link });
   if (marked === 'done') return { did: 'done' as const };
   event.locals.log.warn({ workspaceId: workspace.id, findId, clientId: client, why: marked }, 'Find not marked done');
   return marked === 'no-client' ? fieldError(409, 'client', 'That client is not there any more. Reload the page and pick another.', { type, link: link ?? '' }) : formError(404, GONE);

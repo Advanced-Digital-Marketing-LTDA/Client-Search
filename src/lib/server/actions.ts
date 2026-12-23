@@ -2,6 +2,7 @@ import { and, eq, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
+import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, actionType, clients, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 
@@ -36,11 +37,17 @@ export interface DoneFields {
   ownUrl: string | null;
 }
 
+/** A workspace's find. */
+export interface OwnFind {
+  workspaceId: string;
+  findId: string;
+}
+
 /**
  * Marks a workspace's find done now, or changes what was said of it and keeps when it was done. Refused as 'no-find' or
  * 'no-client' when the workspace has no such find or client. The logs never hold the link.
  */
-export async function markDone(db: Queryable, logger: Logger, workspaceId: string, findId: string, { type, clientId, ownUrl }: DoneFields, now: Date): Promise<'done' | 'no-find' | 'no-client'> {
+export async function markDone({ db, logger, now }: Books, { workspaceId, findId }: OwnFind, { type, clientId, ownUrl }: DoneFields): Promise<'done' | 'no-find' | 'no-client'> {
   const result = await db.transaction(async tx => {
     // Before the client and the find, as everywhere, so this and the deletion of the account cannot deadlock.
     await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');

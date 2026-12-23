@@ -181,8 +181,8 @@ describe('sweepRetention', () => {
       const { id: workspaceId } = await newWorkspace(db);
       const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
       await db.insert(workspaceFinds).values({ workspaceId, findId });
-      const done = (tx: Queryable) => markDone(tx, quiet(), workspaceId, findId, { type: 'comment', clientId: null, ownUrl: null }, NOW);
-      expect(await whileHeld(db, 'clientsearch-retention-waiter', done, workspaceFinds, () => sweepRetention(sweeper.db, quiet(), NOW))).toMatchObject({ unsavedFinds: 0, finds: 0 });
+      const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
+      expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: workspaceFinds, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ unsavedFinds: 0, finds: 0 });
       expect(await db.select({ findId: actions.findId }).from(actions).where(eq(actions.workspaceId, workspaceId))).toEqual([{ findId }]);
     } finally {
       await sweeper.pool.end();
