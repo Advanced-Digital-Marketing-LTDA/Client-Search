@@ -95,6 +95,9 @@ function isUnreadable(logger: Logger, sealKey: Buffer, workspaceId: string, prov
   return false;
 }
 
+/** A saved key that no longer opens or fits its provider: it works again only once the workspace saves it again. */
+export class UnreadableKey extends Error {}
+
 /** Decrypts a saved key and checks it still fits its provider. */
 function openSaved(logger: Logger, sealKey: Buffer, workspaceId: string, provider: ProviderId, sealed: Buffer): Credentials {
   const name = PROVIDERS[provider].name;
@@ -103,12 +106,12 @@ function openSaved(logger: Logger, sealKey: Buffer, workspaceId: string, provide
     text = open(sealKey, sealed, contextOf(workspaceId, provider)).toString('utf8');
   } catch (cause) {
     logger.error({ workspaceId, provider, err: cause }, 'Provider key could not be decrypted');
-    throw new Error(`The ${name} key of workspace ${workspaceId} could not be decrypted; PROVIDER_KEY_ENCRYPTION_KEY may have changed`, { cause });
+    throw new UnreadableKey(`The ${name} key of workspace ${workspaceId} could not be decrypted; PROVIDER_KEY_ENCRYPTION_KEY may have changed`, { cause });
   }
   // The parser's own error quotes the text it could not read, which is the key, so only the reason is kept.
   const doesNotFit = (reason: string, cause?: z.ZodError): never => {
     logger.error({ workspaceId, provider, reason, err: cause }, 'Provider key holds values that do not fit the provider');
-    throw new Error(`The ${name} key of workspace ${workspaceId} holds values that do not fit the provider; save it again`, { cause });
+    throw new UnreadableKey(`The ${name} key of workspace ${workspaceId} holds values that do not fit the provider; save it again`, { cause });
   };
   let values: unknown;
   try {

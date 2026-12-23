@@ -34,7 +34,7 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
 | `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
-| The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider. |
+| The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |
 
 ## Sign-in and email
 
@@ -77,7 +77,7 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `BRAVE_API_KEY` | Brave | Second index |
 | `TAVILY_API_KEY` | Tavily | Second index |
 | `EXA_API_KEY` | Exa | Industry forums by path |
-| `ANTHROPIC_API_KEY` | Anthropic | Scoring and reply ideas |
+| `ANTHROPIC_API_KEY` | Anthropic | Scoring and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
 | `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts |
 
 A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.

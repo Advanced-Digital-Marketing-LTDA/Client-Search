@@ -1,3 +1,4 @@
+import { CLAUDE_ENDPOINT } from '#lib/server/ai/claude.js';
 import { runCommand } from '#lib/server/cli.js';
 import { loadWorkerEnv } from '#lib/server/env.js';
 import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
@@ -19,8 +20,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
-  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS };
-  const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, mode: runner.keys.mode };
+  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
+  const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
   const clock = () => new Date();
   return runWorkerProcess(
     env,

@@ -15,7 +15,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings): Record<string
       await sweepRetention(db, logger, now, signal);
     },
     [DISPATCH_JOB]: async (_payload, { logger, now }) => {
-      await dispatchRuns(db, logger, runner.keys.mode, now);
+      await dispatchRuns(db, logger, runner.keys, now);
     },
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context)
   };

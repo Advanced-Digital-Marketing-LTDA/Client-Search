@@ -7,9 +7,10 @@ import { resetPassword } from './auth/flows.js';
 import { createSession, endAllSessions, readSession } from './auth/sessions.js';
 import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
-import { accessLogs, creditEntries, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
+import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
 import { appConnection } from './testing/database.js';
@@ -76,10 +77,24 @@ describe('accountExport', () => {
     ]);
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
-    const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' }, now);
+    const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' }, now);
     // Paused, so the runner's tests, which dispatch every search due by their own dates, leave it alone.
     await db.update(searches).set({ pausedAt: now }).where(eq(searches.id, searchId));
     const [saved] = await db.select({ createdAt: searches.createdAt }).from(searches).where(eq(searches.id, searchId));
+    const unscored = await newFind(db);
+    await db.insert(workspaceFinds).values({ workspaceId, findId: unscored.id });
+    await db.update(finds).set({ firstSeenAt: new Date(find.firstSeenAt.getTime() + 1_000) }).where(eq(finds.id, unscored.id));
+    const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', scoredAt: now } as const;
+    await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
+    expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
+    // Another workspace's scores and ratings of the same finds are not this account's.
+    const { id: elsewhere } = await newWorkspace(db);
+    const [theirSearch] = await db.insert(searches).values({ workspaceId: elsewhere, name: 'Theirs', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: now }).returning({ id: searches.id });
+    for (const findId of [find.id, unscored.id]) {
+      await db.insert(workspaceFinds).values({ workspaceId: elsewhere, findId });
+      await db.insert(findScores).values({ workspaceId: elsewhere, findId, ...score, summary: 'Theirs.' });
+      await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
+    }
     const granted = new Date(now.getTime() - 60_000);
     await db.insert(creditEntries).values([
       { workspaceId, amount: 2000, reason: 'monthly plan', createdAt: granted },
@@ -109,8 +124,9 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          searches: [{ name: 'Pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', createdAt: saved!.createdAt, pausedAt: now }],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now }],
+          searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', createdAt: saved!.createdAt, pausedAt: now }],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score }, expect.objectContaining({ url: unscored.url, type: null, intent: null, summary: null, scoredAt: null })],
+          ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', createdAt: granted },
             { amount: -1, reason: 'search run', createdAt: now }
@@ -147,7 +163,7 @@ describe('accountExport', () => {
     ];
     for (const secret of secrets) expect(text).not.toContain(secret);
     expect(await eventsOf(user.id, 'data_exported')).toMatchObject([{ succeeded: true, createdAt: now }]);
-    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 1 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Account data exported', userId: user.id, workspaces: 1, finds: 2 });
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

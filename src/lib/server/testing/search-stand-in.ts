@@ -27,16 +27,19 @@ export interface SearchStandIn {
   endpoints: SearchEndpoints;
   /** Queues the next answer for a path; each request takes the oldest queued one, and a path with none answers 404. */
   answer: (path: string, answer: Answer) => void;
+  /** Answers each request to a path that has no answer queued with what `respond` makes of it. */
+  respond: (path: string, respond: (request: Received) => Answer) => void;
   received: () => Received[];
   close: () => Promise<void>;
 }
 
 /**
  * A real HTTP server on this machine that answers each request with what a test queued for its path and keeps what it
- * received: the local stand-in for the search providers in tests.
+ * received: the local stand-in for the search providers, and for Claude, in tests.
  */
 export async function startSearchStandIn(): Promise<SearchStandIn> {
   const queued = new Map<string, Answer[]>();
+  const responders = new Map<string, (request: Received) => Answer>();
   const received: Received[] = [];
   const server = createServer((request, response) => {
     let body = '';
@@ -44,8 +47,9 @@ export async function startSearchStandIn(): Promise<SearchStandIn> {
     request.on('data', chunk => (body += chunk));
     request.on('end', () => {
       const url = new URL(request.url ?? '/', 'http://stand-in');
-      received.push({ method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body });
-      const next = queued.get(url.pathname)?.shift();
+      const arrived = { method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body };
+      received.push(arrived);
+      const next = queued.get(url.pathname)?.shift() ?? responders.get(url.pathname)?.(arrived);
       if (!next) {
         response.writeHead(404, { 'content-type': 'text/plain' }).end(`nothing queued for ${url.pathname}`);
         return;
@@ -81,6 +85,7 @@ export async function startSearchStandIn(): Promise<SearchStandIn> {
       exa: at('/exa/search')
     },
     answer: (path, answer) => queued.set(path, [...(queued.get(path) ?? []), answer]),
+    respond: (path, respond) => responders.set(path, respond),
     received: () => [...received],
     close: () =>
       new Promise<void>((resolve, reject) => {

@@ -7,7 +7,7 @@ import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, creditEntries, emailTokens, finds, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -40,9 +40,8 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspaceId: string): Omit<T, 'workspaceId'>[] =>
   rows.filter(row => row.workspaceId === workspaceId).map(({ workspaceId: _workspace, ...rest }) => rest);
 
-/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
-export async function accountExport(deps: AuthDeps, user: User) {
-  const { db } = deps;
+/** The user's workspaces with what each holds. */
+async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
     .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt })
     .from(memberships)
@@ -62,12 +61,26 @@ export async function accountExport(deps: AuthDeps, user: User) {
           status: workspaceFinds.status,
           notes: workspaceFinds.notes,
           valueWonCents: workspaceFinds.valueWonCents,
-          savedAt: workspaceFinds.savedAt
+          savedAt: workspaceFinds.savedAt,
+          type: findScores.type,
+          intent: findScores.intent,
+          summary: findScores.summary,
+          location: findScores.location,
+          budget: findScores.budget,
+          scoredAt: findScores.scoredAt
         })
         .from(workspaceFinds)
         .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+        .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
         .where(inArray(workspaceFinds.workspaceId, workspaceIds))
         .orderBy(asc(finds.firstSeenAt));
+  const ratingRows = await db
+    .select({ workspaceId: findRatings.workspaceId, search: searches.name, url: finds.url, relevant: findRatings.relevant, ratedAt: findRatings.ratedAt })
+    .from(findRatings)
+    .innerJoin(searches, eq(searches.id, findRatings.searchId))
+    .innerJoin(finds, eq(finds.id, findRatings.findId))
+    .where(inArray(findRatings.workspaceId, workspaceIds))
+    .orderBy(asc(findRatings.ratedAt));
   // Which providers each workspace saved a key for, and when; never the keys themselves.
   const keyRows = await db
     .select({ workspaceId: providerKeys.workspaceId, provider: providerKeys.provider, savedAt: providerKeys.savedAt })
@@ -75,7 +88,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
     .from(searches)
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
@@ -89,6 +102,21 @@ export async function accountExport(deps: AuthDeps, user: User) {
     .from(usageDays)
     .where(inArray(usageDays.workspaceId, workspaceIds))
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  return workspaceRows.map(workspace => ({
+    ...workspace,
+    providerKeys: rowsOf(keyRows, workspace.id),
+    searches: rowsOf(searchRows, workspace.id),
+    finds: rowsOf(findRows, workspace.id),
+    ratings: rowsOf(ratingRows, workspace.id),
+    credits: rowsOf(creditRows, workspace.id),
+    usage: rowsOf(usageRows, workspace.id)
+  }));
+}
+
+/** Everything ClientSearch holds about the user and their workspaces, as a copy they can keep or move (LGPD art. 18, II and V). */
+export async function accountExport(deps: AuthDeps, user: User) {
+  const { db } = deps;
+  const held = await workspacesOf(db, user);
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
   const codes = single(
@@ -109,14 +137,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     },
-    workspaces: workspaceRows.map(workspace => ({
-      ...workspace,
-      providerKeys: rowsOf(keyRows, workspace.id),
-      searches: rowsOf(searchRows, workspace.id),
-      finds: rowsOf(findRows, workspace.id),
-      credits: rowsOf(creditRows, workspace.id),
-      usage: rowsOf(usageRows, workspace.id)
-    })),
+    workspaces: held,
     sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
     twoFactor: {
       authenticatorApp: totp ?? null,
@@ -133,7 +154,7 @@ export async function accountExport(deps: AuthDeps, user: User) {
     accessLog: await db.select({ ip: accessLogs.ip, method: accessLogs.method, route: accessLogs.route, createdAt: accessLogs.createdAt }).from(accessLogs).where(eq(accessLogs.userId, user.id)).orderBy(asc(accessLogs.id))
   };
   await recordEvent(db, deps.logger, deps.context, { event: 'data_exported', succeeded: true, userId: user.id, at: deps.now });
-  deps.logger.debug({ userId: user.id, workspaces: result.workspaces.length, finds: findRows.length }, 'Account data exported');
+  deps.logger.debug({ userId: user.id, workspaces: held.length, finds: held.reduce((sum, workspace) => sum + workspace.finds.length, 0) }, 'Account data exported');
   return result;
 }
 

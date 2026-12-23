@@ -139,6 +139,7 @@ function connection(options: JetstreamOptions, socket: WebSocket, cursor: number
     };
     // Started before the socket opens, so a connection that never opens is given up on too.
     const idle = setTimeout(() => {
+      if (options.signal.aborted) return;
       logger.warn({ source: 'bluesky', idleMs: options.idleMs }, 'Bluesky stream went quiet');
       socket.close(QUIET, 'quiet');
     }, options.idleMs);

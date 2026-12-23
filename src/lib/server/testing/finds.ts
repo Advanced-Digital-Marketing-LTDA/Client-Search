@@ -7,6 +7,11 @@ export function randomHash(): string {
   return randomBytes(32).toString('hex');
 }
 
+/** A random word of lower-case letters, so no part of it reads as a phone number. */
+export function randomWord(): string {
+  return Array.from(randomBytes(10), byte => String.fromCodePoint(97 + (byte % 26))).join('');
+}
+
 /** A find with a unique link, first seen now unless a time is given. */
 export async function newFind(db: Database, { urlHash = randomHash(), firstSeenAt }: { urlHash?: string; firstSeenAt?: Date } = {}) {
   const [row] = await db

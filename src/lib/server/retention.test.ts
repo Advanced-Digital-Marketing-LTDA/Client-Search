@@ -5,7 +5,7 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, emailTokens, expiredFinds, finds, jobs, jobSchedules, rateLimits, securityEvents, securityIncidents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, rateLimits, searches, securityEvents, securityIncidents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
 import { enqueueDueSchedules, saveSchedule } from './jobs/schedules.js';
@@ -15,6 +15,7 @@ import { withOnlyOwnRows } from './testing/jobs.js';
 import { newFind, newWorkspace, randomHash } from './testing/finds.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
+import { CLAUDE_ENDPOINT } from './ai/claude.js';
 import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
@@ -22,7 +23,7 @@ import { createLogger } from './log.js';
 import { FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 // The retention job calls no provider, so the runner's settings are never read here.
-const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS };
+const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 
@@ -98,6 +99,10 @@ describe('sweepRetention', () => {
       { workspaceId: first.id, findId: atCutoff.id },
       { workspaceId: first.id, findId: recent.id }
     ]);
+    const [rating] = await db.insert(searches).values({ workspaceId: first.id, name: 'Pools', offer: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: NOW }).returning();
+    const scoredFinds = [unsavedOnly.id, recent.id];
+    await db.insert(findScores).values(scoredFinds.map(findId => ({ workspaceId: first.id, findId, type: 'request' as const, intent: 80, summary: 'Wants a pool.', scoredAt: daysBefore(100) })));
+    await db.insert(findRatings).values(scoredFinds.map(findId => ({ searchId: rating!.id, workspaceId: first.id, findId, relevant: true, ratedAt: daysBefore(100) })));
 
     const kind = `retention-test-${user.id}`;
     const job = (status: 'queued' | 'done' | 'failed', finishedAt: Date | null) => ({ kind, payload: {}, status, runAt: daysBefore(FINISHED_JOB_DAYS + 40), maxAttempts: 1, finishedAt });
@@ -127,6 +132,9 @@ describe('sweepRetention', () => {
 
     const held = await db.select({ workspaceId: workspaceFinds.workspaceId, findId: workspaceFinds.findId }).from(workspaceFinds).where(inArray(workspaceFinds.workspaceId, [first.id, second.id]));
     expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${recent.id}`]));
+    // What Claude said of a find and how it was rated go with it.
+    expect(await db.select({ findId: findScores.findId }).from(findScores).where(eq(findScores.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
+    expect(await db.select({ findId: findRatings.findId }).from(findRatings).where(eq(findRatings.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     const all = [savedSomewhere, unsavedOnly, heldByNobody, atCutoff, recent];
     expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, atCutoff.id, recent.id]));
     const expired = await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, all.map(find => find.urlHash)));

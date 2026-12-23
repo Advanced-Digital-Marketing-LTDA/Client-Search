@@ -3,19 +3,19 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { creditEntries, expiredFinds, finds, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
+import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
-import type { KeySettings } from '../providers/keys.js';
+import { resolveProviderKey, UnreadableKey, type KeySettings } from '../providers/keys.js';
 import { keySourceFor } from '../providers/registry.js';
-import type { Found, SearchEndpoints } from '../search/adapter.js';
+import type { SearchEndpoints } from '../search/adapter.js';
 import { ADAPTERS, searchProvider, siteGroups } from '../search/run.js';
-import type { SiteId } from '../search/sites.js';
 import { isoDay } from '../search/window.js';
 import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
-import type { FreeSourceId, SourceEndpoints } from '../sources/source.js';
-import { creditsFor, findLink, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot } from './plan.js';
+import type { SourceEndpoints } from '../sources/source.js';
+import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot } from './plan.js';
+import { expiredAmong, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
 export const RUN_JOB = 'search-run';
@@ -29,16 +29,13 @@ export const RUN_ERROR_LIMIT = 500;
 /** The reason of the credits a run sets aside while it calls its provider; they become its charge or are given back. */
 export const HOLD_REASON = 'search run hold';
 
-/** What runs need beyond the database: whose keys to call providers with, and where those and the free sources are. */
+/** What runs need beyond the database: whose keys to call providers with, and where those, the free sources and Claude are. */
 export interface RunnerSettings {
   keys: KeySettings;
   endpoints: SearchEndpoints;
   sources: SourceEndpoints;
-}
-
-/** A post a run or the live stream found, with the site or free source it is on. */
-export interface Delivered extends Omit<Found, 'snippet'> {
-  site: SiteId | FreeSourceId;
+  /** Where Claude, which scores the finds, is called. */
+  claude: string;
 }
 
 const runJobKey = (runId: string) => `${RUN_JOB}:${runId}`;
@@ -65,6 +62,22 @@ export interface Recipient {
   workspaceId: string;
   searchId: string;
   charged: boolean;
+  /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
+  claudeKey: string;
+  ownClaudeKey: boolean;
+}
+
+/** The key a workspace's finds are scored on, or null, after logging, when it has none that can be read. */
+async function claudeKeyOf(db: Queryable, logger: Logger, keys: KeySettings, queryId: string, workspaceId: string): Promise<Pick<Recipient, 'claudeKey' | 'ownClaudeKey'> | null> {
+  try {
+    const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
+    if (key?.credentials.apiKey !== undefined) return { claudeKey: key.credentials.apiKey, ownClaudeKey: key.source === 'workspace' };
+    logger.warn({ queryId, workspaceId }, 'Run left out a workspace: it has no Claude key to score finds with');
+  } catch (err) {
+    if (!(err instanceof UnreadableKey)) throw err;
+    logger.error({ queryId, workspaceId, err }, 'Run left out a workspace: its Claude key cannot be read');
+  }
+  return null;
 }
 
 /** A workspace's credits: its grants less its charges. */
@@ -98,24 +111,52 @@ async function setAside(db: Queryable, logger: Logger, queryId: string, workspac
   return true;
 }
 
-/**
- * The workspaces a run of the query is for: each with a search on it that is not paused, or only `searchId`'s for a
- * first run. A workspace whose run takes credits and that holds fewer than the run's fewest is left out, and so is a
- * workspace on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
- * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
- * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
- */
-export async function recipientsOf(db: Queryable, logger: Logger, mode: KeySettings['mode'], query: Query, searchId: string | null, hold: Hold | null = null): Promise<Recipient[]> {
-  const linked = await db
+/** What a run of a query is made with: the keys its workspaces run on, and the run to set credits aside for, if any. */
+interface Taking {
+  db: Queryable;
+  logger: Logger;
+  keys: KeySettings;
+  query: Query;
+  hold: Hold | null;
+}
+
+/** The searches on the query that are not paused, or only `searchId`, oldest first, with whose they are. */
+const linkedTo = (db: Queryable, query: Query, searchId: string | null) =>
+  db
     .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))
     .where(and(eq(searchQueries.queryId, query.id), isNull(searches.pausedAt), searchId === null ? undefined : eq(searches.id, searchId)))
     .orderBy(asc(searches.createdAt), asc(searches.id));
+
+/** The workspace of a search on the query as one its run is for, or null, after logging why, when it cannot take the run. */
+async function recipientOf({ db, logger, keys, query, hold }: Taking, link: Awaited<ReturnType<typeof linkedTo>>[number]): Promise<Recipient | null> {
   const { provider } = query;
+  const { workspaceId, searchId } = link;
   // Free sources cost nothing and need no key, so every workspace on one takes its runs.
+  const source = isFreeSource(provider) ? null : keySourceFor(keys.mode, link.lifetimeAt !== null, provider);
+  if (query.workspaceId === null && source === 'workspace') {
+    logger.warn({ queryId: query.id, workspaceId, searchId }, 'Run left out a workspace: its plan uses its own key, so its search must be saved again to run on it');
+    return null;
+  }
+  const claude = await claudeKeyOf(db, logger, keys, query.id, workspaceId);
+  if (claude === null) return null;
+  const charged = keys.mode === 'hosted' && source === 'app';
   const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites).length);
+  if (charged && !(await setAside(db, logger, query.id, workspaceId, least, hold))) return null;
+  return { workspaceId, searchId, charged, ...claude };
+}
+
+/**
+ * The workspaces a run of the query is for: each with a search on it that is not paused, or only `searchId`'s for a
+ * first run. A workspace with no Claude key to score finds with is left out. So is one whose run takes credits and that
+ * holds fewer than the run's fewest, and one on a query of the app's keys whose plan now uses its own key; each is logged. Given a run to hold for, it
+ * locks the workspaces and sets each charged one's fewest credits aside for that run, so runs made at the same time
+ * cannot spend the same credits, adding each hold's id to `ids`; call it in a transaction then.
+ */
+export async function recipientsOf(db: Queryable, logger: Logger, keys: KeySettings, query: Query, searchId: string | null, hold: Hold | null = null): Promise<Recipient[]> {
+  const linked = await linkedTo(db, query, searchId);
   // Locked in one order, so two runs for the same workspaces wait for each other rather than deadlock.
   if (hold !== null && linked.length > 0)
     await db
@@ -124,23 +165,13 @@ export async function recipientsOf(db: Queryable, logger: Logger, mode: KeySetti
       .where(inArray(workspaces.id, linked.map(link => link.workspaceId)))
       .orderBy(asc(workspaces.id))
       .for('no key update');
-  const recipients: Recipient[] = [];
+  const recipients = new Map<string, Recipient>();
   for (const link of linked) {
-    if (recipients.some(each => each.workspaceId === link.workspaceId)) continue;
-    if (isFreeSource(provider)) {
-      recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, charged: false });
-      continue;
-    }
-    const source = keySourceFor(mode, link.lifetimeAt !== null, provider);
-    if (query.workspaceId === null && source !== 'app') {
-      logger.warn({ queryId: query.id, workspaceId: link.workspaceId, searchId: link.searchId }, 'Run left out a workspace: its plan uses its own key, so its search must be saved again to run on it');
-      continue;
-    }
-    const charged = mode === 'hosted' && source === 'app';
-    if (charged && !(await setAside(db, logger, query.id, link.workspaceId, least, hold))) continue;
-    recipients.push({ workspaceId: link.workspaceId, searchId: link.searchId, charged });
+    if (recipients.has(link.workspaceId)) continue;
+    const recipient = await recipientOf({ db, logger, keys, query, hold }, link);
+    if (recipient !== null) recipients.set(link.workspaceId, recipient);
   }
-  return recipients;
+  return [...recipients.values()];
 }
 
 /** Queues a run's job in the same transaction that records the run, so neither is kept without the other. */
@@ -163,17 +194,10 @@ export interface DispatchCounts {
   unused: number;
 }
 
-/**
- * Records and queues the runs that are due: each query whose time has come and that has no run going, from where its
- * last run left off, and the first run of each new search link over the search's look-back. A query no workspace can
- * take a run of is moved to its next time without one. A run whose job failed for good is marked failed and gives back
- * the credits it set aside, so its query runs again and covers the span. A first run that failed is queued again once a
- * run of its query's frequency has passed. A query no search runs any more is deleted. Each query is dispatched on its own:
- * one that fails is logged and the rest go on, and the call then throws.
- */
-export async function dispatchRuns(db: Database, logger: Logger, mode: KeySettings['mode'], now: Date): Promise<DispatchCounts> {
+/** Marks failed the runs whose job ended without finishing them, gives back the credits they set aside, and returns how many there were. */
+function failLostRuns(db: Database, logger: Logger, now: Date): Promise<number> {
   const jobOfRun = sql`${jobs.dedupeKey} = ${RUN_JOB} || ':' || ${queryRuns.id}`;
-  const lost = await db.transaction(async tx => {
+  return db.transaction(async tx => {
     const ended = await tx
       .update(queryRuns)
       .set({
@@ -188,51 +212,21 @@ export async function dispatchRuns(db: Database, logger: Logger, mode: KeySettin
       if (run.searchId !== null) await reopenFirstRun(tx, run.searchId, run.queryId);
       logger.error({ runId: run.id, queryId: run.queryId, searchId: run.searchId, error: run.error, released }, 'Run failed: its job ended without finishing it');
     }
-    return ended;
+    return ended.length;
   });
-  const unused = await db
-    .delete(queries)
-    .where(sql`not exists (select 1 from ${searchQueries} where ${searchQueries.queryId} = ${queries.id})`)
-    .returning({ id: queries.id });
-  const counts: DispatchCounts = { runs: 0, backfills: 0, skipped: 0, lost: lost.length, unused: unused.length };
-  const failures: unknown[] = [];
-  const due = await db
+}
+
+/** The queries whose next run is due and that have no run going. */
+const dueQueries = (db: Database, now: Date) =>
+  db
     .select()
     .from(queries)
     .where(and(lte(queries.nextRunAt, now), ne(queries.provider, LIVE_SOURCE), sql`not exists (select 1 from ${queryRuns} where ${queryRuns.queryId} = ${queries.id} and ${queryRuns.searchId} is null and ${queryRuns.status} = 'started')`))
     .orderBy(asc(queries.nextRunAt));
-  for (const query of due) {
-    try {
-      await db.transaction(async tx => {
-        const [locked] = await tx.select({ nextRunAt: queries.nextRunAt }).from(queries).where(eq(queries.id, query.id)).for('update');
-        if (!locked || locked.nextRunAt > now) {
-          logger.debug({ queryId: query.id }, 'Run not queued: the query was deleted or moved on meanwhile');
-          return;
-        }
-        await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
-        if ((await recipientsOf(tx, logger, mode, query, null)).length === 0) {
-          counts.skipped += 1;
-          logger.debug({ queryId: query.id }, 'Run skipped: no search on the query can take it');
-          return;
-        }
-        const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
-        if (query.coveredUntil < earliest) logger.warn({ queryId: query.id, coveredUntil: query.coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
-        const since = query.coveredUntil < earliest ? earliest : query.coveredUntil;
-        if (since >= now) {
-          counts.skipped += 1;
-          logger.debug({ queryId: query.id, coveredUntil: query.coveredUntil }, 'Run skipped: the query has covered up to now');
-          return;
-        }
-        const runId = await recordRun(tx, logger, { queryId: query.id, searchId: null, since, until: now }, now);
-        counts.runs += 1;
-        logger.debug({ queryId: query.id, runId, since, until: now }, 'Run queued');
-      });
-    } catch (err) {
-      logger.error({ queryId: query.id, err }, 'Run could not be queued');
-      failures.push(err);
-    }
-  }
-  const backfills = await db
+
+/** The search links whose first run was not queued yet, and when it last failed. */
+const waitingFirstRuns = (db: Database, now: Date) =>
+  db
     .select({
       searchId: searchQueries.searchId,
       joinedAt: searchQueries.joinedAt,
@@ -244,89 +238,178 @@ export async function dispatchRuns(db: Database, logger: Logger, mode: KeySettin
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(queries, eq(queries.id, searchQueries.queryId))
     .where(and(isNull(searchQueries.backfilledAt), isNull(searches.pausedAt), lte(searchQueries.joinedAt, now), ne(queries.provider, LIVE_SOURCE)));
-  for (const link of backfills) {
-    // A first run that failed for good is tried again as often as its query runs, not at every dispatch.
-    if (link.lastFailedAt !== null && now.getTime() - link.lastFailedAt.getTime() < FREQUENCY_MS[link.query.frequency]) {
-      counts.skipped += 1;
-      logger.debug({ queryId: link.query.id, searchId: link.searchId, lastFailedAt: link.lastFailedAt }, 'First run waits: it failed less than a run apart ago');
-      continue;
-    }
+
+/** What a dispatch goes by. */
+interface Dispatch {
+  logger: Logger;
+  keys: KeySettings;
+  now: Date;
+}
+/** What came of a run that was due: which count it adds to, or null when another dispatch took it. */
+type Dispatched = 'runs' | 'backfills' | 'skipped' | null;
+
+/** Queues a due query's run, from where its last one left off, and moves the query to its next time. */
+async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Query): Promise<Dispatched> {
+  const [locked] = await tx.select({ nextRunAt: queries.nextRunAt }).from(queries).where(eq(queries.id, query.id)).for('update');
+  if (!locked || locked.nextRunAt > now) {
+    logger.debug({ queryId: query.id }, 'Run not queued: the query was deleted or moved on meanwhile');
+    return null;
+  }
+  await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
+  if ((await recipientsOf(tx, logger, keys, query, null)).length === 0) {
+    logger.debug({ queryId: query.id }, 'Run skipped: no search on the query can take it');
+    return 'skipped';
+  }
+  const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
+  if (query.coveredUntil < earliest) logger.warn({ queryId: query.id, coveredUntil: query.coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
+  const since = query.coveredUntil < earliest ? earliest : query.coveredUntil;
+  if (since >= now) {
+    logger.debug({ queryId: query.id, coveredUntil: query.coveredUntil }, 'Run skipped: the query has covered up to now');
+    return 'skipped';
+  }
+  const runId = await recordRun(tx, logger, { queryId: query.id, searchId: null, since, until: now }, now);
+  logger.debug({ queryId: query.id, runId, since, until: now }, 'Run queued');
+  return 'runs';
+}
+
+/** Queues the first run of a search link, unless it has to wait. */
+async function queueFirstRun(tx: Queryable, { logger, keys, now }: Dispatch, link: Awaited<ReturnType<typeof waitingFirstRuns>>[number]): Promise<Dispatched> {
+  // A first run that failed for good is tried again as often as its query runs, not at every dispatch.
+  if (link.lastFailedAt !== null && now.getTime() - link.lastFailedAt.getTime() < FREQUENCY_MS[link.query.frequency]) {
+    logger.debug({ queryId: link.query.id, searchId: link.searchId, lastFailedAt: link.lastFailedAt }, 'First run waits: it failed less than a run apart ago');
+    return 'skipped';
+  }
+  // Left for a later dispatch until the search can take it, such as once its workspace has credits.
+  if ((await recipientsOf(tx, logger, keys, link.query, link.searchId)).length === 0) {
+    logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run waits: the search cannot take it yet');
+    return 'skipped';
+  }
+  const marked = await tx
+    .update(searchQueries)
+    .set({ backfilledAt: now })
+    .where(and(eq(searchQueries.searchId, link.searchId), eq(searchQueries.queryId, link.query.id), isNull(searchQueries.backfilledAt)))
+    .returning({ searchId: searchQueries.searchId });
+  if (marked.length === 0) {
+    logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run not queued: another dispatch queued it');
+    return null;
+  }
+  const since = new Date(link.joinedAt.getTime() - LOOK_BACK_MS[link.lookBack]);
+  const runId = await recordRun(tx, logger, { queryId: link.query.id, searchId: link.searchId, since, until: now }, now);
+  logger.debug({ queryId: link.query.id, searchId: link.searchId, runId, since, until: now }, 'First run queued');
+  return 'backfills';
+}
+
+/**
+ * Records and queues the runs that are due: each query whose time has come and that has no run going, from where its
+ * last run left off, and the first run of each new search link over the search's look-back. A query no workspace can
+ * take a run of is moved to its next time without one. A run whose job failed for good is marked failed and gives back
+ * the credits it set aside, so its query runs again and covers the span. A first run that failed is queued again once a
+ * run of its query's frequency has passed. A query no search runs any more is deleted. Each query is dispatched on its own:
+ * one that fails is logged and the rest go on, and the call then throws.
+ */
+export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettings, now: Date): Promise<DispatchCounts> {
+  const lost = await failLostRuns(db, logger, now);
+  const unused = await db
+    .delete(queries)
+    .where(sql`not exists (select 1 from ${searchQueries} where ${searchQueries.queryId} = ${queries.id})`)
+    .returning({ id: queries.id });
+  const counts: DispatchCounts = { runs: 0, backfills: 0, skipped: 0, lost, unused: unused.length };
+  const failures: unknown[] = [];
+  const queue = async (ids: { queryId: string; searchId?: string }, failure: string, make: (tx: Queryable) => Promise<Dispatched>) => {
     try {
-      await db.transaction(async tx => {
-        // Left for a later dispatch until the search can take it, such as once its workspace has credits.
-        if ((await recipientsOf(tx, logger, mode, link.query, link.searchId)).length === 0) {
-          counts.skipped += 1;
-          logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run waits: the search cannot take it yet');
-          return;
-        }
-        const marked = await tx
-          .update(searchQueries)
-          .set({ backfilledAt: now })
-          .where(and(eq(searchQueries.searchId, link.searchId), eq(searchQueries.queryId, link.query.id), isNull(searchQueries.backfilledAt)))
-          .returning({ searchId: searchQueries.searchId });
-        if (marked.length === 0) {
-          logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run not queued: another dispatch queued it');
-          return;
-        }
-        const since = new Date(link.joinedAt.getTime() - LOOK_BACK_MS[link.lookBack]);
-        const runId = await recordRun(tx, logger, { queryId: link.query.id, searchId: link.searchId, since, until: now }, now);
-        counts.backfills += 1;
-        logger.debug({ queryId: link.query.id, searchId: link.searchId, runId, since, until: now }, 'First run queued');
-      });
+      const dispatched = await db.transaction(make);
+      if (dispatched !== null) counts[dispatched] += 1;
     } catch (err) {
-      logger.error({ queryId: link.query.id, searchId: link.searchId, err }, 'First run could not be queued');
+      logger.error({ ...ids, err }, failure);
       failures.push(err);
     }
-  }
+  };
+  const due = await dueQueries(db, now);
+  for (const query of due) await queue({ queryId: query.id }, 'Run could not be queued', tx => queueRun(tx, { logger, keys, now }, query));
+  const firstRuns = await waitingFirstRuns(db, now);
+  for (const link of firstRuns) await queue({ queryId: link.query.id, searchId: link.searchId }, 'First run could not be queued', tx => queueFirstRun(tx, { logger, keys, now }, link));
   logger.debug({ ...counts, failed: failures.length }, 'Runs dispatched');
-  if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of ${due.length + backfills.length} runs could not be queued`);
+  if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of ${due.length + firstRuns.length} runs could not be queued`);
   return counts;
 }
 
 /**
- * Stores a run's finds once each, leaving out any whose link a retention sweep expired, and gives each recipient the
- * ones it does not have yet. A link found more than once in the run counts once. Returns how many finds were stored,
- * how many the recipients were given in all, and how many were left out as expired.
+ * Stores scored finds once each, leaving out any whose link a retention sweep expired meanwhile, and gives each with its
+ * score to the workspaces it was scored for, unless they got it meanwhile.
  */
-export async function deliver(tx: Queryable, found: readonly Delivered[], recipients: readonly Recipient[], now: Date): Promise<{ stored: number; given: number; expired: number }> {
-  const seen = new Set<string>();
+export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now: Date): Promise<Given> {
+  const expired = new Set(await expiredAmong(tx, scored.map(find => find.urlHash)));
   let given = 0;
-  let expired = 0;
-  for (const find of found) {
-    const { url, urlHash } = findLink(find.url);
-    if (seen.has(urlHash)) continue;
-    seen.add(urlHash);
-    if ((await tx.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(eq(expiredFinds.urlHash, urlHash))).length > 0) {
-      expired += 1;
-      continue;
-    }
+  for (const { url, urlHash, site, title, published, scores } of scored) {
+    if (expired.has(urlHash)) continue;
     await tx
       .insert(finds)
-      .values({ url, urlHash, site: find.site, title: find.title, publishedAt: find.published?.at ?? null, firstSeenAt: now })
+      .values({ url, urlHash, site, title, publishedAt: published?.at ?? null, firstSeenAt: now })
       .onConflictDoNothing({ target: finds.urlHash });
     const [stored] = await tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, urlHash));
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);
-    for (const recipient of recipients) {
-      const added = await tx
-        .insert(workspaceFinds)
-        .values({ workspaceId: recipient.workspaceId, findId: stored.id, searchId: recipient.searchId })
-        .onConflictDoNothing()
-        .returning({ findId: workspaceFinds.findId });
-      given += added.length;
+    for (const { recipient, score } of scores) {
+      const { workspaceId, searchId } = recipient;
+      const added = await tx.insert(workspaceFinds).values({ workspaceId, findId: stored.id, searchId }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
+      if (added.length === 0) continue;
+      await tx.insert(findScores).values({ workspaceId, findId: stored.id, ...score, scoredAt: now });
+      given += 1;
     }
   }
-  return { stored: seen.size - expired, given, expired };
+  return { stored: scored.length - expired.size, given, expired: expired.size };
 }
 
 const runPayload = z.object({ runId: z.uuid() });
 
+/** One attempt at a recorded run. */
+interface Attempt {
+  logger: Logger;
+  now: Date;
+  run: typeof queryRuns.$inferSelect;
+  query: Query;
+  /** This attempt's holds: an attempt that takes over after a lost lease gives back every hold, but each attempt
+   * settles or gives back only its own, so it never frees the credits another attempt still calls with. */
+  holds: string[];
+}
+
+/** Takes on a run: sets aside its workspaces' credits and returns whom it is for, or null when it already ended. One that is for no one is marked skipped. */
+async function takeOn(tx: Queryable, keys: KeySettings, { logger, now, run, query, holds }: Attempt): Promise<Recipient[] | null> {
+  // Another attempt, such as one whose lease ran out, may have ended the run since it was read.
+  const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
+  if (locked?.status !== 'started') {
+    logger.debug({ runId: run.id, status: locked?.status }, 'Run not made again: it already ended');
+    return null;
+  }
+  // Set aside by an earlier attempt of this run that never finished.
+  const released = await releaseHolds(tx, run.id);
+  if (released > 0) logger.info({ runId: run.id, released }, 'Run gave back the credits an earlier attempt set aside');
+  const taking = await recipientsOf(tx, logger, keys, query, run.searchId, { runId: run.id, now, ids: holds });
+  if (taking.length === 0) {
+    await tx.update(queryRuns).set({ status: 'skipped', finishedAt: now }).where(eq(queryRuns.id, run.id));
+    if (run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
+  }
+  return taking;
+}
+
+/** Gives back what a failed attempt set aside, and after the last one marks the run failed. */
+async function giveBack(tx: Queryable, { now, run, query, holds }: Attempt, err: unknown, last: boolean): Promise<void> {
+  await releaseHolds(tx, run.id, holds);
+  if (!last) return;
+  const error = (err instanceof Error ? err.message : String(err)).slice(0, RUN_ERROR_LIMIT);
+  const failed = await tx.update(queryRuns).set({ status: 'failed', error, finishedAt: now }).where(and(eq(queryRuns.id, run.id), eq(queryRuns.status, 'started'))).returning({ id: queryRuns.id });
+  if (failed.length > 0 && run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
+}
+
 /**
  * Runs one recorded run: sets aside the fewest credits of each workspace it is for on the app's keys, calls the
- * provider from the run's start up to now, then in one transaction stores the finds, gives them to each workspace,
- * turns what it set aside into each charge and counts their usage. A run no workspace can take is marked skipped; a
- * first run then waits for the next dispatch, which queues it again once its search can take it. A failed call or store
- * gives back what was set aside, is logged and rethrown for the queue to retry, and the run is marked failed on its
- * last attempt; no credits are taken for it. Safe to run again: a run already ended is left as it is.
+ * provider from the run's start up to now, has Claude score what it found for each workspace, storing the finds and
+ * giving them to each workspace as it goes, then in one transaction turns what it set aside into each charge, counts
+ * their usage and ends the run. A run no workspace can take is marked skipped; a first run then waits for the next
+ * dispatch, which queues it again once its search can take it. A failed call, scoring or store gives back what was set
+ * aside, is logged and rethrown for the queue to retry, and the run is marked failed on its last attempt; no credits are
+ * taken for it. Finds given before a failure stay given, so the next attempt scores only the rest. While Claude limits a
+ * workspace's own key the run is tried again for it, and its last attempt leaves that workspace out. Safe to run again:
+ * a run already ended is left as it is.
  */
 export async function runQuery(db: Database, settings: RunnerSettings, payload: unknown, { job, logger, now, signal }: JobContext): Promise<void> {
   const parsed = runPayload.safeParse(payload);
@@ -339,26 +422,9 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     return;
   }
   const { run, query } = row;
-  // This attempt's holds: an attempt that takes over after a lost lease gives back every hold, but each attempt
-  // settles or gives back only its own, so it never frees the credits another attempt still calls with.
-  const holds: string[] = [];
-  const recipients = await db.transaction(async tx => {
-    // Another attempt, such as one whose lease ran out, may have ended the run since it was read.
-    const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, runId)).for('update');
-    if (locked?.status !== 'started') {
-      logger.debug({ runId, status: locked?.status }, 'Run not made again: it already ended');
-      return null;
-    }
-    // Set aside by an earlier attempt of this run that never finished.
-    const released = await releaseHolds(tx, runId);
-    if (released > 0) logger.info({ runId, released }, 'Run gave back the credits an earlier attempt set aside');
-    const taking = await recipientsOf(tx, logger, settings.keys.mode, query, run.searchId, { runId, now, ids: holds });
-    if (taking.length === 0) {
-      await tx.update(queryRuns).set({ status: 'skipped', finishedAt: now }).where(eq(queryRuns.id, runId));
-      if (run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
-    }
-    return taking;
-  });
+  const attempt: Attempt = { logger, now, run, query, holds: [] };
+  const last = job.attempt >= job.maxAttempts;
+  const recipients = await db.transaction(tx => takeOn(tx, settings.keys, attempt));
   if (recipients === null) return;
   const [first] = recipients;
   if (!first) {
@@ -366,36 +432,32 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
     return;
   }
   try {
-    const results = await callQuery(db, settings, { logger, signal, now }, query, run, first.workspaceId);
-    await storeRun(db, logger, { run, query, recipients, holds, ...results }, now);
+    const { found, ...called } = await callQuery(db, settings, { logger, signal, now }, query, run, first.workspaceId);
+    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, store: finds => db.transaction(tx => giveGroup(tx, attempt, finds)) }, found, recipients);
+    checkLeftOut(scored, recipients.length, last);
+    await db.transaction(tx => endRun(tx, { ...attempt, recipients, scored, ...called }));
   } catch (err) {
-    const last = job.attempt >= job.maxAttempts;
+    if (err instanceof RunLost) {
+      await db.transaction(tx => releaseHolds(tx, run.id, attempt.holds));
+      return;
+    }
     logger.warn({ runId, queryId: query.id, attempt: job.attempt, last, err }, 'Run failed');
-    await db.transaction(async tx => {
-      await releaseHolds(tx, runId, holds);
-      if (!last) return;
-      const error = (err instanceof Error ? err.message : String(err)).slice(0, RUN_ERROR_LIMIT);
-      const failed = await tx.update(queryRuns).set({ status: 'failed', error, finishedAt: now }).where(and(eq(queryRuns.id, runId), eq(queryRuns.status, 'started'))).returning({ id: queryRuns.id });
-      if (failed.length > 0 && run.searchId !== null) await reopenFirstRun(tx, run.searchId, query.id);
-    });
+    await db.transaction(tx => giveBack(tx, attempt, err, last));
     throw err;
   }
 }
 
 interface Called {
-  found: readonly Delivered[];
+  found: readonly FoundPost[];
   calls: number;
   postsFetched: number;
   /** What a free source left unread while the rest went on, each already logged. */
   unread: readonly string[];
 }
 
-interface Results extends Called {
-  run: typeof queryRuns.$inferSelect;
-  query: Query;
+interface Results extends Attempt, Omit<Called, 'found'> {
+  scored: Scored;
   recipients: readonly Recipient[];
-  /** The credits this attempt set aside. */
-  holds: readonly string[];
 }
 
 const FREE_SEARCHES = { hackernews: searchHackerNews, mastodon: searchMastodon };
@@ -408,49 +470,94 @@ async function callQuery(db: Database, settings: RunnerSettings, { logger, signa
   if (isFreeSource(provider)) {
     if (provider === LIVE_SOURCE) throw new Error(`Query ${query.id} is on ${provider}, which is read live, not in runs`);
     const outcome = await FREE_SEARCHES[provider]({ logger, endpoints: settings.sources, signal, timeoutMs: CALL_TIMEOUT_MS, now }, span);
-    return { found: outcome.finds.map(({ source, snippet: _snippet, ...find }) => ({ ...find, site: source })), calls: 0, postsFetched: 0, unread: outcome.failures.map(failure => failure.at) };
+    return { found: outcome.finds.map(({ source, ...find }) => ({ ...find, site: source })), calls: 0, postsFetched: 0, unread: outcome.failures.map(failure => failure.at) };
   }
   // Every recipient of a query on the app's keys is on the app's keys, so the first one's key is the app's.
   const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites });
   return { found: outcome.finds, calls: outcome.calls, postsFetched: outcome.postsFetched, unread: [] };
 }
 
-/** Stores a run's results in one transaction, unless the run ended or another attempt took it over while its provider was called. */
-async function storeRun(db: Database, logger: Logger, { run, query, recipients, holds, found, calls, postsFetched, unread }: Results, now: Date): Promise<void> {
-  const { provider } = query;
-  const credits = isFreeSource(provider) ? 0 : creditsFor(provider, { calls, postsFetched });
-  await db.transaction(async tx => {
-    const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
-    if (locked?.status !== 'started') {
-      await releaseHolds(tx, run.id, holds);
-      logger.warn({ runId: run.id, status: locked?.status }, 'Run results not stored: the run ended while its provider was called');
-      return;
-    }
-    // An attempt that took over gave back this one's holds, so these results are no longer this attempt's to store.
-    if ((await releaseHolds(tx, run.id, holds)) < holds.length) {
-      logger.warn({ runId: run.id, holds: holds.length }, 'Run results not stored: another attempt took the run over');
-      return;
-    }
-    const { stored, given, expired } = await deliver(tx, found, recipients, now);
-    const day = isoDay(now);
-    // Free sources take no credits and make no paid calls, so they count no usage.
-    if (!isFreeSource(provider))
-      for (const recipient of recipients) {
-        const charge = recipient.charged ? credits : 0;
-        if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
-        await tx
-          .insert(usageDays)
-          .values({ workspaceId: recipient.workspaceId, day, provider, calls, postsFetched, credits: charge })
-          .onConflictDoUpdate({
-            target: [usageDays.workspaceId, usageDays.day, usageDays.provider],
-            set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${charge}` }
-          });
-      }
-    // A free source's span is covered even where part of it went unread, as it was logged; the run records what.
-    const error = unread.length > 0 ? `Left unread: ${unread.join(', ')}`.slice(0, RUN_ERROR_LIMIT) : null;
-    await tx.update(queryRuns).set({ status: 'done', until: now, calls, postsFetched, finds: stored, error, finishedAt: now }).where(eq(queryRuns.id, run.id));
-    if (run.searchId === null) await tx.update(queries).set({ coveredUntil: sql`greatest(${queries.coveredUntil}, ${now})` }).where(eq(queries.id, query.id));
-    if (error !== null) logger.warn({ runId: run.id, queryId: query.id, unread }, 'Run finished with part of its source unread');
-    logger.debug({ runId: run.id, queryId: query.id, recipients: recipients.length, calls, postsFetched, credits, finds: stored, expired, given }, 'Run finished');
-  });
+/** A run ended, or another attempt took it over, while this one fetched and scored its finds. It was logged. */
+class RunLost extends Error {}
+
+/** Locks the run and checks that it is still this attempt's to store; throws a RunLost, after logging it, when it is not. */
+async function checkOurs(tx: Queryable, { logger, run, holds }: Attempt): Promise<void> {
+  const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
+  if (locked?.status !== 'started') {
+    logger.warn({ runId: run.id, status: locked?.status }, 'Run results not stored: the run ended while its finds were fetched and scored');
+    throw new RunLost(`run ${run.id} ended`);
+  }
+  // An attempt that took over gave back this one's holds, so these results are no longer this attempt's to store.
+  const held = await tx.$count(creditEntries, and(eq(creditEntries.runId, run.id), inArray(creditEntries.id, holds)));
+  if (held < holds.length) {
+    logger.warn({ runId: run.id, holds: holds.length }, 'Run results not stored: another attempt took the run over');
+    throw new RunLost(`run ${run.id} was taken over`);
+  }
+}
+
+/** Stores and gives out some of a run's finds, and counts them on the run, so a later attempt knows of them. */
+async function giveGroup(tx: Queryable, attempt: Attempt, scored: readonly ScoredFind[]): Promise<Given> {
+  await checkOurs(tx, attempt);
+  const { logger, run, now } = attempt;
+  const group = await deliver(tx, scored, now);
+  await tx.update(queryRuns).set({ finds: sql`coalesce(${queryRuns.finds}, 0) + ${group.stored}` }).where(eq(queryRuns.id, run.id));
+  logger.debug({ runId: run.id, ...group }, 'Run gave out finds');
+  return group;
+}
+
+/** Throws when a run has to be made again for the workspaces it left out: with nobody it could be scored for, or while there are attempts left for those Claude limits. */
+function checkLeftOut({ turnedDown, limited }: Scored, recipients: number, last: boolean): void {
+  if (turnedDown.length === recipients) throw new Error('Claude turned down the key of every workspace the run is for');
+  if (limited.length === 0) return;
+  const nobody = turnedDown.length + limited.length === recipients;
+  if (nobody || !last) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
+}
+
+/** Takes a run's credits from each workspace it was for and counts its usage. Free sources take no credits and make no paid calls, so they count none. */
+async function chargeRun(tx: Queryable, { now, run, query: { provider }, recipients, scored, calls, postsFetched }: Results): Promise<number> {
+  if (isFreeSource(provider)) return 0;
+  // A run whose every new find went unscored, in this attempt and those before it, brought nothing, so it takes no credits.
+  const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
+  const credits = nothing ? 0 : creditsFor(provider, { calls, postsFetched });
+  const day = isoDay(now);
+  for (const recipient of recipients) {
+    const charge = recipient.charged ? credits : 0;
+    if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
+    await tx
+      .insert(usageDays)
+      .values({ workspaceId: recipient.workspaceId, day, provider, calls, postsFetched, credits: charge })
+      .onConflictDoUpdate({
+        target: [usageDays.workspaceId, usageDays.day, usageDays.provider],
+        set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${charge}` }
+      });
+  }
+  return credits;
+}
+
+/** What of a run's finds went unread or unscored, as the run records it, or null when nothing did. */
+function leftOut({ scored, unread }: Results): string | null {
+  const gaps = [
+    ...(unread.length > 0 ? [`Left unread: ${unread.join(', ')}`] : []),
+    ...(scored.declined > 0 ? [`Left unscored: ${scored.declined}`] : []),
+    ...(scored.turnedDown.length > 0 ? [`Claude turned down the key of: ${scored.turnedDown.join(', ')}`] : []),
+    ...(scored.limited.length > 0 ? [`Claude limits the key of: ${scored.limited.join(', ')}`] : [])
+  ];
+  return gaps.length > 0 ? gaps.join('; ').slice(0, RUN_ERROR_LIMIT) : null;
+}
+
+/** Ends a run whose finds were given out: takes its credits, counts its usage and moves its query's coverage on. */
+async function endRun(tx: Queryable, results: Results): Promise<void> {
+  const { logger, now, run, query, recipients, holds, scored, calls, postsFetched, unread } = results;
+  await checkOurs(tx, results);
+  await releaseHolds(tx, run.id, holds);
+  const credits = await chargeRun(tx, results);
+  // The span is covered even where part of a free source went unread or some finds unscored, as each was logged; the
+  // run records what.
+  const error = leftOut(results);
+  // Finds an earlier attempt of the run gave out are among the repeated ones.
+  const finds = scored.stored + scored.repeated;
+  await tx.update(queryRuns).set({ status: 'done', until: now, calls, postsFetched, finds, error, finishedAt: now }).where(eq(queryRuns.id, run.id));
+  if (run.searchId === null) await tx.update(queries).set({ coveredUntil: sql`greatest(${queries.coveredUntil}, ${now})` }).where(eq(queries.id, query.id));
+  if (error !== null) logger.warn({ runId: run.id, queryId: query.id, unread, unscored: scored.declined, turnedDown: scored.turnedDown, limited: scored.limited }, 'Run finished with part of what it found left out');
+  logger.debug({ runId: run.id, queryId: query.id, recipients: recipients.length, calls, postsFetched, credits, finds, expired: scored.expired, given: scored.given }, 'Run finished');
 }

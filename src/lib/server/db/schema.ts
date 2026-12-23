@@ -1,9 +1,10 @@
 import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
+import { FIND_TYPES } from '../ai/find-types.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../search/sites.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -65,6 +66,51 @@ export const workspaceFinds = pgTable(
     index('workspace_finds_find_id_idx').on(table.findId),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
     check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`)
+  ]
+);
+
+export const findType = pgEnum('find_type', FIND_TYPES);
+
+/**
+ * What Claude said about a workspace's find, for the search that brought it: written once, with the find, and deleted
+ * with it. The summary stands in for the post's text, which is never stored.
+ */
+export const findScores = pgTable(
+  'find_scores',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    type: findType('type').notNull(),
+    /** How likely the writer is to hire for the search's offer, from 0 to 100. */
+    intent: integer('intent').notNull(),
+    summary: text('summary').notNull(),
+    location: text('location'),
+    budget: text('budget'),
+    scoredAt: timestamp('scored_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId] }),
+    foreignKey({ name: 'find_scores_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
+    check('find_scores_intent_in_range', sql`${table.intent} between 0 and 100`)
+  ]
+);
+
+/** A find a search's user marked relevant or not, which the search's later finds are scored by. */
+export const findRatings = pgTable(
+  'find_ratings',
+  {
+    searchId: uuid('search_id')
+      .notNull()
+      .references(() => searches.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    relevant: boolean('relevant').notNull(),
+    ratedAt: timestamp('rated_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.searchId, table.findId] }),
+    index('find_ratings_workspace_find_idx').on(table.workspaceId, table.findId),
+    foreignKey({ name: 'find_ratings_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade')
   ]
 );
 
@@ -386,7 +432,7 @@ export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 
 /**
- * A workspace's saved search: the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
+ * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
  * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs
  * pick up from the last.
  */
@@ -398,6 +444,8 @@ export const searches = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
+    /** What the search is for, in the user's words: what they sell, to whom and where. Null for a search saved before searches had one. */
+    offer: text('offer'),
     phrases: text('phrases').array().notNull(),
     exclusions: text('exclusions').array().notNull(),
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
