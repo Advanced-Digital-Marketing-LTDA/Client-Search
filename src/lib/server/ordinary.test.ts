@@ -326,7 +326,7 @@ describe('the lock of a find in stealth mode', () => {
     const [find, elsewhere] = [await addFind(own.workspaceId, own.communityId), await addFind(own.workspaceId, null)];
     const lock = (id: string, of = own.workspaceId) => lockOf(db, quiet(), of, id);
     expect(await lock(find)).toBeNull();
-    await setStealth(db, quiet(), own.workspaceId, true, NOW);
+    await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
     expect(await lock(find)).toEqual({ id: own.communityId, name: 'r/pools', ratio: 9, ordinary: 0 });
     expect(await lock(elsewhere)).toBeNull();
     expect(await lock(find, (await newCommunity(0)).workspaceId)).toBeNull();
@@ -334,7 +334,7 @@ describe('the lock of a find in stealth mode', () => {
     expect(await lock(find)).toBeNull();
     const next = await addFind(own.workspaceId, own.communityId);
     expect(await lock(next)).not.toBeNull();
-    await setStealth(db, quiet(), own.workspaceId, false, NOW);
+    await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, false);
     expect(await lock(next)).toBeNull();
   });
 
@@ -345,7 +345,7 @@ describe('the lock of a find in stealth mode', () => {
         const own = await newCommunity(0);
         const other = { workspaceId: own.workspaceId, communityId: await join(db, own.workspaceId, 'https://x.com/ana/status/1') };
         await setRatio(db, quiet(), { ...own, ratio });
-        await setStealth(db, quiet(), own.workspaceId, true, NOW);
+        await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
         const waiting = await addFind(own.workspaceId, own.communityId);
         let since = 0;
         for (const [at, step] of done.entries()) {

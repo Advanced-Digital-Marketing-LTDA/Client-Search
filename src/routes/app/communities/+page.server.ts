@@ -14,7 +14,7 @@ export const load: PageServerLoad = async event => {
 /** Turns stealth mode of the signed-in user's own workspace on or off. */
 const switchStealth = (on: boolean) => async (event: Pick<RequestEvent, 'locals'>) => {
   const workspace = await ownWorkspace(event, 'communities');
-  await setStealth(webDatabase().db, event.locals.log, workspace.id, on, new Date());
+  await setStealth({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, workspace.id, on);
   return { stealth: on };
 };
 

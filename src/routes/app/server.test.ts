@@ -583,7 +583,7 @@ describe('a find’s reply idea', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
     expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
     expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
-    await setStealth(db(), quiet(), workspaceId, true, new Date());
+    await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
     const before = claude.received().length;
     expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null } });
     expect(await reply(user, id)).toEqual(refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.'));
