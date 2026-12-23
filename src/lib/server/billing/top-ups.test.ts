@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, like, sql } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { billingAccounts, creditEntries, jobs, topUps, workspaces } from '../db/schema.js';
 import { ORIGIN } from '../testing/auth.js';
 import { billingBench, errorsIn, quiet } from '../testing/billing.js';
@@ -439,7 +440,7 @@ describe('the worker’s top-ups', () => {
     await run(new Date(), logs);
     expect(await creditBalance(db, id)).toBe(1_500);
     expect(errorsIn(logs)).toEqual([expect.objectContaining({ topUpId: topUp.id, msg: 'A top-up was charged more than once: refund its extra payments in Stripe' })]);
-    const { paymentId: credited, extra } = errorsIn(logs)[0] as unknown as { paymentId: string; extra: string[] };
+    const { paymentId: credited, extra } = z.object({ paymentId: z.string(), extra: z.array(z.string()) }).parse(errorsIn(logs)[0]);
     expect([credited, ...extra].sort()).toEqual(paid.map(({ id }) => id).sort());
     const refund = (paymentId: string) => work(STRIPE_EVENT_JOB, { type: 'charge.refunded', id: stripe.refund({ payment_intent: paymentId }) });
     await refund(extra[0]!);
