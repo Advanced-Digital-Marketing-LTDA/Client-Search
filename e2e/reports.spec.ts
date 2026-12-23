@@ -45,7 +45,7 @@ test('what is done for a client becomes its report of the month, to download and
   const link = await page.getByLabel('Link to this report').inputValue();
   const visitor = await browser.newContext();
   const shared = await visitor.newPage();
-  await shared.goto(link);
+  expect((await shared.goto(link))!.headers()['cache-control']).toBe('no-store');
   await expect(shared.getByRole('heading', { level: 1 })).toHaveText(/^Acme Pools, [A-Z][a-z]+ 20\d\d$/);
   await expect(shared.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
   await expect(shared.getByRole('link', { name: 'Pool builder wanted', exact: true })).toHaveAttribute('href', post!);

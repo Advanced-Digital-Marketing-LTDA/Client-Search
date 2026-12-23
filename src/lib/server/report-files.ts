@@ -9,8 +9,8 @@ import type { Report } from './reports.js';
 
 const COLUMNS = ['Date', 'Action', 'Platform', 'Community', 'Post', 'Post link', 'Own link'];
 
-/** A cell as spreadsheets read it: quoted, and never run as a formula. */
-const cell = (text: string) => `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
+/** A cell as spreadsheets read it: quoted, and never run as a formula, which full-width signs can start too. */
+const cell = (text: string) => `"${(/^[=+\-@\t\r\n＝＋－＠]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
 
 /** A report as a spreadsheet file. It starts with a byte order mark, without which Excel misreads accents. */
 export function reportCsv({ actions }: Report): string {
