@@ -113,7 +113,7 @@
         {#if form?.saved && !broken}<p class="success" role="status">Saved.</p>{/if}
         {#if topUp?.on}
           <p>On. When you have fewer than {count(topUp.below)} credits, we charge your card {dollars(toppedWith!.cents)} for {count(toppedWith!.credits)} more, at most {topUp.most} {topUp.most === 1 ? 'time' : 'times'} a month. This month: {topUp.bought}.</p>
-          <form method="POST" action="?/stopTopUp" {@attach submitting(on => (busy = on ? 'stopTopUp' : ''))}>
+          <form method="POST" action="?/stopTopUp" {@attach submitting(on => (busy = on ? 'stopTopUp' : ''), error => (broken = error))}>
             <button disabled={busy !== ''}>{busy === 'stopTopUp' ? 'Turning off…' : 'Turn off automatic top-up'}</button>
           </form>
         {:else}

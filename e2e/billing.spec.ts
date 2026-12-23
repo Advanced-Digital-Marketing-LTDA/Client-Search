@@ -63,9 +63,15 @@ test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, 
   await topUp.getByRole('button', { name: 'Save automatic top-up' }).click();
   await expect(topUp.getByRole('status')).toHaveText('Saved.');
   await expect(topUp.getByText('at most 2 times a month')).toBeVisible();
-  await page.reload();
+  await page.route('**/settings/billing?/topUp', route => route.abort());
+  await topUp.getByRole('button', { name: 'Save automatic top-up' }).click();
+  await expect(topUp.getByRole('alert')).toHaveText(/^Something went wrong\./);
+  await expect(topUp.getByRole('status')).toHaveCount(0);
   await topUp.getByRole('button', { name: 'Turn off automatic top-up' }).click();
   await expect(topUp.getByRole('status')).toHaveText('Saved.');
+  await expect(topUp.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => browserProblems.length).toBe(3);
+  browserProblems.length = 0;
   await expect(page.getByRole('button', { name: 'Turn on automatic top-up' })).toBeVisible();
   await expect(page.getByText('3,500 credits left')).toBeVisible();
 
