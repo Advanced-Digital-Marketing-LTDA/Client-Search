@@ -1,0 +1,195 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { SITE_IDS, SITES } from '../search/sites.js';
+import type { KeySettings } from './providers/keys.js';
+import { PROVIDERS } from './providers/registry.js';
+import type { EmailFrequency } from './alerts/schedule.js';
+import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
+import { newSearch, OFFER_LIMIT } from './runner/searches.js';
+import { creditsOf, emailText, searchIn, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
+import { ADAPTERS } from './search/run.js';
+import { captureLogs } from './testing/log-capture.js';
+
+const filled: SearchValues = { name: ' Pools ', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, examples: '[]' };
+const quiet = captureLogs().logger;
+const providerIds = Object.keys(ADAPTERS);
+
+/** The errors the fields get, or undefined when they describe a search. */
+const errorsOf = (changes: Partial<SearchValues>, logs = captureLogs()) => {
+  const read = searchIn({ ...filled, ...changes }, logs.logger);
+  return read.ok ? undefined : { status: read.failure.status, errors: read.failure.data.errors, kept: read.failure.data.values };
+};
+const refusal = (changes: Partial<SearchValues>, errors: Record<string, string>) => expect(errorsOf(changes)).toEqual({ status: 400, errors, kept: { ...filled, ...changes } });
+
+describe('takesCredits', () => {
+  it('is only for a workspace on the hosted service that did not buy the lifetime plan', () => {
+    const takes = (mode: KeySettings['mode'], lifetime: boolean) => takesCredits({ mode, appKeys: {}, sealKey: Buffer.alloc(32) }, { id: 'w1', name: 'Pools', lifetime, previewed: false });
+    expect([takes('hosted', false), takes('hosted', true), takes('self-hosted', false), takes('self-hosted', true)]).toEqual([true, false, false, false]);
+  });
+});
+
+describe('searchIn', () => {
+  it('reads the fields as the search they describe', () => {
+    expect(searchIn(filled, quiet)).toEqual({
+      ok: true,
+      search: { name: 'Pools', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false }
+    });
+    expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
+      ok: true,
+      search: { routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }], minScore: 0 }
+    });
+  });
+
+  it('takes each field at its limit and refuses one past it, saying what to change and keeping what was typed', () => {
+    const many = (count: number, length = 8) => Array.from({ length: count }, (_, n) => String(n).padStart(length, 'a')).join('\n');
+    for (const atLimit of [{ name: 'a'.repeat(100) }, { offer: 'a'.repeat(OFFER_LIMIT) }, { phrases: many(20) }, { phrases: 'a'.repeat(500) }, { exclusions: many(20, 100) }, { exclusions: '' }, { minScore: '100' }]) expect(errorsOf(atLimit)).toBeUndefined();
+    refusal({ name: ' ' }, { name: 'Name this search.' });
+    refusal({ name: 'a'.repeat(101) }, { name: 'Use at most 100 characters.' });
+    refusal({ offer: '\n' }, { offer: 'Say what you sell, to whom and where.' });
+    refusal({ offer: 'a'.repeat(OFFER_LIMIT + 1) }, { offer: 'Use at most 500 characters.' });
+    refusal({ phrases: ' \n ' }, { phrases: 'Write at least one phrase a buyer would use.' });
+    refusal({ phrases: many(21) }, { phrases: 'Use at most 20 phrases, one on each line.' });
+    refusal({ phrases: 'need a pool\n?!' }, { phrases: 'Phrase 2 must hold a word and at most 500 characters.' });
+    refusal({ phrases: 'a'.repeat(501) }, { phrases: 'Phrase 1 must hold a word and at most 500 characters.' });
+    refusal({ exclusions: many(21) }, { exclusions: 'Use at most 20 phrases to leave out, one on each line.' });
+    refusal({ exclusions: 'a'.repeat(101) }, { exclusions: 'Keep each phrase to leave out to at most 100 characters.' });
+    refusal({ sites: [] }, { sites: 'Pick at least one platform.' });
+    refusal({ sites: ['reddit', 'myspace'] }, { sites: 'Pick from the list.' });
+    refusal({ providers: [] }, { providers: 'Pick at least one search engine.' });
+    refusal({ providers: ['anthropic'] }, { providers: 'Pick from the list.' });
+    refusal({ lookBack: '90d' }, { lookBack: 'Pick how far back to look.' });
+    refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
+    for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
+    expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('reads the finds marked in a preview, and refuses marks that are not ones the page made', () => {
+    const mark = { title: null, summary: 'Wants a pool.', relevant: true };
+    expect(searchIn({ ...filled, examples: JSON.stringify([mark]) }, quiet)).toMatchObject({ ok: true, search: { examples: [mark] } });
+    const marks = (count: number) => JSON.stringify(Array.from({ length: count }, () => mark));
+    expect(errorsOf({ examples: marks(20) })).toBeUndefined();
+    const unread: [examples: string, reason: unknown][] = [
+      ['', 'not JSON'],
+      ['[{"title":"Private', 'not JSON'],
+      ['null', [': invalid_type']],
+      ['{}', [': invalid_type']],
+      [marks(21), [': too_big']],
+      [JSON.stringify([{ ...mark, title: 'Private', relevant: 'yes' }]), ['0.relevant: invalid_type']],
+      [JSON.stringify([{ ...mark, summary: '' }]), ['0.summary: too_small']]
+    ];
+    for (const [examples, reason] of unread) {
+      const logs = captureLogs();
+      expect(errorsOf({ examples }, logs)).toEqual({ status: 400, errors: { examples: 'Your marks could not be read, so they were cleared. Mark the finds again.' }, kept: { ...filled, examples: '[]' } });
+      expect(logs.lines()).toEqual([expect.objectContaining({ level: 40, msg: 'Marked finds could not be read', reason })]);
+      expect(logs.raw()).not.toContain('Private');
+    }
+  });
+
+  it('reads when to email new finds, with the hour, day and time zone only where they count', () => {
+    const emailOf = (changes: Partial<SearchValues>) => {
+      const read = searchIn({ ...filled, ...changes }, quiet);
+      return read.ok ? read.search.email : read.failure.data.errors;
+    };
+    const at = { emailHour: '17', emailWeekday: '0', emailTimeZone: 'America/Sao_Paulo' };
+    expect(emailOf({ ...at, emailFrequency: '' })).toBeNull();
+    expect(emailOf({ ...at, emailFrequency: 'immediate' })).toEqual({ frequency: 'immediate' });
+    expect(emailOf({ emailFrequency: '15m', emailHour: 'x', emailWeekday: '', emailTimeZone: '' })).toEqual({ frequency: '15m' });
+    expect(emailOf({ ...at, emailFrequency: '1d', emailWeekday: '' })).toEqual({ frequency: '1d', hour: 17, timeZone: 'America/Sao_Paulo' });
+    expect(emailOf({ ...at, emailFrequency: '7d' })).toEqual({ frequency: '7d', hour: 17, weekday: 0, timeZone: 'America/Sao_Paulo' });
+    refusal({ emailFrequency: '2h' }, { emailFrequency: 'Pick how often to email you.' });
+    refusal({ emailFrequency: '7d', emailHour: '', emailWeekday: '7', emailTimeZone: '' }, { emailHour: 'Pick an hour.', emailWeekday: 'Pick a day.', emailTimeZone: 'Pick your time zone.' });
+    for (const emailHour of ['24', '-1', '1.5', ' ', '1e1']) refusal({ emailFrequency: '1d', emailHour, emailTimeZone: 'UTC' }, { emailHour: 'Pick an hour.' });
+  });
+
+  it('refuses an engine left with no platform, saying which to pick or clear', () => {
+    refusal({ sites: ['reddit'], providers: ['xai'] }, { sites: 'None of your search engines searches Reddit. Pick an engine that does, or clear it.', providers: 'xAI searches only X. Pick X, or clear xAI.' });
+    refusal({ sites: ['reddit'], providers: ['perplexity', 'xai'] }, { providers: 'xAI searches only X. Pick X, or clear xAI.' });
+    refusal({ sites: ['x'], providers: ['brave', 'xai'] }, { providers: 'Brave has no platform left to search. Pick another platform, or clear Brave.' });
+  });
+
+  it('refuses a platform no picked engine searches, rather than leave it out unsaid', () => {
+    refusal({ sites: ['x', 'reddit', 'web'], providers: ['xai'] }, { sites: 'None of your search engines searches Reddit, Open web. Pick an engine that does, or clear them.' });
+  });
+
+  it('gives only searches that can be saved, on every picked engine and site', () => {
+    fc.assert(
+      fc.property(
+        fc.record({ sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS)), providers: fc.uniqueArray(fc.constantFrom(...providerIds)), lookBack: fc.constantFrom(...LOOK_BACKS), frequency: fc.constantFrom(...FREQUENCIES), minScore: fc.integer({ min: -5, max: 105 }).map(String), phrases: fc.string(), exclusions: fc.string() }),
+        picked => {
+          const values = { ...filled, ...picked };
+          const read = searchIn(values, quiet);
+          if (!read.ok) {
+            expect(Object.keys(read.failure.data.errors)).not.toEqual([]);
+            return;
+          }
+          expect(newSearch.safeParse(read.search).success).toBe(true);
+          expect(read.search.routes.map(route => route.provider)).toEqual(picked.providers);
+          expect(new Set(read.search.routes.flatMap(route => route.sites))).toEqual(new Set(picked.sites));
+        }
+      ),
+      { numRuns: 500 }
+    );
+  });
+});
+
+describe('valuesIn', () => {
+  it('reads every value of a list, and a field that was not sent or is a file as empty, and no marks as none', () => {
+    const form = new FormData();
+    form.append('name', 'Pools');
+    form.append('sites', 'reddit');
+    form.append('sites', 'x');
+    form.append('sites', new File(['x'], 'x.txt'));
+    form.append('offer', new File(['x'], 'x.txt'));
+    expect(valuesIn(form)).toEqual({ name: 'Pools', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, examples: '[]' });
+  });
+});
+
+describe('emailText', () => {
+  it('says when a search emails its finds, and nothing for one that does not', () => {
+    const text = (emailFrequency: EmailFrequency | null, emailHour: number | null = null, emailWeekday: number | null = null, emailTimeZone: string | null = null) => emailText({ emailFrequency, emailHour, emailWeekday, emailTimeZone });
+    expect(text(null)).toBeNull();
+    expect(text('immediate')).toBe('immediately');
+    expect(text('30m')).toBe('every 30 minutes');
+    expect(text('1d', 0, null, 'America/Sao_Paulo')).toBe('every day at 12:00 AM (America/Sao Paulo)');
+    expect(text('7d', 17, 6, 'UTC')).toBe('every Saturday at 5:00 PM (UTC)');
+  });
+});
+
+describe('withDraft', () => {
+  it('replaces both lists and leaves the other fields as they were typed', () => {
+    expect(withDraft(filled, { phrases: ['one', 'two'], exclusions: ['three'] })).toEqual({ ...filled, phrases: 'one\ntwo', exclusions: 'three' });
+  });
+});
+
+describe('creditsOf', () => {
+  it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
+    // Perplexity: 2 phrases, 1 call, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 2 credits. xAI charges by the post.
+    const routes = [
+      { provider: 'perplexity' as const, sites: ['reddit' as const, 'upwork' as const] },
+      { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
+      { provider: 'xai' as const, sites: ['x' as const] }
+    ];
+    const daily = { phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
+    const often = { phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
+    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (2 + 8), perPost: 1 });
+    expect(creditsOf([often])).toMatchObject({ credits: 5_760, perPost: 0 });
+    expect(creditsOf([daily, often])).toMatchObject({ credits: 6_060, perPost: 1 });
+    expect(creditsOf([])).toEqual({ credits: 0, perPost: 0, queries: {} });
+  });
+
+  it('counts each engine only on the platforms the search saved for it', () => {
+    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 2, each on one platform of its own.
+    const routes = [
+      { provider: 'perplexity' as const, sites: ['reddit' as const] },
+      { provider: 'brave' as const, sites: ['upwork' as const] }
+    ];
+    expect(creditsOf([{ phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 2));
+  });
+
+  it('takes the credits of a query two searches share once, as a run does', () => {
+    const hourly = { phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    const shared = creditsOf([hourly, { ...hourly, phrases: ['A', 'b'] }]);
+    expect(shared.credits).toBe(1_440);
+    expect(Object.values(shared.queries)).toEqual([720, 720]);
+  });
+});

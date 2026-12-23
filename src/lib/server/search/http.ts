@@ -8,9 +8,29 @@ export interface CallOptions {
   timeoutMs: number;
 }
 
+/** A provider answered a call with a status that is not OK. The message names only the status. */
+export class CallRefused extends Error {
+  constructor(
+    name: string,
+    readonly status: number
+  ) {
+    super(`${name} answered ${status}`);
+  }
+}
+
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+
+/** Logs an answer whose status is not OK, with its body as `shown` gives it, also when that body stops arriving. */
+export async function logRefusal(logger: Logger, response: Response, fields: Record<string, unknown>, message: string, shown = (body: string) => body): Promise<void> {
+  const refused = { ...fields, status: response.status };
+  try {
+    logger.warn({ ...refused, body: shown(await response.text()) }, message);
+  } catch (err) {
+    logger.warn({ ...refused, body: null, err }, message);
+  }
+}
 
 /**
  * Sends one request to a provider and returns its JSON body. A redirect is not followed, so the key in the request's
@@ -30,13 +50,8 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     throw new Error(`${name} could not be reached`, { cause: err });
   }
   if (!response.ok) {
-    const refused = { provider: name, endpoint, status: response.status, location: response.headers.get('location') };
-    try {
-      logger.warn({ ...refused, body: await response.text() }, 'Search call refused');
-    } catch (err) {
-      logger.warn({ ...refused, body: null, err }, 'Search call refused');
-    }
-    throw new Error(`${name} answered ${response.status}`);
+    await logRefusal(logger, response, { provider: name, endpoint, location: response.headers.get('location') }, 'Search call refused');
+    throw new CallRefused(name, response.status);
   }
   let text: string;
   try {

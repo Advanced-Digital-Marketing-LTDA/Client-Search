@@ -21,6 +21,18 @@ export const LIMITS = {
   emailsTo: { name: 'email', max: 5, windowMs: 15 * MINUTE },
   /** Sign-in, reset and sign-up emails asked for from one caller's address. */
   emailsFrom: { name: 'email_ip', max: 20, windowMs: 15 * MINUTE },
+  /** Drafts of a search one user asks Claude for. */
+  drafts: { name: 'drafts', max: 20, windowMs: 60 * MINUTE },
+  /** Previews of a search one user asks for. */
+  previews: { name: 'previews', max: 10, windowMs: 60 * MINUTE },
+  /** Reply ideas one user asks for. */
+  replies: { name: 'replies', max: 30, windowMs: 60 * MINUTE },
+  /** Clicks from one address on what the links in emails of finds do. */
+  emailAlerts: { name: 'email_alerts', max: 30, windowMs: 15 * MINUTE },
+  /** Links that connect a Telegram chat, and looks for the chat, that one user asks for. */
+  telegram: { name: 'telegram', max: 30, windowMs: 15 * MINUTE },
+  /** Visits to Stripe's pages, and returns from its checkout, that one user makes. */
+  billing: { name: 'billing', max: 30, windowMs: 15 * MINUTE },
   clientErrors: { name: 'client_errors', max: 60, windowMs: MINUTE }
 } as const satisfies Record<string, Limit>;
 

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { checkTotp } from '#lib/server/auth/totp-credentials.js';
 import { hotp, totpStep } from '#lib/server/auth/totp.js';
 import { base32 } from '#lib/server/auth/base32.js';
-import { createUser } from '#lib/server/auth/users.js';
+import { createUser, type User } from '#lib/server/auth/users.js';
 import { readSession } from '#lib/server/auth/sessions.js';
 import { RECENT_SIGN_IN_MESSAGE } from '#lib/server/auth/requests.js';
 import { passkeysOf } from '#lib/server/auth/passkeys.js';
@@ -18,7 +18,6 @@ import { POST as registration } from '../../api/passkeys/registration/+server.js
 import { POST as authenticationOptions } from '../../api/passkeys/authentication/options/+server.js';
 import { POST as authentication } from '../../api/passkeys/authentication/+server.js';
 import { actions as twoFactor, load as twoFactorLoad } from '../../signin/two-factor/+page.server.js';
-import { load as appLoad } from '../../app/+page.server.js';
 import { actions, load } from './+page.server.js';
 
 let app: WebApp;
@@ -329,14 +328,5 @@ describe('second-factor sign-in', () => {
     expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: 'https://evil.example/' })}`, { method: 'POST', token: waiting, form: { code: hotp(key, totpStep(now)) } }))).toEqual({ redirect: { status: 303, location: '/app' } });
     const next = await tokenFor(app.connection, user, 'second_factor');
     expect(await run(twoFactor.totp!, await webEvent(app.connection, `/signin/two-factor?/totp&${new URLSearchParams({ next: '/settings/security' })}`, { method: 'POST', token: next, form: { code: hotp(key, totpStep(now) + 1) } }))).toEqual({ redirect: { status: 303, location: '/settings/security' } });
-  });
-});
-
-describe('the app home', () => {
-  it("shows only the user's own workspace", async () => {
-    const user = await newUser();
-    await newUser();
-    const outcome = await outcomeOf(async () => appLoad((await webEvent(app.connection, '/app', { token: await tokenFor(app.connection, user) })) as never));
-    expect(outcome).toEqual({ data: { email: user.email, workspaces: [{ id: expect.any(String), name: 'My workspace', role: 'owner' }] } });
   });
 });

@@ -1,0 +1,155 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { asksTheSame, creditsTogether, expectedFinds, MONTH_DAYS, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
+import { SITE_IDS, type SiteId } from './sites.js';
+
+const MINUTE = 60_000;
+const provider = (id: string, overrides: Partial<EstimatedProvider> = {}): EstimatedProvider => ({ id, sitesPerCall: 20, paths: false, sites: null, perCall: 1, perPost: 0, ...overrides });
+const wide = provider('wide');
+const oneSite = provider('oneSite', { sitesPerCall: 1, perCall: 2 });
+const xOnly = provider('xOnly', { sitesPerCall: null, sites: ['x'], perCall: 0, perPost: 1 });
+
+const anyProviders = fc.uniqueArray(fc.constantFrom(wide, oneSite, xOnly), { minLength: 1 });
+const anySites = fc.uniqueArray(fc.constantFrom(...SITE_IDS));
+
+describe('routesFor', () => {
+  it('gives X to the engine that searches only X and the rest to the others, and everything to the others without it', () => {
+    const sitesOf = (providers: EstimatedProvider[], picked: SiteId[]) => routesFor(providers, picked).map(route => [route.provider.id, route.sites]);
+    expect(sitesOf([wide, xOnly, oneSite], ['reddit', 'x'])).toEqual([['wide', ['reddit']], ['xOnly', ['x']], ['oneSite', ['reddit']]]);
+    expect(sitesOf([wide], ['reddit', 'x'])).toEqual([['wide', ['reddit', 'x']]]);
+    expect(sitesOf([wide, xOnly], ['reddit'])).toEqual([['wide', ['reddit']], ['xOnly', []]]);
+  });
+
+  it('searches every picked site an engine can, and no other', () => {
+    fc.assert(
+      fc.property(anyProviders, anySites, (providers, picked) => {
+        const routes = routesFor(providers, picked);
+        expect(routes.map(route => route.provider)).toEqual(providers);
+        const covered = new Set(routes.flatMap(route => route.sites));
+        expect(covered).toEqual(new Set(providers.some(each => each.sites === null) ? picked : picked.filter(site => site === 'x')));
+      })
+    );
+  });
+});
+
+describe('monthlyEstimate', () => {
+  it('counts runs, searches and credits as the scope’s frequency table does, for three phrases on one engine', () => {
+    const table: [everyMinutes: number, runs: number, searches: number][] = [
+      [15, 2_880, 8_640],
+      [30, 1_440, 4_320],
+      [60, 720, 2_160],
+      [180, 240, 720],
+      [360, 120, 360],
+      [720, 60, 180],
+      [1_440, 30, 90]
+    ];
+    for (const [every, runs, searches] of table) expect(monthlyEstimate({ phrases: 3, everyMs: every * MINUTE, providers: [wide], sites: ['reddit', 'upwork'] })).toMatchObject({ runs, searches, credits: searches, perPost: 0 });
+  });
+
+  it('counts a call for each site on an engine that takes one a call, at that engine’s credits', () => {
+    // Quora and Indie Hackers are the two sites of forums, and the open web is a call of its own.
+    expect(monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [wide, oneSite, xOnly], sites: ['reddit', 'forums', 'web', 'x'] })).toEqual({
+      runs: 30,
+      searches: 30 * (4 + 8 + 2),
+      credits: 30 * (4 + 16),
+      perPost: 1,
+      providers: [
+        { id: 'wide', searchesPerRun: 4, creditsPerRun: 4, searches: 120 },
+        { id: 'oneSite', searchesPerRun: 8, creditsPerRun: 16, searches: 240 },
+        { id: 'xOnly', searchesPerRun: 2, creditsPerRun: 0, searches: 60 }
+      ]
+    });
+  });
+
+  it('is nothing before a phrase, a site or an engine is picked', () => {
+    const none = { searches: 0, credits: 0 };
+    expect(monthlyEstimate({ phrases: 0, everyMs: 60 * MINUTE, providers: [wide], sites: ['reddit'] })).toMatchObject(none);
+    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [wide], sites: [] })).toMatchObject(none);
+    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, perPost: 0, providers: [] });
+  });
+
+  it('counts X posts only for an engine that has a platform to search', () => {
+    const perPostOf = (sites: SiteId[]) => monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [wide, xOnly], sites }).perPost;
+    expect(perPostOf(['reddit'])).toBe(0);
+    expect(perPostOf(['reddit', 'x'])).toBe(1);
+  });
+
+  it('never falls when a search gains a phrase or a site or runs more often, and adds up its engines', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 15, max: 10_080 }), fc.integer({ min: 2, max: 5 }), anyProviders, anySites, fc.constantFrom(...SITE_IDS), (phrases, minutes, factor, providers, sites, site) => {
+        const search = { phrases, everyMs: minutes * factor * MINUTE, providers, sites };
+        const base = monthlyEstimate(search);
+        const more = [monthlyEstimate({ ...search, phrases: phrases + 1 }), monthlyEstimate({ ...search, everyMs: minutes * MINUTE }), monthlyEstimate({ ...search, sites: [...new Set([...sites, site])] })];
+        for (const each of more) {
+          expect(each.searches).toBeGreaterThanOrEqual(base.searches);
+          expect(each.credits).toBeGreaterThanOrEqual(base.credits);
+        }
+        expect(more[1]!.searches).toBeCloseTo(base.searches * factor, 6);
+        expect(base.providers.reduce((sum, each) => sum + each.searches, 0)).toBeCloseTo(base.searches, 6);
+      })
+    );
+  });
+});
+
+describe('expectedFinds', () => {
+  const anyPreview = fc.record({ found: fc.integer({ min: 0, max: 5_000 }), days: fc.integer({ min: 1, max: 30 }), scores: fc.array(fc.integer({ min: 0, max: 100 }), { minLength: 1, maxLength: 20 }) });
+  const anyScore = fc.integer({ min: 0, max: 100 });
+
+  it('spreads the finds of a preview that reach the lowest score over a month', () => {
+    // 40 posts in 3 days, of which half of those scored reach 70: 20 in 3 days.
+    expect(expectedFinds({ found: 40, days: 3, scores: [70, 69, 100, 0] }, 70)).toBe(200);
+    expect(expectedFinds({ found: 1, days: 7, scores: [90] }, 70)).toBe(4);
+    expect(expectedFinds({ found: 0, days: 7, scores: [] }, 0)).toBeNull();
+  });
+
+  it('counts every find at a lowest score of zero, and never more at a higher one', () => {
+    fc.assert(
+      fc.property(anyPreview, anyScore, anyScore, (preview, one, other) => {
+        expect(expectedFinds(preview, 0)).toBe(Math.round((preview.found / preview.days) * MONTH_DAYS));
+        expect(expectedFinds(preview, Math.max(one, other))).toBeLessThanOrEqual(expectedFinds(preview, Math.min(one, other))!);
+      })
+    );
+  });
+});
+
+describe('asksTheSame', () => {
+  const search = { offer: 'Custom pools', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+
+  it('is so however the lists are ordered, spaced or repeated, and not once the offer or anything asked for changes', () => {
+    expect(asksTheSame(search, { offer: ' Custom pools\n', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+  });
+});
+
+describe('queryCredits', () => {
+  const daily = { phrases: ['Need a  pool', 'pool builder'], exclusions: ['for hire', 'DIY'], everyMs: 1_440 * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'upwork'] as SiteId[] };
+
+  it('counts once what two searches ask the same way as often, however it is written', () => {
+    const alone = 30 * (2 + 2 * 2 * 2);
+    const same = { ...daily, phrases: ['need a pool', 'spa'], exclusions: ['diy', 'For hire'], sites: ['upwork', 'reddit'] as SiteId[] };
+    expect(creditsTogether(queryCredits(daily))).toBe(alone);
+    expect(creditsTogether(queryCredits(daily), queryCredits(same))).toBe(alone * 1.5);
+    expect(creditsTogether()).toBe(0);
+  });
+
+  it('counts apart what differs in engine, words to leave out, platforms or how often', () => {
+    const base = { ...daily, phrases: ['need a pool'], providers: [wide] };
+    for (const other of [{ exclusions: ['diy'] }, { sites: ['reddit'] as SiteId[] }, { everyMs: 720 * MINUTE }, { providers: [provider('else')] }]) {
+      const second = queryCredits({ ...base, ...other });
+      expect(creditsTogether(queryCredits(base), second)).toBe(30 + creditsTogether(second));
+    }
+  });
+
+  it('adds up to the search’s own estimate, and together to no less than the larger and no more than the sum', () => {
+    const anySearch = fc.record({ phrases: fc.uniqueArray(fc.constantFrom('a', 'b', 'c', 'd')), exclusions: fc.uniqueArray(fc.constantFrom('x', 'y')), everyMs: fc.constantFrom(15 * MINUTE, 60 * MINUTE), providers: anyProviders, sites: anySites });
+    fc.assert(
+      fc.property(anySearch, anySearch, (one, other) => {
+        const [first, second] = [one, other].map(search => monthlyEstimate({ ...search, phrases: search.phrases.length }).credits) as [number, number];
+        const both = creditsTogether(queryCredits(one), queryCredits(other));
+        expect(creditsTogether(queryCredits(one))).toBe(first);
+        expect(both).toBeGreaterThanOrEqual(Math.max(first, second));
+        expect(both).toBeLessThanOrEqual(first + second);
+      })
+    );
+  });
+});

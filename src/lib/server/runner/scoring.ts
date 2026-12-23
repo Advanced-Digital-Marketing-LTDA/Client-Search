@@ -2,12 +2,12 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited } from '../ai/claude.js';
-import { scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
+import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
+import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
-import { single } from '../db/rows.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import type { Found } from '../search/adapter.js';
-import type { SiteId } from '../search/sites.js';
+import type { SiteId } from '../../search/sites.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { findLink } from './plan.js';
 import type { Recipient } from './runs.js';
@@ -16,8 +16,6 @@ import type { Recipient } from './runs.js';
 export const SCORING_AT_ONCE = 16;
 /** About how many scores are stored together, so work that stops midway loses no more than these. */
 export const SCORES_AT_A_TIME = 160;
-/** The most rated examples a search's posts are scored by: the latest ones. */
-export const EXAMPLES_LIMIT = 20;
 
 /** A post a run or the live stream found, with the site or free source it is on. Its snippet is read here and goes no further. */
 export interface FoundPost extends Found {
@@ -60,9 +58,8 @@ export interface ScoringContext {
 }
 
 /** What a search's posts are scored by. */
-async function briefOf(db: Queryable, searchId: string): Promise<SharedBrief> {
-  const search = single(await db.select({ offer: searches.offer, phrases: searches.phrases }).from(searches).where(eq(searches.id, searchId)));
-  const examples: RatedExample[] = await db
+async function briefOf(db: Queryable, logger: Logger, { workspaceId, searchId, asks }: Recipient): Promise<SharedBrief> {
+  const rated: RatedExample[] = await db
     .select({ title: finds.title, summary: findScores.summary, relevant: findRatings.relevant })
     .from(findRatings)
     .innerJoin(findScores, and(eq(findScores.workspaceId, findRatings.workspaceId), eq(findScores.findId, findRatings.findId)))
@@ -70,7 +67,8 @@ async function briefOf(db: Queryable, searchId: string): Promise<SharedBrief> {
     .where(eq(findRatings.searchId, searchId))
     .orderBy(desc(findRatings.ratedAt), desc(findRatings.findId))
     .limit(EXAMPLES_LIMIT);
-  return sharedBrief({ ...search, examples });
+  // The finds marked since it was saved come first, then those marked in its previews.
+  return sharedBrief({ ...asks, business: await businessOf(db, logger, workspaceId), examples: [...rated, ...(asks.examples ?? [])].slice(0, EXAMPLES_LIMIT) });
 }
 
 /**
@@ -102,8 +100,8 @@ export async function expiredAmong(db: Queryable, hashes: readonly string[]): Pr
 }
 
 /** Each distinct post by its link's hash, the first one found when a link comes more than once. */
-function distinct(found: readonly FoundPost[]): Map<string, FoundPost> {
-  const posts = new Map<string, FoundPost>();
+export function distinct<P extends FoundPost>(found: readonly P[]): Map<string, P> {
+  const posts = new Map<string, P>();
   for (const post of found) {
     const { url, urlHash } = findLink(post.url);
     if (!posts.has(urlHash)) posts.set(urlHash, { ...post, url });
@@ -111,15 +109,18 @@ function distinct(found: readonly FoundPost[]): Map<string, FoundPost> {
   return posts;
 }
 
-/** Runs `work` on each item, at most `atOnce` at a time. The first failure stops the rest, and is thrown. */
-async function eachAtOnce<T>(items: readonly T[], atOnce: number, work: (item: T) => Promise<void>): Promise<void> {
+/** Runs `work` on each item, at most `atOnce` at a time, with a signal that stops with the given one. The first failure stops the rest through it, and is thrown. */
+export async function eachAtOnce<T>(items: readonly T[], atOnce: number, stopped: AbortSignal, work: (item: T, signal: AbortSignal) => Promise<void>): Promise<void> {
   const waiting = [...items];
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stopped, stop.signal]);
   const worker = async () => {
     for (let item = waiting.shift(); item !== undefined; item = waiting.shift()) {
       try {
-        await work(item);
+        await work(item, signal);
       } catch (err) {
         waiting.length = 0;
+        stop.abort();
         throw err;
       }
     }
@@ -179,14 +180,13 @@ function keyFault(err: unknown): KeyFault | null {
 /** Posts being scored: what each workspace's are scored with, which workspaces were left out, and the counts so far. */
 interface Scoring {
   logger: Logger;
-  signal: AbortSignal;
   scorers: Map<string, { client: Anthropic; brief: SharedBrief }>;
   leftOut: Map<string, KeyFault>;
   counts: { scored: number; declined: number; skipped: number };
 }
 
 /** Has Claude do one task, or counts why it did not. Throws when the failure is neither the post's nor a workspace's own key's. */
-async function scoreOne({ logger, signal, scorers, leftOut, counts }: Scoring, { find, snippet, recipient }: Task): Promise<void> {
+async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
   const { workspaceId, searchId } = recipient;
   if (leftOut.has(workspaceId)) {
     counts.skipped += 1;
@@ -221,23 +221,20 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   const { logger } = context;
   const { posts, expired, repeated, tasks } = await toScore(db, found, recipients);
   const scorers: Scoring['scorers'] = new Map();
-  for (const { workspaceId, searchId, claudeKey } of new Set(tasks.flat().map(task => task.recipient))) {
-    scorers.set(workspaceId, { client: claudeClient(logger, context.claude, claudeKey), brief: await briefOf(db, searchId) });
+  for (const recipient of new Set(tasks.flat().map(task => task.recipient))) {
+    scorers.set(recipient.workspaceId, { client: claudeClient(logger, context.claude, recipient.claudeKey), brief: await briefOf(db, logger, recipient) });
   }
-  const stop = new AbortController();
-  const scoring: Scoring = { logger, signal: AbortSignal.any([context.signal, stop.signal]), scorers, leftOut: new Map(), counts: { scored: 0, declined: 0, skipped: 0 } };
+  const scoring: Scoring = { logger, scorers, leftOut: new Map(), counts: { scored: 0, declined: 0, skipped: 0 } };
   const given: Given = { stored: 0, given: 0, expired };
   try {
     for (const group of grouped(tasks)) {
-      await eachAtOnce(group, SCORING_AT_ONCE, task => scoreOne(scoring, task));
+      await eachAtOnce(group, SCORING_AT_ONCE, context.signal, (task, signal) => scoreOne(scoring, task, signal));
       const scored = [...new Set(group.map(task => task.find))].filter(find => find.scores.length > 0);
       if (scored.length === 0) continue;
       const kept = await context.store(scored);
       for (const count of ['stored', 'given', 'expired'] as const) given[count] += kept[count];
     }
   } catch (err) {
-    // The calls still going have nowhere to put their scores.
-    stop.abort();
     logger.warn({ posts, ...scoring.counts, ...given, err }, 'Scoring stopped');
     throw err;
   }

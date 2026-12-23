@@ -22,7 +22,7 @@ export interface PoolOptions {
 /**
  * A connection pool for a URL the env module has already validated. Postgres cancels statements that run longer than
  * 15 seconds; a query that gets no answer at all, such as on a dead network link, fails here after 20 seconds and its
- * connection is discarded. A broken idle connection is logged instead of crashing the process.
+ * connection is discarded. A connection that breaks, idle or in use, is logged instead of crashing the process.
  */
 export function connect(url: string, logger: Logger, { applicationName, max = 10 }: PoolOptions): Connection {
   const pool = new pg.Pool({
@@ -36,6 +36,10 @@ export function connect(url: string, logger: Logger, { applicationName, max = 10
   });
   pool.on('connect', () => logger.debug({ applicationName }, 'Database connection opened'));
   pool.on('error', err => logger.error({ err, applicationName }, 'Idle database connection failed and was discarded'));
+  // The pool listens for a broken connection only while it is idle. One that breaks in use between two queries, such as in an open transaction, has no other listener.
+  const failedInUse = (err: Error) => logger.error({ err, applicationName }, 'Database connection failed while in use');
+  pool.on('acquire', client => client.on('error', failedInUse));
+  pool.on('release', (_err, client) => client.removeListener('error', failedInUse));
   return { pool, db: drizzle(pool, { schema }) };
 }
 

@@ -8,6 +8,8 @@ export interface Received {
   query: URLSearchParams;
   headers: IncomingHttpHeaders;
   body: string;
+  /** The body as it was sent, for one that is not text. */
+  bytes: Buffer;
 }
 
 export interface Answer {
@@ -19,6 +21,8 @@ export interface Answer {
   delayMs?: number;
   /** Sends the status and headers, then never finishes the body. */
   stallBody?: boolean;
+  /** Sends the status and headers, then breaks the connection off within the body. */
+  cutBody?: boolean;
 }
 
 export interface SearchStandIn {
@@ -35,19 +39,20 @@ export interface SearchStandIn {
 
 /**
  * A real HTTP server on this machine that answers each request with what a test queued for its path and keeps what it
- * received: the local stand-in for the search providers, and for Claude, in tests.
+ * received: the local stand-in for the search providers, for Claude and for browsers' push services, in tests. It listens on any free
+ * port unless given one.
  */
-export async function startSearchStandIn(): Promise<SearchStandIn> {
+export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
   const queued = new Map<string, Answer[]>();
   const responders = new Map<string, (request: Received) => Answer>();
   const received: Received[] = [];
   const server = createServer((request, response) => {
-    let body = '';
-    request.setEncoding('utf8');
-    request.on('data', chunk => (body += chunk));
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
       const url = new URL(request.url ?? '/', 'http://stand-in');
-      const arrived = { method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body };
+      const bytes = Buffer.concat(chunks);
+      const arrived = { method: request.method ?? '', path: url.pathname, query: url.searchParams, headers: request.headers, body: bytes.toString('utf8'), bytes };
       received.push(arrived);
       const next = queued.get(url.pathname)?.shift() ?? responders.get(url.pathname)?.(arrived);
       if (!next) {
@@ -59,13 +64,14 @@ export async function startSearchStandIn(): Promise<SearchStandIn> {
         if (response.destroyed) return;
         response.writeHead(next.status ?? 200, { 'content-type': 'application/json', ...next.headers });
         if (next.stallBody) response.write(text.slice(0, 1));
+        else if (next.cutBody) response.write(text.slice(0, 1), () => response.destroy());
         else response.end(text);
       }, next.delayMs ?? 0);
     });
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(port, '127.0.0.1', resolve);
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const at = (path: string) => `${origin}${path}`;

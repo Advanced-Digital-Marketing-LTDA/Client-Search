@@ -82,7 +82,7 @@ describe('hasAcceptedCurrentTerms', () => {
 
   it('dates the version, so a change is easy to see', () => {
     // A second change on the same day adds a suffix, such as 2026-12-20.2.
-    expect(LEGAL_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}(?:\.[2-9])?$/);
+    expect(LEGAL_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}(?:\.(?:[2-9]|[1-9]\d))?$/);
     const date = LEGAL_VERSION.slice(0, 10);
     expect(new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10)).toBe(date);
   });

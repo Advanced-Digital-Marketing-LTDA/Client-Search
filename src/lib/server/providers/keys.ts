@@ -73,7 +73,8 @@ export async function removeProviderKey(db: Queryable, logger: Logger, workspace
   return removed;
 }
 
-async function isLifetime(db: Queryable, logger: Logger, workspaceId: string): Promise<boolean> {
+/** Whether a workspace is on the lifetime plan. Throws, after logging, when it does not exist. */
+export async function isLifetime(db: Queryable, logger: Logger, workspaceId: string): Promise<boolean> {
   const [workspace] = await db.select({ lifetimeAt: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId));
   if (!workspace) {
     logger.error({ workspaceId }, 'Workspace does not exist');

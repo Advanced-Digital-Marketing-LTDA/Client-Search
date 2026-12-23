@@ -31,10 +31,11 @@ Backups, encryption of backups and the restore drill are covered in the deploy g
 
 `npm run retention` deletes what has outlived its purpose and logs how many rows it removed:
 
-- sessions, sign-in links and passkey challenges once they expire;
+- sessions, with the notifications of their device, sign-in links and passkey challenges once they expire;
 - rate-limit counters a day after their window opened;
 - the access log and the security log once they are 6 months old, as the Marco Civil da Internet (art. 15) requires;
 - each workspace's unsaved copy of a find 90 days after the find was first found, and the find itself once no workspace holds it. A saved find is never deleted by the sweep. A deleted find's URL hash goes to `expired_finds`, so the same post is never found again;
+- the record of each email or notification of new finds once none of its finds are left;
 - queue jobs 30 days after they finished, and the heartbeats of workers silent for a day.
 
 It connects with `DATABASE_URL` and is safe to run again at any time. The worker runs it once a day on its own (see [WORKER.md](WORKER.md)), so no scheduled task is needed in Coolify; `npm run retention` runs it once by hand. A sweep that fails is logged at `error` level and retried like any other job.

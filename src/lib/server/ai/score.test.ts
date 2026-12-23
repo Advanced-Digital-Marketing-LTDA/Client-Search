@@ -14,6 +14,7 @@ afterAll(() => standIn.close());
 const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 const brief: ScoringBrief = {
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
+  business: { industry: 'Pools', services: 'Gunite pools. Regards, John Smith', rates: '$150 an hour, call 512-555-0147', area: 'Austin', portfolio: ['https://pools.example/work'] },
   phrases: ['need a pool builder'],
   examples: [
     { title: 'Pool quote? Ask for Dave', summary: 'Wants a quote, call 512-555-0147.', relevant: true },
@@ -34,6 +35,7 @@ describe('scorePost', () => {
     expect(asked.model).toBe('claude-haiku-5-5');
     expect(asked.context).toEqual({
       offer: 'I’m [name] ([email]). Custom pools in Austin',
+      business: { industry: 'Pools', services: 'Gunite pools. Regards, [name]', rates: '$150 an hour, call [phone]', area: 'Austin' },
       phrases: ['need a pool builder'],
       examples: [
         { title: 'Pool quote? Ask for [name]', summary: 'Wants a quote, call [phone].', relevant: true },

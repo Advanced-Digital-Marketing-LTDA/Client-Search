@@ -1,4 +1,4 @@
-# Scoring
+# Scoring, drafts and reply ideas
 
 Claude reads each new find on the worker, for each workspace whose search it matches, before it is stored: it labels it, scores it and writes the summary that stands in for the post's text (`src/lib/server/ai`, `src/lib/server/runner/scoring.ts`). Scoring takes no credits.
 
@@ -11,13 +11,25 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
 
-A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its buyer phrases and the latest 20 finds its user marked relevant or not (`find_ratings`, written by `rateFind()`). A find a workspace already has, and a link that expired, are not scored again.
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
 
 ## What Claude is sent
 
-Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. `askClaude()` takes only text that has been through it, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
+Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. A business profile goes through `withoutContacts()`, which leaves names that no words such as "ask for" introduce, since a town or a trade often reads as one. `askClaude()` takes only text that has been through one of them, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
 
 The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. Finds are stored and given out in groups of about 160 scores as they are scored, so a run cut off midway keeps what it has and its next attempt scores only the rest. The calls run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+
+## Business profile
+
+`/settings/business` holds what the workspace says of its business, one row in `business_profiles`: industry and services, and if it likes, rates, where it works and at most 10 links to past work. A new user's first page asks for it, then for a first search; both can be left for later. Only the workspace's owner sees and changes it.
+
+| Claude is sent | Industry and services | Where it works | Rates | Links |
+| --- | --- | --- | --- | --- |
+| To score a find or a preview | Yes | Yes | Yes | No |
+| To draft a search | Yes | Yes | No | No |
+| To write a reply idea | Yes | Yes | No | Only whether there are any |
+
+Where the profile and a search's offer differ, Claude is told to go by the offer. A change counts from the next find on.
 
 ## When it fails
 
@@ -31,6 +43,20 @@ The calls use Claude Haiku 5.5 with structured output, checked again against the
 | A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
 
 A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` or `Claude limits the key of:` with the workspaces.
+
+## Drafting a search
+
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+
+## Reply ideas
+
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
+
+- **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
+- **Two asks at once.** The second is told the reply is being written.
+- **A reply lost with its server** (a row with no text, 2 minutes old) is dropped and its credit given back, logged at `warn`: by the next ask, which starts a new one, or by the worker's `lost-replies` job, every 5 minutes. The job goes by the hold, so the credit also comes back when the find was deleted since.
+- **Its find deleted meanwhile.** The user still gets the text; when Claude writes none, the credit is given back all the same.
+- **Failures.** When Claude is busy, down, takes more than a minute or turns down the key, `Reply idea not written` is logged at `warn` and the call throws. When it refuses the find or gives no usable answer, the call returns `declined`.
 
 ## Tests
 

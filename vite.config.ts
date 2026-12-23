@@ -20,15 +20,17 @@ const csp: Config['csp'] = {
     'connect-src': ['self'],
     'manifest-src': ['self'],
     'worker-src': ['self'],
-    'form-action': ['self'],
+    // A form that buys or manages a plan is answered with a redirect to Stripe's pages.
+    'form-action': ['self', 'https://checkout.stripe.com', 'https://billing.stripe.com'],
     'frame-ancestors': ['none'],
     'base-uri': ['none'],
     'object-src': ['none']
   }
 };
 
+// The page that turns on notifications registers the service worker, so no other visitor's browser runs one.
 export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter(), csp })],
+  plugins: [sveltekit({ adapter: adapter(), csp, serviceWorker: { register: false } })],
   test: {
     environment: 'node',
     globalSetup: ['src/lib/server/testing/global-setup.ts'],

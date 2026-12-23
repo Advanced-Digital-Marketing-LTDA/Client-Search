@@ -4,7 +4,10 @@ import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-st
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { ANSWER_TRIES, askClaude, CALL_RETRIES, claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable, type ClaudeTask } from './claude.js';
-import { forClaude } from './strip.js';
+import { forClaude, withoutContacts } from './strip.js';
+
+// @ts-expect-error A post's text must have the names of people taken out too, not only its contact details.
+({ input: { title: withoutContacts('Ana Souza needs a pool') } }) satisfies Pick<ClaudeTask<unknown>, 'input'>;
 
 let standIn: SearchStandIn;
 beforeAll(async () => {

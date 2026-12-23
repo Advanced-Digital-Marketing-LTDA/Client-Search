@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaces } from '../db/schema.js';
@@ -7,8 +8,8 @@ import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { SearchAdapter, SearchProviderId } from './adapter.js';
-import { ADAPTERS, planCalls, searchProvider, type SearchContext, type SearchQuery } from './run.js';
-import { SITE_IDS, SITES, type SiteId } from './sites.js';
+import { ADAPTERS, planCalls, searchProvider, SearchStopped, type SearchContext, type SearchQuery } from './run.js';
+import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from './window.js';
 
 const { db, pool } = appConnection();
@@ -137,7 +138,7 @@ describe('searchProvider', () => {
     standIn.answer(pathOf('brave'), { status: 500, body: 'boom' });
     const before = standIn.received().length;
     const logs = captureLogs();
-    await expect(searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }))).rejects.toThrow(/^Brave answered 500$/);
+    await expect(searchProvider(contextOf(logs), workspaceId, 'brave', query({ sites: ['forums', 'web'], since: ago(DAY_MS) }))).rejects.toMatchObject({ constructor: SearchStopped, provider: 'Brave', message: 'Brave answered 500', cause: expect.any(Error) });
     expect(requestsTo('brave', before)).toHaveLength(2);
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'brave', callsStarted: 2, calls: 3, err: { message: 'Brave answered 500' } });
   });
@@ -225,6 +226,19 @@ describe('searchProvider', () => {
     const workspaceId = await newWorkspace();
     const logs = captureLogs();
     await refusedWith(logs, searchProvider(contextOf(logs), workspaceId, 'exa', query()), `Exa search for workspace ${workspaceId} refused: no key is there`, 'no key is there');
+  });
+
+  it('refuses, logged and with no call, a search that must run on a key the workspace’s plan does not use', async () => {
+    const logs = captureLogs();
+    const hosted = { ...contextOf(logs, settings('hosted', { perplexity: { apiKey: 'app' } })) };
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    const refused = async (keySource: 'app' | 'workspace') =>
+      refusedWith(logs, searchProvider({ ...hosted, keySource }, workspaceId, 'perplexity', query()), `Perplexity search for workspace ${workspaceId} refused: its plan now uses another key`, 'its plan now uses another key');
+    await refused('workspace');
+    await db.update(workspaces).set({ lifetimeAt: now }).where(eq(workspaces.id, workspaceId));
+    await refused('app');
+    standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [] } });
+    expect(await searchProvider({ ...hosted, keySource: 'workspace' }, workspaceId, 'perplexity', query())).toMatchObject({ calls: 1 });
   });
 
   it('refuses, logged and with no call, a query that is not valid', async () => {

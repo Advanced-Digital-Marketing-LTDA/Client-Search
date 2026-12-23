@@ -1,4 +1,5 @@
-import { simpleParser } from 'mailparser';
+import type { Socket } from 'node:net';
+import { simpleParser, type ParsedMail } from 'mailparser';
 import { SMTPServer } from 'smtp-server';
 
 export interface CaughtMail {
@@ -7,6 +8,20 @@ export interface CaughtMail {
   subject: string;
   text: string;
   html: string;
+  /** Where the message says its reader unsubscribes, for one that says so. */
+  unsubscribe?: string;
+}
+
+/** What a test reads of a message the server took for these addresses. */
+function caughtMail(parsed: ParsedMail, to: string[]): CaughtMail {
+  return {
+    from: parsed.from?.text ?? '',
+    to,
+    subject: parsed.subject ?? '',
+    text: parsed.text ?? '',
+    html: typeof parsed.html === 'string' ? parsed.html : '',
+    unsubscribe: (parsed.headers.get('list') as { unsubscribe?: { url?: string } } | undefined)?.unsubscribe?.url
+  };
 }
 
 export interface MailCatcher {
@@ -24,6 +39,8 @@ export interface MailCatcherOptions {
   host?: string;
   /** Which addresses the server refuses with a 550, to test how a refused recipient is handled. */
   refuse?: (address: string) => boolean;
+  /** What the server does once it has a whole message, when it does not take it: answer a 451, or cut the connection without an answer, so the sender can't tell whether it was taken. */
+  onceSent?: 'refuse' | 'cut';
   onMessage?: (mail: CaughtMail) => void;
 }
 
@@ -31,8 +48,9 @@ export interface MailCatcherOptions {
  * A real SMTP server on this machine that keeps what it receives: the local stand-in for the mail provider in tests.
  * It accepts any login and offers no TLS, which the app allows only for a server on this machine.
  */
-export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = () => false, onMessage }: MailCatcherOptions = {}): Promise<MailCatcher> {
+export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = () => false, onceSent, onMessage }: MailCatcherOptions = {}): Promise<MailCatcher> {
   const caught: CaughtMail[] = [];
+  const sockets = new Map<number | undefined, Socket>();
   const server = new SMTPServer({
     authOptional: true,
     disabledCommands: ['STARTTLS'],
@@ -41,21 +59,18 @@ export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = 
     onData: (stream, session, done) => {
       simpleParser(stream).then(
         parsed => {
-          const mail = {
-            from: parsed.from?.text ?? '',
-            to: session.envelope.rcptTo.map(rcpt => rcpt.address),
-            subject: parsed.subject ?? '',
-            text: parsed.text ?? '',
-            html: typeof parsed.html === 'string' ? parsed.html : ''
-          };
+          const mail = caughtMail(parsed, session.envelope.rcptTo.map(rcpt => rcpt.address));
           caught.push(mail);
           onMessage?.(mail);
-          done();
+          if (onceSent === 'refuse') done(Object.assign(new Error('Try again later'), { responseCode: 451 }));
+          else if (onceSent === 'cut') sockets.get(session.remotePort)!.destroy();
+          else done();
         },
         (err: unknown) => done(err instanceof Error ? err : new Error(String(err)))
       );
     }
   });
+  server.server.on('connection', (socket: Socket) => sockets.set(socket.remotePort, socket));
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => resolve());

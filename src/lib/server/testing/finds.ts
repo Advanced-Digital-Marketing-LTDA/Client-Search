@@ -1,15 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Database } from '../db/client.js';
-import { finds, workspaces } from '../db/schema.js';
+import { billingAccounts, finds, workspaces } from '../db/schema.js';
 
 /** A random value in the form of a URL hash. */
 export function randomHash(): string {
   return randomBytes(32).toString('hex');
 }
 
-/** A random word of lower-case letters, so no part of it reads as a phone number. */
+/** A random word of consonants, so no part of it reads as a phone number, or as a surname such as those that end in "ov" or "ez". */
 export function randomWord(): string {
-  return Array.from(randomBytes(10), byte => String.fromCodePoint(97 + (byte % 26))).join('');
+  return Array.from(randomBytes(12), byte => 'bcdfghjklmnpqrst'.charAt(byte % 16)).join('');
 }
 
 /** A find with a unique link, first seen now unless a time is given. */
@@ -26,4 +26,9 @@ export async function newWorkspace(db: Database) {
   const [row] = await db.insert(workspaces).values({ name: `Workspace ${randomUUID()}` }).returning();
   if (!row) throw new Error('insert returned no workspace');
   return row;
+}
+
+/** Gives a workspace the monthly plan, paid unless told otherwise, with none of its credits. */
+export async function givePlan(db: Database, workspaceId: string, subscriptionStatus = 'active') {
+  await db.insert(billingAccounts).values({ workspaceId, customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus, renewsAt: new Date() });
 }

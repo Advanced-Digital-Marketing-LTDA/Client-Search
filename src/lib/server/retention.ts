@@ -1,7 +1,7 @@
 import { and, inArray, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database } from './db/client.js';
-import { accessLogs, emailTokens, expiredFinds, finds, jobs, rateLimits, securityEvents, sessions, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, emailTokens, expiredFinds, finds, jobs, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
@@ -29,19 +29,21 @@ export interface SweepCounts {
   sessions: number;
   emailTokens: number;
   webauthnChallenges: number;
+  telegramLinks: number;
   rateLimits: number;
   securityEvents: number;
   accessLogs: number;
   unsavedFinds: number;
   finds: number;
+  notifications: number;
   finishedJobs: number;
   workerHeartbeats: number;
 }
 
 /**
- * Deletes what has outlived its purpose: expired sessions, sign-in links and passkey challenges, rate-limit counters
+ * Deletes what has outlived its purpose: expired sessions, sign-in links, passkey challenges and links to a Telegram chat, rate-limit counters
  * over a day old, logs older than 6
- * months, finds nobody saved 90 days after they were found, jobs that finished over 30 days ago and heartbeats of
+ * months, finds nobody saved 90 days after they were found, records of alerts none of whose finds are left, jobs that finished over 30 days ago and heartbeats of
  * workers silent for a day. A saved find is never touched, and a deleted find's URL
  * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
@@ -55,6 +57,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
     sessions: () => rows(db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id })),
     emailTokens: () => rows(db.delete(emailTokens).where(lt(emailTokens.expiresAt, now)).returning({ id: emailTokens.id })),
     webauthnChallenges: () => rows(db.delete(webauthnChallenges).where(lt(webauthnChallenges.expiresAt, now)).returning({ id: webauthnChallenges.sessionId })),
+    telegramLinks: () => rows(db.delete(telegramLinks).where(lt(telegramLinks.expiresAt, now)).returning({ id: telegramLinks.id })),
     rateLimits: () => rows(db.delete(rateLimits).where(lt(rateLimits.windowStartedAt, new Date(now.getTime() - RATE_LIMIT_DAYS * DAY_MS))).returning({ key: rateLimits.key })),
     securityEvents: () => rows(db.delete(securityEvents).where(lt(securityEvents.createdAt, logCutoff)).returning({ id: securityEvents.id })),
     accessLogs: () => rows(db.delete(accessLogs).where(lt(accessLogs.createdAt, logCutoff)).returning({ id: accessLogs.id })),
@@ -66,6 +69,14 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
           .returning({ findId: workspaceFinds.findId })
       ),
     finds: () => expireFinds(db, findCutoff, now),
+    // Each find takes its record of the messages that told of it along, so one with none left tells of nothing.
+    notifications: () =>
+      rows(
+        db
+          .delete(notifications)
+          .where(and(lt(notifications.createdAt, now), sql`not exists (select 1 from ${notificationFinds} where ${notificationFinds.notificationId} = ${notifications.id})`))
+          .returning({ id: notifications.id })
+      ),
     finishedJobs: () =>
       rows(
         db

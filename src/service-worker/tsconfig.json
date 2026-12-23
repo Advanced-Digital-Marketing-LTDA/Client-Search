@@ -1,0 +1,8 @@
+{
+  "extends": "$app/tsconfig/service-worker",
+  "include": ["./**/*.ts"],
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true
+  }
+}

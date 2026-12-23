@@ -1,15 +1,19 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
 import { inject } from 'vitest';
-import { configureApp } from '../app.js';
+import { PUSH_SERVICES } from '../alerts/devices.js';
+import { configureApp, type Outside } from '../app.js';
+import { SEARCH_ENDPOINTS } from '../search/adapter.js';
 import { createSession, readSession, type SessionStage } from '../auth/sessions.js';
 import { connectWebDatabase } from '../db/web.js';
+import { TEST_PUSH_PRIVATE_KEY } from './alerts.js';
 import { TEST_COMPANY } from './company.js';
 import { loadWebEnv } from '../env.js';
 import { captureLogs, type CapturedLogs } from './log-capture.js';
 import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
 import { localsFor } from './request-event.js';
 import { ORIGIN } from './auth.js';
+import { TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET } from './stripe.js';
 import type { User } from '../auth/users.js';
 import type { Connection } from '../db/client.js';
 
@@ -18,6 +22,9 @@ export const ADMIN_EMAIL = 'admin@clientsearch.example';
 export const TEST_PROVIDER_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 6);
 /** The test web app's own Perplexity key, as the hosted service's would be. */
 export const TEST_APP_PERPLEXITY_KEY = 'pplx-test-app-key';
+
+/** An address nothing answers at. */
+const NOWHERE = 'http://127.0.0.1:1';
 
 export interface WebApp {
   connection: Connection;
@@ -34,8 +41,8 @@ export function refusedEmail(label: string): string {
   return `${label}-${randomUUID()}@${REFUSED_DOMAIN}`;
 }
 
-/** Starts the app as the hosted service would run, with any settings in `overrides` changed. */
-export async function startWebApp(overrides: Record<string, string | undefined> = {}): Promise<WebApp> {
+/** Starts the app as the hosted service would run, with any settings in `overrides` changed. Claude and the search providers are called at local stand-ins, or nowhere. */
+export async function startWebApp(overrides: Record<string, string | undefined> = {}, outside: Partial<Outside> = {}): Promise<WebApp> {
   const logs = captureLogs();
   const catcher = await startMailCatcher({ refuse: address => address.endsWith(`@${REFUSED_DOMAIN}`) });
   const env = loadWebEnv({
@@ -47,13 +54,15 @@ export async function startWebApp(overrides: Record<string, string | undefined> 
     TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
     ADMIN_EMAILS: ADMIN_EMAIL,
     ADDRESS_HEADER: 'X-Forwarded-For',
+    PUSH_PRIVATE_KEY: TEST_PUSH_PRIVATE_KEY.toString('base64'),
     DEPLOYMENT_MODE: 'hosted',
     PROVIDER_KEY_ENCRYPTION_KEY: TEST_PROVIDER_KEY_ENCRYPTION_KEY.toString('base64'),
     PERPLEXITY_API_KEY: TEST_APP_PERPLEXITY_KEY,
+    ...(overrides.DEPLOYMENT_MODE !== 'self-hosted' && { STRIPE_SECRET_KEY: TEST_STRIPE_KEY, STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET }),
     ...overrides
   });
   const connection = await connectWebDatabase(env.DATABASE_URL, logs.logger);
-  configureApp(env, logs.logger, TEST_COMPANY);
+  configureApp(env, logs.logger, TEST_COMPANY, { claude: NOWHERE, search: { ...SEARCH_ENDPOINTS, ...Object.fromEntries(Object.keys(SEARCH_ENDPOINTS).map(name => [name, NOWHERE])) }, pushServices: PUSH_SERVICES, telegram: NOWHERE, stripe: NOWHERE, previewTimeoutMs: 10_000, ...outside });
   return {
     connection,
     catcher,
@@ -99,7 +108,7 @@ export class CookieJar {
 
 export interface EventOptions {
   method?: string;
-  form?: Record<string, string>;
+  form?: Record<string, string> | [string, string][];
   json?: unknown;
   body?: string | ReadableStream<Uint8Array>;
   token?: string;
@@ -151,7 +160,7 @@ export async function webEvent(connection: Connection, path: string, { method = 
 }
 
 /** A session token for a user at the given stage. */
-export async function tokenFor(connection: Connection, user: User, stage: SessionStage = 'signed_in'): Promise<string> {
+export async function tokenFor(connection: Connection, user: Pick<User, 'id'>, stage: SessionStage = 'signed_in'): Promise<string> {
   return (await createSession(connection.db, captureLogs().logger, user.id, stage, new Date())).token;
 }
 

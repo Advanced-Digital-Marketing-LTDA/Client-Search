@@ -1,0 +1,192 @@
+import * as fc from 'fast-check';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
+import { creditEntries, finds, findScores, queries, searches, usageDays, workspaceFinds, workspaces } from './db/schema.js';
+import { removeProviderKey, saveProviderKey } from './providers/keys.js';
+import { PREVIEW_FINDS, previewSearch, PreviewTooLate, type PreviewContext } from './preview.js';
+import { SearchStopped } from './search/run.js';
+import { NoProviderKey, type NewSearch } from './runner/searches.js';
+import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from './testing/claude-stand-in.js';
+import { appConnection } from './testing/database.js';
+import { newWorkspace, randomWord } from './testing/finds.js';
+import { captureLogs } from './testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from './testing/search-stand-in.js';
+
+const { db, pool } = appConnection();
+let claude: SearchStandIn;
+let engines: SearchStandIn;
+beforeAll(async () => {
+  claude = await startSearchStandIn();
+  engines = await startSearchStandIn();
+});
+beforeEach(() => answerScores(claude));
+afterAll(async () => {
+  await claude.close();
+  await engines.close();
+  await pool.end();
+});
+
+const NOW = new Date('2026-12-22T12:00:00.000Z');
+const PERPLEXITY = '/perplexity/search';
+const BRAVE = '/brave/res/v1/web/search';
+
+const contextOf = (overrides: Partial<PreviewContext> = {}, logs = captureLogs()): PreviewContext => ({
+  db,
+  logger: logs.logger,
+  keys: { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx' }, brave: { apiKey: 'brave' }, anthropic: { apiKey: 'claude' } }, sealKey: Buffer.alloc(32) },
+  claude: claude.origin,
+  search: engines.endpoints,
+  timeoutMs: 10_000,
+  signal: new AbortController().signal,
+  now: NOW,
+  ...overrides
+});
+const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', offer: 'Custom pools', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
+
+interface Post {
+  id: string;
+  date?: string | null;
+  snippet?: string;
+}
+/** Perplexity's answer with these posts on Reddit. */
+const found = (posts: readonly Post[]) => ({ body: { results: posts.map(({ id, date = null, snippet = 'Who can build one?' }) => ({ title: `Post ${id}`, url: `https://www.reddit.com/r/pools/comments/${id}/`, snippet, date })) } });
+const previewedAt = async (workspaceId: string) => (await db.select({ at: workspaces.previewedAt }).from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.at;
+const shown = async (input: NewSearch, overrides: Partial<PreviewContext> = {}, logs = captureLogs()) => {
+  const { id } = await newWorkspace(db);
+  const preview = await previewSearch(contextOf(overrides, logs), id, input);
+  if (preview === 'used') throw new Error('the preview was refused');
+  return { ...preview, titles: preview.finds.map(find => find.title), workspaceId: id };
+};
+
+describe('previewSearch', () => {
+  it('searches every phrase on every engine over the look-back, and shows each post once', async () => {
+    const [one, two] = [`pool ${randomWord()}`, `spa ${randomWord()}`];
+    engines.respond(PERPLEXITY, request => found([{ id: 'both', date: '2026-12-21' }, { id: 'old', date: '2026-12-15' }, { id: request.body.includes(one) ? 'one' : 'two', date: '2026-12-20' }]));
+    engines.respond(BRAVE, () => ({ body: { type: 'search', web: { results: [{ title: 'Quora one', url: 'https://www.quora.com/Who-builds-pools', description: 'Who builds pools?' }] } } }));
+    const before = engines.received().length;
+    const preview = await shown(searchFor({ phrases: [one, two.toUpperCase()], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['web'] }], lookBack: '3d' }));
+    const calls = engines.received().slice(before);
+    expect(calls.map(call => (call.path === BRAVE ? 'brave' : (JSON.parse(call.body) as { query: string }).query)).sort()).toEqual(['brave', 'brave', one, two].sort());
+    expect(preview).toMatchObject({ found: 4, days: 3 });
+    expect([...preview.titles].sort()).toEqual(['Post both', 'Post one', 'Post two', 'Quora one']);
+    // The left-out phrases go for its posts as they do for a saved search's.
+    engines.respond(PERPLEXITY, () => found([{ id: 'seller', snippet: 'Pool builder FOR HIRE' }, { id: 'buyer' }]));
+    expect((await shown(searchFor())).titles).toEqual(['Post buyer']);
+  });
+
+  it('scores and shows the newest posts, those with no date last, and tells how many there are', async () => {
+    const days = fc.uniqueArray(fc.integer({ min: 1, max: 27 }), { maxLength: 27 });
+    await fc.assert(
+      fc.asyncProperty(days, fc.integer({ min: 0, max: 5 }), async (dated, undated) => {
+        const posts = [...Array.from({ length: undated }, (_, n) => ({ id: `none${n}` })), ...dated.map(day => ({ id: `day${day}`, date: new Date(NOW.getTime() - day * 86_400_000).toISOString().slice(0, 10) }))];
+        engines.respond(PERPLEXITY, () => found(posts));
+        const before = claude.received().length;
+        const preview = await shown(searchFor({ lookBack: '30d' }));
+        const newest = [...dated.toSorted((a, b) => a - b).map(day => `Post day${day}`), ...Array.from({ length: undated }, (_, n) => `Post none${n}`)].slice(0, PREVIEW_FINDS);
+        expect(preview.titles).toEqual(newest);
+        expect(preview.found).toBe(posts.length);
+        expect(claude.received()).toHaveLength(before + newest.length);
+      }),
+      { numRuns: 15 }
+    );
+  });
+
+  it('shows each post with its score but not its text, stores none of it, and logs no words of it', async () => {
+    const score = { type: 'gig', intent: 64, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000' } as const;
+    const id = randomWord();
+    engines.respond(PERPLEXITY, () => found([{ id, date: '2026-12-21', snippet: 'Call Dave at 512-555-0147' }]));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer(score));
+    const logs = captureLogs();
+    const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
+    expect(shownFinds).toEqual([{ ...score, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
+    expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ context: { offer: 'Custom pools', examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }, input: { title: `Post ${id}`, text: 'Call [name] at [phone]' } });
+    expect(claudeRequest(claude.received().at(-1)!).context.business).toBeNull();
+    for (const table of [searches, queries, workspaceFinds, findScores, creditEntries, usageDays]) expect(await db.select().from(table).where(eq(table.workspaceId, workspaceId))).toEqual([]);
+    expect(await db.select().from(finds).where(eq(finds.title, `Post ${id}`))).toEqual([]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Search previewed', workspaceId, found: 1, scored: 1 }));
+    for (const secret of ['555-0147', `Post ${id}`, 'pplx']) expect(logs.raw()).not.toContain(secret);
+  });
+
+  it('leaves out, logged, only the post Claude refuses to score', async () => {
+    engines.respond(PERPLEXITY, () => found([{ id: 'bad' }, { id: 'good' }]));
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'Post bad' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
+    const logs = captureLogs();
+    const preview = await shown(searchFor(), {}, logs);
+    expect(preview).toMatchObject({ titles: ['Post good'], found: 2 });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out of the preview: Claude could not score it', workspaceId: preview.workspaceId, site: 'reddit', err: expect.anything() }));
+  });
+
+  it('gives a workspace on the app’s keys one, however many it asks for at once, and spends nothing on the next', async () => {
+    engines.respond(PERPLEXITY, () => ({ ...found([{ id: 'one' }]), delayMs: 50 }));
+    const { id } = await newWorkspace(db);
+    const outcomes = await Promise.all([1, 2, 3].map(() => previewSearch(contextOf(), id, searchFor())));
+    expect(outcomes.filter(outcome => outcome !== 'used')).toHaveLength(1);
+    expect(await previewedAt(id)).toEqual(NOW);
+    const before = engines.received().length;
+    expect(await previewSearch(contextOf(), id, searchFor())).toBe('used');
+    expect(engines.received()).toHaveLength(before);
+  });
+
+  it('previews as often as asked on a self-hosted server’s own keys', async () => {
+    engines.respond(PERPLEXITY, () => found([{ id: 'one' }]));
+    const { id } = await newWorkspace(db);
+    const sealKey = Buffer.alloc(32, 1);
+    for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, sealKey, id, provider, { apiKey: 'own' }, NOW);
+    for (let time = 0; time < 2; time += 1) expect(await previewSearch(contextOf({ keys: { mode: 'self-hosted', appKeys: {}, sealKey } }), id, searchFor())).toMatchObject({ found: 1 });
+    expect(await previewedAt(id)).toBeNull();
+  });
+
+  it('leaves the free preview when it finds nothing, and fails when Claude scores none of what it finds', async () => {
+    const { id } = await newWorkspace(db);
+    engines.respond(PERPLEXITY, () => found([]));
+    expect(await previewSearch(contextOf(), id, searchFor())).toEqual({ finds: [], found: 0, days: 7 });
+    engines.respond(PERPLEXITY, () => found([{ id: 'one' }, { id: 'two' }]));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer('', { stop_reason: 'refusal' }));
+    await expect(previewSearch(contextOf(), id, searchFor())).rejects.toBeInstanceOf(ClaudeDeclined);
+    expect(await previewedAt(id)).toBeNull();
+  });
+
+  it('fails, and stops asking, when an engine or Claude does, and leaves the free preview', async () => {
+    const { id } = await newWorkspace(db);
+    const phrases = Array.from({ length: 20 }, () => `pool ${randomWord()}`);
+    const logs = captureLogs();
+    engines.respond(PERPLEXITY, () => ({ status: 500, body: 'down' }));
+    const before = engines.received().length;
+    await expect(previewSearch(contextOf({}, logs), id, searchFor({ phrases }))).rejects.toMatchObject({ constructor: SearchStopped, provider: 'Perplexity' });
+    expect(engines.received().length - before).toBeLessThan(phrases.length);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not previewed', workspaceId: id, late: false, err: expect.anything() }));
+    engines.respond(PERPLEXITY, () => found([{ id: 'one' }]));
+    claude.respond(MESSAGES_PATH, () => ({ status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }));
+    await expect(previewSearch(contextOf(), id, searchFor())).rejects.toBeInstanceOf(ClaudeUnavailable);
+    expect(await previewedAt(id)).toBeNull();
+  });
+
+  it('names the Claude key when it is removed while the engines search', async () => {
+    const { id } = await newWorkspace(db);
+    const context = contextOf({ keys: { mode: 'self-hosted', appKeys: {}, sealKey: Buffer.alloc(32) } });
+    for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, context.logger, context.keys.sealKey, id, provider, { apiKey: randomWord() }, NOW);
+    engines.respond(PERPLEXITY, () => ({ ...found([{ id: 'one' }]), delayMs: 500 }));
+    const before = engines.received().length;
+    const failure = previewSearch(context, id, searchFor()).catch((err: unknown) => err);
+    await expect.poll(() => engines.received().length, { timeout: 5_000 }).toBe(before + 1);
+    await removeProviderKey(db, context.logger, id, 'anthropic');
+    expect(await failure).toMatchObject({ constructor: NoProviderKey, workspaceId: id, providers: ['Anthropic (Claude)'] });
+  });
+
+  it('blames Claude when it is what takes too long', async () => {
+    const { id } = await newWorkspace(db);
+    engines.respond(PERPLEXITY, () => found([{ id: 'one' }]));
+    claude.respond(MESSAGES_PATH, () => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: 2_000 }));
+    await expect(previewSearch(contextOf({ timeoutMs: 500 }), id, searchFor())).rejects.toBeInstanceOf(ClaudeUnavailable);
+    expect(await previewedAt(id)).toBeNull();
+  });
+
+  it('gives up once it takes too long, but not in the name of time when the caller left', async () => {
+    const { id } = await newWorkspace(db);
+    engines.respond(PERPLEXITY, () => ({ ...found([]), delayMs: 2_000 }));
+    await expect(previewSearch(contextOf({ timeoutMs: 100 }), id, searchFor())).rejects.toBeInstanceOf(PreviewTooLate);
+    await expect(previewSearch(contextOf({ signal: AbortSignal.timeout(100) }), id, searchFor())).rejects.toBeInstanceOf(SearchStopped);
+    expect(await previewedAt(id)).toBeNull();
+  });
+});

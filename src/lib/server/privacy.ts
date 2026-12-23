@@ -1,13 +1,15 @@
 import { and, asc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
 import { consumeEmailToken, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import type { AuthDeps } from './auth/flows.js';
 import { endAllSessions, type Session } from './auth/sessions.js';
 import { findUserByEmail, lockUser, type User } from './auth/users.js';
+import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, creditEntries, emailTokens, findRatings, finds, findScores, memberships, passkeys, providerKeys, recoveryCodes, searches, securityEvents, sessions, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, businessProfiles, checkouts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -40,40 +42,61 @@ async function addressHeldSince(db: Queryable, user: User): Promise<Date> {
 const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspaceId: string): Omit<T, 'workspaceId'>[] =>
   rows.filter(row => row.workspaceId === workspaceId).map(({ workspaceId: _workspace, ...rest }) => rest);
 
+// A find can be told of once on each channel.
+const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
+const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
+
+/** The finds of the given workspaces, each with its score, its reply idea and when its user was told of it. */
+const findsOf = (db: Queryable, workspaceIds: string[]) =>
+  db
+    .select({
+      workspaceId: workspaceFinds.workspaceId,
+      url: finds.url,
+      site: finds.site,
+      title: finds.title,
+      snippet: finds.snippet,
+      publishedAt: finds.publishedAt,
+      firstSeenAt: finds.firstSeenAt,
+      status: workspaceFinds.status,
+      statusBeforeHidden: workspaceFinds.statusBeforeHidden,
+      notes: workspaceFinds.notes,
+      valueWonCents: workspaceFinds.valueWonCents,
+      savedAt: workspaceFinds.savedAt,
+      type: findScores.type,
+      intent: findScores.intent,
+      summary: findScores.summary,
+      location: findScores.location,
+      budget: findScores.budget,
+      scoredAt: findScores.scoredAt,
+      replyIdea: replyIdeas.text,
+      replyIdeaWrittenAt: replyIdeas.writtenAt,
+      emailedAt: notifications.sentAt,
+      notifiedAt: pushes.sentAt,
+      sentToTelegramAt: telegrams.sentAt
+    })
+    .from(workspaceFinds)
+    .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
+    .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
+    .leftJoin(notificationFinds, and(eq(notificationFinds.workspaceId, workspaceFinds.workspaceId), eq(notificationFinds.findId, workspaceFinds.findId), eq(notificationFinds.channel, 'email')))
+    .leftJoin(notifications, eq(notifications.id, notificationFinds.notificationId))
+    .leftJoin(pushFinds, and(eq(pushFinds.workspaceId, workspaceFinds.workspaceId), eq(pushFinds.findId, workspaceFinds.findId), eq(pushFinds.channel, 'push')))
+    .leftJoin(pushes, eq(pushes.id, pushFinds.notificationId))
+    .leftJoin(telegramFinds, and(eq(telegramFinds.workspaceId, workspaceFinds.workspaceId), eq(telegramFinds.findId, workspaceFinds.findId), eq(telegramFinds.channel, 'telegram')))
+    .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
+    .where(inArray(workspaceFinds.workspaceId, workspaceIds))
+    .orderBy(asc(finds.firstSeenAt));
+
 /** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
-    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt })
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))
     .orderBy(asc(workspaces.createdAt));
   const workspaceIds = workspaceRows.map(row => row.id);
-  const findRows = await db
-        .select({
-          workspaceId: workspaceFinds.workspaceId,
-          url: finds.url,
-          site: finds.site,
-          title: finds.title,
-          snippet: finds.snippet,
-          publishedAt: finds.publishedAt,
-          firstSeenAt: finds.firstSeenAt,
-          status: workspaceFinds.status,
-          notes: workspaceFinds.notes,
-          valueWonCents: workspaceFinds.valueWonCents,
-          savedAt: workspaceFinds.savedAt,
-          type: findScores.type,
-          intent: findScores.intent,
-          summary: findScores.summary,
-          location: findScores.location,
-          budget: findScores.budget,
-          scoredAt: findScores.scoredAt
-        })
-        .from(workspaceFinds)
-        .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
-        .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
-        .where(inArray(workspaceFinds.workspaceId, workspaceIds))
-        .orderBy(asc(finds.firstSeenAt));
+  const findRows = await findsOf(db, workspaceIds);
   const ratingRows = await db
     .select({ workspaceId: findRatings.workspaceId, search: searches.name, url: finds.url, relevant: findRatings.relevant, ratedAt: findRatings.ratedAt })
     .from(findRatings)
@@ -81,6 +104,12 @@ async function workspacesOf(db: Queryable, user: User) {
     .innerJoin(finds, eq(finds.id, findRatings.findId))
     .where(inArray(findRatings.workspaceId, workspaceIds))
     .orderBy(asc(findRatings.ratedAt));
+  // Only its owner sees a workspace's business profile, plan and checkouts.
+  const ownedIds = workspaceRows.filter(({ role }) => role === 'owner').map(({ id }) => id);
+  const businessRows = await db
+    .select({ workspaceId: businessProfiles.workspaceId, industry: businessProfiles.industry, services: businessProfiles.services, rates: businessProfiles.rates, area: businessProfiles.area, portfolio: businessProfiles.portfolio, updatedAt: businessProfiles.updatedAt })
+    .from(businessProfiles)
+    .where(inArray(businessProfiles.workspaceId, ownedIds));
   // Which providers each workspace saved a key for, and when; never the keys themselves.
   const keyRows = await db
     .select({ workspaceId: providerKeys.workspaceId, provider: providerKeys.provider, savedAt: providerKeys.savedAt })
@@ -88,15 +117,21 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, createdAt: searches.createdAt, pausedAt: searches.pausedAt })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince })
     .from(searches)
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
   const creditRows = await db
-    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, createdAt: creditEntries.createdAt })
+    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
     .where(inArray(creditEntries.workspaceId, workspaceIds))
     .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
+  const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
+  const checkoutRows = await db
+    .select({ workspaceId: checkouts.workspaceId, product: checkouts.product, sessionId: checkouts.sessionId, startedAt: checkouts.startedAt, outcome: checkouts.outcome, closedAt: checkouts.closedAt })
+    .from(checkouts)
+    .where(inArray(checkouts.workspaceId, ownedIds))
+    .orderBy(asc(checkouts.startedAt));
   const usageRows = await db
     .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
     .from(usageDays)
@@ -104,10 +139,13 @@ async function workspacesOf(db: Queryable, user: User) {
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
   return workspaceRows.map(workspace => ({
     ...workspace,
+    business: rowsOf(businessRows, workspace.id)[0] ?? null,
     providerKeys: rowsOf(keyRows, workspace.id),
     searches: rowsOf(searchRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),
+    billing: rowsOf(billingRows, workspace.id)[0] ?? null,
+    checkouts: rowsOf(checkoutRows, workspace.id),
     credits: rowsOf(creditRows, workspace.id),
     usage: rowsOf(usageRows, workspace.id)
   }));
@@ -117,6 +155,7 @@ async function workspacesOf(db: Queryable, user: User) {
 export async function accountExport(deps: AuthDeps, user: User) {
   const { db } = deps;
   const held = await workspacesOf(db, user);
+  const [telegramChat] = await db.select({ chatId: telegramChats.chatId, createdAt: telegramChats.createdAt, failedAt: telegramChats.failedAt, endedAt: telegramChats.endedAt }).from(telegramChats).where(eq(telegramChats.userId, user.id));
   const [totp] = await db.select({ confirmedAt: totpCredentials.confirmedAt, createdAt: totpCredentials.createdAt }).from(totpCredentials).where(eq(totpCredentials.userId, user.id));
   // A count without grouping always returns one row.
   const codes = single(
@@ -139,6 +178,13 @@ export async function accountExport(deps: AuthDeps, user: User) {
     },
     workspaces: held,
     sessions: await db.select({ stage: sessions.stage, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt }).from(sessions).where(eq(sessions.userId, user.id)).orderBy(asc(sessions.createdAt)),
+    notificationDevices: await db
+      .select({ name: pushDevices.name, createdAt: pushDevices.createdAt, failedAt: pushDevices.failedAt, endedAt: pushDevices.endedAt })
+      .from(pushDevices)
+      .innerJoin(sessions, eq(sessions.id, pushDevices.sessionId))
+      .where(eq(sessions.userId, user.id))
+      .orderBy(asc(pushDevices.createdAt)),
+    telegramChat: telegramChat ?? null,
     twoFactor: {
       authenticatorApp: totp ?? null,
       passkeys: await db.select({ name: passkeys.name, transports: passkeys.transports, createdAt: passkeys.createdAt, lastUsedAt: passkeys.lastUsedAt }).from(passkeys).where(eq(passkeys.userId, user.id)).orderBy(asc(passkeys.createdAt)),
@@ -260,6 +306,7 @@ export async function deleteAccount(deps: AuthDeps, user: User): Promise<{ works
     // Locks the account before its links, the order opening a link takes, so the two cannot deadlock.
     await lockUser(tx, user.id);
     const ids = await ownedWorkspaces(tx, user.id);
+    await queueEndOfBilling(tx, deps.logger, ids, deps.now);
     await tx.delete(workspaces).where(inArray(workspaces.id, ids));
     await tx.delete(emailTokens).where(eq(emailTokens.email, user.email));
     const gone = await tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });

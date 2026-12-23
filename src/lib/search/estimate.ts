@@ -1,0 +1,103 @@
+import { normalPhrase, phrasesIn, sortedUnique } from './phrases.js';
+import { siteGroups, type SiteId, type SiteLimits } from './sites.js';
+
+/** The days a month of an estimate has. */
+export const MONTH_DAYS = 30;
+const MONTH_MS = MONTH_DAYS * 86_400_000;
+
+/** A paid provider as an estimate counts it: how its calls are limited, the sites it searches, and its credits. */
+export interface EstimatedProvider extends SiteLimits {
+  id: string;
+  /** The only sites it searches, or null for any. */
+  sites: readonly SiteId[] | null;
+  perCall: number;
+  /** Credits for each X post it reads. */
+  perPost: number;
+}
+
+/**
+ * Where a search looks on each picked provider. A provider that searches only some sites, as xAI does X, takes those,
+ * and the others leave them to it. A provider that is left with no picked site has none.
+ */
+export function routesFor<P extends Pick<EstimatedProvider, 'sites'>>(providers: readonly P[], picked: readonly SiteId[]): { provider: P; sites: SiteId[] }[] {
+  const special = new Set(providers.flatMap(provider => provider.sites ?? []));
+  return providers.map(provider => ({ provider, sites: picked.filter(site => provider.sites?.includes(site) ?? !special.has(site)) }));
+}
+
+export interface ProviderEstimate {
+  id: string;
+  searchesPerRun: number;
+  creditsPerRun: number;
+  searches: number;
+}
+
+export interface Estimate {
+  runs: number;
+  searches: number;
+  /** Without the X posts read, which no one knows before a search runs. */
+  credits: number;
+  /** Credits for each X post read; zero when no provider that has a picked site charges for them. */
+  perPost: number;
+  providers: ProviderEstimate[];
+}
+
+/** About how many finds a month a search brings at a lowest score, from a preview of its look-back that found `found` posts and scored some of them. Null when it scored none. */
+export function expectedFinds({ found, days, scores }: { found: number; days: number; scores: readonly number[] }, minScore: number): number | null {
+  if (scores.length === 0) return null;
+  return Math.round(((found * scores.filter(score => score >= minScore).length) / scores.length / days) * MONTH_DAYS);
+}
+
+/** What a search asks its engines for and what its finds are scored against, as the builder's fields hold it. */
+interface Asked {
+  offer: string;
+  phrases: string;
+  exclusions: string;
+  sites: readonly string[];
+  providers: readonly string[];
+}
+
+/** Whether two searches ask their engines for the same posts and score them against the same offer, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+export function asksTheSame(one: Asked, other: Asked): boolean {
+  const lists = (search: Asked) => [...[search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const others = lists(other);
+  return one.offer.trim() === other.offer.trim() && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
+}
+
+/** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */
+export function monthlyEstimate(search: { phrases: number; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): Estimate {
+  const runs = MONTH_MS / search.everyMs;
+  const routes = routesFor(search.providers, search.sites);
+  const providers = routes.map(({ provider, sites }) => {
+    const searchesPerRun = search.phrases * siteGroups(provider, sites).length;
+    return { id: provider.id, searchesPerRun, creditsPerRun: searchesPerRun * provider.perCall, searches: runs * searchesPerRun };
+  });
+  const sum = (of: (each: ProviderEstimate) => number) => providers.reduce((total, each) => total + of(each), 0);
+  return {
+    runs,
+    searches: sum(each => each.searches),
+    credits: runs * sum(each => each.creditsPerRun),
+    perPost: Math.max(0, ...routes.filter(({ sites }) => sites.length > 0).map(({ provider }) => provider.perPost)),
+    providers
+  };
+}
+
+/** The credits each query of a search takes in a month. */
+export type QueryCredits = Record<string, number>;
+
+/**
+ * What a search's queries take in a month, each under what it asks. A workspace's searches that ask the same thing of
+ * the same provider as often share one query, which takes its credits once.
+ */
+export function queryCredits(search: { phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): QueryCredits {
+  const { phrases, everyMs, providers } = search;
+  const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
+  return Object.fromEntries(
+    routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
+      const credits = (MONTH_MS / everyMs) * provider.perCall * siteGroups(provider, sites).length;
+      return phrases.map(phrase => [JSON.stringify([provider.id, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
+    })
+  );
+}
+
+/** The credits searches take together, with a query they share counted once. */
+export const creditsTogether = (...searches: readonly QueryCredits[]) => Object.values<number>(Object.assign({}, ...searches)).reduce((sum, credits) => sum + credits, 0);

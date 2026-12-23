@@ -27,6 +27,16 @@ export const uniqueKind = (): string => `test-${randomUUID()}`;
 
 class RolledBack extends Error {}
 
+/** Runs checks in a transaction, then undoes everything, so other tests never see its rows. */
+export async function unseen(db: Database, check: (tx: Queryable) => Promise<void>): Promise<void> {
+  await expect(
+    db.transaction(async tx => {
+      await check(tx);
+      throw new RolledBack();
+    })
+  ).rejects.toBeInstanceOf(RolledBack);
+}
+
 /**
  * Locked in this order by every isolated test, so two of them never wait on each other. Schedules come before jobs
  * because queuing due schedules locks them in that order, so a worker doing that never deadlocks with an isolated test.
@@ -39,12 +49,9 @@ const QUEUE_TABLES = [jobSchedules, jobs, workerHeartbeats] as const;
  * its rows.
  */
 export async function withOnlyOwnRows(db: Database, tables: readonly (typeof QUEUE_TABLES)[number][], check: (tx: Queryable) => Promise<void>): Promise<void> {
-  await expect(
-    db.transaction(async tx => {
-      for (const table of QUEUE_TABLES) await tx.execute(sql`lock table ${table} in exclusive mode`);
-      for (const table of tables) await tx.delete(table);
-      await check(tx);
-      throw new RolledBack();
-    })
-  ).rejects.toBeInstanceOf(RolledBack);
+  await unseen(db, async tx => {
+    for (const table of QUEUE_TABLES) await tx.execute(sql`lock table ${table} in exclusive mode`);
+    for (const table of tables) await tx.delete(table);
+    await check(tx);
+  });
 }

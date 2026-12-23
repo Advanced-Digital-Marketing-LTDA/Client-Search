@@ -24,7 +24,7 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 ## Worker
 
-The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches, so it needs the same provider settings as the web server.
+The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches and sends the alerts of what they find, so it needs the same provider, mail and notification settings as the web server.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
@@ -32,8 +32,12 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `LOG_LEVEL` | No | As for the web server. Unset means `debug`. |
 | `HOST` | No | Where the worker answers its health check. The image sets `0.0.0.0`. |
 | `PORT` | No | The port of that health check, 1 to 65535. The image sets `3000`. On a machine that also runs the web server, use another port. |
+| `ORIGIN` | Yes | The same value as the web server's. The emails of new finds link to it. |
+| `SMTP_URL`, `EMAIL_FROM` | Yes | The same values as the web server's ([Sign-in and email](#sign-in-and-email)), for the emails of new finds ([ALERTS.md](ALERTS.md)). |
+| `PUSH_PRIVATE_KEY` | Yes | The same value as the web server's ([Notifications](#notifications)). With another value, push services refuse every notification. |
 | `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
+| `STRIPE_SECRET_KEY` | On `hosted` | The same value as the web server's ([Billing](#billing)). |
 | The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |
 
 ## Sign-in and email
@@ -48,6 +52,14 @@ The web server reads these. Sign-in links, email confirmations and password rese
 | `ADMIN_EMAILS` | Yes | Comma-separated emails of the operators, such as `owner@example.com,ops@example.com`. These accounts must turn on an authenticator app or a passkey before they can use the app. |
 
 Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
+
+## Notifications
+
+The web server and the worker read this. Notifications also need the app on `https`; browsers make an exception only for `localhost`.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `PUSH_PRIVATE_KEY` | Yes | 32 random bytes in base64: the key that signs the notifications of new finds on phones and computers ([ALERTS.md](ALERTS.md#notifications)). Make one with `openssl rand -base64 32`; the public key is worked out from it. Changing it stops notifications on every device until its user turns them on again, so keep it with the database backups. Push services also get the address in `EMAIL_FROM`, to reach the operator. |
 
 ## Deployment mode and provider keys
 
@@ -77,10 +89,19 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `BRAVE_API_KEY` | Brave | Second index |
 | `TAVILY_API_KEY` | Tavily | Second index |
 | `EXA_API_KEY` | Exa | Industry forums by path |
-| `ANTHROPIC_API_KEY` | Anthropic | Scoring and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
-| `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts |
+| `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
+| `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts. The token @BotFather gives for a bot of the app's own: one with no webhook, whose messages no other program reads ([ALERTS.md](ALERTS.md#telegram)). |
 
 A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.
+
+## Billing
+
+The hosted service sells its plan and credits through Stripe ([BILLING.md](BILLING.md) has the setup). Both are required when `DEPLOYMENT_MODE` is `hosted` and refused when it is `self-hosted`.
+
+| Variable | Read by | What it does |
+| --- | --- | --- |
+| `STRIPE_SECRET_KEY` | Web server, worker | The Stripe account's secret key (`sk_live_...`), or a restricted one (`rk_live_...`). |
+| `STRIPE_WEBHOOK_SECRET` | Web server | The signing secret (`whsec_...`) of the webhook endpoint at `<ORIGIN>/api/stripe/events`, which proves an event came from Stripe. |
 
 ## Behind Coolify's proxy
 
@@ -99,7 +120,10 @@ These are read only by the test tooling, never by the app.
 | --- | --- | --- |
 | `TEST_DATABASE_SETUP_URL` | Yes for `npm test` | Superuser connection to a test Postgres, such as `postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable`. Each run creates its own database and roles there and drops them afterwards. |
 | `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://localhost:4330`. Use a host name, not an IP address, since passkeys refuse IP addresses; the app's `ORIGIN` must be the same address. |
+| `HOSTED_APP_URL` | Yes for `npm run test:e2e` | Address of a second app the suite buys credits on, such as `http://localhost:4333`: the same build, database and settings, but with `DEPLOYMENT_MODE=hosted`, its own `ORIGIN` and `PORT`, `STRIPE_SECRET_KEY=sk_test_clientsearch` and `STRIPE_WEBHOOK_SECRET=whsec_clientsearch`. |
 | `EXPECTED_COMMIT` | Yes for `npm run test:e2e` | Commit the image was built from; the suite checks `/build.json` against it. |
 | `E2E_SMTP_PORT` | Yes for `npm run test:e2e` | Port the suite's own mail catcher listens on at `127.0.0.1`. The app under test must send there: `SMTP_URL=smtp://127.0.0.1:<port>`. |
+| `E2E_OUTSIDE_PORT` | Yes for `npm run test:e2e` and for the app under test | Port the suite's own stand-in for Perplexity, Claude, Telegram and Stripe listens on at `127.0.0.1`. Start the app under test with `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, which sends its calls to them there. |
 | `E2E_ADMIN_EMAIL` | Yes for `npm run test:e2e` | One address from the app's `ADMIN_EMAILS`, used to check that an admin must turn on two-factor sign-in. |
+| `E2E_DATABASE_URL` | Yes for `npm run test:e2e` | The `DATABASE_URL` of the app under test. The suite stores finds there, as the worker would, to test the list of finds. Never point it at a production database. |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | No | Path to a Chromium binary to use instead of the one Playwright installs. |

@@ -1,0 +1,17 @@
+<script lang="ts">
+  import { ago, KIND_NAMES, STATUS_NAMES } from '#lib/finds.js';
+  import type { ListedFind } from '#lib/server/finds.js';
+
+  /** What is known of a find: its score, kind, site, age, place and budget, its summary unless that stands in for its title, and where it stands. */
+  let { find, now }: { find: ListedFind; now: Date } = $props();
+  const age = $derived(find.publishedAt ? `posted ${ago(find.publishedAt, now)}` : `found ${ago(find.foundAt, now)}`);
+</script>
+
+<p class="muted"><strong>Score {find.score}</strong> · {[KIND_NAMES[find.kind], find.site, age, find.location, find.budget].filter(Boolean).join(' · ')}</p>
+{#if find.title !== null}<p>{find.summary}</p>{/if}
+<p class="muted">{STATUS_NAMES[find.status]}{find.saved ? ' · Saved' : ''}{find.search ? ` · From ${find.search}` : ''}</p>
+
+<style>
+  p { margin: 0; overflow-wrap: anywhere; }
+  strong { color: var(--text); }
+</style>

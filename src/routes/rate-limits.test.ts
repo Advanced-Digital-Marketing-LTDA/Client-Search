@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { rateLimits, securityEvents } from '#lib/server/db/schema.js';
@@ -12,6 +13,9 @@ import { outcomeOf, startWebApp, testAddress, tokenFor, webEvent, type EventOpti
 import { POST as clientErrors } from './api/client-errors/+server.js';
 import { POST as passkeySignIn } from './api/passkeys/authentication/+server.js';
 import { POST as passkeyOptions } from './api/passkeys/authentication/options/+server.js';
+import { actions as findPage } from './app/finds/[id]/+page.server.js';
+import { actions as newSearch } from './app/searches/new/+page.server.js';
+import { actions as emailAlerts } from './email-alerts/+page.server.js';
 import { actions as resetNew } from './reset-password/new/+page.server.js';
 import { actions as reset } from './reset-password/+page.server.js';
 import { actions as link } from './signin/link/+page.server.js';
@@ -207,6 +211,43 @@ describe('second-factor limit per account', () => {
       await app.connection.db.delete(rateLimits).where(eq(rateLimits.key, limitKey(LIMITS.secondFactorPerAccount, user.id)));
       await expectLimited(LIMITS.secondFactorPerAccount, user.id, handler, path, async () => ({ method: 'POST', token: await tokenFor(app.connection, user, 'second_factor'), form }), allowed, refusal);
     }
+  });
+});
+
+describe('phrase draft limit', () => {
+  it('limits the drafts one account asks for, whatever its address', async () => {
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const form = { name: '', offer: 'Custom pools', phrases: '', exclusions: '', lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', examples: '[]' };
+    const failed = (status: number, draft: string) => ({ failure: { status, data: { errors: { draft }, values: { ...form, notify: false, sites: [], providers: [] } } } });
+    // The app has no Claude key here, which a draft within the limit is told and one past it is not.
+    await expectLimited(LIMITS.drafts, user.id, newSearch.draft!, '/app/searches/new?/draft', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Claude is not available yet.')), message => failed(429, message));
+  });
+});
+
+describe('preview limit', () => {
+  it('limits the previews one account asks for, whatever its address', async () => {
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const form = { name: 'Pools', offer: 'Custom pools', phrases: 'need a pool', exclusions: '', sites: 'reddit', providers: 'perplexity', lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', examples: '[]' };
+    const failed = (status: number, preview: string) => ({ failure: { status, data: { errors: { preview }, values: { ...form, notify: false, sites: ['reddit'], providers: ['perplexity'] } } } });
+    await expectLimited(LIMITS.previews, user.id, newSearch.preview!, '/app/searches/new?/preview', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form }), outcome => expect(outcome).toEqual(failed(409, 'Anthropic (Claude) is not available yet.')), message => failed(429, message));
+  });
+});
+
+describe('reply idea limit', () => {
+  it('limits the reply ideas one account asks for to 30 an hour, whatever its address', async () => {
+    expect(LIMITS.replies).toMatchObject({ max: 30, windowMs: 3_600_000 });
+    const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+    const failed = (status: number, form: string) => ({ failure: { status, data: { errors: { form }, values: {} } } });
+    const asked = (event: { params: Record<string, string> }) => findPage.reply!(Object.assign(event, { params: { id: randomUUID() } }) as never);
+    await expectLimited(LIMITS.replies, user.id, asked as Handler, '/app/finds/1?/reply', async () => ({ method: 'POST', token: await tokenFor(app.connection, user), form: {} }), outcome => expect(outcome).toEqual(failed(404, 'That find is not there any more.')), message => failed(429, message));
+  });
+});
+
+describe('email alert link limit', () => {
+  it('limits the clicks on links in emails of finds per address', async () => {
+    const ip = testAddress();
+    const token = randomUUID();
+    await expectLimited(LIMITS.emailAlerts, ip, emailAlerts.stop!, '/email-alerts?/stop', () => ({ method: 'POST', ip, form: { token } }), failedWith(404, 'This link does not work. Open the newest email, or sign in and change your emails under Searches.'), formRefusal({}));
   });
 });
 

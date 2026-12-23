@@ -1,0 +1,224 @@
+<script lang="ts">
+  import { browser } from '$app/env';
+  import BrokenForm from './BrokenForm.svelte';
+  import EstimateCard from '#lib/components/EstimateCard.svelte';
+  import RefusedFields from '#lib/components/RefusedFields.svelte';
+  import SearchPreview from '#lib/components/SearchPreview.svelte';
+  import { submitting } from '#lib/forms.js';
+  import { asksTheSame, expectedFinds, monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
+  import { phrasesIn } from '#lib/search/phrases.js';
+  import type { RatedExample } from '#lib/server/ai/score.js';
+  import type { Preview } from '#lib/server/preview.js';
+  import type { Builder, SearchValues } from '#lib/server/search-builder.js';
+
+  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: boolean; preview?: Preview } | null;
+  let { builder, form, saveLabel }: { builder: Builder; form: Sent; saveLabel: string } = $props();
+
+  // What the server sent back, or the search as it is saved, until the user changes a field.
+  const start = $derived(form?.values ?? builder.values);
+  let name = $derived(start.name);
+  let offer = $derived(start.offer);
+  let phrases = $derived(start.phrases);
+  let exclusions = $derived(start.exclusions);
+  let sites = $derived(start.sites);
+  let providers = $derived(start.providers);
+  let lookBack = $derived(start.lookBack);
+  let frequency = $derived(start.frequency);
+  let minScore = $derived(start.minScore);
+  let emailFrequency = $derived(start.emailFrequency);
+  let emailHour = $derived(start.emailHour);
+  let emailWeekday = $derived(start.emailWeekday);
+  let emailTimeZone = $derived(start.emailTimeZone || (browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
+  let notify = $derived(start.notify);
+  // A browser may name its time zone by an older name than the server lists.
+  const timeZones = $derived(emailTimeZone === '' || builder.timeZones.includes(emailTimeZone) ? builder.timeZones : [emailTimeZone, ...builder.timeZones]);
+  /** Every find marked in a preview, the latest first. */
+  let marks = $derived(JSON.parse(start.examples) as RatedExample[]);
+
+  let busy = $state(false);
+  /** An error that would have replaced the page, and with it what was typed and the preview. */
+  let broken = $state<App.Error | null>(null);
+  /** The button that sent the form last. */
+  let sent = $state<'draft' | 'preview' | 'save'>('save');
+  let phrasesBox: HTMLTextAreaElement;
+  // Sending the form turned its fields off, which took the focus from the button; the drafted phrases are what comes next.
+  $effect(() => {
+    if (form?.drafted && sent === 'draft' && !busy) phrasesBox.focus();
+  });
+  const errors = $derived(form?.errors ?? {});
+  const phraseList = $derived(phrasesIn(phrases));
+  const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
+  /** The picked platforms the page knows: the form may send back one that is gone since, whose field then shows its error. */
+  const knownSites = $derived(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).filter(id => sites.includes(id)));
+  /** The search as an estimate counts it, on these engines. */
+  const searchOn = (picked: readonly string[]) => ({
+    everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
+    providers: builder.providers.filter(provider => picked.includes(provider.id)),
+    sites: knownSites
+  });
+  const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phraseList.length });
+  const estimate = $derived(estimateOf(providers));
+  const queries = $derived(queryCredits({ ...searchOn(providers), phrases: phraseList, exclusions: phrasesIn(exclusions) }));
+  // The last preview stays on the page through a later draft or a refused save, since a workspace may have only one.
+  let last: { preview: Preview; values: SearchValues } | undefined;
+  const shown = $derived.by(() => {
+    if (form?.preview && form.values) last = { preview: form.preview, values: form.values };
+    return last;
+  });
+  const expected = $derived.by(() => {
+    if (!shown || !asksTheSame(shown.values, { offer, phrases, exclusions, sites, providers })) return null;
+    return expectedFinds({ ...shown.preview, scores: shown.preview.finds.map(find => find.intent) }, Number(minScore));
+  });
+  /** What one provider takes in a run, or would take if it were picked too. */
+  const perRun = (id: string) => estimateOf([...new Set([...providers, id])]).providers.find(provider => provider.id === id)!;
+  const costOf = (provider: Builder['providers'][number]) => {
+    const { searchesPerRun, creditsPerRun } = perRun(provider.id);
+    const searches = `${searchesPerRun} ${searchesPerRun === 1 ? 'search' : 'searches'} a run`;
+    if (!builder.takesCredits) return searches;
+    return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
+  };
+  const REFUSED = { draft: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
+  const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
+</script>
+
+{#snippet errorOf(field: string)}
+  {#if errors[field]}<p class="error" id="{field}-error">{errors[field]}</p>{/if}
+{/snippet}
+{#snippet alertOf(field: string)}
+  {#if errors[field]}<p class="error" role="alert">{errors[field]}</p>{/if}
+{/snippet}
+<!-- Beside the button that was pressed, where its user still looks. -->
+{#snippet brokenAfter(button: typeof sent)}
+  {#if sent === button}<BrokenForm error={broken} />{/if}
+{/snippet}
+
+<form
+  method="POST"
+  action="?/save"
+  class="builder"
+  {@attach submitting(on => (busy = on), error => (broken = error))}
+>
+  <!-- The first submit button is the one Enter presses in a field, so saving comes before drafting. -->
+  <button class="sr-only" tabindex="-1" aria-hidden="true" disabled={busy} onclick={() => (sent = 'save')}>{saveLabel}</button>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>1. Describe the offer</legend>
+    <label>Search name <input name="name" bind:value={name} maxlength="100" required aria-invalid={errors.name ? 'true' : undefined} aria-describedby={describedBy('name')} /></label>
+    {@render errorOf('name')}
+    <label>What you sell, to whom and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
+    <p class="muted" id="offer-hint">One offer for each search works best. Name the city or region, or say “remote”.</p>
+    {@render errorOf('offer')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>2. Review buyer phrases</legend>
+    {#if builder.claudeOn}
+      <p class="muted">Claude can draft them from your offer. Its draft replaces both lists.</p>
+      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases from the offer'}</button></div>
+    {/if}
+    {@render alertOf('draft')}
+    {@render brokenAfter('draft')}
+    {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
+    <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
+    {@render errorOf('phrases')}
+    <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions')}></textarea></label>
+    {@render errorOf('exclusions')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites')}>
+    <legend>3. Pick platforms</legend>
+    {#each builder.siteGroups as group (group.name)}
+      <div role="group" aria-label={group.name} class="choices">
+        <span class="muted" aria-hidden="true">{group.name}</span>
+        {#each group.sites as site (site.id)}
+          <label class="choice"><input type="checkbox" name="sites" value={site.id} bind:group={sites} /> {site.name}</label>
+        {/each}
+      </div>
+    {/each}
+    {@render errorOf('sites')}
+    <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers')} class="choices">
+      <span class="muted" aria-hidden="true">Search engines</span>
+      {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
+        <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. <span class="muted">{costOf(provider)}</span></span></label>
+      {:else}
+        <p>{builder.takesCredits ? 'No search engine is available yet.' : 'No search engine has a key.'} {#if !builder.takesCredits}<a href="/settings/keys">Save a key</a> to turn one on.{/if}</p>
+      {/each}
+    </div>
+    {@render errorOf('providers')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>4. Set look-back and schedule</legend>
+    <label>First search looks back over
+      <select name="lookBack" bind:value={lookBack} aria-describedby={describedBy('lookBack')}>{#each builder.lookBacks as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    {@render errorOf('lookBack')}
+    <label>Search again
+      <select name="frequency" bind:value={frequency} aria-describedby={describedBy('frequency')}>{#each builder.frequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    {@render errorOf('frequency')}
+    <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to hire for your offer.</p>
+    {@render errorOf('minScore')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>5. Preview and rate</legend>
+    <input type="hidden" name="examples" value={JSON.stringify(marks)} />
+    {#if builder.canPreview}
+      <p class="muted">See up to 20 finds before you save. {builder.takesCredits ? 'Your workspace gets one preview, free.' : 'It searches on your own keys.'} Mark each find, and Claude scores later ones by your marks.</p>
+      <div><button formaction="?/preview" disabled={busy} onclick={() => (sent = 'preview')}>{busy && sent === 'preview' ? 'Searching…' : 'Preview this search'}</button></div>
+    {:else if !shown}
+      <p class="muted">Your workspace has had its free preview.</p>
+    {/if}
+    {@render alertOf('preview')}
+    {@render brokenAfter('preview')}
+    {#if shown}<SearchPreview preview={shown.preview} bind:marks mostMarks={builder.mostMarks} />{/if}
+    {#if marks.length > 0}
+      <p role="status">Claude scores this search’s finds by {marks.length} {marks.length === 1 ? 'find' : 'finds'} you marked.</p>
+      <div><button type="button" onclick={() => (marks = [])}>Clear your marks</button></div>
+    {/if}
+    {@render errorOf('examples')}
+  </fieldset>
+
+  <fieldset class="card stack" disabled={busy}>
+    <legend>6. Hear about new finds</legend>
+    <label class="choice"><input type="checkbox" name="notify" bind:checked={notify} aria-describedby="notify-hint" /> Notify me</label>
+    <p class="muted" id="notify-hint">On each phone, computer and Telegram chat you turn on in <a href="/settings/notifications" target="_blank" rel="noopener noreferrer">Notifications</a>.</p>
+    <label>Email me new finds
+      <select name="emailFrequency" bind:value={emailFrequency} aria-describedby={describedBy('emailFrequency', 'emailFrequency-hint')}><option value="">Never</option>{#each builder.emailFrequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
+    </label>
+    <p class="muted" id="emailFrequency-hint">Only finds at or above your lowest score, each one once. Emails cost no credits.</p>
+    {@render errorOf('emailFrequency')}
+    <div class="stack" hidden={emailFrequency !== '7d'}>
+      <label>Day
+        <select name="emailWeekday" bind:value={emailWeekday} aria-describedby={describedBy('emailWeekday')}>{#each builder.weekdays as day, at (day)}<option value={String(at)}>{day}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailWeekday')}
+    </div>
+    <div class="stack" hidden={emailFrequency !== '1d' && emailFrequency !== '7d'}>
+      <label>Hour
+        <select name="emailHour" bind:value={emailHour} aria-describedby={describedBy('emailHour')}>{#each builder.hours as hour, at (hour)}<option value={String(at)}>{hour}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailHour')}
+      <label>Time zone
+        <select name="emailTimeZone" bind:value={emailTimeZone} aria-describedby={describedBy('emailTimeZone')}>{#each timeZones as zone (zone)}<option value={zone}>{zone.replaceAll('_', ' ')}</option>{/each}</select>
+      </label>
+      {@render errorOf('emailTimeZone')}
+    </div>
+  </fieldset>
+
+  {#if builder.saved}<p class="muted">Phrases, platforms or a schedule you change start with a first search over the look-back again.</p>{/if}
+
+  <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
+
+  <RefusedFields {errors} besides={['draft', 'preview', 'form']} refused={REFUSED[sent]} />
+  {@render alertOf('form')}
+  {@render brokenAfter('save')}
+  <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>
+</form>
+
+<style>
+  textarea { resize: vertical; }
+</style>

@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { z } from 'zod';
 import { credentialValue, DEPLOYMENT_MODES, PROVIDER_IDS, PROVIDERS, type ProviderId } from './providers/registry.js';
 
@@ -64,17 +65,29 @@ export function smtpAllowsPlainText(value: string): boolean {
 
 const emailAddress = z.email().transform(value => value.toLowerCase());
 
+/** The address of a sender written with or without a name. */
+export function senderAddress(from: string): string {
+  return /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(from)?.[1] ?? from;
+}
+
 /** A sender such as alerts@example.com or ClientSearch <alerts@example.com>. */
-const emailFrom = z.string().refine(value => {
-  const match = /^(?:[^<>"\r\n]+ )?<([^<>\s]+)>$/.exec(value);
-  return z.email().safeParse(match ? match[1] : value).success;
-}, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
+const emailFrom = z.string().refine(value => z.email().safeParse(senderAddress(value)).success, 'must be an email address, optionally with a name: ClientSearch <alerts@example.com>');
 
 /** 32 random bytes in base64, as `openssl rand -base64 32` prints them. */
 const encryptionKey = z
   .string()
   .regex(/^[A-Za-z0-9+/]{43}=$/, 'must be 32 random bytes in base64; make one with: openssl rand -base64 32')
   .transform(value => Buffer.from(value, 'base64'));
+
+/** The private key that signs web push notifications: 32 random bytes in base64 that are a key on the P-256 curve, as all but one in four billion are. */
+const pushKey = encryptionKey.refine(value => {
+  try {
+    createECDH('prime256v1').setPrivateKey(value);
+  } catch {
+    return false;
+  }
+  return true;
+}, 'is not a key on the P-256 curve; make another with: openssl rand -base64 32');
 
 /** Comma-separated emails of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
 const adminEmails = z
@@ -105,6 +118,19 @@ function checkAppKeys(value: Record<string, unknown>, context: z.RefinementCtx):
   }
 }
 
+/** What selling plans and credits needs on the hosted service: Stripe's key, on the web server and the worker alike. */
+const stripeKey = { STRIPE_SECRET_KEY: z.string().regex(/^[rs]k_(?:live|test)_\w+$/, 'must be a secret or restricted key as Stripe shows it, such as sk_live_...').optional() };
+/** What checks that a message comes from Stripe, on the web server only. */
+const stripeWebhook = { STRIPE_WEBHOOK_SECRET: z.string().regex(/^whsec_[\w+/=]+$/, 'must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...').optional() };
+
+/** The hosted service needs each Stripe setting; a self-hosted server sells nothing, so it takes none. */
+const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stripeWebhook)[]) => (value: Record<string, unknown>, context: z.RefinementCtx) => {
+  for (const name of names) {
+    if (value.DEPLOYMENT_MODE === 'hosted' && value[name] === undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is needed on the hosted service, which sells plans and credits through Stripe' });
+    if (value.DEPLOYMENT_MODE === 'self-hosted' && value[name] !== undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is read only on the hosted service; a self-hosted server sells nothing' });
+  }
+};
+
 /** What reaching the providers needs, on the web server and the worker alike. */
 const providerSettings = {
   DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
@@ -119,12 +145,16 @@ const webSchema = coreSchema
     EMAIL_FROM: emailFrom,
     TOTP_ENCRYPTION_KEY: encryptionKey,
     ADMIN_EMAILS: adminEmails,
+    PUSH_PRIVATE_KEY: pushKey,
     ADDRESS_HEADER: addressHeader.optional(),
     XFF_DEPTH: forwardedDepth.optional(),
-    ...providerSettings
+    ...providerSettings,
+    ...stripeKey,
+    ...stripeWebhook
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
+  .superRefine(checkStripe(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']), { when: () => true })
   // Runs even when either key failed its own check, so it compares them only when both are keys.
   .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {
     path: ['PROVIDER_KEY_ENCRYPTION_KEY'],
@@ -147,10 +177,17 @@ const workerSchema = z
     // The worker answers its own health check here; the image sets both, as for the web server.
     HOST: z.string().min(1, 'must name the address to listen on, such as 0.0.0.0').default('0.0.0.0'),
     PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
-    ...providerSettings
+    // The emails of new finds link to the app at ORIGIN.
+    ORIGIN: origin,
+    SMTP_URL: smtpUrl,
+    EMAIL_FROM: emailFrom,
+    PUSH_PRIVATE_KEY: pushKey,
+    ...providerSettings,
+    ...stripeKey
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
-  .superRefine(checkAppKeys, { when: () => true });
+  .superRefine(checkAppKeys, { when: () => true })
+  .superRefine(checkStripe(['STRIPE_SECRET_KEY']), { when: () => true });
 const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;

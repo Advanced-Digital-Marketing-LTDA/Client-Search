@@ -21,7 +21,7 @@ test('pages carry the security headers and a nonce-based content security policy
   expect(headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY', 'cross-origin-opener-policy': 'same-origin' });
   const policy = Object.fromEntries(headers['content-security-policy']!.split(';').map(part => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values]));
   expect(policy['script-src']).toEqual(["'self'", expect.stringMatching(/^'nonce-[A-Za-z0-9+/=]+'$/)]);
-  expect(policy).toMatchObject({ 'default-src': ["'self'"], 'frame-ancestors': ["'none'"], 'form-action': ["'self'"], 'object-src': ["'none'"], 'base-uri': ["'none'"] });
+  expect(policy).toMatchObject({ 'default-src': ["'self'"], 'frame-ancestors': ["'none'"], 'form-action': ["'self'", 'https://checkout.stripe.com', 'https://billing.stripe.com'], 'object-src': ["'none'"], 'base-uri': ["'none'"] });
   const again = (await request.get('/signin')).headers()['content-security-policy'];
   expect(again).not.toBe(headers['content-security-policy']);
 });

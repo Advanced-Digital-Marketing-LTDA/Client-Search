@@ -3,7 +3,8 @@ import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
-import type { Score } from '../ai/score.js';
+import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
+import { saveBusiness } from '../business.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { appConnection } from '../testing/database.js';
@@ -12,7 +13,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink } from './plan.js';
 import { deliver, type Recipient } from './runs.js';
-import { EXAMPLES_LIMIT, rateFind, scoreFound, SCORES_AT_A_TIME, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
+import { rateFind, scoreFound, SCORES_AT_A_TIME, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
 
 const { db, pool } = appConnection();
 let claude: SearchStandIn;
@@ -26,11 +27,11 @@ afterAll(async () => {
 });
 
 const NOW = new Date('2026-12-22T12:00:00.000Z');
-const newSearch = async (workspaceId: string, offer: string | null = 'Custom pools in Austin') =>
-  (await db.insert(searches).values({ workspaceId, name: 'Pools', offer, phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
-const newRecipient = async (overrides: Partial<Recipient> = {}, offer?: string | null): Promise<Recipient> => {
+const newSearch = async (workspaceId: string) =>
+  (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
+const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId, offer), charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -60,6 +61,7 @@ describe('scoreFound', () => {
   it('scores each post for each workspace by its own search, on its own key', async () => {
     const [pools, decks] = [await newRecipient({}, 'Custom pools'), await newRecipient({}, null)];
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, intent: claudeRequest(request).context.offer === 'Custom pools' ? 90 : 10 }));
+    await saveBusiness(db, captureLogs().logger, pools.workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] }, NOW);
     const posts = [newPost({ snippet: 'Call Dave at 512-555-0147' }), newPost({ title: null })];
     const before = claude.received().length;
     const { done, logs } = run(posts, [pools, decks]);
@@ -72,7 +74,10 @@ describe('scoreFound', () => {
     }
     const calls = claude.received().slice(before);
     expect(calls).toHaveLength(4);
-    for (const call of calls) expect(claudeRequest(call).context).toEqual({ offer: keyOf(call) === pools.claudeKey ? 'Custom pools' : null, phrases: ['need a pool builder'], examples: [] });
+    for (const call of calls) {
+      const mine = keyOf(call) === pools.claudeKey;
+      expect(claudeRequest(call).context).toEqual({ offer: mine ? 'Custom pools' : null, business: mine ? { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin' } : null, phrases: ['need a pool builder'], examples: [] });
+    }
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', posts: 2, scored: 4, stored: 2, given: 4 }));
     for (const secret of ['555-0147', pools.claudeKey, decks.claudeKey]) expect(logs.raw()).not.toContain(secret);
@@ -227,6 +232,20 @@ describe('rateFind', () => {
     expect(examples).toEqual(Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: `Post ${count - 1 - n}`, summary: `Summary ${count - 1 - n}`, relevant: n === 0 })));
   });
 
+  it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
+    const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
+    const recipient = await newRecipient({ asks: { offer: null, phrases: [], examples: previewed } });
+    const examplesSent = async () => {
+      await run([newPost()], [recipient]).done;
+      return claudeRequest(claude.received().at(-1)!).context.examples;
+    };
+    expect(await examplesSent()).toEqual(previewed);
+    const post = newPost();
+    await give(recipient, post, { ...PLAIN_SCORE, summary: 'Later' });
+    await rate(recipient.workspaceId, recipient.searchId, await findIdOf(post), true);
+    expect(await examplesSent()).toEqual([{ title: 'Need a pool', summary: 'Later', relevant: true }, ...previewed.slice(0, -1)]);
+  });
+
   it('has a search’s posts scored by its own marks alone, on its own workspace’s summaries', async () => {
     const [mine, other] = [await newRecipient(), await newRecipient()];
     const sibling: Recipient = { ...mine, searchId: await newSearch(mine.workspaceId) };
@@ -265,5 +284,16 @@ describe('rateFind', () => {
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Find not rated: the workspace has no such search or find', workspaceId }));
     }
     for (const { searchId } of [mine, other]) expect(await db.select().from(findRatings).where(eq(findRatings.searchId, searchId))).toEqual([]);
+  });
+
+  it('cannot be stored for another workspace’s search, and goes with its own', async () => {
+    const [mine, other] = [await newRecipient(), await newRecipient()];
+    const post = newPost();
+    await give(mine, post);
+    const rating = { workspaceId: mine.workspaceId, findId: await findIdOf(post), relevant: true, ratedAt: NOW };
+    await expect(db.insert(findRatings).values({ ...rating, searchId: other.searchId })).rejects.toMatchObject({ cause: { constraint: 'find_ratings_search_fk' } });
+    await db.insert(findRatings).values({ ...rating, searchId: mine.searchId });
+    await db.delete(searches).where(eq(searches.id, mine.searchId));
+    expect(await db.select().from(findRatings).where(eq(findRatings.workspaceId, mine.workspaceId))).toEqual([]);
   });
 });

@@ -1,8 +1,11 @@
 import nlp from 'compromise/three';
 
-declare const stripped: unique symbol;
-/** Text with contact details and names taken out: the only text a call to Claude takes. */
-export type Stripped = string & { readonly [stripped]: true };
+declare const contactFree: unique symbol;
+declare const nameless: unique symbol;
+/** Text with contact details taken out: what a user wrote of their own business, as a call to Claude takes it. */
+export type ContactFree = string & { readonly [contactFree]: true };
+/** Text with contact details and the names of people taken out: the only text by others that a call to Claude takes. */
+export type Stripped = ContactFree & { readonly [nameless]: true };
 
 // Only what is written as contact details is taken out, so prices, dates and places are still there to be read.
 const INVISIBLE = /\p{Cf}/gu;
@@ -16,10 +19,14 @@ const HANDLE = /(?<![\p{L}\p{N}])(?:@[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]{0,62}[\p{L}
 const NAMED_HANDLE = /\b(instagram|insta|ig|telegram|tg|whatsapp|snapchat|snap|discord|skype|signal)(\s?[:=]\s?)(?!\[)\S{2,64}/gi;
 
 const DATE = String.raw`(?:(?:19|20)\d{2}[-/. ]\d{1,2}[-/. ]\d{1,2}|\d{1,2}[-/. ]\d{1,2}[-/. ](?:19|20)\d{2})`;
-/** Digits set out like a phone number. A date is matched first, as `date`, so a number right after it is still read whole. */
+const CURRENCY = String.raw`(?:[$€£¥₹]|\b(?:USD|EUR|GBP|BRL|CAD|AUD)\b)`;
+const THOUSANDS = String.raw`\d{1,3}(?:\.\d{3})+`;
+/** A price, or a range of them, with dots between its thousands, such as R$ 2.500-10.000. */
+const DOTTED_PRICE = String.raw`(?:(?<=${CURRENCY}\s?)PRICE|PRICE(?=\s?${CURRENCY}))`.replaceAll('PRICE', () => String.raw`${THOUSANDS}(?:\s?[-–]\s?${THOUSANDS})?(?![.-]?\d)`);
+/** Digits set out like a phone number. A date or a price is matched first, as `known`, so a number right after it is still read whole. */
 const PHONE = new RegExp(
   [
-    `(?<date>${DATE})`,
+    `(?<known>${DATE}|${DOTTED_PRICE})`,
     String.raw`\+\d(?:[\s().-]{0,3}\d){7,14}`,
     String.raw`\d{2}(?:[\s.-]\d{2}){4}`,
     String.raw`\(?\d{2,5}\)?[\s.-]{0,2}\d{3,5}[\s.-]\d{4}`,
@@ -33,7 +40,7 @@ const PHONE = new RegExp(
     .replace(/^(.*)$/, String.raw`(?<!\d)(?:$1)(?!\d)`),
   'g'
 );
-const CURRENCY_BEFORE = /(?:[$€£¥₹]|\b(?:USD|EUR|GBP|BRL|CAD|AUD))\s?$/;
+const CURRENCY_BEFORE = new RegExp(String.raw`${CURRENCY}\s?$`);
 const YEAR = /^(?:19|20)\d{2}$/;
 
 /** Whether digits that are set out like a phone number are one, rather than prices or years. */
@@ -68,7 +75,10 @@ function isTown(terms: readonly Term[], after: string): boolean {
   return (next !== undefined && STATE_CODES.has(next)) || (last.places().found as boolean);
 }
 
-/** Takes out the names of people the text's grammar shows. */
+/** Whether what reads as a name ends a town called Santa and a first name, such as Santa Monica. The text goes up to the end of the name. */
+const isSantaTown = (terms: readonly Term[], upTo: string): boolean => terms.length <= 2 && /\bSanta \p{L}+$/u.test(upTo) && nlp(terms.at(-1)!.text).has('#FirstName');
+
+/** Takes out the names of people the text's grammar shows. A town such as Santa Monica stays. */
 function withoutNames(text: string): string {
   const people = nlp(text).people().json({ offset: true }) as { terms: Term[] }[];
   let kept = '';
@@ -76,7 +86,7 @@ function withoutNames(text: string): string {
   for (const { terms } of people) {
     const [first, last] = [terms[0]!, terms.at(-1)!];
     const end = last.offset.start + last.text.length;
-    if (isTown(terms, text.slice(end))) continue;
+    if (isSantaTown(terms, text.slice(0, end)) || isTown(terms, text.slice(end))) continue;
     kept += `${text.slice(from, first.offset.start)}[name]`;
     from = end;
   }
@@ -84,12 +94,13 @@ function withoutNames(text: string): string {
 }
 
 /**
- * The text as it may go to Claude: links, email addresses, usernames, phone numbers and people's names are replaced
- * by what they were, such as `[email]`. Styled letters and digits are read as plain ones first, and invisible
- * characters dropped, so neither hides a detail.
+ * Text its own user wrote of their business, as it may go to Claude: links, email addresses, usernames, phone numbers,
+ * and names after words such as "ask for", are replaced by what they were, such as `[email]`. Other names stay, since
+ * a place such as Austin or a trade such as grant writing reads as one. Styled letters and digits are read as plain
+ * ones first, and invisible characters dropped, so neither hides a detail.
  */
-export function forClaude(text: string): Stripped {
-  const plain = text
+export function withoutContacts(text: string): ContactFree {
+  return text
     .normalize('NFKC')
     .replace(INVISIBLE, '')
     .replace(LINK, '[link]')
@@ -97,7 +108,11 @@ export function forClaude(text: string): Stripped {
     .replace(SPELLED_EMAIL, '[email]')
     .replace(NAMED_HANDLE, '$1$2[username]')
     .replace(HANDLE, '[username]')
-    .replace(PHONE, (match: string, date: string | undefined, at: number, whole: string) => (date === undefined && isPhone(match, whole.slice(Math.max(0, at - 5), at)) ? '[phone]' : match))
-    .replace(CUE, '$1$2[name]');
-  return withoutNames(plain) as Stripped;
+    .replace(PHONE, (match: string, known: string | undefined, at: number, whole: string) => (known === undefined && isPhone(match, whole.slice(Math.max(0, at - 5), at)) ? '[phone]' : match))
+    .replace(CUE, '$1$2[name]') as ContactFree;
+}
+
+/** Any other text as it may go to Claude: as `withoutContacts` leaves it, with every name of a person its grammar shows taken out too. */
+export function forClaude(text: string): Stripped {
+  return withoutNames(withoutContacts(text)) as Stripped;
 }

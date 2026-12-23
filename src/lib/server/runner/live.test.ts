@@ -8,7 +8,7 @@ import { appConnection, ownerConnection } from '../testing/database.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
-import { randomWord } from '../testing/finds.js';
+import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { BLUESKY_STREAM, listenToBluesky, type LiveSettings } from './live.js';
@@ -37,7 +37,12 @@ const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomWord()}`;
 const search = (phrase: string): NewSearch => ({ name: 'Deck leads', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
-const newWorkspace = async (lifetimeAt: Date | null = null) => (await db.insert(workspaces).values({ name: 'Live test', lifetimeAt }).returning({ id: workspaces.id }))[0]!.id;
+/** A workspace whose searches the free sources run for: one with a paid plan, or on the lifetime plan since `lifetimeAt`. */
+const newWorkspace = async (lifetimeAt: Date | null = null) => {
+  const [{ id }] = (await db.insert(workspaces).values({ name: 'Live test', lifetimeAt }).returning({ id: workspaces.id })) as [{ id: string }];
+  if (lifetimeAt === null) await givePlan(db, id);
+  return id;
+};
 /** Saves a workspace on the lifetime plan the keys its searches run on. */
 const saveOwnKeys = async (workspaceId: string) => {
   for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, keys.sealKey, workspaceId, provider, { apiKey: `own-${workspaceId}` }, new Date());
@@ -277,7 +282,7 @@ describe('listenToBluesky', () => {
     await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
     answerScores(claude);
     expect(await db.select({ type: findScores.type, intent: findScores.intent }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ type: 'gig', intent: 64 }]);
-    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
+    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', business: null, phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
     listening.stop.abort();
     await listening.done;
     expect(await savedCursor()).toBe(seq + 1);

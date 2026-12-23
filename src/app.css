@@ -37,6 +37,7 @@ main { max-width: 64rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
   background: var(--surface); color: var(--text); font: inherit; cursor: pointer; text-decoration: none;
 }
 .button.primary, button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button[aria-checked='true'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
 button:disabled { cursor: wait; opacity: .7; }
 input, select, textarea {
   font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
@@ -49,12 +50,19 @@ label { display: grid; gap: .3rem; font-weight: 500; }
 .success { color: var(--ok); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 main.narrow { max-width: 32rem; }
+main.medium { max-width: 44rem; }
 .stack { display: grid; gap: .85rem; }
 .stack > h2 { margin: 0; }
+.stack[hidden] { display: none; }
 .bar { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; }
 .bar nav { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 section.card, form.card { margin-bottom: 1rem; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+fieldset { margin: 0 0 1rem; min-width: 0; }
+legend { font-size: 1.2rem; font-weight: 600; padding: 0 .35rem; }
+.choices { display: grid; gap: .5rem; }
+.choice { display: flex; gap: .6rem; align-items: baseline; font-weight: 400; }
+.choice input { width: auto; flex: none; }
 .site-footer { max-width: 64rem; margin: 0 auto; padding: 0 1.25rem 2rem; font-size: .9rem; }
 .site-footer nav { display: flex; flex-wrap: wrap; gap: 1rem; }
 button.danger { border-color: var(--danger); color: var(--danger); overflow-wrap: anywhere; }

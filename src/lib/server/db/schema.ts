@@ -1,10 +1,14 @@
 import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
 import { FIND_TYPES } from '../ai/find-types.js';
+import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
-import type { SiteId } from '../search/sites.js';
+import type { SiteId } from '../../search/sites.js';
+import { LIFETIME_PLACES } from '../../pricing.js';
+import type { ProductId } from '../billing/products.js';
+import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -16,7 +20,9 @@ export const workspaces = pgTable('workspaces', {
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   /** When the workspace bought the lifetime plan, which runs on its own provider keys. Billing sets it. */
-  lifetimeAt: timestamp('lifetime_at', { withTimezone: true })
+  lifetimeAt: timestamp('lifetime_at', { withTimezone: true }),
+  /** When the workspace got its free preview of a search on the app's keys. */
+  previewedAt: timestamp('previewed_at', { withTimezone: true })
 });
 
 /** A public post, job or gig, stored once by its normalised URL and shared by every workspace that finds it. */
@@ -53,6 +59,8 @@ export const workspaceFinds = pgTable(
       .notNull()
       .references(() => finds.id, { onDelete: 'restrict' }),
     status: findStatus('status').notNull().default('new'),
+    /** Where a hidden find stood, to put it back there; null for one that is not hidden. */
+    statusBeforeHidden: findStatus('status_before_hidden'),
     notes: text('notes'),
     valueWonCents: integer('value_won_cents'),
     savedAt: timestamp('saved_at', { withTimezone: true }),
@@ -64,8 +72,10 @@ export const workspaceFinds = pgTable(
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     index('workspace_finds_find_id_idx').on(table.findId),
+    index('workspace_finds_search_id_idx').on(table.searchId, table.createdAt),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),
-    check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`)
+    check('workspace_finds_value_won_not_negative', sql`${table.valueWonCents} >= 0`),
+    check('workspace_finds_before_hidden', sql`(${table.status} = 'hidden') = (${table.statusBeforeHidden} is not null) and ${table.statusBeforeHidden} is distinct from 'hidden'`)
   ]
 );
 
@@ -95,13 +105,25 @@ export const findScores = pgTable(
   ]
 );
 
+/** What a workspace says of its business, which Claude drafts its searches, scores its finds and writes its reply ideas by. */
+export const businessProfiles = pgTable('business_profiles', {
+  workspaceId: uuid('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  industry: text('industry').notNull(),
+  services: text('services').notNull(),
+  rates: text('rates'),
+  area: text('area'),
+  /** Links to past work. */
+  portfolio: text('portfolio').array().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull()
+});
+
 /** A find a search's user marked relevant or not, which the search's later finds are scored by. */
 export const findRatings = pgTable(
   'find_ratings',
   {
-    searchId: uuid('search_id')
-      .notNull()
-      .references(() => searches.id, { onDelete: 'cascade' }),
+    searchId: uuid('search_id').notNull(),
     workspaceId: uuid('workspace_id').notNull(),
     findId: uuid('find_id').notNull(),
     relevant: boolean('relevant').notNull(),
@@ -110,6 +132,7 @@ export const findRatings = pgTable(
   table => [
     primaryKey({ columns: [table.searchId, table.findId] }),
     index('find_ratings_workspace_find_idx').on(table.workspaceId, table.findId),
+    foreignKey({ name: 'find_ratings_search_fk', columns: [table.searchId, table.workspaceId], foreignColumns: [searches.id, searches.workspaceId] }).onDelete('cascade'),
     foreignKey({ name: 'find_ratings_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade')
   ]
 );
@@ -174,6 +197,57 @@ export const sessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
   },
   table => [index('sessions_user_id_idx').on(table.userId), index('sessions_expires_at_idx').on(table.expiresAt), check('sessions_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
+);
+
+/**
+ * A browser that shows notifications of new finds, by the address its push service gave it. It belongs to the sign-in
+ * it was turned on in, so signing out there, or everywhere, ends its notifications too.
+ */
+export const pushDevices = pgTable('push_devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: text('session_id')
+    .notNull()
+    .unique()
+    .references(() => sessions.id, { onDelete: 'cascade' }),
+  /** Its browser and system, such as Chrome on Android. */
+  name: text('name').notNull(),
+  endpoint: text('endpoint').notNull().unique(),
+  /** The browser's public key and secret, which each notification is encrypted for. */
+  p256dh: text('p256dh').notNull(),
+  auth: text('auth').notNull(),
+  createdAt: createdAt(),
+  /** When the last notification could not be delivered; cleared once one is. */
+  failedAt: timestamp('failed_at', { withTimezone: true }),
+  /** When its push service said it takes no more notifications, such as after its user blocked them. */
+  endedAt: timestamp('ended_at', { withTimezone: true })
+});
+
+/** The chat with the app's Telegram bot where a user gets their notifications. */
+export const telegramChats = pgTable('telegram_chats', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** The chat's number at Telegram, which takes up to 52 bits. */
+  chatId: bigint('chat_id', { mode: 'number' }).notNull(),
+  createdAt: createdAt(),
+  /** When the last message could not be sent; cleared once one is. */
+  failedAt: timestamp('failed_at', { withTimezone: true }),
+  /** When Telegram said the chat takes no more messages, such as after its user blocked the bot. */
+  endedAt: timestamp('ended_at', { withTimezone: true })
+});
+
+/** A user's single-use link that connects their chat with the bot, keyed by the SHA-256 of its code. */
+export const telegramLinks = pgTable(
+  'telegram_links',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
+  },
+  table => [check('telegram_links_id_is_sha256', sql`${table.id} ~ '^[0-9a-f]{64}$'`)]
 );
 
 export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify_email', 'sign_in', 'reset_password', 'change_email']);
@@ -430,6 +504,10 @@ export const providerKeys = pgTable(
 
 export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
+export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
+
+/** The lowest score a search shows until its user picks another. */
+export const DEFAULT_MIN_SCORE = 70;
 
 /**
  * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
@@ -451,10 +529,84 @@ export const searches = pgTable(
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
     lookBack: lookBack('look_back').notNull(),
     frequency: searchFrequency('frequency').notNull(),
+    /** The lowest score, from 0 to 100, of a find this search shows and alerts about. */
+    minScore: integer('min_score').default(DEFAULT_MIN_SCORE),
     createdAt: createdAt(),
-    pausedAt: timestamp('paused_at', { withTimezone: true })
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    /** Finds of its previews that its user marked relevant or not, by title and summary, which its finds are scored by. */
+    examples: jsonb('examples').$type<RatedExample[]>(),
+    /** How often it emails its new finds; null when it emails none. */
+    emailFrequency: emailFrequency('email_frequency'),
+    /** The hour and time zone a daily or weekly email comes at, and the day of a weekly one, from 0 for Sunday. */
+    emailHour: integer('email_hour'),
+    emailWeekday: integer('email_weekday'),
+    emailTimeZone: text('email_time_zone'),
+    emailNextAt: timestamp('email_next_at', { withTimezone: true }),
+    /** When its emails were last turned on: it emails no find that came before. */
+    emailSince: timestamp('email_since', { withTimezone: true }),
+    emailPausedAt: timestamp('email_paused_at', { withTimezone: true }),
+    /** What the links in its emails that pause them or turn them off carry, so they work without signing in. */
+    emailKey: uuid('email_key').unique().defaultRandom(),
+    /** When it was last set to notify its owner of new finds, on their devices and in Telegram: it tells of no find that came before. Null when it notifies none. */
+    notifySince: timestamp('notify_since', { withTimezone: true })
   },
-  table => [index('searches_workspace_id_idx').on(table.workspaceId), check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`)]
+  table => [
+    index('searches_workspace_id_idx').on(table.workspaceId),
+    index('searches_email_next_at_idx').on(table.emailNextAt),
+    unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId),
+    check('searches_min_score', sql`${table.minScore} between 0 and 100`),
+    check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`),
+    check('searches_email_times', sql`(${table.emailFrequency} is null) = (${table.emailNextAt} is null) and (${table.emailFrequency} is null) = (${table.emailSince} is null) and (${table.emailFrequency} is not null or ${table.emailPausedAt} is null)`),
+    check('searches_email_hour', sql`coalesce(${table.emailFrequency} in ('1d', '7d'), false) = (${table.emailHour} is not null and ${table.emailTimeZone} is not null) and ${table.emailHour} between 0 and 23`),
+    check('searches_email_weekday', sql`coalesce(${table.emailFrequency} = '7d', false) = (${table.emailWeekday} is not null) and ${table.emailWeekday} between 0 and 6`)
+  ]
+);
+
+/** How a workspace is told of new finds. */
+export const alertChannel = pgEnum('alert_channel', ['email', 'push', 'telegram']);
+
+/**
+ * One message that tells a workspace of new finds, recorded with them before it is sent. `attempted_at` is set just
+ * before each try and cleared when the try is refused, so a message whose sender stopped midway is never sent twice.
+ * `failed_at` is set once no try is left.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
+    channel: alertChannel('channel').notNull(),
+    createdAt: createdAt(),
+    attemptedAt: timestamp('attempted_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true })
+  },
+  table => [
+    index('notifications_workspace_id_idx').on(table.workspaceId),
+    index('notifications_search_id_idx').on(table.searchId, table.createdAt),
+    check('notifications_sent_or_failed', sql`${table.sentAt} is null or (${table.attemptedAt} is not null and ${table.failedAt} is null)`)
+  ]
+);
+
+/** The finds a message tells of. Each find is told of once on each channel, whichever search it is for. */
+export const notificationFinds = pgTable(
+  'notification_finds',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    channel: alertChannel('channel').notNull(),
+    notificationId: uuid('notification_id')
+      .notNull()
+      .references(() => notifications.id, { onDelete: 'cascade' })
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId, table.channel] }),
+    index('notification_finds_notification_id_idx').on(table.notificationId),
+    foreignKey({ name: 'notification_finds_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade')
+  ]
 );
 
 /**
@@ -481,7 +633,11 @@ export const queries = pgTable(
   table => [index('queries_next_run_at_idx').on(table.nextRunAt), check('queries_hash_is_sha256', sql`${table.hash} ~ '^[0-9a-f]{64}$'`)]
 );
 
-/** Which queries each search runs. A link's own first run looks back over the search's look-back, once. */
+/**
+ * Which queries each search runs. A link's own first run looks back over the search's look-back, once, or further when
+ * the query it took the place of had left off before that, at `left_off_at`. When it `resumes` a query that had its first
+ * run, as when a change of plan moves a search to other keys, it starts at `left_off_at` alone.
+ */
 export const searchQueries = pgTable(
   'search_queries',
   {
@@ -492,7 +648,9 @@ export const searchQueries = pgTable(
       .notNull()
       .references(() => queries.id, { onDelete: 'cascade' }),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull(),
-    backfilledAt: timestamp('backfilled_at', { withTimezone: true })
+    backfilledAt: timestamp('backfilled_at', { withTimezone: true }),
+    leftOffAt: timestamp('left_off_at', { withTimezone: true }),
+    resumes: boolean('resumes')
   },
   table => [primaryKey({ columns: [table.searchId, table.queryId] }), index('search_queries_query_id_idx').on(table.queryId)]
 );
@@ -530,7 +688,7 @@ export const queryRuns = pgTable(
   ]
 );
 
-/** A change to a workspace's credits: a grant is positive, a charge for a run negative. The balance is their sum. */
+/** A change to a workspace's credits: a grant is positive, a charge for a run or a reply idea negative, and so is what a month's unused plan credits took along. The balance is their sum. */
 export const creditEntries = pgTable(
   'credit_entries',
   {
@@ -541,9 +699,106 @@ export const creditEntries = pgTable(
     amount: integer('amount').notNull(),
     reason: text('reason').notNull(),
     runId: uuid('run_id').references(() => queryRuns.id, { onDelete: 'set null' }),
+    /** What was paid for a grant, such as a Stripe invoice, so no payment grants credits twice; null for a charge. */
+    source: text('source').unique(),
+    /** When what is left of a grant runs out; null for one that never does, such as a pack's. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** When what was left of it was taken back. */
+    expiredAt: timestamp('expired_at', { withTimezone: true }),
+    /** What the workspace had been charged in all when a grant that runs out was added: what it is charged on top comes off that grant first. */
+    chargedBefore: integer('charged_before'),
     createdAt: createdAt()
   },
-  table => [index('credit_entries_workspace_id_idx').on(table.workspaceId), check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`)]
+  table => [
+    index('credit_entries_workspace_id_idx').on(table.workspaceId),
+    index('credit_entries_run_id_idx').on(table.runId),
+    index('credit_entries_expires_at_idx').on(table.expiresAt).where(sql`${table.expiredAt} is null and ${table.expiresAt} is not null`),
+    check('credit_entries_amount_not_zero', sql`${table.amount} <> 0`),
+    check('credit_entries_only_grants_expire', sql`(${table.expiresAt} is null or ${table.amount} > 0) and (${table.expiredAt} is null or ${table.expiresAt} is not null) and (${table.expiresAt} is null) = (${table.chargedBefore} is null)`)
+  ]
+);
+
+/** A workspace that has been to Stripe's checkout: who it is to Stripe, which holds everything else on how it pays, and its monthly plan as Stripe last gave it. */
+export const billingAccounts = pgTable(
+  'billing_accounts',
+  {
+    workspaceId: uuid('workspace_id')
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    customerId: text('customer_id').notNull().unique(),
+    /** Its monthly plan's subscription; null until it first subscribes. */
+    subscriptionId: text('subscription_id').unique(),
+    /** Stripe's own word for how the subscription stands, such as active or past_due. */
+    subscriptionStatus: text('subscription_status'),
+    /** When the month paid for is over. */
+    renewsAt: timestamp('renews_at', { withTimezone: true }),
+    /** When the plan ends, once its user canceled it. */
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    createdAt: createdAt()
+  },
+  table => [check('billing_accounts_subscription_whole', sql`(${table.subscriptionId} is null) = (${table.subscriptionStatus} is null) and (${table.subscriptionId} is null) = (${table.renewsAt} is null)`)]
+);
+
+export const checkoutOutcome = pgEnum('checkout_outcome', ['paid', 'expired', 'failed', 'refunded']);
+
+/** A visit to Stripe's checkout to buy one product, recorded before Stripe is asked for it. A workspace has at most one open for each product. */
+export const checkouts = pgTable(
+  'checkouts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    product: text('product').$type<ProductId>().notNull(),
+    /** Stripe's id for it; null until Stripe gave one. */
+    sessionId: text('session_id').unique(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    outcome: checkoutOutcome('outcome'),
+    closedAt: timestamp('closed_at', { withTimezone: true })
+  },
+  table => [
+    index('checkouts_workspace_id_idx').on(table.workspaceId),
+    uniqueIndex('checkouts_one_open').on(table.workspaceId, table.product).where(sql`${table.closedAt} is null`),
+    check('checkouts_closed_with_outcome', sql`(${table.outcome} is null) = (${table.closedAt} is null)`)
+  ]
+);
+
+/** The places of the lifetime plan: one for each workspace that has it, or that holds it while its checkout is open. */
+export const lifetimePlaces = pgTable(
+  'lifetime_places',
+  {
+    number: integer('number').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .unique()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdAt: createdAt()
+  },
+  table => [check('lifetime_places_number', sql`${table.number} between 1 and ${sql.raw(String(LIFETIME_PLACES))}`)]
+);
+
+/**
+ * A suggested reply to a find, written when its workspace first asks for one and kept, so asking again costs nothing.
+ * Recorded with its charge before Claude is called: `text` is null while it is being written.
+ */
+export const replyIdeas = pgTable(
+  'reply_ideas',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    text: text('text'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    writtenAt: timestamp('written_at', { withTimezone: true }),
+    /** What it took, given back when Claude writes none; null when the workspace's plan takes no credits for it. */
+    chargeId: uuid('charge_id').references(() => creditEntries.id, { onDelete: 'set null' })
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.findId] }),
+    foreignKey({ name: 'reply_ideas_find_score_fk', columns: [table.workspaceId, table.findId], foreignColumns: [findScores.workspaceId, findScores.findId] }).onDelete('cascade'),
+    // Deleting a charge looks for the reply ideas that name it.
+    index('reply_ideas_charge_id_idx').on(table.chargeId),
+    check('reply_ideas_written_with_text', sql`(${table.text} is null) = (${table.writtenAt} is null)`)
+  ]
 );
 
 /** Paid search calls, X posts read and credits charged, per workspace, provider and UTC day. */
