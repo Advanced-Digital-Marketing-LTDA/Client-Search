@@ -1,10 +1,9 @@
 import { email, signInByLink } from './accounts.js';
 import { overdraw } from './finds.js';
 import { expect, test } from './fixtures.js';
+import { hosted } from './hosted.js';
 
 // Only the hosted service sells anything, so this runs against a second app, in that mode.
-const hosted = process.env.HOSTED_APP_URL;
-if (!hosted) throw new Error('Set HOSTED_APP_URL to an app running with DEPLOYMENT_MODE=hosted, for example http://localhost:4333');
 test.use({ baseURL: hosted });
 
 test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, and come back to each', async ({ page }) => {

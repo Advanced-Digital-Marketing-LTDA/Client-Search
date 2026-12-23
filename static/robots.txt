@@ -1,2 +1,4 @@
 User-agent: *
+# Google reads here which Android app the site vouches for.
+Allow: /.well-known/assetlinks.json
 Disallow: /
