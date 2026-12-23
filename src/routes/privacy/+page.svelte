@@ -47,7 +47,7 @@
   <h2>Who processes data for us</h2>
   <ul>
     <li>{legal.hosting}: hosts the app and its database.</li>
-    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, scores and summaries.</li>
+    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, kinds, ages, scores and summaries.</li>
     <li>Google, Mozilla, Microsoft or Apple, whichever runs the push service of a browser you turn notifications on for: passes your notifications on. They hold your search’s name and a new find’s title or summary, site and score, encrypted so that only your browser can read them. The service receives your browser’s address there and when each one was sent.</li>
     <li>Telegram, when you connect a chat there: delivers the messages of our bot to you. They hold your search’s name and its new finds: their titles, sites and scores, a summary, and links to them in ClientSearch. On a self-hosted server, this is your own bot.</li>
     <li>The search services your searches run on (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily and Exa): receive each search’s phrases, sites and dates, never your email or account. On the lifetime plan or a self-hosted server, these are your own accounts with them.</li>

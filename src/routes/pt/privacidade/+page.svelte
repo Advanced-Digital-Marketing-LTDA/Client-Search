@@ -47,7 +47,7 @@
   <h2>Quem trata dados para nós</h2>
   <ul>
     <li>{legal.hosting}: hospeda o app e o banco de dados.</li>
-    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, notas e resumos.</li>
+    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, tipos, idades, notas e resumos.</li>
     <li>Google, Mozilla, Microsoft ou Apple, conforme quem opera o serviço de notificações do navegador em que você as ativa: repassa suas notificações. Elas trazem o nome da sua busca e o título ou resumo, o site e a nota de um novo resultado, criptografados para que só o seu navegador possa lê-los. O serviço recebe o endereço do seu navegador nele e quando cada uma foi enviada.</li>
     <li>O Telegram, quando você conecta uma conversa nele: entrega a você as mensagens do nosso bot. Elas trazem o nome da sua busca e os novos resultados: títulos, sites e notas, um resumo e links para eles no ClientSearch. Em um servidor próprio, é o seu próprio bot.</li>
     <li>Os serviços de busca em que suas buscas rodam (Perplexity, xAI, Bright Data, DataForSEO, Google Gemini, Parallel, You.com, Brave, Tavily e Exa): recebem as frases, os sites e as datas de cada busca, nunca seu e-mail ou sua conta. No plano vitalício ou em um servidor próprio, são as suas próprias contas nesses serviços.</li>
