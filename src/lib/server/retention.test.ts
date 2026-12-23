@@ -177,7 +177,7 @@ describe('sweepRetention', () => {
     await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
     expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
-    expect(await undoDone(db, quiet(), marker.id, findId)).toBe('undone');
+    expect(await undoDone(db, quiet(), { workspaceId: marker.id, findId })).toBe('undone');
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
   });
 
