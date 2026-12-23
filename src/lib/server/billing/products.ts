@@ -28,13 +28,20 @@ const prices = z.object({
 /** Stripe has no price for a product that asks what ClientSearch says it costs. */
 export class PriceUnfit extends Error {}
 
+type Price = z.infer<typeof prices>['data'][number];
+
+const isMonthly = ({ recurring }: Price) => recurring?.interval === 'month' && recurring.interval_count === 1;
+
+/** Whether a price asks exactly what the app says the product costs. */
+const asks = (price: Price, { cents, monthly }: Product) => price.currency === 'usd' && price.unit_amount === cents && (monthly ? isMonthly(price) : price.recurring === null);
+
 /** The id of a product's price in Stripe, found by its lookup key. Throws, after logging, unless it asks exactly what the app says the product costs. */
 export async function priceOf(ask: AskStripe, logger: Logger, id: ProductId): Promise<string> {
-  const { lookupKey, cents, monthly }: Product = PRODUCTS[id];
+  const product: Product = PRODUCTS[id];
+  const { lookupKey, cents, monthly } = product;
   const { data } = await ask(logger, 'find a price', prices, stripe => stripe.prices.list({ lookup_keys: [lookupKey], active: true }));
   const [price] = data;
-  const everyMonth = price?.recurring?.interval === 'month' && price.recurring.interval_count === 1;
-  if (price?.currency === 'usd' && price.unit_amount === cents && (monthly ? everyMonth : price.recurring === null)) return price.id;
+  if (price && asks(price, product)) return price.id;
   logger.error({ lookupKey, wanted: { currency: 'usd', unitAmount: cents, monthly }, found: price ?? null }, 'Stripe’s price for a product is missing or is not what the app says it costs');
   throw new PriceUnfit(`Stripe has no active price ${lookupKey} of ${cents} US cents ${monthly ? 'a month' : 'paid once'}`);
 }

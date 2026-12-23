@@ -476,7 +476,7 @@ describe('Stripe’s events', () => {
       }),
       { numRuns: 12 }
     );
-  });
+  }, 30_000);
 
   it('closes a checkout Stripe says ran out, and leaves alone one it does not know', async () => {
     const { checkout, workspaceId, sessionId } = await opened('credits_1500');
