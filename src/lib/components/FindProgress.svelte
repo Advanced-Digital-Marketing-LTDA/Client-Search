@@ -28,7 +28,8 @@
   <label>
     Where it stands
     <select name="status" bind:value={fields.status} {...described('status')}>
-      {#each ['opened', 'contacted', 'won', 'lost', 'hidden'] as const as status (status)}<option value={status}>{STATUS_NAMES[status]}</option>{/each}
+      <!-- A find is marked done instead now; one marked as contacted before keeps that until it is changed. -->
+      {#each [...(find.status === 'contacted' ? (['contacted'] as const) : []), 'opened', 'won', 'lost', 'hidden'] as const as status (status)}<option value={status}>{STATUS_NAMES[status]}</option>{/each}
     </select>
   </label>
   {@render problem('status')}

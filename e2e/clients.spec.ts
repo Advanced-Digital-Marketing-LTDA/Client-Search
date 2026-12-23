@@ -34,6 +34,26 @@ test('a client gets its number of sales tasks a day, the best finds of its searc
   await tasks.first().getByRole('link').click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(best);
 
+  // What the user did is recorded for the client the find was a task for.
+  await page.goBack();
+  await page.getByRole('link', { name: `Mark done ${best}` }).click();
+  await expect(page.getByRole('combobox', { name: 'Client', exact: true }).locator('option:checked')).toHaveText('Acme Pools');
+  await page.getByLabel('What you did').selectOption('Comment');
+  await page.getByLabel('Link to your own comment, bid or post').fill('https://example.com/post#mine');
+  await page.getByRole('button', { name: 'Mark done', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Marked done.');
+  await expect(page.getByRole('region', { name: 'Done' })).toContainText('Comment for Acme Pools, just now.');
+  await expect(page.getByRole('link', { name: 'Open yours' })).toHaveAttribute('href', 'https://example.com/post#mine');
+  await page.goto(clientPage);
+  await expect(page.getByRole('link', { name: `Mark done ${second}` })).toBeVisible();
+  await expect(page.getByRole('link', { name: `Mark done ${best}` })).toBeHidden();
+  await page.goto('/app?show=done');
+  await page.getByRole('link', { name: best, exact: true }).click();
+  await page.getByRole('button', { name: 'Undo: this is not done' }).click();
+  await expect(page.getByRole('status')).toContainText('Not done any more.');
+  await page.goto('/app?show=done');
+  await expect(page.getByText('None done yet.')).toBeVisible();
+
   // The next picks take what is left, and say when that is too little.
   await page.goto('/app/clients');
   const client = page.getByRole('region', { name: 'Acme Pools' });

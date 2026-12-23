@@ -1,9 +1,9 @@
 import { and, inArray, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database } from './db/client.js';
-import { accessLogs, clientDays, clientTasks, emailTokens, expiredFinds, finds, jobs, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, clientDays, clientTasks, emailTokens, expiredFinds, finds, jobs, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 
-/** How long a find nobody saved is kept after ClientSearch first found it. */
+/** How long a find nobody saved or marked done is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
 /** How long a rate-limit counter is kept after its window opened; the longest window is 15 minutes. */
 export const RATE_LIMIT_DAYS = 1;
@@ -44,8 +44,8 @@ export interface SweepCounts {
 /**
  * Deletes what has outlived its purpose: expired sessions, sign-in links, passkey challenges and links to a Telegram chat, rate-limit counters
  * over a day old, logs older than 6
- * months, finds nobody saved 90 days after they were found, records of alerts none of whose finds are left, days of clients that old with no task left, jobs that finished over 30 days ago and heartbeats of
- * workers silent for a day. A saved find is never touched, and a deleted find's URL
+ * months, finds nobody saved or marked done 90 days after they were found, records of alerts none of whose finds are left, days of clients that old with no task left, jobs that finished over 30 days ago and heartbeats of
+ * workers silent for a day. A find saved or marked done is never touched, and a deleted find's URL
  * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
 export async function sweepRetention(db: Database, logger: Logger, now: Date, signal?: AbortSignal): Promise<SweepCounts> {
@@ -66,7 +66,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
       rows(
         db
           .delete(workspaceFinds)
-          .where(sql`${workspaceFinds.savedAt} is null and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${findCutoff})`)
+          .where(sql`${workspaceFinds.savedAt} is null and not exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId}) and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${findCutoff})`)
           .returning({ findId: workspaceFinds.findId })
       ),
     finds: () => expireFinds(db, findCutoff, now),

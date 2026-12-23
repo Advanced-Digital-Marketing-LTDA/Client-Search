@@ -1,8 +1,10 @@
+import { undoDone } from '#lib/server/actions.js';
 import { appServices } from '#lib/server/app.js';
 import { REPLY_CREDITS } from '#lib/server/assistant.js';
 import { businessOf } from '#lib/server/business.js';
+import { clientsOf } from '#lib/server/clients.js';
 import { webDatabase } from '#lib/server/db/web.js';
-import { changeFind, FIND_BUTTONS, rateAction, replyAction } from '#lib/server/find-actions.js';
+import { changeFind, doneAction, FIND_BUTTONS, rateAction, replyAction } from '#lib/server/find-actions.js';
 import { findForm, markFind, openFind } from '#lib/server/finds.js';
 import { readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
@@ -17,8 +19,9 @@ export const load: PageServerLoad = async event => {
   const { db } = webDatabase();
   const find = await openFind(db, event.locals.log, workspace.id, pathId(event), now);
   if (!find) httpError(event.locals, 404, 'Not Found');
+  const clients = (await clientsOf(db, event.locals.log, workspace.id)).map(({ id, name }) => ({ id, name }));
   const business = await businessOf(db, event.locals.log, workspace.id);
-  return { find, now, pastWork: business?.portfolio ?? null, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
+  return { find, clients, now, pastWork: business?.portfolio ?? null, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
 };
 
 export const actions: Actions = {
@@ -26,6 +29,8 @@ export const actions: Actions = {
   unsave: event => changeFind(event, pathId(event), 'unsave', FIND_BUTTONS.unsave),
   relevant: event => rateAction(event, pathId(event), true),
   irrelevant: event => rateAction(event, pathId(event), false),
+  done: event => doneAction(event, pathId(event)),
+  undo: event => changeFind(event, pathId(event), 'undo', undoDone, 'That find is not marked done any more.'),
   reply: event => replyAction(event, pathId(event)),
   mark: async event => {
     const form = await readForm(event.request, findForm);

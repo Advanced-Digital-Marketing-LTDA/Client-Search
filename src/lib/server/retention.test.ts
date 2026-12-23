@@ -5,7 +5,7 @@ import { afterAll, describe, expect, inject, it } from 'vitest';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
-import { accessLogs, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -95,6 +95,7 @@ describe('sweepRetention', () => {
     const savedSomewhere = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS, 1) });
     const unsavedOnly = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 30) });
     const heldByNobody = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    const markedDone = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 2) });
     const atCutoff = await newFind(db, { firstSeenAt: findCutoff });
     const recent = await newFind(db, { firstSeenAt: daysBefore(10) });
     await db.insert(workspaceFinds).values([
@@ -102,8 +103,12 @@ describe('sweepRetention', () => {
       { workspaceId: second.id, findId: savedSomewhere.id, savedAt: daysBefore(UNSAVED_FIND_DAYS + 5) },
       { workspaceId: first.id, findId: unsavedOnly.id, status: 'won' },
       { workspaceId: first.id, findId: atCutoff.id },
+      { workspaceId: first.id, findId: markedDone.id },
       { workspaceId: first.id, findId: recent.id }
     ]);
+    // Done in the workspace that saved it, which keeps no other's copy.
+    const done = { type: 'bid', doneAt: daysBefore(100) } as const;
+    await db.insert(actions).values([{ ...done, workspaceId: first.id, findId: markedDone.id }, { ...done, workspaceId: second.id, findId: savedSomewhere.id }]);
     const [rating] = await db.insert(searches).values({ workspaceId: first.id, name: 'Pools', offer: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: NOW }).returning();
     const scoredFinds = [unsavedOnly.id, recent.id];
     await db.insert(findScores).values(scoredFinds.map(findId => ({ workspaceId: first.id, findId, type: 'request' as const, intent: 80, summary: 'Wants a pool.', scoredAt: daysBefore(100) })));
@@ -150,7 +155,7 @@ describe('sweepRetention', () => {
     expect(await db.select({ workerId: workerHeartbeats.workerId }).from(workerHeartbeats).where(inArray(workerHeartbeats.workerId, [`silent-${user.id}`, `recent-${user.id}`]))).toEqual([{ workerId: `recent-${user.id}` }]);
 
     const held = await db.select({ workspaceId: workspaceFinds.workspaceId, findId: workspaceFinds.findId }).from(workspaceFinds).where(inArray(workspaceFinds.workspaceId, [first.id, second.id]));
-    expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${recent.id}`]));
+    expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${markedDone.id}`, `first:${recent.id}`]));
     // What Claude said of a find and how it was rated go with it.
     expect(await db.select({ findId: findScores.findId }).from(findScores).where(eq(findScores.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     expect(await db.select({ findId: findRatings.findId }).from(findRatings).where(eq(findRatings.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
@@ -158,8 +163,8 @@ describe('sweepRetention', () => {
     expect(new Set(ids(await db.select({ id: notifications.id }).from(notifications).where(eq(notifications.workspaceId, first.id))))).toEqual(new Set([someLeft!.id, justMade!.id]));
     // And a day of a client that old, once none of its tasks is left.
     expect((await db.select({ day: clientDays.day }).from(clientDays).where(eq(clientDays.clientId, client!.id))).map(({ day }) => day).sort()).toEqual([stillHeld, cutoffDay].sort());
-    const all = [savedSomewhere, unsavedOnly, heldByNobody, atCutoff, recent];
-    expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, atCutoff.id, recent.id]));
+    const all = [savedSomewhere, unsavedOnly, heldByNobody, markedDone, atCutoff, recent];
+    expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, markedDone.id, atCutoff.id, recent.id]));
     const expired = await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, all.map(find => find.urlHash)));
     expect(new Set(expired.map(row => row.urlHash))).toEqual(new Set([unsavedOnly.urlHash, heldByNobody.urlHash]));
     expect(expired.map(row => row.expiredAt)).toEqual([NOW, NOW]);
