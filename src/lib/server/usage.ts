@@ -29,7 +29,7 @@ const ENGINES = Object.keys(ADAPTERS) as SearchProviderId[];
  * What each of a workspace's searches took in the month, beside what it is estimated to take, for those with either. A
  * query that several share runs for the oldest of them that is running, so it is counted and estimated there alone.
  */
-async function bySearchOf(db: Queryable, workspaceId: string, month: Month, saved: readonly SavedSearch[], expectedOf: (running: readonly SavedSearch[]) => number) {
+async function bySearchOf(db: Queryable, { workspaceId, month, saved }: { workspaceId: string; month: Month; saved: readonly SavedSearch[] }, expectedOf: (running: readonly SavedSearch[]) => number) {
   const used = await db
     .select({ id: searches.id, searches: sum(searchUsageDays.calls).mapWith(Number), credits: sum(searchUsageDays.credits).mapWith(Number) })
     .from(searchUsageDays)
@@ -76,7 +76,7 @@ export async function usageOf(db: Queryable, logger: Logger, workspaceId: string
     return { id, name: PROVIDERS[id].name, searches, posts, credits, expected: expectedOn(running, id) };
   }).filter(({ searches, expected }) => searches > 0 || expected > 0);
   const { credits, perPost } = creditsOf(running);
-  const bySearch = await bySearchOf(db, workspaceId, month, saved, some => total(ENGINES, id => expectedOn(some, id)));
+  const bySearch = await bySearchOf(db, { workspaceId, month, saved }, some => total(ENGINES, id => expectedOn(some, id)));
   const usage = {
     month: from,
     engines,
