@@ -10,3 +10,14 @@ export function patternFor(file) {
   if (!matchesGlob(file, pattern)) throw new Error(`No pattern matches ${file}, so Stryker would skip it`);
   return pattern;
 }
+
+/**
+ * Fails unless Stryker's log says it read as many files as it was given: it only warns about a file it cannot find.
+ * @param {string} output
+ * @param {number} expected
+ */
+export function checkEveryFileRead(output, expected) {
+  const read = /Instrumented (\d+) source file\(s\)/.exec(output)?.[1];
+  if (read === undefined) throw new Error('Stryker did not say how many files it read');
+  if (Number(read) !== expected) throw new Error(`Stryker read ${read} of the ${expected} changed files`);
+}

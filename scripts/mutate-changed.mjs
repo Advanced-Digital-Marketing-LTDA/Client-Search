@@ -1,8 +1,9 @@
-// Runs Stryker on the source files a pull request changes and fails if they score below the threshold or Stryker would skip one.
-import { spawnSync } from 'node:child_process';
+// Runs Stryker on the source files a pull request changes and fails if they score below the threshold or Stryker skips one.
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { matchesGlob } from 'node:path';
 import { unmutated } from '../stryker.config.mjs';
-import { patternFor } from './mutation-patterns.mjs';
+import { checkEveryFileRead, patternFor } from './mutation-patterns.mjs';
 
 const base = process.argv[2];
 if (!base) throw new Error('Pass the base commit or branch to compare against, for example origin/main');
@@ -21,10 +22,14 @@ if (files.length === 0) {
   process.exit(0);
 }
 console.log(`Mutating ${files.length} changed file(s):\n${files.join('\n')}`);
-const run = spawnSync('npx', ['--no-install', 'stryker', 'run', 'stryker.changed.config.mjs', '--mutate', files.map(patternFor).join(',')], {
-  stdio: 'inherit',
-  shell: process.platform === 'win32'
+// Started without npx, which passes arguments through a shell that turns an escaped [id] back into a plain one.
+const stryker = spawn(process.execPath, ['node_modules/@stryker-mutator/core/bin/stryker.js', 'run', 'stryker.changed.config.mjs', '--mutate', files.map(patternFor).join(',')], { stdio: ['inherit', 'pipe', 'inherit'] });
+let output = '';
+stryker.stdout.setEncoding('utf8').on('data', chunk => {
+  output += chunk;
+  process.stdout.write(chunk);
 });
-if (run.error) throw run.error;
-if (run.signal) throw new Error(`Stryker was stopped by ${run.signal}`);
-process.exit(run.status);
+const [status, signal] = await once(stryker, 'close');
+if (signal) throw new Error(`Stryker was stopped by ${signal}`);
+if (status !== 0) process.exit(status);
+checkEveryFileRead(output, files.length);
