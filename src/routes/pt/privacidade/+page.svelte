@@ -48,7 +48,7 @@
   <h2>Quem trata dados para nós</h2>
   <ul>
     <li>{legal.hosting}: hospeda o app e o banco de dados.</li>
-    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, notas e resumos.</li>
+    <li>{legal.emailProvider}: entrega os e-mails que enviamos a você. Quando você ativa os alertas por e-mail, eles trazem o nome da sua busca e os novos resultados: títulos, links, sites, tipos, idades, notas e resumos.</li>
     <li>O Stripe, quando você compra o plano mensal ou créditos no serviço hospedado: recebe seu pagamento nas próprias páginas. Ele recebe de nós seu e-mail e o identificador do seu workspace, e de você o seu cartão; o ClientSearch nunca vê o cartão.</li>
     <li>Google, Mozilla, Microsoft ou Apple, conforme quem opera o serviço de notificações do navegador em que você as ativa: repassa suas notificações. Elas trazem o nome da sua busca e o título ou resumo, o site e a nota de um novo resultado, criptografados para que só o seu navegador possa lê-los. O serviço recebe o endereço do seu navegador nele e quando cada uma foi enviada.</li>
     <li>O Telegram, quando você conecta uma conversa nele: entrega a você as mensagens do nosso bot. Elas trazem o nome da sua busca e os novos resultados: títulos, sites e notas, um resumo e links para eles no ClientSearch. Em um servidor próprio, é o seu próprio bot.</li>

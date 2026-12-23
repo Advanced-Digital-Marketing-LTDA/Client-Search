@@ -48,7 +48,7 @@
   <h2>Who processes data for us</h2>
   <ul>
     <li>{legal.hosting}: hosts the app and its database.</li>
-    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, scores and summaries.</li>
+    <li>{legal.emailProvider}: delivers the emails we send you. When you turn on email alerts, these hold your search’s name and its new finds: their titles, links, sites, kinds, ages, scores and summaries.</li>
     <li>Stripe, when you buy the monthly plan or credits on the hosted service: takes your payment on its own pages. It receives your email address and your workspace’s id from us, and your card from you; ClientSearch never sees the card.</li>
     <li>Google, Mozilla, Microsoft or Apple, whichever runs the push service of a browser you turn notifications on for: passes your notifications on. They hold your search’s name and a new find’s title or summary, site and score, encrypted so that only your browser can read them. The service receives your browser’s address there and when each one was sent.</li>
     <li>Telegram, when you connect a chat there: delivers the messages of our bot to you. They hold your search’s name and its new finds: their titles, sites and scores, a summary, and links to them in ClientSearch. On a self-hosted server, this is your own bot.</li>
