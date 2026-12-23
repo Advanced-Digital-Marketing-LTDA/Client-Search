@@ -128,6 +128,14 @@ export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusi
   return { credits: creditsTogether(queries), perPost: Math.max(0, ...estimates.map(each => each.perPost)), queries };
 }
 
+/** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
+export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
+  const queries = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1 }] }))
+  );
+  return creditsTogether(...queries);
+}
+
 /** Whether the workspace's searches run on the app's keys and take credits. */
 export const takesCredits = (keys: KeySettings, workspace: OwnedWorkspace) => keys.mode === 'hosted' && !workspace.lifetime;
 

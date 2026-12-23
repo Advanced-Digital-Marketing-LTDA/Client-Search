@@ -4,7 +4,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -45,6 +45,13 @@ export async function giveReply(email: string, link: string, text: string): Prom
 export async function overdraw(email: string, credits: number): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
     await db.insert(creditEntries).values({ ...owned, amount: -credits, reason: 'search run' });
+  });
+}
+
+/** Counts searches a user's workspace sent today to an engine that takes 3 credits each, as a finished run does. */
+export async function useEngine(email: string, provider: 'exa' | 'gemini', calls: number): Promise<void> {
+  await inWorkspaceOf(email, async (db, owned) => {
+    await db.insert(usageDays).values({ ...owned, day: new Date().toISOString().slice(0, 10), provider, calls, postsFetched: 0, credits: calls * 3 });
   });
 }
 

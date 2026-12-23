@@ -1,5 +1,5 @@
 import { email, signInByLink } from './accounts.js';
-import { overdraw } from './finds.js';
+import { overdraw, useEngine } from './finds.js';
 import { expect, test } from './fixtures.js';
 
 // Only the hosted service sells anything, so this runs against a second app, in that mode.
@@ -38,6 +38,24 @@ test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, 
   await expect(page.getByRole('button', { name: /^(Get|Buy) / })).toHaveCount(0);
   await page.getByRole('link', { name: 'See your provider keys' }).click();
   await expect(page.getByText('Your lifetime plan runs searches and AI on the keys you save here.')).toBeVisible();
+});
+
+test('read the pricing before signing up, then see the usage of a new workspace', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'See the pricing' }).click();
+  await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Every hour 720' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('link', { name: 'Create your account' }).click();
+  await expect(page).toHaveURL(/\/signup$/);
+  const user = email('usage');
+  await signInByLink(page, user, 'new account');
+  await page.getByRole('link', { name: 'Usage' }).click();
+  await expect(page.getByText('You have no running searches on paid engines.').first()).toBeVisible();
+  await useEngine(user, 'exa', 1_234);
+  await page.reload();
+  await expect(page.getByRole('row', { name: 'Exa 1,234 0 3,702' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test('credits used beyond what a workspace had come off the next ones it gets', async ({ page }) => {

@@ -8,9 +8,12 @@ import { moveSearches } from '../runner/searches.js';
 import { subscribed } from './accounts.js';
 import { queueEnd } from './end.js';
 
-/** How many lifetime plans are neither bought nor held by a checkout that is open, and whether the workspace has or holds one. */
+/** How many lifetime plans are neither bought nor held by a checkout that is open. */
+export const placesLeft = async (db: Queryable): Promise<number> => LIFETIME_PLACES - (await db.$count(lifetimePlaces));
+
+/** How many lifetime plans are left, and whether the workspace has or holds one. */
 export async function placesFor(db: Queryable, workspaceId: string): Promise<{ places: number; holdsPlace: boolean }> {
-  return { places: LIFETIME_PLACES - (await db.$count(lifetimePlaces)), holdsPlace: (await db.$count(lifetimePlaces, eq(lifetimePlaces.workspaceId, workspaceId))) > 0 };
+  return { places: await placesLeft(db), holdsPlace: (await db.$count(lifetimePlaces, eq(lifetimePlaces.workspaceId, workspaceId))) > 0 };
 }
 
 /** Holds the lowest free place for a workspace, for its checkout to pay. Returns false when every place is taken. */
