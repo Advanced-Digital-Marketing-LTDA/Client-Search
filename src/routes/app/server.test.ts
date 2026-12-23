@@ -472,8 +472,9 @@ describe('marking a find done', () => {
     const id = await addFind(user);
     const client = await addClient(user);
     await done(user, id, { client });
+    const day = expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/);
     expect(await deleteClient(app.connection.db, quiet(), { workspaceId: await workspaceIdOf(user), clientId: client })).toBe(true);
-    expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null }]);
+    expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null, day }]);
   });
 });
 
