@@ -115,8 +115,9 @@ function textOfList(origin: string, from: Sender, told: readonly Told[]): string
   const listed = from.client ? told : told.slice(0, LISTED_FINDS);
   const titleLength = listed.length > LISTED_FINDS ? LISTED_TITLE / 2 : LISTED_TITLE;
   const more = told.length - listed.length;
-  const all = listLink(origin, from);
-  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${pageLink(origin, find)}`), more > 0 ? `The other ${more}: ${all}` : `${from.client ? 'All its tasks' : 'All its finds'}: ${all}`].join('\n\n');
+  const all = from.client ? 'All its tasks' : 'All its finds';
+  const rest = more > 0 ? `The other ${more}` : all;
+  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${pageLink(origin, find)}`), `${rest}: ${listLink(origin, from)}`].join('\n\n');
 }
 
 /** The message for these finds of a search, or these tasks of a client, best first, as plain text. */
