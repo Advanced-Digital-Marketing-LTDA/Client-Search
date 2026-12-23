@@ -2,7 +2,7 @@ import { and, asc, eq, gte, lt, sql, sum } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { MONTH_DAYS } from '../search/estimate.js';
 import { REPLY_REASON } from './assistant.js';
-import type { Queryable } from './db/client.js';
+import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
 import { creditEntries, searches, searchUsageDays, usageDays } from './db/schema.js';
 import { PROVIDERS } from './providers/registry.js';
@@ -27,7 +27,8 @@ const ENGINES = Object.keys(ADAPTERS) as SearchProviderId[];
 
 /**
  * What each of a workspace's searches took in the month, beside what it is estimated to take, for those with either. A
- * query that several share runs for the oldest of them that is running, so it is counted and estimated there alone.
+ * query that several share runs for the oldest of them that is running, so after the first run of each it is counted
+ * there alone, as it is estimated.
  */
 async function bySearchOf(db: Queryable, { workspaceId, month, saved }: { workspaceId: string; month: Month; saved: readonly SavedSearch[] }, expectedOf: (running: readonly SavedSearch[]) => number) {
   const used = await db
@@ -36,11 +37,15 @@ async function bySearchOf(db: Queryable, { workspaceId, month, saved }: { worksp
     .innerJoin(searches, eq(searches.id, searchUsageDays.searchId))
     .where(and(eq(searches.workspaceId, workspaceId), inMonth(searchUsageDays.day, month)))
     .groupBy(searches.id);
+  // What the searches before each take together.
+  let before = 0;
   return saved
     .map(({ id, name, pausedAt }, at) => {
-      const runningIn = (first: number) => expectedOf(saved.slice(0, first).filter(each => each.pausedAt === null));
+      const together = pausedAt === null ? expectedOf(saved.slice(0, at + 1).filter(each => each.pausedAt === null)) : before;
+      const expected = together - before;
+      before = together;
       const { searches, credits } = used.find(each => each.id === id) ?? { searches: 0, credits: 0 };
-      return { id, name, paused: pausedAt !== null, searches, credits, expected: runningIn(at + 1) - runningIn(at) };
+      return { id, name, paused: pausedAt !== null, searches, credits, expected };
     })
     .filter(({ searches, expected }) => searches > 0 || expected > 0);
 }
@@ -49,7 +54,11 @@ async function bySearchOf(db: Queryable, { workspaceId, month, saved }: { worksp
  * What a workspace used in the calendar month, in UTC, of `now`, on each engine it searched or has a running search on and in each search,
  * beside what its running searches are estimated to take in a whole month as long. Paused searches run no more, so they are not in the estimate.
  */
-export async function usageOf(db: Queryable, logger: Logger, workspaceId: string, now: Date) {
+export const usageOf = (db: Database, logger: Logger, workspaceId: string, now: Date) =>
+  // As of one moment, so a run that ends meanwhile is in the totals and on its search, or in neither.
+  db.transaction(tx => readUsage(tx, logger, workspaceId, now), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+
+async function readUsage(db: Queryable, logger: Logger, workspaceId: string, now: Date) {
   const [from, to] = [0, 1].map(later => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + later))) as [Date, Date];
   const month = { from, to };
   const used = await db

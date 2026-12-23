@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { REPLY_HOLD } from './billing/credits.js';
@@ -130,6 +131,27 @@ describe('usageOf', () => {
       }),
       { numRuns: 25 }
     );
+  });
+
+  it('counts a run that ends while it is read in every part of it or in none', async () => {
+    const { id } = await newWorkspace(db);
+    const searchId = await search(id);
+    const used = { calls: 1, postsFetched: 0, credits: 1 };
+    let reading = true;
+    const running = (async () => {
+      while (reading) {
+        await db.transaction(async tx => {
+          await tx.insert(usageDays).values({ workspaceId: id, day: '2026-05-02', provider: 'perplexity', ...used }).onConflictDoUpdate({ target: [usageDays.workspaceId, usageDays.day, usageDays.provider], set: { calls: sql`${usageDays.calls} + 1`, credits: sql`${usageDays.credits} + 1` } });
+          await tx.insert(searchUsageDays).values({ searchId, day: '2026-05-02', ...used }).onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: { calls: sql`${searchUsageDays.calls} + 1`, credits: sql`${searchUsageDays.credits} + 1` } });
+        });
+      }
+    })();
+    try {
+      for (let time = 0; time < 100; time += 1) expect((await read(id)).elsewhere).toEqual({ searches: 0, credits: 0 });
+    } finally {
+      reading = false;
+      await running;
+    }
   });
 
   it('has totals that are the sums of its engines, whatever was used', async () => {
