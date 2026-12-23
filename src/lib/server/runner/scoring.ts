@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { claudeClient, ClaudeDeclined, ClaudeKeyRefused } from '../ai/claude.js';
+import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
 import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
@@ -14,6 +14,8 @@ import type { Recipient } from './runs.js';
 
 /** How many posts are scored at once. */
 export const SCORING_AT_ONCE = 16;
+/** About how many scores are stored together, so work that stops midway loses no more than these. */
+export const SCORES_AT_A_TIME = 160;
 
 /** A post a run or the live stream found, with the site or free source it is on. Its snippet is read here and goes no further. */
 export interface FoundPost extends Found {
@@ -26,16 +28,24 @@ export interface ScoredFind extends Omit<FoundPost, 'snippet'> {
   scores: { recipient: Recipient; score: Score }[];
 }
 
-export interface Scored {
-  finds: ScoredFind[];
+/** What was given out: how many finds were stored, how many the workspaces were given in all, and how many posts were left out since a retention sweep expired their link. */
+export interface Given {
+  stored: number;
+  given: number;
+  expired: number;
+}
+
+export interface Scored extends Given {
   /** Posts every workspace the run is for already had, which are not scored again. */
   repeated: number;
-  /** Posts whose link a retention sweep expired. */
-  expired: number;
   /** Scores Claude gave no usable answer for, each logged; their finds are left out for that workspace. */
   declined: number;
+  /** Scores not asked for or given because their workspace was left out. */
+  skipped: number;
   /** Workspaces left out because Claude turned down their own key, each logged. */
   turnedDown: string[];
+  /** Workspaces left out because Claude takes no more calls on their own key for now, each logged. */
+  limited: string[];
 }
 
 export interface ScoringContext {
@@ -43,6 +53,8 @@ export interface ScoringContext {
   signal: AbortSignal;
   /** Where Claude is called. */
   claude: string;
+  /** Stores a group of scored finds and gives them to their workspaces. */
+  store: (finds: readonly ScoredFind[]) => Promise<Given>;
 }
 
 /** What a search's posts are scored by. */
@@ -116,14 +128,26 @@ export async function eachAtOnce<T>(items: readonly T[], atOnce: number, stopped
   await Promise.all(Array.from({ length: atOnce }, worker));
 }
 
-/**
- * Has Claude score each post for each workspace that does not have it yet, by that workspace's search and on the key
- * its plan uses. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a workspace
- * whose own key Claude turns down, so it never holds up the others. When Claude is busy or down, or turns down the app's
- * key, it throws, so the caller tries again.
- */
-export async function scoreFound(db: Database, context: ScoringContext, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<Scored> {
-  const { logger } = context;
+/** One score to ask Claude for. */
+interface Task {
+  find: ScoredFind;
+  snippet: string;
+  recipient: Recipient;
+}
+
+/** The tasks of whole posts in groups, each of `SCORES_AT_A_TIME` or a post's tasks more. */
+function grouped(posts: readonly (readonly Task[])[]): Task[][] {
+  const groups: Task[][] = [];
+  for (const tasks of posts) {
+    const last = groups.at(-1);
+    if (last === undefined || last.length >= SCORES_AT_A_TIME) groups.push([...tasks]);
+    else last.push(...tasks);
+  }
+  return groups;
+}
+
+/** What there is to score: each post's tasks, for the workspaces that do not have it yet, and how many posts there are and are not scored. */
+async function toScore(db: Database, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<{ posts: number; expired: number; repeated: number; tasks: Task[][] }> {
   const posts = distinct(found);
   const hashes = [...posts.keys()];
   const expired = await expiredAmong(db, hashes);
@@ -135,45 +159,88 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .where(and(inArray(finds.urlHash, hashes), inArray(workspaceFinds.workspaceId, workspaceIds)));
   const has = new Set(held.map(({ urlHash, workspaceId }) => `${workspaceId} ${urlHash}`));
-
-  const result: Scored = { finds: [], repeated: 0, expired: expired.length, declined: 0, turnedDown: [] };
-  const tasks: { find: ScoredFind; snippet: string; recipient: Recipient }[] = [];
-  for (const [urlHash, { snippet, ...post }] of posts) {
-    const missing = recipients.filter(recipient => !has.has(`${recipient.workspaceId} ${urlHash}`));
-    if (missing.length === 0) result.repeated += 1;
+  const each = [...posts].map(([urlHash, { snippet, ...post }]) => {
     const find: ScoredFind = { ...post, urlHash, scores: [] };
-    result.finds.push(find);
-    for (const recipient of missing) tasks.push({ find, snippet, recipient });
-  }
+    return recipients.filter(recipient => !has.has(`${recipient.workspaceId} ${urlHash}`)).map((recipient): Task => ({ find, snippet, recipient }));
+  });
+  const tasks = each.filter(missing => missing.length > 0);
+  return { posts: posts.size, expired: expired.length, repeated: each.length - tasks.length, tasks };
+}
 
-  const scorers = new Map<string, { client: Anthropic; brief: SharedBrief }>();
-  for (const recipient of new Set(tasks.map(task => task.recipient))) {
+/** Why a workspace is left out: Claude turned its own key down, or takes no more calls on it for now. */
+type KeyFault = 'turnedDown' | 'limited';
+const LEFT_OUT: Record<KeyFault, string> = { turnedDown: 'Workspace left out: Claude turned down its own key', limited: 'Workspace left out: Claude limits its own key' };
+
+/** What is wrong with a workspace's own key when Claude would not work on it, or null when the failure is not that. */
+function keyFault(err: unknown): KeyFault | null {
+  if (err instanceof ClaudeKeyRefused) return 'turnedDown';
+  return err instanceof ClaudeLimited ? 'limited' : null;
+}
+
+/** Posts being scored: what each workspace's are scored with, which workspaces were left out, and the counts so far. */
+interface Scoring {
+  logger: Logger;
+  scorers: Map<string, { client: Anthropic; brief: SharedBrief }>;
+  leftOut: Map<string, KeyFault>;
+  counts: { scored: number; declined: number; skipped: number };
+}
+
+/** Has Claude do one task, or counts why it did not. Throws when the failure is neither the post's nor a workspace's own key's. */
+async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
+  const { workspaceId, searchId } = recipient;
+  if (leftOut.has(workspaceId)) {
+    counts.skipped += 1;
+    return;
+  }
+  const { client, brief } = scorers.get(workspaceId)!;
+  try {
+    find.scores.push({ recipient, score: await scorePost(client, logger, signal, brief, { title: find.title, snippet }) });
+    counts.scored += 1;
+  } catch (err) {
+    if (err instanceof ClaudeDeclined) {
+      counts.declined += 1;
+      logger.warn({ workspaceId, searchId, site: find.site, urlHash: find.urlHash, err }, 'Find left out: Claude could not score it');
+      return;
+    }
+    const fault = recipient.ownClaudeKey ? keyFault(err) : null;
+    if (fault === null) throw err;
+    counts.skipped += 1;
+    if (!leftOut.has(workspaceId)) logger.error({ workspaceId, searchId, err }, LEFT_OUT[fault]);
+    leftOut.set(workspaceId, fault);
+  }
+}
+
+/**
+ * Has Claude score each post for each workspace that does not have it yet, by that workspace's search and on the key
+ * its plan uses, and hands the scored finds to the context's `store` a group at a time, so what was scored before a failure is kept
+ * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a
+ * workspace whose own key Claude turns down or limits, so it never holds up the others. When Claude is down, or limits
+ * or turns down the app's key, it throws, so the caller tries again.
+ */
+export async function scoreFound(db: Database, context: ScoringContext, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<Scored> {
+  const { logger } = context;
+  const { posts, expired, repeated, tasks } = await toScore(db, found, recipients);
+  const scorers: Scoring['scorers'] = new Map();
+  for (const recipient of new Set(tasks.flat().map(task => task.recipient))) {
     scorers.set(recipient.workspaceId, { client: claudeClient(logger, context.claude, recipient.claudeKey), brief: await briefOf(db, logger, recipient) });
   }
-  const turnedDown = new Set<string>();
+  const scoring: Scoring = { logger, scorers, leftOut: new Map(), counts: { scored: 0, declined: 0, skipped: 0 } };
+  const given: Given = { stored: 0, given: 0, expired };
   try {
-    await eachAtOnce(tasks, SCORING_AT_ONCE, context.signal, async ({ find, snippet, recipient }, signal) => {
-      const { workspaceId, searchId } = recipient;
-      if (turnedDown.has(workspaceId)) return;
-      const { client, brief } = scorers.get(workspaceId)!;
-      try {
-        find.scores.push({ recipient, score: await scorePost(client, logger, signal, brief, { title: find.title, snippet }) });
-      } catch (err) {
-        if (err instanceof ClaudeDeclined) {
-          result.declined += 1;
-          logger.warn({ workspaceId, searchId, site: find.site, urlHash: find.urlHash, err }, 'Find left out: Claude could not score it');
-        } else if (err instanceof ClaudeKeyRefused && recipient.ownClaudeKey) {
-          if (!turnedDown.has(workspaceId)) logger.error({ workspaceId, searchId, err }, 'Workspace left out: Claude turned down its own key');
-          turnedDown.add(workspaceId);
-        } else throw err;
-      }
-    });
+    for (const group of grouped(tasks)) {
+      await eachAtOnce(group, SCORING_AT_ONCE, context.signal, (task, signal) => scoreOne(scoring, task, signal));
+      const scored = [...new Set(group.map(task => task.find))].filter(find => find.scores.length > 0);
+      if (scored.length === 0) continue;
+      const kept = await context.store(scored);
+      for (const count of ['stored', 'given', 'expired'] as const) given[count] += kept[count];
+    }
   } catch (err) {
-    logger.warn({ posts: posts.size, err }, 'Scoring stopped');
+    logger.warn({ posts, ...scoring.counts, ...given, err }, 'Scoring stopped');
     throw err;
   }
-  result.turnedDown = [...turnedDown];
-  result.finds = result.finds.filter(find => find.scores.length > 0);
-  logger.debug({ finds: result.finds.length, scored: result.finds.reduce((sum, find) => sum + find.scores.length, 0), repeated: result.repeated, expired: result.expired, declined: result.declined, turnedDown: turnedDown.size }, 'Finds scored');
+  const leftOutFor = (fault: KeyFault) => [...scoring.leftOut].filter(([, why]) => why === fault).map(([workspaceId]) => workspaceId);
+  const { scored, declined, skipped } = scoring.counts;
+  const result: Scored = { ...given, repeated, declined, skipped, turnedDown: leftOutFor('turnedDown'), limited: leftOutFor('limited') };
+  logger.debug({ posts, scored, ...result, turnedDown: result.turnedDown.length, limited: result.limited.length }, 'Finds scored');
   return result;
 }

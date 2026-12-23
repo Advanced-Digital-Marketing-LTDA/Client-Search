@@ -207,8 +207,8 @@ function changed(logger: Logger, workspaceId: string, searchId: string, change: 
 /** Replaces a workspace's search with another, keeping what it found, its queries that stay the same and whether it or its emails are paused. Returns false when the workspace has no such search. Throws as `saveSearch` does. */
 export async function updateSearch(db: Database, logger: Logger, keys: KeySettings, workspaceId: string, searchId: string, input: NewSearch, now: Date): Promise<boolean> {
   const search = validSearch(logger, workspaceId, input);
-  return db.transaction(async tx => {
-    if ((await tx.$count(searches, searchOf(workspaceId, searchId))) === 0) return changed(logger, workspaceId, searchId, 'replaced', false);
+  const found = await db.transaction(async tx => {
+    if ((await tx.$count(searches, searchOf(workspaceId, searchId))) === 0) return false;
     // Before the search is locked, for a change of plan locks the workspace and then its searches.
     const lifetime = await checkKeys(tx, logger, keys, workspaceId, search);
     const { email, notify, ...fields } = search;
@@ -219,8 +219,9 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     const notifySince = notify ? sql`coalesce(${searches.notifySince}, ${now})` : null;
     const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id: searchId, ...search }], now);
-    return changed(logger, workspaceId, searchId, 'replaced', updated.length > 0);
+    return updated.length > 0;
   });
+  return changed(logger, workspaceId, searchId, 'replaced', found);
 }
 
 /** Pauses a workspace's search, or lets it run again. Returns false when the workspace has no such search. */
