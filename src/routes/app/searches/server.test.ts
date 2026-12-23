@@ -3,6 +3,7 @@ import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
+import { single } from '#lib/server/db/rows.js';
 import { clients, creditEntries, memberships, notifications, searches, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
@@ -500,7 +501,7 @@ describe('who may see and change searches', () => {
 });
 
 describe('a search for a client', () => {
-  const newClient = async (user: User) => (await db().insert(clients).values({ workspaceId: await workspaceIdOf(user), name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning())[0]!;
+  const newClient = async (user: User) => single(await db().insert(clients).values({ workspaceId: await workspaceIdOf(user), name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: true, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning());
   const loadFor = async (user: User, client: string) => {
     const event = await webEvent(app.connection, `/app/searches/new?${new URLSearchParams({ client }).toString()}`, { token: await tokenFor(app.connection, user) });
     return outcomeOf(() => (loadNew as Handler)(event as never));

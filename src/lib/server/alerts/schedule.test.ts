@@ -48,8 +48,8 @@ describe('nextEmailAt', () => {
   });
   const anyTime = fc.date({ min: at('2026-01-01T00:00:00Z'), max: at('2036-01-01T00:00:00Z'), noInvalidDate: true });
 
-  it('is never before now nor further off than its frequency, but for an hour the clocks may change by', () => {
-    fc.assert(
+  it('is never before now nor further off than its frequency, but for an hour the clocks may change by', async () => {
+    await fc.assert(
       fc.property(anyTime, anySchedule, (now, schedule) => {
         const wait = nextEmailAt(now, schedule).getTime() - now.getTime();
         if (schedule.frequency === 'immediate') {
@@ -62,8 +62,8 @@ describe('nextEmailAt', () => {
     );
   });
 
-  it('shows the hour and day picked on the user’s clocks, unless they skip that hour', () => {
-    fc.assert(
+  it('shows the hour and day picked on the user’s clocks, unless they skip that hour', async () => {
+    await fc.assert(
       fc.property(anyTime, anySchedule, (now, schedule) => {
         if (!('hour' in schedule)) return;
         const next = nextEmailAt(now, schedule);
@@ -78,8 +78,8 @@ describe('nextEmailAt', () => {
     );
   });
 
-  it('emails each day once, whatever the clocks do', () => {
-    fc.assert(
+  it('emails each day once, whatever the clocks do', async () => {
+    await fc.assert(
       fc.property(anyTime, fc.integer({ min: 0, max: 23 }), zones, (start, hour, zone) => {
         let now = nextEmailAt(start, daily(hour, zone));
         for (let day = 0; day < 10; day += 1) {

@@ -2,7 +2,8 @@ import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { EMAILS_OFF } from './alerts/settings.js';
 import { nextDayAt, nextTasksAt } from './alerts/tasks.js';
-import type { Database, Queryable } from './db/client.js';
+import type { Books, Desk } from './billing/desk.js';
+import type { Queryable } from './db/client.js';
 import { clientDays, clients, clientTasks, finds, findScores, searches, workspaceFinds } from './db/schema.js';
 import { ofScore, shown, type ListedFind } from './finds.js';
 
@@ -29,8 +30,14 @@ export class NoSuchSearch extends Error {
   }
 }
 
+/** A client of a workspace. */
+export interface OwnClient {
+  workspaceId: string;
+  clientId: string;
+}
+
 /** Makes these searches the client's, with no alerts of their own any more, and lets go of the others it `had`. */
-async function attachSearches(tx: Queryable, logger: Logger, workspaceId: string, clientId: string, { searchIds, hadIds }: Pick<ClientFields, 'searchIds' | 'hadIds'>): Promise<void> {
+async function attachSearches({ db: tx, logger }: Books, { workspaceId, clientId }: OwnClient, { searchIds, hadIds }: Pick<ClientFields, 'searchIds' | 'hadIds'>): Promise<void> {
   // In one order, so two changes at once wait for each other rather than deadlock.
   const locked = await tx
     .select({ id: searches.id, clientId: searches.clientId })
@@ -48,7 +55,7 @@ async function attachSearches(tx: Queryable, logger: Logger, workspaceId: string
 }
 
 /** Locks a workspace's client for a change; none when the workspace has no such client. */
-const lockClient = (tx: Queryable, workspaceId: string, clientId: string) =>
+const lockClient = (tx: Queryable, { workspaceId, clientId }: OwnClient) =>
   tx
     .select({ id: clients.id, nextAt: clients.nextAt })
     .from(clients)
@@ -60,12 +67,12 @@ const lockClient = (tx: Queryable, workspaceId: string, clientId: string) =>
  * workspace has no such client. Tasks that are due already still come, and no day brings them twice. Throws a
  * NoSuchSearch, after logging, when a search is not the workspace's.
  */
-export async function saveClient(db: Database, logger: Logger, workspaceId: string, clientId: string | null, { searchIds, hadIds, ...fields }: ClientFields, now: Date): Promise<string | null> {
+export async function saveClient({ db, logger, now }: Omit<Desk, 'ask'>, { workspaceId, clientId }: { workspaceId: string; clientId: string | null }, { searchIds, hadIds, ...fields }: ClientFields): Promise<string | null> {
   const saved = await db.transaction(async tx => {
-    const [held] = clientId === null ? await tx.insert(clients).values({ workspaceId, ...fields, nextAt: nextTasksAt(now, fields) }).returning({ id: clients.id, nextAt: clients.nextAt }) : await lockClient(tx, workspaceId, clientId);
+    const [held] = clientId === null ? await tx.insert(clients).values({ workspaceId, ...fields, nextAt: nextTasksAt(now, fields) }).returning({ id: clients.id, nextAt: clients.nextAt }) : await lockClient(tx, { workspaceId, clientId });
     if (!held) return null;
     if (clientId !== null) await tx.update(clients).set({ ...fields, nextAt: held.nextAt <= now ? held.nextAt : await nextDayAt(tx, clientId, now, fields) }).where(eq(clients.id, clientId));
-    await attachSearches(tx, logger, workspaceId, held.id, { searchIds, hadIds });
+    await attachSearches({ db: tx, logger, now }, { workspaceId, clientId: held.id }, { searchIds, hadIds });
     return held.id;
   });
   logger.debug({ workspaceId, clientId: saved, asked: clientId, tasksPerDay: fields.tasksPerDay, searches: searchIds.length }, saved === null ? 'Client not saved: the workspace has no such client' : 'Client saved');
@@ -73,15 +80,15 @@ export async function saveClient(db: Database, logger: Logger, workspaceId: stri
 }
 
 /** Deletes a workspace's client with its tasks. Its searches and their finds stay. Returns false when the workspace has no such client. */
-export async function deleteClient(db: Queryable, logger: Logger, workspaceId: string, clientId: string): Promise<boolean> {
+export async function deleteClient(db: Queryable, logger: Logger, { workspaceId, clientId }: OwnClient): Promise<boolean> {
   const found = await db.transaction(async tx => {
-    if ((await lockClient(tx, workspaceId, clientId)).length === 0) return false;
+    if ((await lockClient(tx, { workspaceId, clientId })).length === 0) return false;
     // In the order `attachSearches` locks them, before the deletion lets go of them in any.
     await tx.select({ id: searches.id }).from(searches).where(eq(searches.clientId, clientId)).orderBy(asc(searches.id)).for('no key update');
     await tx.delete(clients).where(eq(clients.id, clientId));
     return true;
   });
-  logger.debug({ workspaceId, clientId, found }, 'Client deleted');
+  logger.debug({ workspaceId, clientId }, found ? 'Client deleted' : 'Client not deleted: the workspace has no such client');
   return found;
 }
 
