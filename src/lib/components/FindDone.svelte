@@ -5,7 +5,7 @@
   import type { DoneFields } from '#lib/server/actions.js';
 
   interface Props {
-    find: { action: (DoneFields & { doneAt: Date }) | null; forClient: string | null };
+    find: { action: (DoneFields & { doneAt: Date }) | null; final: boolean; forClient: string | null };
     clients: { id: string; name: string }[];
     now: Date;
     /** What a refused save typed, when the page itself was loaded with the refusal. */
@@ -35,31 +35,35 @@
   {:else}
     <p class="muted">Once you commented, bid or wrote to them, record it here.</p>
   {/if}
-  <form method="POST" action="?/done" class="stack" {@attach submitted}>
-    <label>
-      What you did
-      <select name="type" bind:value={fields.type} required {...described('type')}>
-        <option value="" disabled>Pick one</option>
-        {#each Object.entries(ACTION_NAMES) as [type, name] (type)}<option value={type}>{name}</option>{/each}
-      </select>
-    </label>
-    {@render problem('type')}
-    {#if clients.length > 0}
+  {#if find.final}
+    <p class="muted">It is in the final report of {clientName}, so it stays as it is.</p>
+  {:else}
+    <form method="POST" action="?/done" class="stack" {@attach submitted}>
       <label>
-        Client
-        <select name="client" bind:value={fields.client} {...described('client')}>
-          <option value="">No client</option>
-          {#each clients as client (client.id)}<option value={client.id}>{client.name}</option>{/each}
+        What you did
+        <select name="type" bind:value={fields.type} required {...described('type')}>
+          <option value="" disabled>Pick one</option>
+          {#each Object.entries(ACTION_NAMES) as [type, name] (type)}<option value={type}>{name}</option>{/each}
         </select>
       </label>
+      {@render problem('type')}
+      {#if clients.length > 0}
+        <label>
+          Client
+          <select name="client" bind:value={fields.client} {...described('client')}>
+            <option value="">No client</option>
+            {#each clients as client (client.id)}<option value={client.id}>{client.name}</option>{/each}
+          </select>
+        </label>
+      {/if}
+      {@render problem('client')}
+      <label>Link to your own comment, bid or post (optional)<input name="link" type="url" maxlength="2000" bind:value={fields.link} {...described('link')} /></label>
+      {@render problem('link')}
+      <button class="primary" disabled={busy}>{action ? 'Save what you did' : 'Mark done'}</button>
+    </form>
+    {#if action}
+      <form method="POST" action="?/undo" {@attach submitted}><button disabled={busy}>Undo: this is not done</button></form>
     {/if}
-    {@render problem('client')}
-    <label>Link to your own comment, bid or post (optional)<input name="link" type="url" maxlength="2000" bind:value={fields.link} {...described('link')} /></label>
-    {@render problem('link')}
-    <button class="primary" disabled={busy}>{action ? 'Save what you did' : 'Mark done'}</button>
-  </form>
-  {#if action}
-    <form method="POST" action="?/undo" {@attach submitted}><button disabled={busy}>Undo: this is not done</button></form>
   {/if}
 </section>
 

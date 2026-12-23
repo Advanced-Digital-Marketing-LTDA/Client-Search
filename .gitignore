@@ -5,6 +5,6 @@ build/
 .env.*
 !.env.example
 *.log
-reports/
+/reports/
 .stryker-tmp/
 test-results/

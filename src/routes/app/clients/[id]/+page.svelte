@@ -1,7 +1,8 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import FindFacts from '#lib/components/FindFacts.svelte';
-  import { dayText } from '#lib/text.js';
+  import { actionsText } from '#lib/reports.js';
+  import { dayText, monthText } from '#lib/text.js';
   import { searchNames, tasksText } from '#lib/tasks.js';
   let { data } = $props();
   const client = $derived(data.client);
@@ -22,6 +23,16 @@
   {:else}
     <p class="muted">From {searchNames(data.searches)}.</p>
   {/if}
+  <section aria-labelledby="reports">
+    <h2 id="reports">Monthly reports</h2>
+    {#if data.months.length > 0}
+      <ul>
+        {#each data.months as { month, done, final } (month)}<li><a href={resolve('/app/clients/[id]/reports/[month]', { id: client.id, month })}>{monthText(month)}</a>: {actionsText(done)}{final ? '' : ' so far'}</li>{/each}
+      </ul>
+    {:else}
+      <p class="muted">Mark what you do for {client.name} as done, and each month’s report shows here.</p>
+    {/if}
+  </section>
   {#each data.days as day (day.day)}
     <section aria-labelledby="day-{day.day}">
       <h2 id="day-{day.day}">{dayText(day.day)}</h2>

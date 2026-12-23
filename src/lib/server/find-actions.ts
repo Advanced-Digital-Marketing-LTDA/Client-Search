@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
-import { actionForm, markDone } from './actions.js';
+import { actionForm, markDone, undoDone } from './actions.js';
 import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
@@ -47,6 +47,8 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
   return changeFind(event, findId, relevant ? 'relevant' : 'irrelevant', rate, 'That find, or the search that brought it, is not there any more.');
 }
 
+const FINAL = 'This is in a report that is final, so it stays as it is.';
+
 /** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. */
 export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
   const workspace = await ownWorkspace(event, 'finds');
@@ -56,7 +58,26 @@ export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>
   const marked = await markDone(webDatabase().db, event.locals.log, workspace.id, findId, { type, clientId: client, ownUrl: link }, new Date());
   if (marked === 'done') return { did: 'done' as const };
   event.locals.log.warn({ workspaceId: workspace.id, findId, clientId: client, why: marked }, 'Find not marked done');
-  return marked === 'no-client' ? fieldError(409, 'client', 'That client is not there any more. Reload the page and pick another.', { type, link: link ?? '' }) : formError(404, GONE);
+  const typed = { type, link: link ?? '' };
+  switch (marked) {
+    case 'no-find':
+      return formError(404, GONE);
+    case 'no-client':
+      return fieldError(409, 'client', 'That client is not there any more. Reload the page and pick another.', typed);
+    case 'client-final':
+      return fieldError(409, 'client', 'That client’s report of the month you did this in is final. Pick another client.', typed);
+    case 'final':
+      return formError(409, FINAL);
+  }
+}
+
+/** Forgets what the signed-in user did about a find of their own workspace. */
+export async function undoAction(event: Pick<RequestEvent, 'locals'>, findId: string) {
+  const workspace = await ownWorkspace(event, 'finds');
+  const undone = await undoDone(webDatabase().db, event.locals.log, workspace.id, findId);
+  if (undone === 'undone') return { did: 'undo' as const };
+  event.locals.log.warn({ workspaceId: workspace.id, findId, why: undone }, 'Find not undone');
+  return undone === 'final' ? formError(409, FINAL) : formError(404, 'That find is not marked done any more.');
 }
 
 /** What the user is told when a find gets no reply idea. */

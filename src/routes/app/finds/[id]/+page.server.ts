@@ -1,10 +1,9 @@
-import { undoDone } from '#lib/server/actions.js';
 import { appServices } from '#lib/server/app.js';
 import { REPLY_CREDITS } from '#lib/server/assistant.js';
 import { businessOf } from '#lib/server/business.js';
 import { clientsOf } from '#lib/server/clients.js';
 import { webDatabase } from '#lib/server/db/web.js';
-import { changeFind, doneAction, FIND_BUTTONS, rateAction, replyAction } from '#lib/server/find-actions.js';
+import { changeFind, doneAction, FIND_BUTTONS, rateAction, replyAction, undoAction } from '#lib/server/find-actions.js';
 import { findForm, markFind, openFind } from '#lib/server/finds.js';
 import { readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
@@ -30,7 +29,7 @@ export const actions: Actions = {
   relevant: event => rateAction(event, pathId(event), true),
   irrelevant: event => rateAction(event, pathId(event), false),
   done: event => doneAction(event, pathId(event)),
-  undo: event => changeFind(event, pathId(event), 'undo', undoDone, 'That find is not marked done any more.'),
+  undo: event => undoAction(event, pathId(event)),
   reply: event => replyAction(event, pathId(event)),
   mark: async event => {
     const form = await readForm(event.request, findForm);

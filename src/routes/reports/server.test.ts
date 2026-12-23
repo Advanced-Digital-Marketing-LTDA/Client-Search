@@ -1,0 +1,287 @@
+import { randomUUID } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
+import * as fc from 'fast-check';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { markDone, undoDone, type DoneFields } from '#lib/server/actions.js';
+import { createUser, type User } from '#lib/server/auth/users.js';
+import { deleteClient } from '#lib/server/clients.js';
+import { clientReports, clients, finds, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import { jobHandlers } from '#lib/server/jobs/kinds.js';
+import { reportCsv } from '#lib/server/report-files.js';
+import { communityOf, makeReports, type Report } from '#lib/server/reports.js';
+import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
+import { appConnection } from '#lib/server/testing/database.js';
+import { newFind } from '#lib/server/testing/finds.js';
+import { whileHeld } from '#lib/server/testing/locks.js';
+import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { actions as findActions, load as loadFind } from '../app/finds/[id]/+page.server.js';
+import { load as loadClient } from '../app/clients/[id]/+page.server.js';
+import { actions as reportActions, load as loadReport } from '../app/clients/[id]/reports/[month]/+page.server.js';
+import { GET as getCsv } from '../app/clients/[id]/reports/[month]/csv/+server.js';
+import { GET as getPdf } from '../app/clients/[id]/reports/[month]/pdf/+server.js';
+import { load as loadShared } from './+page.server.js';
+
+/*
+ * Making reports makes every client's that is due in the shared test database, so these tests do things and make
+ * reports in the 1960s: whatever other files mark done is later, so none of it is ever due here.
+ */
+const WAITER = 'clientsearch-reports-waiter';
+let app: WebApp;
+const waiting = appConnection(WAITER);
+beforeAll(async () => {
+  app = await startWebApp();
+});
+afterAll(() => Promise.all([app.close(), waiting.pool.end()]));
+
+const db = () => app.connection.db;
+const quiet = () => captureLogs().logger;
+const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
+const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its clients.' } };
+const NO_REPORT = { failure: { status: 404, data: { errors: { form: 'There is no final report of this month to share.' }, values: {} } } };
+const DEAD_LINK = { error: { status: 404, message: 'This link shows no report. It may have been turned off.' } };
+const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
+
+interface Owner {
+  user: User;
+  workspaceId: string;
+}
+async function newOwner(): Promise<Owner> {
+  const user = await createUser(db(), quiet(), { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
+  const [own] = await db().select({ id: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id));
+  return { user, workspaceId: own!.id };
+}
+const newClient = async ({ workspaceId }: Owner, name = 'Acme', timeZone = 'UTC') => (await db().insert(clients).values({ workspaceId, name, timeZone, tasksPerDay: 1, hour: 9, notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning({ id: clients.id }))[0]!.id;
+async function addFind({ workspaceId }: Owner, post: { title?: string | null; url?: string } = {}) {
+  const { id } = await newFind(db());
+  if (Object.keys(post).length > 0) await db().update(finds).set(post).where(eq(finds.id, id));
+  await db().insert(workspaceFinds).values({ workspaceId, findId: id });
+  await db().insert(findScores).values({ workspaceId, findId: id, type: 'request', intent: 90, summary: 'Wants a pool.', location: null, budget: null, scoredAt: new Date() });
+  return id;
+}
+const mark = ({ workspaceId }: Owner, findId: string, clientId: string | null, at: string, fields: Partial<DoneFields> = {}) => markDone(db(), quiet(), workspaceId, findId, { type: 'comment', ownUrl: null, clientId, ...fields }, new Date(at));
+const make = (now: string, logger = quiet()) => makeReports(db(), logger, new Date(now));
+const reportsOf = async (...clientIds: string[]) => (await db().select().from(clientReports).where(inArray(clientReports.clientId, clientIds)).orderBy(clientReports.month)).map(({ clientId, month }) => [clientId, month]);
+
+type Run = (event: never) => unknown;
+async function eventFor(user: User | undefined, params: Record<string, string>, form?: Record<string, string>, address = '/app/clients') {
+  const event = await webEvent(app.connection, address, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
+  Object.assign(event, { params });
+  return event;
+}
+const ask = async (handler: unknown, user: User | undefined, params: Record<string, string>, form?: Record<string, string>): Promise<Outcome> => {
+  const event = await eventFor(user, params, form);
+  return outcomeOf(() => (handler as Run)(event as never));
+};
+const open = async (link: string) => {
+  const { pathname, search } = new URL(link, ORIGIN);
+  const event = await eventFor(undefined, {}, undefined, `${pathname}${search}`);
+  const logs = captureLogs();
+  Object.assign(event.locals, { log: logs.logger });
+  return { outcome: await outcomeOf(() => (loadShared as Run)(event as never)), logs };
+};
+interface Shown {
+  report: Report;
+  link: string | null;
+}
+const shownTo = async (user: User, id: string, month: string) => ((await ask(loadReport, user, { id, month })) as { data: Shown }).data;
+
+describe('making reports', () => {
+  it('makes one for each client and month that is over where the client is, once', async () => {
+    const owner = await newOwner();
+    const [ahead, behind, idle] = [await newClient(owner, 'Ahead', 'Pacific/Auckland'), await newClient(owner, 'Behind', 'Pacific/Honolulu'), await newClient(owner, 'Idle')];
+    // Two in one month, one in another, and one for no client.
+    for (const at of ['1964-01-10T12:00:00Z', '1964-01-20T12:00:00Z', '1964-02-20T12:00:00Z']) for (const client of [ahead, behind, null]) await mark(owner, await addFind(owner), client, at);
+    const all = [ahead, behind, idle];
+    // The month ends 12 hours ahead of UTC first.
+    await make('1964-01-31T11:59:59Z');
+    expect(await reportsOf(...all)).toEqual([]);
+    const logs = captureLogs();
+    expect(await make('1964-01-31T13:00:00Z', logs.logger)).toBe(1);
+    expect(await reportsOf(...all)).toEqual([[ahead, '1964-01-01']]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Client report made', clientId: ahead, month: '1964-01-01' }));
+    expect(await make('1964-02-01T12:00:00Z')).toBe(1);
+    // A worker that was down makes up for it.
+    expect(await make('1964-07-01T12:00:00Z')).toBe(2);
+    expect(await make('1964-07-01T12:00:00Z')).toBe(0);
+    expect((await reportsOf(...all)).map(row => row.join(' ')).sort()).toEqual([`${ahead} 1964-01-01`, `${ahead} 1964-02-01`, `${behind} 1964-01-01`, `${behind} 1964-02-01`].sort());
+  });
+
+  it('is a job of the worker', async () => {
+    const owner = await newOwner();
+    const client = await newClient(owner);
+    await mark(owner, await addFind(owner), client, '1964-08-10T12:00:00Z');
+    const now = new Date('1964-09-01T12:00:00Z');
+    const job = { id: randomUUID(), kind: 'client-reports', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'reports-test', lockedUntil: now };
+    await jobHandlers(db(), null as never, null as never, null)['client-reports']!({}, { job, logger: quiet(), now, signal: new AbortController().signal });
+    expect(await reportsOf(client)).toEqual([[client, '1964-08-01']]);
+  });
+
+  it('makes what is in one final: it cannot be changed, undone or added to', async () => {
+    const owner = await newOwner();
+    const [client, other] = [await newClient(owner), await newClient(owner, 'Best')];
+    const [reported, loose, later] = [await addFind(owner), await addFind(owner), await addFind(owner)];
+    await mark(owner, reported, client, '1965-01-10T12:00:00Z');
+    await mark(owner, loose, null, '1965-01-11T12:00:00Z');
+    await mark(owner, later, client, '1965-02-01T12:00:00Z');
+    const { find } = ((await ask(loadFind, owner.user, { id: reported })) as { data: { find: { final: boolean } } }).data;
+    expect(find.final).toBe(false);
+    await make('1965-02-01T13:00:00Z');
+    expect(await ask(loadFind, owner.user, { id: reported })).toMatchObject({ data: { find: { final: true } } });
+    expect(await ask(loadFind, owner.user, { id: later })).toMatchObject({ data: { find: { final: false } } });
+
+    const FINAL = { failure: { status: 409, data: { errors: { form: 'This is in a report that is final, so it stays as it is.' }, values: {} } } };
+    const form = (to: string) => ({ type: 'bid', client: to, link: '' });
+    for (const to of [client, other, '']) expect(await ask(findActions.done, owner.user, { id: reported }, form(to))).toEqual(FINAL);
+    expect(await ask(findActions.undo, owner.user, { id: reported }, {})).toEqual(FINAL);
+    expect(await ask(findActions.done, owner.user, { id: loose }, form(client))).toEqual({ failure: { status: 409, data: { errors: { client: 'That client’s report of the month you did this in is final. Pick another client.' }, values: { type: 'bid', link: '' } } } });
+    expect((await shownTo(owner.user, client, '1965-01')).report.actions).toMatchObject([{ type: 'comment' }]);
+    // The month of another client, or the one after, is still open.
+    expect(await ask(findActions.done, owner.user, { id: loose }, form(other))).toEqual({ data: { did: 'done' } });
+    expect(await ask(findActions.undo, owner.user, { id: later }, {})).toEqual({ data: { did: 'undo' } });
+  });
+
+  it('waits for a change to what was done, which then is in the report or not', async () => {
+    const owner = await newOwner();
+    const client = await newClient(owner);
+    const [undone, kept] = [await addFind(owner), await addFind(owner)];
+    await mark(owner, undone, client, '1966-01-10T12:00:00Z');
+    const making = () => makeReports(waiting.db, quiet(), new Date('1966-02-01T12:00:00Z'));
+    await whileHeld(db(), WAITER, tx => undoDone(tx, quiet(), owner.workspaceId, undone), workspaces, making);
+    expect(await reportsOf(client)).toEqual([]);
+    await mark(owner, kept, client, '1966-01-11T12:00:00Z');
+    // A client deleted meanwhile gets none, and stops nobody else's.
+    const gone = await newClient(owner, 'Gone');
+    await mark(owner, undone, gone, '1966-01-11T12:00:00Z');
+    await whileHeld(db(), WAITER, tx => deleteClient(tx, quiet(), owner.workspaceId, gone), clients, making);
+    expect(await reportsOf(client, gone)).toEqual([[client, '1966-01-01']]);
+  });
+});
+
+describe('a client’s report', () => {
+  /** An owner with a client that has a final report of March 1967 and more done in April. */
+  async function reported() {
+    const owner = await newOwner();
+    const client = await newClient(owner);
+    const [first, second, april] = [await addFind(owner, { title: 'Need a pool', url: `https://www.reddit.com/r/pools/comments/${randomUUID()}` }), await addFind(owner, { title: null }), await addFind(owner)];
+    await mark(owner, second, client, '1967-03-20T12:00:00Z', { type: 'bid', ownUrl: 'https://pools.example/bid' });
+    await mark(owner, first, client, '1967-03-02T12:00:00Z');
+    await mark(owner, april, client, '1967-04-01T00:00:00Z');
+    // The same find, done for a client of another workspace, is not in it.
+    const other = await newOwner();
+    await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first });
+    await db().insert(findScores).values({ workspaceId: other.workspaceId, findId: first, type: 'gig', intent: 9, summary: 'Theirs.', scoredAt: new Date() });
+    await mark(other, first, await newClient(other, 'Theirs'), '1967-03-03T12:00:00Z');
+    await make('1967-04-02T12:00:00Z');
+    return { owner, client, other };
+  }
+
+  it('lists what was done in its month, in order, and is final once it is made', async () => {
+    const { owner, client } = await reported();
+    const { report, link } = await shownTo(owner.user, client, '1967-03');
+    expect(link).toBeNull();
+    expect(report).toMatchObject({ client: 'Acme', month: '1967-03', final: true });
+    expect(report.actions).toEqual([
+      { id: expect.any(String), day: '1967-03-02', type: 'comment', site: 'example.com', community: 'r/pools', title: 'Need a pool', url: expect.stringContaining('reddit.com/r/pools'), ownUrl: null },
+      { id: expect.any(String), day: '1967-03-20', type: 'bid', site: 'example.com', community: null, title: 'Wants a pool.', url: expect.any(String), ownUrl: 'https://pools.example/bid' }
+    ]);
+    expect((await shownTo(owner.user, client, '1967-04')).report).toMatchObject({ final: false, actions: [{ day: '1967-04-01' }] });
+    expect(await ask(loadClient, owner.user, { id: client })).toMatchObject({ data: { months: [{ month: '1967-04', done: 1, final: false }, { month: '1967-03', done: 2, final: true }] } });
+  });
+
+  it('downloads as a spreadsheet and as a PDF with its links', async () => {
+    const { owner, client } = await reported();
+    const { report } = await shownTo(owner.user, client, '1967-03');
+    const get = async (handler: unknown) => (await (handler as Run)((await eventFor(owner.user, { id: client, month: '1967-03' })) as never)) as Response;
+    const csv = await get(getCsv);
+    expect(Object.fromEntries(csv.headers)).toMatchObject({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="report-1967-03.csv"', 'cache-control': 'no-store' });
+    expect(await csv.text()).toContain(`"1967-03-20","Bid","example.com","","Wants a pool.","${report.actions[1]!.url}","https://pools.example/bid"\r\n`);
+    const pdf = await get(getPdf);
+    expect(Object.fromEntries(pdf.headers)).toMatchObject({ 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="report-1967-03.pdf"' });
+    const bytes = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+    expect(bytes.startsWith('%PDF-')).toBe(true);
+    for (const link of [...report.actions.map(({ url }) => url), 'https://pools.example/bid']) expect(bytes).toContain(`(${link})`);
+  });
+
+  it('is shared by a link that shows it and nothing else, until the link is turned off for good', async () => {
+    const { owner, client } = await reported();
+    const params = { id: client, month: '1967-03' };
+    expect(await ask(reportActions.share, owner.user, params, {})).toEqual({ data: { shared: true } });
+    const { report, link } = await shownTo(owner.user, client, '1967-03');
+    // Asked for again, as from a second tab, it stays the same.
+    await ask(reportActions.share, owner.user, params, {});
+    expect((await shownTo(owner.user, client, '1967-03')).link).toBe(link);
+    const { outcome, logs } = await open(link!);
+    expect(outcome).toEqual({ data: { report } });
+    expect(logs.raw()).not.toContain(new URL(link!).searchParams.get('token'));
+    expect(await ask(reportActions.unshare, owner.user, params, {})).toEqual({ data: { shared: false } });
+    expect((await open(link!)).outcome).toEqual(DEAD_LINK);
+    await ask(reportActions.share, owner.user, params, {});
+    expect((await shownTo(owner.user, client, '1967-03')).link).not.toBe(link);
+    expect((await open(link!)).outcome).toEqual(DEAD_LINK);
+    const next = (await shownTo(owner.user, client, '1967-03')).link!;
+    await deleteClient(db(), quiet(), owner.workspaceId, client);
+    expect((await open(next)).outcome).toEqual(DEAD_LINK);
+  });
+
+  it.each(['/reports', '/reports?token=', '/reports?token=1', `/reports?token=${randomUUID()}`])('is not shown at %s', async address => {
+    expect((await open(address)).outcome).toEqual(DEAD_LINK);
+  });
+
+  it('is a 404 for another workspace, a month with nothing done and one that is none, and refused to a member and signed out', async () => {
+    const { owner, client, other } = await reported();
+    const member = await newOwner();
+    await db().update(memberships).set({ workspaceId: owner.workspaceId, role: 'member' }).where(eq(memberships.userId, member.user.id));
+    const own = { id: client, month: '1967-03' };
+    for (const handler of [loadReport, getCsv, getPdf]) {
+      expect(await ask(handler, other.user, own)).toEqual(NOT_FOUND);
+      for (const params of [{ ...own, month: '1967-05' }, { ...own, month: '1967-13' }, { ...own, month: '0000-01' }, { ...own, id: 'first' }]) expect(await ask(handler, owner.user, params)).toEqual(NOT_FOUND);
+      expect(await ask(handler, member.user, own)).toEqual(NOT_OWNER);
+      await expect(ask(handler, undefined, own)).rejects.toThrow(SIGNED_OUT);
+    }
+    for (const action of [reportActions.share, reportActions.unshare]) {
+      expect(await ask(action, other.user, own, {})).toEqual(NO_REPORT);
+      // Not final yet.
+      expect(await ask(action, owner.user, { ...own, month: '1967-04' }, {})).toEqual(NO_REPORT);
+      expect(await ask(action, owner.user, { ...own, month: 'march' }, {})).toEqual(NOT_FOUND);
+      expect(await ask(action, member.user, own, {})).toEqual(NOT_OWNER);
+      await expect(ask(action, undefined, own, {})).rejects.toThrow(SIGNED_OUT);
+    }
+    expect((await shownTo(owner.user, client, '1967-03')).link).toBeNull();
+  });
+});
+
+describe('reportCsv', () => {
+  /** Reads a file of quoted cells back, as spreadsheets do. */
+  const read = (csv: string) => csv.slice(1).split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/).slice(0, -1).map(row => [...row.matchAll(/"((?:[^"]|"")*)"/g)].map(([, text]) => text!.replaceAll('""', '"')));
+
+  it('keeps every title whole and never as a formula', async () => {
+    const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', 'a') }));
+    await fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 5 }), titles => {
+      const csv = reportCsv({ client: 'Acme', month: '2027-01', final: true, actions: titles.map(title => ({ id: '', day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title, url: 'https://a.example', ownUrl: null })) });
+      const [head, ...rows] = read(csv);
+      expect(head).toHaveLength(7);
+      expect(rows).toHaveLength(titles.length);
+      for (const [at, row] of rows.entries()) {
+        expect(row).toHaveLength(7);
+        expect(row[4]).toBe(/^[=+\-@\t\r]/.test(titles[at]!) ? `'${titles[at]}` : titles[at]);
+      }
+    }));
+  });
+});
+
+describe('communityOf', () => {
+  it.each([
+    ['https://www.reddit.com/r/pools/comments/1/x', 'r/pools'],
+    ['https://reddit.com/r/pools', 'r/pools'],
+    ['https://www.facebook.com/groups/123/posts/4', 'groups/123'],
+    ['https://www.linkedin.com/groups/9/', 'groups/9'],
+    ['https://www.reddit.com/user/pools', null],
+    ['https://www.reddit.com/r/', null],
+    ['https://notreddit.com/r/pools', null],
+    ['https://www.facebook.com/r/pools', null],
+    ['https://news.ycombinator.com/item?id=1', null]
+  ])('of %s is %s', (url, community) => {
+    expect(communityOf(url)).toBe(community);
+  });
+});
