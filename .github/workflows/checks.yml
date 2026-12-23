@@ -92,6 +92,33 @@ jobs:
         if: github.event_name == 'push'
         run: npm run test:mutation
 
+  verify-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Start the runner's PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "alter user postgres password 'postgres'"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.19.0
+      - run: npm install --global npm@11.9.0 --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install svelte-kit sync
+      - name: Fail new and changed tests that detect nothing
+        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@4fc7d33477acfd26dacb8598e6ecd48d67ba27c8
+        with:
+          base: origin/${{ github.base_ref }}
+          tests: src/**/*.test.ts
+
   container:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
