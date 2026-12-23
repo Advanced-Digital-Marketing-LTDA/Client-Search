@@ -54,9 +54,9 @@ export async function findCharge(ask: AskStripe, logger: Logger, charged: Charge
     return all;
   });
   const own = readable(logger, charged, made).filter(({ metadata }) => metadata[TOP_UP_MARK] === topUpId);
-  const paid = own.filter(({ status }) => status === 'succeeded');
-  if (paid.length > 1) logger.error({ topUpId, paymentIds: paid.map(each => each.id) }, 'A top-up was charged more than once: refund all but one of its payments in Stripe');
-  const charge = paid[0] ?? own[0] ?? null;
+  const [paid, ...extra] = own.filter(({ status }) => status === 'succeeded');
+  if (extra.length > 0) logger.error({ topUpId, paymentId: paid!.id, extra: extra.map(each => each.id) }, 'A top-up was charged more than once: refund its extra payments in Stripe');
+  const charge = paid ?? own[0] ?? null;
   logger.debug({ topUpId, customerId, payments: made.length, paymentId: charge?.id ?? null, status: charge?.status ?? null }, 'Charge of a top-up looked up');
   return charge;
 }

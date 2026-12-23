@@ -438,8 +438,16 @@ describe('the worker’s top-ups', () => {
     const logs = captureLogs();
     await run(new Date(), logs);
     expect(await creditBalance(db, id)).toBe(1_500);
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ topUpId: topUp.id, paymentIds: expect.arrayContaining(paid.map(({ id }) => id)), msg: 'A top-up was charged more than once: refund all but one of its payments in Stripe' })]);
-    expect(errorsIn(logs)[0]!.paymentIds).toHaveLength(2);
+    expect(errorsIn(logs)).toEqual([expect.objectContaining({ topUpId: topUp.id, msg: 'A top-up was charged more than once: refund its extra payments in Stripe' })]);
+    const { paymentId: credited, extra } = errorsIn(logs)[0] as unknown as { paymentId: string; extra: string[] };
+    expect([credited, ...extra].sort()).toEqual(paid.map(({ id }) => id).sort());
+    const refund = (paymentId: string) => work(STRIPE_EVENT_JOB, { type: 'charge.refunded', id: stripe.refund({ payment_intent: paymentId }) });
+    await refund(extra[0]!);
+    expect(await creditBalance(db, id)).toBe(1_500);
+    expect(await stateOf(id)).toMatchObject({ on: true });
+    await refund(credited);
+    expect(await creditBalance(db, id)).toBe(0);
+    expect(await stateOf(id)).toMatchObject({ on: false });
   });
 
   it('charge nothing while Stripe asks another price for the pack than the page says', async () => {

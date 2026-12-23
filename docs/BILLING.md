@@ -63,7 +63,7 @@ Deleting an account queues an `end-billing` job in the same transaction. It clos
 | `A checkout was paid before it could be closed: refund it in Stripe` | `error` | Its account was deleted, or its workspace got the lifetime plan, moments before. Refund the checkout it names. |
 | `A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe` | `error` | Refund the checkout or invoice its `source` names. |
 | `A top-up was paid but its credits could not be added: refund it in Stripe` | `error` | Its account was deleted meanwhile. Refund the payment it names. |
-| `A top-up was charged more than once: refund all but one of its payments in Stripe` | `error` | Refund all but one of the payments it names. |
+| `A top-up was charged more than once: refund its extra payments in Stripe` | `error` | Refund every payment it names under `extra`. The one under `paymentId` gave the credits, so refunding that takes them back. |
 | `The charge of a top-up cannot be read, so how it went is not known` | `error` | Look the payment up in Stripe by its `clientsearch_top_up` mark. The worker tries again every 5 minutes and does not charge the card. |
 | `Payments of a customer skipped: they cannot be read` | `warn` | Nothing, unless it repeats: Stripe's answers may have changed. |
 | `Top-up charged without a receipt: Stripe has no email address of its customer` | `warn` | Add the address to the customer in Stripe. |

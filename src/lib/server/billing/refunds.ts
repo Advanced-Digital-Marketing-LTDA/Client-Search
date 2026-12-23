@@ -26,8 +26,9 @@ async function undoTopUp(db: Database, ask: AskStripe, logger: Logger, topUpId: 
   if (!topUp) return logger.info({ topUpId }, 'Refund changes nothing: its top-up is no workspace’s');
   const { workspaceId } = topUp;
   if (topUp.closedAt !== null && topUp.outcome !== 'paid') return logger.info({ topUpId, workspaceId, outcome: topUp.outcome }, 'Refund changes nothing: its top-up is not one that is paid');
-  await stopBuying(db, logger, workspaceId);
   if (topUp.closedAt === null) await settleTopUp(db, ask, logger, topUp, now);
+  if ((await db.$count(creditEntries, eq(creditEntries.source, SOURCES.payment(paymentId)))) === 0) return logger.info({ topUpId, workspaceId, paymentId }, 'Refund changes nothing: its payment gave no credits');
+  await stopBuying(db, logger, workspaceId);
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
     const refunded = await tx.update(topUps).set({ outcome: 'refunded' }).where(and(eq(topUps.id, topUpId), eq(topUps.outcome, 'paid'))).returning({ id: topUps.id });
