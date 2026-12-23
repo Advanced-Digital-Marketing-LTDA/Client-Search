@@ -5,8 +5,8 @@ import { placesLeft } from '#lib/server/billing/lifetime.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { httpError } from '#lib/server/http-error.js';
 import { PROVIDERS } from '#lib/server/providers/registry.js';
-import { CREDITS, FREQUENCIES, FREQUENCY_MS } from '#lib/server/runner/plan.js';
-import { FREQUENCY_LABELS } from '#lib/server/search-builder.js';
+import { CREDITS } from '#lib/server/runner/plan.js';
+import { SCHEDULES } from '#lib/server/search-builder.js';
 import type { SearchProviderId } from '#lib/server/search/adapter.js';
 import { ADAPTERS } from '#lib/server/search/run.js';
 import { DAY_MS } from '#lib/server/search/window.js';
@@ -22,9 +22,9 @@ export const load: PageServerLoad = async event => {
   return {
     places,
     signedIn: event.locals.user !== undefined,
-    engines: (Object.keys(CREDITS) as SearchProviderId[]).map(id => ({ id, name: PROVIDERS[id].name, ...CREDITS[id], eachSite: ADAPTERS[id].sitesPerCall === 1 })),
+    engines: (Object.entries(CREDITS) as [SearchProviderId, (typeof CREDITS)[SearchProviderId]][]).map(([id, credits]) => ({ id, name: PROVIDERS[id].name, ...credits, eachSite: ADAPTERS[id].sitesPerCall === 1 })),
     replyCredits: REPLY_CREDITS,
     monthDays: MONTH_DAYS,
-    frequencies: FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], runs: Math.round((MONTH_DAYS * DAY_MS) / FREQUENCY_MS[id]) }))
+    frequencies: SCHEDULES.map(({ id, label, ms }) => ({ id, label, runs: Math.round((MONTH_DAYS * DAY_MS) / ms) }))
   };
 };

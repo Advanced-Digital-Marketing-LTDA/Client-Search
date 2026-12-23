@@ -20,6 +20,8 @@ import { whyUnread } from './unread.js';
 import type { OwnedWorkspace } from './workspaces.js';
 
 export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '1d': 'Every day', '7d': 'Every week' };
+/** How often a search can run, as the user picks it. */
+export const SCHEDULES = FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] }));
 /** How often each search emails its new finds, as its user picks it. */
 export const EMAIL_LABELS: Record<EmailFrequency, string> = { ...FREQUENCY_LABELS, immediate: 'Immediately, one email per find' };
 /** The hours of a day as clocks show them, from 12 AM. */
@@ -159,7 +161,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     claudeOn: isOn('anthropic'),
     siteGroups: SITE_GROUPS.map(group => ({ name: group.name, sites: group.sites.map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
-    frequencies: FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] })),
+    frequencies: SCHEDULES,
     emailFrequencies: EMAIL_FREQUENCIES.map(id => ({ id, label: EMAIL_LABELS[id] })),
     hours: HOURS,
     weekdays: WEEKDAYS,
