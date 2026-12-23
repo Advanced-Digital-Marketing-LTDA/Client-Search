@@ -1,14 +1,15 @@
 import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import type { Database, Queryable } from '../db/client.js';
+import type { Database } from '../db/client.js';
 import { checkouts, topUps } from '../db/schema.js';
 import { settleCheckout, type Checkout } from './checkouts.js';
 import { lockCredits, SOURCES, takeBack } from './credits.js';
 import { settleInvoice } from './invoices.js';
 import { endLifetime } from './lifetime.js';
 import type { AskStripe } from './stripe.js';
-import { settleTopUp, stopTopUps, TOP_UP_MARK } from './top-ups.js';
+import { TOP_UP_MARK } from './top-up-charges.js';
+import { settleTopUp, turnOffTopUps } from './top-ups.js';
 
 const id = z.string().min(1);
 const charge = z.object({ payment_intent: id.nullable(), refunded: z.boolean() });
@@ -16,23 +17,21 @@ const dispute = z.object({ status: z.string(), charge: id });
 const sessions = z.object({ data: z.array(z.object({ id })) });
 const payments = z.object({ data: z.array(z.object({ invoice: id })) });
 
-/** Takes back what is left of a payment's credits. Automatic top-up goes off with it, or it would buy them again at once. */
-async function takeCreditsBack(tx: Queryable, logger: Logger, workspaceId: string, source: string, now: Date): Promise<void> {
-  await takeBack(tx, logger, source, now);
-  await stopTopUps(tx, logger, workspaceId, 'a payment was refunded');
-}
+/** Turns automatic top-up off before a refund takes its credits back, which can wait for those held, or it would buy them again at once. */
+const stopBuying = (db: Database, logger: Logger, workspaceId: string) => turnOffTopUps(db, logger, workspaceId, 'a payment was refunded');
 
 /** Takes back the credits of an automatic top-up, once, after adding them when that was not done yet. */
 async function undoTopUp(db: Database, ask: AskStripe, logger: Logger, topUpId: string, paymentId: string, now: Date): Promise<void> {
   const [topUp] = await db.select().from(topUps).where(eq(topUps.id, topUpId));
   if (!topUp) return logger.info({ topUpId }, 'Refund changes nothing: its top-up is no workspace’s');
-  if (topUp.closedAt === null) await settleTopUp(db, ask, logger, topUp, now);
   const { workspaceId } = topUp;
+  await stopBuying(db, logger, workspaceId);
+  if (topUp.closedAt === null) await settleTopUp(db, ask, logger, topUp, now);
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
     const refunded = await tx.update(topUps).set({ outcome: 'refunded' }).where(and(eq(topUps.id, topUpId), eq(topUps.outcome, 'paid'))).returning({ id: topUps.id });
     if (refunded.length === 0) return logger.info({ topUpId, workspaceId }, 'Refund changes nothing: its top-up is not one that is paid');
-    await takeCreditsBack(tx, logger, workspaceId, SOURCES.payment(paymentId), now);
+    await takeBack(tx, logger, SOURCES.payment(paymentId), now);
     logger.info({ topUpId, workspaceId }, 'Refunded top-up taken back');
   });
 }
@@ -41,12 +40,13 @@ async function undoTopUp(db: Database, ask: AskStripe, logger: Logger, topUpId: 
 async function undoCheckout(db: Database, ask: AskStripe, logger: Logger, checkout: Checkout, now: Date): Promise<void> {
   await settleCheckout(db, ask, logger, checkout, now);
   const { id: checkoutId, workspaceId, sessionId, product } = checkout;
+  await stopBuying(db, logger, workspaceId);
   await db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
     const refunded = await tx.update(checkouts).set({ outcome: 'refunded' }).where(and(eq(checkouts.id, checkoutId), eq(checkouts.outcome, 'paid'))).returning({ id: checkouts.id });
     if (refunded.length === 0) return logger.info({ checkoutId, workspaceId }, 'Refund changes nothing: its checkout is not one that is paid');
     if (product === 'lifetime') await endLifetime(tx, logger, workspaceId, now);
-    else await takeCreditsBack(tx, logger, workspaceId, SOURCES.checkout(sessionId!), now);
+    else await takeBack(tx, logger, SOURCES.checkout(sessionId!), now);
     logger.info({ checkoutId, workspaceId, product }, 'Refunded purchase taken back');
   });
 }
@@ -64,7 +64,8 @@ async function undoPayment(db: Database, ask: AskStripe, logger: Logger, payment
   const { data: [payment] } = await ask(logger, 'find the invoice of a payment', payments, stripe => stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntent }, limit: 1 }));
   const workspaceId = payment ? await settleInvoice(db, ask, logger, payment.invoice, now) : null;
   if (!payment || workspaceId === null) return logger.info({ paymentIntent }, 'Refund changes nothing: its payment bought nothing here');
-  await db.transaction(tx => takeCreditsBack(tx, logger, workspaceId, SOURCES.invoice(payment.invoice), now));
+  await stopBuying(db, logger, workspaceId);
+  await db.transaction(tx => takeBack(tx, logger, SOURCES.invoice(payment.invoice), now));
 }
 
 /** Takes back what a charge that was refunded in full had bought. A refund in part takes back nothing. */

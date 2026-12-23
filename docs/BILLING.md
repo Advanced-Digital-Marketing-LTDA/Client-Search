@@ -38,7 +38,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 
 1. Turning it on sends the user to Stripe's page to save a card, in a checkout of its own (`checkouts.product` is `card`). The app makes that card the customer's default in Stripe and turns top-up on. A customer whose default card was not refused needs no second visit. The user can also change the default card in Stripe's customer portal.
 2. Every 5 minutes the `top-ups` job looks for workspaces with top-up on and too few credits. It records the purchase in `top_ups`, then has Stripe charge the default card, marked with the record's id as `clientsearch_top_up`, and adds the credits. Stripe emails the user a receipt.
-3. When Stripe's answer is lost, the next run finds the charge by its mark, so a card is charged once.
+3. When Stripe's answer is lost, the next run finds the charge by its mark, so a card is charged once. Right before it charges, the worker checks again that top-up is on, credits are low and the month's most is not reached. A top-up still open when its month ends is dropped.
 4. A card that is refused, needs its user there, or is gone turns top-up off, and the page asks for another card. So does a refund of any payment for credits, with no new card needed, and buying the lifetime plan.
 
 ## Stripe's events
@@ -51,7 +51,7 @@ Refund a payment in full in Stripe, an automatic top-up's too, and the app takes
 
 ## Deleted accounts
 
-Deleting an account queues an `end-billing` job in the same transaction. It closes the workspace's open checkouts and deletes its Stripe customer, which cancels the plan at once and removes the email address and card. Stripe keeps the invoices. The job is tried 50 times, over about two days; if it still fails it is marked `failed` and logged at `error` with the customer's id, and the customer must then be deleted in Stripe by hand. A checkout paid in the moments before it was closed is logged at `error`, to be refunded.
+Deleting an account queues an `end-billing` job in the same transaction. It closes the workspace's open checkouts, ends a top-up's charge that is not paid yet and deletes its Stripe customer, which cancels the plan at once and removes the email address and card. Stripe keeps the invoices. The job is tried 50 times, over about two days; if it still fails it is marked `failed` and logged at `error` with the customer's id, and the customer must then be deleted in Stripe by hand. A checkout or top-up paid in the moments before it was closed is logged at `error`, to be refunded.
 
 ## In the logs
 
@@ -62,7 +62,8 @@ Deleting an account queues an `end-billing` job in the same transaction. It clos
 | `Checkout complete but not paid` | `error` | Look the checkout up in Stripe. The worker tries it again every 10 minutes. |
 | `A checkout was paid before it could be closed: refund it in Stripe` | `error` | Its account was deleted, or its workspace got the lifetime plan, moments before. Refund the checkout it names. |
 | `A workspace on the lifetime plan paid for credits it has no use for: refund it in Stripe` | `error` | Refund the checkout or invoice its `source` names. |
-| `A top-up was paid as its account was deleted: refund it in Stripe` | `error` | Refund the payment it names. |
+| `A top-up was paid but its credits could not be added: refund it in Stripe` | `error` | Its account was deleted meanwhile. Refund the payment it names. |
+| `Top-up charged without a receipt: Stripe has no email address of its customer` | `warn` | Add the address to the customer in Stripe. |
 | `Top-up not paid: the card was refused or there is none` | `warn` | Nothing: the page asks the user for another card. |
 | `Refund in part: what the payment bought stays` | `warn` | Refund the rest in Stripe if it should not. |
 | `Month given late: Stripe’s message of it did not come or was not acted on` | `warn` | If it repeats, check the webhook endpoint in Stripe: its address, its events and its failed deliveries. |

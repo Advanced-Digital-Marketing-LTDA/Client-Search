@@ -782,6 +782,8 @@ export const topUps = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     pack: text('pack').$type<PackId>().notNull(),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    /** When a worker last set out to charge the card. */
+    chargingAt: timestamp('charging_at', { withTimezone: true }),
     /** Expired when it was not needed any more before the card was charged. */
     outcome: checkoutOutcome('outcome'),
     closedAt: timestamp('closed_at', { withTimezone: true })

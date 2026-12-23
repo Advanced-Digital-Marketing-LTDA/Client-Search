@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, isNull } from 'drizzle-orm';
+import { eq, isNull, or } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, checkouts, creditEntries, jobs, workspaces } from '../db/schema.js';
@@ -396,9 +396,9 @@ describe('syncSubscription', () => {
   });
 
   it('leaves alone a subscription of a customer it does not know', async () => {
-    const before = await db.$count(billingAccounts);
-    await syncSubscription(db, ask, quiet(), stripe.subscribe('cus_unknown').subscription.id, new Date());
-    expect(await db.$count(billingAccounts)).toBe(before);
+    const { subscription } = stripe.subscribe('cus_unknown');
+    await syncSubscription(db, ask, quiet(), subscription.id, new Date());
+    expect(await db.$count(billingAccounts, or(eq(billingAccounts.customerId, 'cus_unknown'), eq(billingAccounts.subscriptionId, subscription.id)))).toBe(0);
   });
 });
 

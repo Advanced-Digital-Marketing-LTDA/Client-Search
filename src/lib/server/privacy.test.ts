@@ -555,7 +555,7 @@ describe('deleteAccount', () => {
     expect(await deleteAccount(deps(logs), user)).toEqual({ workspaces: 1 });
     expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
     expect(await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))).toEqual([]);
-    expect(await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload} -> 'customerIds' ? ${customerId}`))).toEqual([{ payload: { customerIds: [customerId], sessionIds: [] } }]);
+    expect(await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload} -> 'customerIds' ? ${customerId}`))).toEqual([{ payload: { customerIds: [customerId], sessionIds: [], topUps: [] } }]);
     expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);

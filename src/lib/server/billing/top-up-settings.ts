@@ -8,7 +8,8 @@ import { customerOf } from './accounts.js';
 import { startCheckout, type CheckoutStart } from './checkouts.js';
 import { lockCredits } from './credits.js';
 import type { AskStripe } from './stripe.js';
-import { cardRefusedAt, savedCard, startTopUps, type TopUpSettings } from './top-ups.js';
+import { savedCard } from './top-up-charges.js';
+import { cardRefusedAt, startTopUps, type TopUpSettings } from './top-ups.js';
 
 /**
  * Sets automatic top-up for a workspace and turns it on. With no card kept in Stripe, or one that was refused, it returns

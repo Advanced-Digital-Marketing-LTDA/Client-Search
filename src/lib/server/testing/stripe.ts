@@ -92,6 +92,8 @@ export interface TestStripe {
   refund: (paid: Paid, inFull?: boolean) => string;
   /** Ends a dispute over what a checkout or an invoice was paid with, and returns the dispute's id. */
   dispute: (paid: Paid, status: 'won' | 'lost') => string;
+  /** Forgets the requests it answered, as Stripe does a day later, so one sent again is done again. */
+  forget: () => void;
   /** The requests of one method to one path, latest last, with the fields of their form or address. */
   asked: (method: string, path: string) => { fields: URLSearchParams; request: Received }[];
 }
@@ -188,7 +190,12 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       const customer: Customer = { id: idOf('cus'), email: fields.get('email'), invoice_settings: { default_payment_method: null }, metadata: workspace === null ? {} : { workspace } };
       customers.set(customer.id, customer);
       respond(`customers/${customer.id}`, {
-        GET: () => ({ body: customer }),
+        GET: fields => {
+          const card = customer.invoice_settings.default_payment_method;
+          // Named by its id alone unless all of it is asked for.
+          const whole = card !== null && fields.get('expand[0]') === 'invoice_settings.default_payment_method';
+          return { body: whole ? { ...customer, invoice_settings: { default_payment_method: { id: card, type: card.startsWith('pm_card') ? 'card' : 'link' } } } : customer };
+        },
         POST: changes => {
           customer.invoice_settings.default_payment_method = changes.get('invoice_settings[default_payment_method]');
           return { body: customer };
@@ -229,7 +236,9 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
         metadata: Object.fromEntries([...fields].filter(([name]) => name.startsWith('metadata[')).map(([name, value]) => [name.slice('metadata['.length, -1), value]))
       };
       payments.set(payment.id, payment);
-      respond(`payment_intents/${payment.id}/cancel`, { POST: () => ({ body: Object.assign(payment, { status: 'canceled' }) }) });
+      respond(`payment_intents/${payment.id}/cancel`, {
+        POST: () => (payment.status === 'canceled' || payment.status === 'succeeded' ? failure(400, 'payment_intent_unexpected_state', `A payment that is ${payment.status} cannot be canceled`) : { body: Object.assign(payment, { status: 'canceled' }) })
+      });
       return payment.status === 'succeeded' ? { body: payment } : { status: 402, body: { error: { type: 'card_error', code: 'card_declined', message: 'Your card was declined.', payment_intent: payment } } };
     }
   });
@@ -292,6 +301,7 @@ export function answerAsStripe(service: SearchStandIn, path = ''): TestStripe {
       respond(`disputes/${dispute.id}`, { GET: () => ({ body: dispute }) });
       return dispute.id;
     },
+    forget: () => answered.clear(),
     asked: (method, name) =>
       service
         .received()

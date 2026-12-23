@@ -5,16 +5,19 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, creditEntries, jobs, topUps, workspaces } from '../db/schema.js';
 import { ORIGIN } from '../testing/auth.js';
 import { billingBench, errorsIn, quiet } from '../testing/billing.js';
+import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
+import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
-import { creditBalance } from './credits.js';
-import { END_BILLING_JOB } from './end.js';
+import { creditBalance, lockCredits, RUN_HOLD } from './credits.js';
+import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
+import { PACK_IDS, PRODUCTS } from './products.js';
 import { StripeFailed, type AskStripe } from './stripe.js';
 import { saveTopUp } from './top-up-settings.js';
-import { settleTopUp, topUpOf, type TopUpSettings } from './top-ups.js';
+import { settleTopUp, topUpCredits, topUpOf, type TopUpSettings } from './top-ups.js';
 
 const bench = billingBench();
 const { db, work, checkoutsOf, settle, bought } = bench;
@@ -44,6 +47,20 @@ async function toppedUp(settings: Partial<TopUpSettings> = {}, card?: TestCard, 
   await settle(checkout, now);
   return id;
 }
+/** Stripe with something done around the requests named, such as failing in place of one or after it. */
+const around =
+  (steps: Record<string, (ask: () => Promise<unknown>) => Promise<unknown>>): AskStripe =>
+  (logger, what, answer, call) => {
+    const ask = () => bench.ask(logger, what, answer, call);
+    return (what in steps ? steps[what]!(ask) : ask()) as never;
+  };
+const lost = () => Promise.reject(new StripeFailed('lost', undefined));
+const CHARGE = 'charge a top-up';
+/** Has a charge still be on its way when Stripe answers. */
+const processing = around({ [CHARGE]: async ask => Object.assign((await ask()) as object, { status: 'processing' }) });
+const openTopUp = async (workspaceId: string, fields: Partial<typeof topUps.$inferInsert> = {}) => (await db.insert(topUps).values({ workspaceId, pack: 'credits_1500', startedAt: new Date(), ...fields }).returning())[0]!;
+const grant = (workspaceId: string, amount: number) => db.insert(creditEntries).values({ workspaceId, amount, reason: 'test grant' });
+const PAID_IN_VAIN = 'A top-up was paid but its credits could not be added: refund it in Stripe';
 const turnOff = (workspaceId: string) => db.update(billingAccounts).set({ topUpSince: null }).where(eq(billingAccounts.workspaceId, workspaceId));
 
 describe('turning automatic top-up on', () => {
@@ -51,7 +68,7 @@ describe('turning automatic top-up on', () => {
     const { id } = await newWorkspace(db);
     expect(await stateOf(id)).toBeNull();
     expect(await set(id, { below: 40 })).toBeInstanceOf(URL);
-    expect(await stateOf(id)).toEqual({ on: false, pack: 'credits_1500', below: 40, most: 3, bought: 0, refusedAt: null });
+    expect(await stateOf(id)).toEqual({ on: false, pack: 'credits_1500', below: 40, most: 3, bought: 0, buying: false, refusedAt: null });
     const checkout = await openCard(id);
     const { fields } = stripe.asked('POST', 'checkout/sessions').at(-1)!;
     expect(fields.get('mode')).toBe('setup');
@@ -89,7 +106,9 @@ describe('turning automatic top-up on', () => {
     stripe.pay(checkout.sessionId!);
     const logs = captureLogs();
     await settle(checkout, new Date(), logs);
-    for (const { payload } of await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload}::text like ${`%${checkout.sessionId}%`}`))) await work(END_BILLING_JOB, payload, new Date(), logs);
+    const ends = await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload}::text like ${`%${checkout.sessionId}%`}`));
+    expect(ends).toHaveLength(1);
+    await work(END_BILLING_JOB, ends[0]!.payload, new Date(), logs);
     expect((await accountOf(db, other))!.topUpSince).toBeNull();
     expect(errorsIn(logs)).toEqual([]);
   });
@@ -114,6 +133,25 @@ describe('the worker’s top-ups', () => {
     expect(await creditBalance(db, id)).toBe(1_599);
   });
 
+  it('buy the pack the user picked, at its price', async () => {
+    for (const pack of PACK_IDS) {
+      const id = await toppedUp({ pack });
+      await run();
+      expect((await paymentsOf(id)).map(({ amount }) => amount)).toEqual([PRODUCTS[pack].cents]);
+      expect(await creditBalance(db, id)).toBe(PRODUCTS[pack].credits);
+    }
+  });
+
+  it('say so when Stripe has no address to send the receipt to', async () => {
+    const id = await toppedUp();
+    const { customerId } = (await accountOf(db, id))!;
+    stripe.customers.get(customerId)!.email = null;
+    const logs = captureLogs();
+    await run(new Date(), logs);
+    expect(await paymentsOf(id)).toMatchObject([{ status: 'succeeded', receipt_email: null }]);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, customerId, msg: 'Top-up charged without a receipt: Stripe has no email address of its customer' }));
+  });
+
   it('buy no more a calendar month than the user set, and go on in the next', async () => {
     const id = await toppedUp({ below: 10, most: 2 });
     const [late, next] = [new Date('2093-01-31T23:59:59.000Z'), new Date('2093-02-01T00:00:00.000Z')];
@@ -132,15 +170,16 @@ describe('the worker’s top-ups', () => {
   });
 
   it('stop when the card is refused or gone, end the charge, and ask for another card', async () => {
-    for (const card of ['pm_card_visa_chargeDeclined', 'pm_card_authenticationRequired', null] as const) {
+    for (const card of ['pm_card_visa_chargeDeclined', 'pm_card_authenticationRequired', null, 'link_1'] as const) {
       const now = new Date();
-      const id = await toppedUp({}, card ?? undefined, now);
+      const id = await toppedUp({}, card === null || card === 'link_1' ? undefined : card, now);
       const customer = stripe.customers.get((await accountOf(db, id))!.customerId)!;
-      if (card === null) customer.invoice_settings.default_payment_method = null;
+      const charged = card !== null && card !== 'link_1';
+      if (!charged) customer.invoice_settings.default_payment_method = card;
       const logs = captureLogs();
       await run(now, logs);
       await run(now);
-      expect((await paymentsOf(id)).map(({ status }) => status)).toEqual(card === null ? [] : ['canceled']);
+      expect((await paymentsOf(id)).map(({ status }) => status)).toEqual(charged ? ['canceled'] : []);
       expect(await creditBalance(db, id)).toBe(0);
       expect(await stateOf(id)).toMatchObject({ on: false, bought: 0, refusedAt: now });
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, workspaceId: id, msg: 'Top-up not paid: the card was refused or there is none' }));
@@ -148,40 +187,157 @@ describe('the worker’s top-ups', () => {
       const checkout = await openCard(id);
       stripe.pay(checkout.sessionId!);
       await settle(checkout);
-      await run();
-      expect(await creditBalance(db, id)).toBe(1_500);
-      // The card saved since is not asked for again.
+      // The card saved since is not asked for again, also before it was ever charged.
       await turnOff(id);
       expect(await stateOf(id)).toMatchObject({ refusedAt: null });
       expect(await set(id)).toBe('on');
+      await run();
+      expect(await creditBalance(db, id)).toBe(1_500);
     }
   });
 
-  it('charge once when Stripe’s answer was lost or two workers run at once', async () => {
+  it('end a refused charge once, also when the worker stopped before it wrote that down', async () => {
+    const id = await toppedUp({}, 'pm_card_visa_chargeDeclined');
+    const stopping = around({ 'end the charge of a top-up': async ask => (await ask(), lost()) });
+    await expect(work('top-ups', {}, new Date(), captureLogs(), stopping)).rejects.toThrow('Failed to top up');
+    expect(await stateOf(id)).toMatchObject({ on: true, buying: true });
+    await run();
+    expect(await topUpsOf(id)).toMatchObject([{ outcome: 'failed' }]);
+    expect(await stateOf(id)).toMatchObject({ on: false, buying: false, refusedAt: expect.any(Date) });
+  });
+
+  it('take no failure of Stripe’s for a refused card, and try again', async () => {
     const id = await toppedUp();
-    const losing: AskStripe = async (logger, what, answer, call) => {
-      if (what === 'charge a top-up') {
-        await bench.ask(logger, what, answer, call);
-        throw new StripeFailed('lost', undefined);
+    await expect(work('top-ups', {}, new Date(), captureLogs(), around({ [CHARGE]: lost }))).rejects.toThrow('Failed to top up a workspace for 1 of 1');
+    expect(await stateOf(id)).toMatchObject({ on: true, bought: 0, buying: true, refusedAt: null });
+    await run();
+    expect(await paymentsOf(id)).toHaveLength(1);
+    expect(await stateOf(id)).toMatchObject({ on: true, bought: 1, buying: false });
+  });
+
+  it('add what was paid though Stripe’s answer was lost, even when it is not needed any more', async () => {
+    for (const meanwhile of [async () => {}, turnOff, (id: string) => grant(id, 5_000)]) {
+      const id = await toppedUp();
+      const before = await creditBalance(db, id);
+      const losing = around({
+        [CHARGE]: async ask => (await ask(), lost()),
+        'find the charge of a top-up': async ask => ((await paymentsOf(id)).length > 0 ? lost() : ask())
+      });
+      await expect(work('top-ups', {}, new Date(), captureLogs(), losing)).rejects.toThrow('Failed to top up a workspace for 1 of 1');
+      expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
+      await meanwhile(id);
+      const others = (await creditBalance(db, id)) - before;
+      stripe.forget();
+      await run();
+      expect(await paymentsOf(id)).toHaveLength(1);
+      expect(await creditBalance(db, id)).toBe(1_500 + others);
+      expect(await topUpsOf(id)).toMatchObject([{ outcome: 'paid' }]);
+      await turnOff(id);
+    }
+  });
+
+  it('charge once when two workers find the workspace low at once', async () => {
+    const id = await toppedUp();
+    const racing = appConnection('clientsearch-top-up-race');
+    let runs!: Promise<unknown>;
+    await db.transaction(async tx => {
+      await lockCredits(tx, id);
+      runs = Promise.all([0, 1].map(() => topUpCredits(racing.db, bench.ask, quiet(), new Date(), new AbortController().signal)));
+      await expect.poll(() => sessionsWaitingForLock(db, 'clientsearch-top-up-race', workspaces), { timeout: 4_000 }).toBe(2);
+    });
+    await runs;
+    await racing.pool.end();
+    expect(await topUpsOf(id)).toMatchObject([{ outcome: 'paid' }]);
+    expect(await paymentsOf(id)).toHaveLength(1);
+  });
+
+  it('charge once when two workers settle a top-up at once', async () => {
+    const id = await toppedUp();
+    const topUp = await openTopUp(id);
+    let arrived = 0;
+    let go = () => {};
+    const both = new Promise<void>(resolve => (go = resolve));
+    const together = around({
+      [CHARGE]: async ask => {
+        if ((arrived += 1) === 2) go();
+        await both;
+        return ask();
       }
-      if (what === 'find the charge of a top-up' && (await paymentsOf(id)).length > 0) throw new StripeFailed('down', undefined);
-      return bench.ask(logger, what, answer, call);
-    };
-    await expect(work('top-ups', {}, new Date(), captureLogs(), losing)).rejects.toThrow('Failed to top up a workspace for 1 of 1');
-    expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
-    expect(await stateOf(id)).toMatchObject({ bought: 1 });
-    await Promise.all([run(), run()]);
+    });
+    const now = Date.now();
+    await Promise.all([0, 1_000].map(later => settleTopUp(db, together, quiet(), topUp, new Date(now + later))));
     expect(await paymentsOf(id)).toHaveLength(1);
     expect(await creditBalance(db, id)).toBe(1_500);
-    expect(await topUpsOf(id)).toMatchObject([{ outcome: 'paid' }]);
+    await turnOff(id);
+  });
+
+  it('leave a top-up open while another worker may be charging its card', async () => {
+    const changes = [(id: string) => turnOff(id), async (id: string) => void (stripe.customers.get((await accountOf(db, id))!.customerId)!.invoice_settings.default_payment_method = null)];
+    for (const change of changes) {
+      const id = await toppedUp();
+      const crossing = around({
+        [CHARGE]: async ask => {
+          await change(id);
+          const [topUp] = await topUpsOf(id);
+          await settleTopUp(db, bench.ask, quiet(), topUp!, new Date());
+          expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
+          return ask();
+        }
+      });
+      await work('top-ups', {}, new Date(), captureLogs(), crossing);
+      expect(await topUpsOf(id)).toMatchObject([{ outcome: 'paid' }]);
+      expect(await creditBalance(db, id)).toBe(1_500);
+      await turnOff(id);
+    }
+    // No charge can still be on its way a quarter of an hour later.
+    const now = new Date('2094-05-05T12:00:00.000Z');
+    for (const [minutes, outcome] of [[15, 'expired'], [14, null]] as const) {
+      const id = await toppedUp();
+      await turnOff(id);
+      await openTopUp(id, { startedAt: new Date(now.getTime() - 20 * 60_000), chargingAt: new Date(now.getTime() - minutes * 60_000) });
+      await run(now);
+      expect(await topUpsOf(id)).toMatchObject([{ outcome }]);
+      await db.delete(topUps).where(eq(topUps.workspaceId, id));
+    }
+  });
+
+  it('charge nothing when the user turns it off right before', async () => {
+    const id = await toppedUp();
+    await work('top-ups', {}, new Date(), captureLogs(), around({ 'read a customer': async ask => (await turnOff(id), ask()) }));
+    expect(await paymentsOf(id)).toEqual([]);
+    expect(await topUpsOf(id)).toMatchObject([{ outcome: 'expired' }]);
+  });
+
+  it('keep to the most a month when it is lowered, or the month ends, before the card is charged', async () => {
+    const now = new Date('2095-03-01T00:01:00.000Z');
+    const lowered = await toppedUp({ most: 2 });
+    await openTopUp(lowered, { startedAt: now, outcome: 'paid', closedAt: now });
+    await openTopUp(lowered, { startedAt: now });
+    await set(lowered, { most: 1 });
+    await run(now);
+    expect((await topUpsOf(lowered)).map(({ outcome }) => outcome).sort()).toEqual(['expired', 'paid']);
+    expect(await paymentsOf(lowered)).toEqual([]);
+    await turnOff(lowered);
+    const late = await toppedUp({ most: 1 });
+    await openTopUp(late, { startedAt: new Date('2095-02-28T23:59:00.000Z') });
+    await run(now);
+    expect(await topUpsOf(late)).toMatchObject([{ outcome: 'expired' }]);
+    await run(now);
+    expect(await stateOf(late, now)).toMatchObject({ bought: 1 });
+  });
+
+  it('find a charge Stripe’s slower clock dates before the top-up', async () => {
+    const id = await toppedUp();
+    const topUp = await openTopUp(id);
+    const payment = { id: `pi_${randomUUID()}`, customer: (await accountOf(db, id))!.customerId, payment_method: 'pm_card_visa', amount: 999, status: 'succeeded', created: Math.floor(topUp.startedAt.getTime() / 1000) - 240, receipt_email: null, metadata: { clientsearch_top_up: topUp.id } };
+    stripe.payments.set(payment.id, payment);
+    await run();
+    expect(await paymentsOf(id)).toEqual([payment]);
+    expect(await creditBalance(db, id)).toBe(1_500);
   });
 
   it('wait for a charge that is being paid, and drop one not made yet that is not needed any more', async () => {
     const id = await toppedUp();
-    const processing: AskStripe = async (logger, what, answer, call) => {
-      const answered = await bench.ask(logger, what, answer, call);
-      return what === 'charge a top-up' ? Object.assign(answered as object, { status: 'processing' }) as never : answered;
-    };
     await work('top-ups', {}, new Date(), captureLogs(), processing);
     expect(await topUpsOf(id)).toMatchObject([{ outcome: null }]);
     expect(await creditBalance(db, id)).toBe(0);
@@ -189,10 +345,10 @@ describe('the worker’s top-ups', () => {
     expect(await creditBalance(db, id)).toBe(1_500);
     for (const change of [{ topUpSince: null }, { topUpPack: 'credits_5000' as const }, {}]) {
       const other = await toppedUp();
-      const [topUp] = await db.insert(topUps).values({ workspaceId: other, pack: 'credits_1500', startedAt: new Date() }).returning();
+      const topUp = await openTopUp(other);
       if (Object.keys(change).length > 0) await db.update(billingAccounts).set(change).where(eq(billingAccounts.workspaceId, other));
-      else await db.insert(creditEntries).values({ workspaceId: other, amount: 100, reason: 'test grant' });
-      await settleTopUp(db, bench.ask, quiet(), topUp!, new Date());
+      else await grant(other, 100);
+      await settleTopUp(db, bench.ask, quiet(), topUp, new Date());
       expect(await topUpsOf(other)).toMatchObject([{ outcome: 'expired' }]);
       expect(await paymentsOf(other)).toEqual([]);
       await turnOff(other);
@@ -210,16 +366,35 @@ describe('the worker’s top-ups', () => {
     expect(await creditBalance(db, broken)).toBe(1_500);
   });
 
-  it('say as an error that a person must refund one paid as its account was deleted', async () => {
-    const id = await toppedUp();
-    const deleting: AskStripe = async (logger, what, answer, call) => {
-      const answered = await bench.ask(logger, what, answer, call);
-      if (what === 'charge a top-up') await db.delete(workspaces).where(eq(workspaces.id, id));
-      return answered;
-    };
-    const logs = captureLogs();
-    await work('top-ups', {}, new Date(), logs, deleting);
-    expect(errorsIn(logs)).toEqual([expect.objectContaining({ workspaceId: id, paymentId: expect.any(String), msg: 'A top-up was paid as its account was deleted: refund it in Stripe' })]);
+  it('say as an error that a person must refund one that was closed, or whose account was deleted, as it was paid', async () => {
+    for (const meanwhile of [(id: string) => db.delete(workspaces).where(eq(workspaces.id, id)), (id: string) => db.update(topUps).set({ outcome: 'expired', closedAt: new Date() }).where(eq(topUps.workspaceId, id))]) {
+      const id = await toppedUp();
+      const logs = captureLogs();
+      await work('top-ups', {}, new Date(), logs, around({ [CHARGE]: async ask => (await meanwhile(id), ask()) }));
+      expect(errorsIn(logs)).toEqual([expect.objectContaining({ topUpId: expect.any(String), paymentId: expect.any(String), msg: PAID_IN_VAIN })]);
+      await turnOff(id);
+    }
+  });
+
+  it('end with their account: what was paid is for a person to refund, and what was not never will be', async () => {
+    for (const status of ['succeeded', 'processing', 'canceled', null] as const) {
+      const id = await toppedUp();
+      const { customerId } = (await accountOf(db, id))!;
+      const topUp = await openTopUp(id);
+      if (status !== null) await work('top-ups', {}, new Date(), captureLogs(), processing);
+      const [payment] = await paymentsOf(id);
+      if (status !== null) payment!.status = status;
+      await db.transaction(async tx => {
+        await queueEndOfBilling(tx, quiet(), [id], new Date());
+        await tx.delete(workspaces).where(eq(workspaces.id, id));
+      });
+      const [job] = await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload}::text like ${`%${topUp.id}%`}`));
+      const logs = captureLogs();
+      await work(END_BILLING_JOB, job!.payload, new Date(), logs);
+      expect(errorsIn(logs)).toEqual(status === 'succeeded' ? [expect.objectContaining({ topUpId: topUp.id, paymentId: payment!.id, msg: PAID_IN_VAIN })] : []);
+      expect(payment?.status).toBe({ succeeded: 'succeeded', processing: 'canceled', canceled: 'canceled' }[status!]);
+      expect(stripe.customers.get(customerId)).toMatchObject({ deleted: true });
+    }
   });
 
   it('have nothing to do on a self-hosted server', async () => {
@@ -268,11 +443,7 @@ describe('a refund', () => {
 
   it('of a top-up not settled yet leaves nothing of it', async () => {
     const id = await toppedUp();
-    const unheard: AskStripe = async (logger, what, answer, call) => {
-      const answered = await bench.ask(logger, what, answer, call);
-      return what === 'charge a top-up' ? Object.assign(answered as object, { status: 'processing' }) as never : answered;
-    };
-    await work('top-ups', {}, new Date(), captureLogs(), unheard);
+    await work('top-ups', {}, new Date(), captureLogs(), processing);
     const [payment] = await paymentsOf(id);
     await refund(stripe.refund({ payment_intent: payment!.id }));
     expect(await creditBalance(db, id)).toBe(0);
@@ -292,6 +463,19 @@ describe('a refund', () => {
     await refund(stripe.refund(stripe.invoices.get(subscriber.invoiceId)!));
     expect(await stateOf(subscriber.workspaceId)).toMatchObject({ on: false });
     expect(await creditBalance(db, subscriber.workspaceId)).toBe(0);
+  });
+
+  it('turns it off at once, though it waits to take back credits while some are held', async () => {
+    const id = await toppedUp({ below: 1_500 });
+    const { paid } = await bought('credits_1500', id);
+    const [hold] = await db.insert(creditEntries).values({ workspaceId: id, amount: -5, reason: RUN_HOLD }).returning();
+    const charge = stripe.refund(paid);
+    await expect(refund(charge)).rejects.toThrow('are held');
+    await run();
+    expect(await paymentsOf(id)).toEqual([]);
+    await db.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
+    await refund(charge);
+    expect(await creditBalance(db, id)).toBe(0);
   });
 
   it('of a top-up of a deleted workspace changes nothing', async () => {

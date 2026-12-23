@@ -1,5 +1,5 @@
 {
-  "id": "8084a016-882e-4037-8711-69da3f5ce7bf",
+  "id": "7ac468f6-525a-4f34-a0a3-8a4a067ea87a",
   "prevId": "d16e7f51-a955-4ed3-91b9-42d47887e4ff",
   "version": "7",
   "dialect": "postgresql",
@@ -3265,6 +3265,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "charging_at": {
+          "name": "charging_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "outcome": {
           "name": "outcome",

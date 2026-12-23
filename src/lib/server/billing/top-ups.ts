@@ -1,6 +1,5 @@
-import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { z } from 'zod';
 import type { Database, Queryable } from '../db/client.js';
 import { billingAccounts, checkouts, creditEntries, topUps } from '../db/schema.js';
 import { eachAlone } from '../jobs/each-alone.js';
@@ -8,7 +7,8 @@ import { isLifetime } from '../providers/keys.js';
 import { accountOf, type BillingAccount } from './accounts.js';
 import { creditBalance, grantPack, lockCredits, SOURCES } from './credits.js';
 import { PRODUCTS, type PackId } from './products.js';
-import { StripeFailed, type AskStripe } from './stripe.js';
+import type { AskStripe } from './stripe.js';
+import { chargeCard, endCharge, findCharge, paidInVain, savedCard } from './top-up-charges.js';
 
 type TopUp = typeof topUps.$inferSelect;
 
@@ -19,20 +19,8 @@ export interface TopUpSettings {
   most: number;
 }
 
-/** What a charge of a top-up is marked with in Stripe: the top-up's id. */
-export const TOP_UP_MARK = 'clientsearch_top_up';
-/** How much earlier than ours Stripe's clock may say a charge was made. */
-const CLOCK_MS = 5 * 60_000;
-
-const id = z.string().min(1);
-const customer = z.object({ email: z.string().nullable(), invoice_settings: z.object({ default_payment_method: id.nullable() }) });
-const payment = z.object({ id, status: id, metadata: z.record(z.string(), z.string()) });
-
-/** The card Stripe charges for a customer by default, or null when it keeps none, and the address their receipts go to. */
-export async function savedCard(ask: AskStripe, logger: Logger, customerId: string): Promise<{ card: string | null; email: string | null }> {
-  const { email, invoice_settings: settings } = await ask(logger, 'read a customer', customer, stripe => stripe.customers.retrieve(customerId));
-  return { card: settings.default_payment_method, email };
-}
+/** How long after a worker set out to charge a card Stripe may still make the charge: past the lease of its job and every request it sent. */
+const CHARGING_MS = 15 * 60_000;
 
 /** Turns automatic top-up on as the workspace last set it, unless it has the lifetime plan. The caller has locked its credits. */
 export async function startTopUps(tx: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<void> {
@@ -47,9 +35,16 @@ export async function stopTopUps(tx: Queryable, logger: Logger, workspaceId: str
   if (stopped.length > 0) logger.info({ workspaceId, why }, 'Automatic top-up is off');
 }
 
-/** How many packs automatic top-up bought or is buying in the calendar month, in UTC, of `now`. */
-const boughtThisMonth = (db: Queryable, workspaceId: string, now: Date) =>
-  db.$count(topUps, and(eq(topUps.workspaceId, workspaceId), gte(topUps.startedAt, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth()))), or(isNull(topUps.outcome), inArray(topUps.outcome, ['paid', 'refunded']))));
+/** Turns automatic top-up off at once, whatever else is done with the workspace's credits after. */
+export const turnOffTopUps = (db: Database, logger: Logger, workspaceId: string, why: string): Promise<void> =>
+  db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    await stopTopUps(tx, logger, workspaceId, why);
+  });
+
+const monthOf = (time: Date) => Date.UTC(time.getUTCFullYear(), time.getUTCMonth());
+/** A workspace's top-ups of the calendar month, in UTC, of `now` that were paid. */
+const paidThisMonth = (workspaceId: string, now: Date) => and(eq(topUps.workspaceId, workspaceId), gte(topUps.startedAt, new Date(monthOf(now))), inArray(topUps.outcome, ['paid', 'refunded']));
 
 /** When the card was last refused, unless one was saved or charged since. */
 export async function cardRefusedAt(db: Queryable, workspaceId: string): Promise<Date | null> {
@@ -59,52 +54,93 @@ export async function cardRefusedAt(db: Queryable, workspaceId: string): Promise
   return saved > 0 ? null : last.closedAt;
 }
 
-/** How automatic top-up stands for a workspace. */
+/** How automatic top-up stands for a workspace, how many packs it bought this month and whether it is buying one now. */
 export async function topUpOf(db: Queryable, account: BillingAccount | null, now: Date) {
   if (account === null || account.topUpPack === null) return null;
   const { workspaceId, topUpPack: pack, topUpBelow: below, topUpMost: most, topUpSince: since } = account;
-  return { on: since !== null, pack, below: below!, most: most!, bought: await boughtThisMonth(db, workspaceId, now), refusedAt: since === null ? await cardRefusedAt(db, workspaceId) : null };
+  const bought = await db.$count(topUps, paidThisMonth(workspaceId, now));
+  const buying = (await db.$count(topUps, and(eq(topUps.workspaceId, workspaceId), isNull(topUps.closedAt)))) > 0;
+  return { on: since !== null, pack, below: below!, most: most!, bought, buying, refusedAt: since === null ? await cardRefusedAt(db, workspaceId) : null };
 }
 
-/** The pack a workspace is to be topped up with now, or null when its automatic top-up is off or it holds credits enough. */
-async function packNeeded(db: Queryable, logger: Logger, workspaceId: string): Promise<{ pack: PackId; most: number } | null> {
+/** The pack a workspace is to be topped up with now, or null, after logging why: its automatic top-up is off, it holds credits enough or it bought its most this month. */
+async function packNeeded(db: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<PackId | null> {
   const account = await accountOf(db, workspaceId);
-  if (!account || account.topUpSince === null || (await isLifetime(db, logger, workspaceId))) return null;
-  return (await creditBalance(db, workspaceId)) < account.topUpBelow! ? { pack: account.topUpPack!, most: account.topUpMost! } : null;
+  const no = (why: string) => {
+    logger.info({ workspaceId, why }, 'Not topped up');
+    return null;
+  };
+  if (!account || account.topUpSince === null || (await isLifetime(db, logger, workspaceId))) return no('automatic top-up is off');
+  if ((await creditBalance(db, workspaceId)) >= account.topUpBelow!) return no('it has credits enough');
+  if ((await db.$count(topUps, paidThisMonth(workspaceId, now))) >= account.topUpMost!) return no('it bought its most this month');
+  return account.topUpPack!;
 }
 
-/** Records a top-up when the workspace needs one and has not bought its most this month. */
+/** Records a top-up when the workspace needs one. */
 const begin = (db: Database, logger: Logger, workspaceId: string, now: Date): Promise<TopUp | null> =>
   db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
-    const needed = await packNeeded(tx, logger, workspaceId);
-    if (needed === null) return null;
-    const bought = await boughtThisMonth(tx, workspaceId, now);
-    if (bought >= needed.most) {
-      logger.info({ workspaceId, bought }, 'Not topped up: the workspace bought its most this month');
+    const pack = await packNeeded(tx, logger, workspaceId, now);
+    if (pack === null) return null;
+    const [topUp] = await tx.insert(topUps).values({ workspaceId, pack, startedAt: now }).onConflictDoNothing().returning();
+    if (topUp) return topUp;
+    logger.info({ workspaceId }, 'Top-up not begun: another worker is buying one');
+    return null;
+  });
+
+/** Closes a top-up in a transaction that has locked its workspace's credits. Returns false when it was closed before or is gone with its workspace. */
+async function close(tx: Queryable, logger: Logger, { id: topUpId, workspaceId, pack }: TopUp, outcome: NonNullable<TopUp['outcome']>, now: Date): Promise<boolean> {
+  const closed = await tx.update(topUps).set({ outcome, closedAt: now }).where(and(eq(topUps.id, topUpId), isNull(topUps.closedAt))).returning({ id: topUps.id });
+  if (closed.length > 0) logger.info({ topUpId, workspaceId, pack, outcome }, 'Top-up closed');
+  return closed.length > 0;
+}
+
+/** Closes a top-up whose card was refused, or is gone. It is not charged again until the user turns automatic top-up on again. */
+async function refuse(tx: Queryable, logger: Logger, topUp: TopUp, status: string, now: Date): Promise<void> {
+  const { id: topUpId, workspaceId } = topUp;
+  if (!(await close(tx, logger, topUp, 'failed', now))) return;
+  logger.warn({ topUpId, workspaceId, status }, 'Top-up not paid: the card was refused or there is none');
+  await stopTopUps(tx, logger, workspaceId, 'its card was refused');
+}
+
+/**
+ * Settles, right before the card would be charged, that it is to be, and returns when a worker set out to do that. A
+ * top-up not needed any more, begun in a month that is over or with no card to charge is closed and returns null. So
+ * does one that another worker may be charging meanwhile, which is left open for the next run.
+ */
+const setOut = (db: Database, logger: Logger, topUp: TopUp, card: string | null, now: Date): Promise<Date | null> =>
+  db.transaction(async tx => {
+    const { id: topUpId, workspaceId, pack, startedAt } = topUp;
+    await lockCredits(tx, workspaceId);
+    const [open] = await tx.select({ chargingAt: topUps.chargingAt }).from(topUps).where(and(eq(topUps.id, topUpId), isNull(topUps.closedAt)));
+    if (!open) {
+      logger.info({ topUpId, workspaceId }, 'Top-up not charged: another worker closed it');
       return null;
     }
-    const [topUp = null] = await tx.insert(topUps).values({ workspaceId, pack: needed.pack, startedAt: now }).onConflictDoNothing().returning();
-    return topUp;
+    const { chargingAt } = open;
+    const charging = chargingAt !== null && now.getTime() - chargingAt.getTime() < CHARGING_MS;
+    const needed = monthOf(startedAt) === monthOf(now) && (await packNeeded(tx, logger, workspaceId, now)) === pack;
+    if (needed && card !== null) {
+      if (charging) return chargingAt;
+      await tx.update(topUps).set({ chargingAt: now }).where(eq(topUps.id, topUpId));
+      return now;
+    }
+    if (charging) logger.info({ topUpId, workspaceId, chargingAt }, 'Top-up left open: its card may be being charged');
+    else if (needed) await refuse(tx, logger, topUp, 'no card', now);
+    else await close(tx, logger, topUp, 'expired', now);
+    return null;
   });
 
-/** Closes a top-up and then runs `give`. Returns false when it was closed before or is gone with its workspace. */
-const close = (db: Database, logger: Logger, { id: topUpId, workspaceId, pack }: TopUp, outcome: NonNullable<TopUp['outcome']>, now: Date, give: (tx: Queryable) => Promise<void> = async () => {}): Promise<boolean> =>
+/** Adds the credits of a top-up that was paid, once. One closed as anything else meanwhile, or gone with its workspace, is for a person to refund. */
+const give = (db: Database, logger: Logger, topUp: TopUp, paymentId: string, now: Date): Promise<void> =>
   db.transaction(async tx => {
+    const { id: topUpId, workspaceId, pack } = topUp;
     await lockCredits(tx, workspaceId);
-    const closed = await tx.update(topUps).set({ outcome, closedAt: now }).where(and(eq(topUps.id, topUpId), isNull(topUps.closedAt))).returning({ id: topUps.id });
-    if (closed.length === 0) return false;
-    await give(tx);
-    logger.info({ topUpId, workspaceId, pack, outcome }, 'Top-up closed');
-    return true;
+    if (await close(tx, logger, topUp, 'paid', now)) return grantPack(tx, logger, { workspaceId, credits: PRODUCTS[pack].credits, source: SOURCES.payment(paymentId) }, now);
+    const [was] = await tx.select({ outcome: topUps.outcome }).from(topUps).where(eq(topUps.id, topUpId));
+    if (was?.outcome === 'paid' || was?.outcome === 'refunded') logger.debug({ topUpId, workspaceId }, 'Top-up settled before');
+    else paidInVain(logger, topUpId, paymentId);
   });
-
-/** A card that is refused, or gone, is not charged again until the user turns automatic top-up on again. */
-async function refused(db: Database, logger: Logger, topUp: TopUp, status: string, now: Date): Promise<void> {
-  const { id: topUpId, workspaceId } = topUp;
-  logger.warn({ topUpId, workspaceId, status }, 'Top-up not paid: the card was refused or there is none');
-  await close(db, logger, topUp, 'failed', now, tx => stopTopUps(tx, logger, workspaceId, 'its card was refused'));
-}
 
 /**
  * Charges the workspace's saved card for a top-up and adds the pack's credits, both once: a charge made before, by a
@@ -115,53 +151,22 @@ export async function settleTopUp(db: Database, ask: AskStripe, logger: Logger, 
   const { id: topUpId, workspaceId, pack, startedAt } = topUp;
   const account = await accountOf(db, workspaceId);
   if (account === null) return logger.info({ topUpId, workspaceId }, 'Top-up left alone: its workspace was deleted');
-  const { customerId } = account;
-  const find = async () => {
-    const created = { gte: Math.floor((startedAt.getTime() - CLOCK_MS) / 1000) };
-    const { data } = await ask(logger, 'find the charge of a top-up', z.object({ data: z.array(payment) }), stripe => stripe.paymentIntents.list({ customer: customerId, created, limit: 100 }));
-    return data.find(({ metadata }) => metadata[TOP_UP_MARK] === topUpId);
-  };
-  let charge = await find();
-  if (!charge) {
-    if ((await packNeeded(db, logger, workspaceId))?.pack !== pack) return void (await close(db, logger, topUp, 'expired', now));
-    const { card, email } = await savedCard(ask, logger, customerId);
-    if (card === null) return refused(db, logger, topUp, 'no card', now);
-    const { cents, credits } = PRODUCTS[pack];
-    try {
-      charge = await ask(logger, 'charge a top-up', payment, stripe =>
-        stripe.paymentIntents.create(
-          {
-            amount: cents,
-            currency: 'usd',
-            customer: customerId,
-            payment_method: card,
-            allowed_payment_method_types: ['card'],
-            off_session: true,
-            confirm: true,
-            description: `ClientSearch: ${credits.toLocaleString('en')} credits, bought by automatic top-up`,
-            // Stripe emails a receipt, so no one is charged without word of it.
-            ...(email === null ? {} : { receipt_email: email }),
-            metadata: { [TOP_UP_MARK]: topUpId }
-          },
-          { idempotencyKey: `top-up:${topUpId}` }
-        )
-      );
-    } catch (err) {
-      if (!(err instanceof StripeFailed)) throw err;
-      // Stripe answers a refused card with an error, and keeps the charge that says so.
-      charge = await find();
-      if (!charge) throw err;
-    }
+  const charged = { topUpId, customerId: account.customerId, startedAt };
+  let charge = await findCharge(ask, logger, charged);
+  if (charge === null) {
+    const { card, email } = await savedCard(ask, logger, account.customerId);
+    const chargingAt = await setOut(db, logger, topUp, card, now);
+    if (chargingAt === null) return;
+    charge = await chargeCard(ask, logger, charged, { card: card!, email, pack, chargingAt });
   }
   const { id: paymentId, status } = charge;
   if (status === 'processing') return logger.info({ topUpId, workspaceId, paymentId }, 'Top-up is being paid');
-  if (status !== 'succeeded') {
-    // Ended, so that it can never be paid later.
-    if (status !== 'canceled') await ask(logger, 'end the charge of a top-up', payment, stripe => stripe.paymentIntents.cancel(paymentId));
-    return refused(db, logger, topUp, status, now);
-  }
-  const paid = await close(db, logger, topUp, 'paid', now, tx => grantPack(tx, logger, { workspaceId, credits: PRODUCTS[pack].credits, source: SOURCES.payment(paymentId) }, now));
-  if (!paid && (await accountOf(db, workspaceId)) === null) logger.error({ topUpId, workspaceId, paymentId }, 'A top-up was paid as its account was deleted: refund it in Stripe');
+  if (status === 'succeeded') return give(db, logger, topUp, paymentId, now);
+  await endCharge(ask, logger, charge);
+  await db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    await refuse(tx, logger, topUp, status, now);
+  });
 }
 
 /** Tops up every workspace that turned it on and has fewer credits than it set, and settles the top-ups still open. One that fails does not stop the others. */

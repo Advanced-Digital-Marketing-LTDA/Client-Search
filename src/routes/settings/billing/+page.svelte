@@ -1,10 +1,12 @@
 <script lang="ts">
+  import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { dollars } from '#lib/finds.js';
   import { WAITING } from '#lib/credits.js';
   import { submitting } from '#lib/forms.js';
   import { placesText } from '#lib/pricing.js';
   let { data, form } = $props();
   let busy = $state('');
+  let broken = $state<App.Error | null>(null);
   const billing = $derived(data.billing);
   const plan = $derived(billing?.plan ?? null);
   const products = $derived(billing?.products ?? []);
@@ -29,6 +31,7 @@
     unknown: 'Stripe did not say yet whether that checkout is paid. What you bought arrives as soon as it does.',
     refunded: 'That checkout was refunded.',
     card: 'Your card is saved.',
+    'card-unknown': 'Stripe did not say yet whether your card is saved. Automatic top-up turns on as soon as it does.',
     'no-card': 'Stripe has not saved a card for you, so automatic top-up is off.'
   };
 </script>
@@ -105,6 +108,7 @@
 
       <section class="card stack" aria-labelledby="top-up">
         <h2 id="top-up">Automatic top-up</h2>
+        <BrokenForm error={broken} />
         {#if topUp?.on}
           <p>On. When you have fewer than {count(topUp.below)} credits, we charge your card {dollars(toppedWith!.cents)} for {count(toppedWith!.credits)} more, at most {topUp.most} {topUp.most === 1 ? 'time' : 'times'} a month. This month: {topUp.bought}.</p>
           <form method="POST" action="?/stopTopUp" {@attach submitting(on => (busy = on ? 'stopTopUp' : ''))}>
@@ -114,7 +118,8 @@
           <p>Off. Turn it on, and we buy a pack for you when your credits run low.</p>
           {#if topUp?.refusedAt}<p class="error" role="alert">Your card was not charged on {day(topUp.refusedAt)}, so automatic top-up went off. Turn it on again to save another card.</p>{/if}
         {/if}
-        <form class="stack" method="POST" action="?/topUp" {@attach submitting(on => (busy = on ? 'topUp' : ''), () => {})}>
+        {#if topUp?.buying}<p role="status">A pack is being bought right now. Its credits arrive once your card is charged.</p>{/if}
+        <form class="stack" method="POST" action="?/topUp" {@attach submitting(on => (busy = on ? 'topUp' : ''), error => (broken = error))}>
           <label>Pack to buy
             <select name="pack" value={typed.pack} {...described('pack')}>
               {#each packs as pack (pack.id)}<option value={pack.id}>{count(pack.credits)} credits for {dollars(pack.cents)}</option>{/each}

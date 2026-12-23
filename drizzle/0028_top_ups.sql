@@ -3,6 +3,7 @@ CREATE TABLE "top_ups" (
 	"workspace_id" uuid NOT NULL,
 	"pack" text NOT NULL,
 	"started_at" timestamp with time zone NOT NULL,
+	"charging_at" timestamp with time zone,
 	"outcome" "checkout_outcome",
 	"closed_at" timestamp with time zone,
 	CONSTRAINT "top_ups_closed_with_outcome" CHECK (("top_ups"."outcome" is null) = ("top_ups"."closed_at" is null))

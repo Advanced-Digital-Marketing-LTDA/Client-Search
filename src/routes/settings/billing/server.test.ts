@@ -185,12 +185,12 @@ describe('automatic top-up', () => {
     expect(await page(user)).toMatchObject({ topUp: { on: false, below: 1_500, refusedAt: null } });
   });
 
-  it('says a card is not saved when Stripe cannot tell', async () => {
+  it('says a card may be saved when Stripe cannot tell, for top-up turns on once it can', async () => {
     const user = await withCredits();
     const back = await savingCard(user, true);
     const [checkout] = await app.connection.db.select().from(checkouts).where(and(eq(checkouts.workspaceId, user.workspaceId), eq(checkouts.product, 'card')));
     service.answer(`/v1/checkout/sessions/${checkout!.sessionId}`, { status: 400, body: { error: { type: 'invalid_request_error', message: 'no' } } });
-    expect(await page(user, back)).toMatchObject({ checkout: 'no-card', topUp: { on: false } });
+    expect(await page(user, back)).toMatchObject({ checkout: 'card-unknown', topUp: { on: false } });
   });
 
   it('refuses a pack, a number of credits or a number of packs that makes no sense, keeping what was typed', async () => {
@@ -212,6 +212,16 @@ describe('automatic top-up', () => {
       expect(await press('topUp', user, typed)).toEqual({ failure: { status: 400, data: { errors, values: typed } } });
     }
     expect(await page(user)).toMatchObject({ customer: false, topUp: null });
+  });
+
+  it('can be turned off however often the user pressed the other buttons', async () => {
+    const user = await withCredits();
+    await page(user, await savingCard(user, true));
+    await app.connection.db.update(billingAccounts).set({ customerId: 'cus_gone' }).where(eq(billingAccounts.workspaceId, user.workspaceId));
+    for (let time = 0; time < LIMITS.billing.max; time += 1) await press('manage', user);
+    expect(await press('topUp', user, form)).toMatchObject({ failure: { status: 429 } });
+    expect(await press('stopTopUp', user)).toEqual({ data: { saved: true } });
+    expect(await page(user)).toMatchObject({ topUp: { on: false } });
   });
 
   it('is refused on the lifetime plan', async () => {

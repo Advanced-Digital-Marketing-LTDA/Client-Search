@@ -4,13 +4,13 @@ import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { accountOf, subscribed, waitForCredits } from '#lib/server/billing/accounts.js';
 import { CHECKOUT_PARAM, checkoutOf, settleCheckout, startCheckout, type Checkout, type CheckoutStart } from '#lib/server/billing/checkouts.js';
-import { creditsLeft, grantsOf, lockCredits } from '#lib/server/billing/credits.js';
+import { creditsLeft, grantsOf } from '#lib/server/billing/credits.js';
 import { placesFor } from '#lib/server/billing/lifetime.js';
 import { openPortal } from '#lib/server/billing/portal.js';
 import { PACK_IDS, PRODUCT_IDS, PRODUCTS, PriceUnfit } from '#lib/server/billing/products.js';
 import { StripeFailed } from '#lib/server/billing/stripe.js';
 import { saveTopUp } from '#lib/server/billing/top-up-settings.js';
-import { stopTopUps, topUpOf } from '#lib/server/billing/top-ups.js';
+import { topUpOf, turnOffTopUps } from '#lib/server/billing/top-ups.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { fieldError, formError, readForm, type FormFailure } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
@@ -21,7 +21,7 @@ import type { Actions, PageServerLoad } from './$types';
 type Billing = NonNullable<ReturnType<typeof appServices>['billing']>;
 
 /** How the checkout the user comes back from went, after giving the workspace what it paid for, or whether it saved their card. Null when the page was opened without one. */
-async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | 'card' | 'no-card' | NonNullable<Checkout['outcome']> | null> {
+async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<'open' | 'unknown' | 'card' | 'card-unknown' | 'no-card' | NonNullable<Checkout['outcome']> | null> {
   const { log } = event.locals;
   const id = event.url.searchParams.get(CHECKOUT_PARAM);
   if (id === null) return null;
@@ -39,7 +39,7 @@ async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedW
   } catch (err) {
     if (!(err instanceof StripeFailed)) throw err;
     log.error({ err, checkoutId: checkout.id }, 'Checkout come back from could not be looked up');
-    return checkout.product === 'card' ? 'no-card' : 'unknown';
+    return checkout.product === 'card' ? 'card-unknown' : 'unknown';
   }
 }
 
@@ -143,14 +143,12 @@ export const actions: Actions = {
       if (saved === 'on') return { saved: true };
       return saved instanceof URL ? saved : formError(409, NOT_OPENED[saved]);
     }),
-  stopTopUp: event =>
-    toStripe(event, async (_billing, workspace) => {
-      await webDatabase().db.transaction(async tx => {
-        await lockCredits(tx, workspace.id);
-        await stopTopUps(tx, event.locals.log, workspace.id, 'its user turned it off');
-      });
-      return { saved: true };
-    }),
+  // Asks nothing of Stripe, so no one who pressed the other buttons too often is kept from stopping what charges them.
+  stopTopUp: async event => {
+    const { id } = await ownWorkspace(event, 'plan and credits');
+    await turnOffTopUps(webDatabase().db, event.locals.log, id, 'its user turned it off');
+    return { saved: true };
+  },
   manage: event =>
     toStripe(event, async ({ ask }, workspace) => {
       const account = await accountOf(webDatabase().db, workspace.id);
