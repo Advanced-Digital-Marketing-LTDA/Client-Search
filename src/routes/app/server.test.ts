@@ -135,8 +135,8 @@ describe('the list of finds', () => {
     expect(email).toBe(user.email);
     expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
     expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0 });
-    const [link] = await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted));
-    expect(inbox!.finds[2]).toEqual({ id: posted, url: link!.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
+    const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
+    expect(inbox!.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
     expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
     expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
   });
@@ -164,7 +164,7 @@ describe('the list of finds', () => {
     const byStatus = Object.fromEntries(await Promise.all((['new', 'opened', 'contacted', 'won', 'lost', 'hidden'] as const).map(async status => [status, await addFind(user, { status })]))) as Record<FindStatus, string>;
     const { hidden, ...others } = byStatus;
     expect(new Set(await idsOf(user))).toEqual(new Set(Object.values(others)));
-    for (const status of ['new', 'won', 'lost', 'hidden'] as const) expect(await idsOf(user, `show=${status}`)).toEqual([byStatus[status]]);
+    for (const [status, id] of Object.entries(byStatus).filter(([status]) => !['opened', 'contacted'].includes(status))) expect(await idsOf(user, `show=${status}`)).toEqual([id]);
     await db().update(workspaceFinds).set({ savedAt: new Date(2) }).where(eq(workspaceFinds.findId, byStatus.new));
     await db().update(workspaceFinds).set({ savedAt: new Date(1) }).where(eq(workspaceFinds.findId, hidden));
     expect(await idsOf(user, 'show=saved')).toEqual([byStatus.new, hidden]);
@@ -473,8 +473,9 @@ describe('marking a find done', () => {
     const id = await addFind(user);
     const client = await addClient(user);
     await done(user, id, { client });
+    const day = expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/);
     expect(await deleteClient(app.connection.db, quiet(), { workspaceId: await workspaceIdOf(user), clientId: client })).toBe(true);
-    expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null }]);
+    expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null, day }]);
   });
 });
 
