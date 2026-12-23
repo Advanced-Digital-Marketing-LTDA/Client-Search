@@ -71,16 +71,21 @@ Coolify tells the team when a backup fails, so turn on one of its notification c
 
 Coolify's **Import backup** button makes the superuser the owner of every table. ClientSearch then cannot read its data or apply migrations. Restore as the owner role instead, which gives both roles their privileges again.
 
-**For a drill**, use a new database in Coolify, with SSL as in step 1. Do it before launch and every three months: a backup that was never restored is not known to work.
+Setup and migrations run in a container of their own, so they work while the web server is stopped and never touch its database. On the server, write the new database's three URLs to a file `restore.env`, one `NAME=value` a line with no quotes: `DATABASE_SETUP_URL` from its Internal URL, `MIGRATION_DATABASE_URL` and `DATABASE_URL`, built as [DATABASE.md](DATABASE.md#first-setup-in-coolify), step 4, says. Then, with the web server's image (`docker images`) and the network of the new database (`docker inspect`), define:
 
-1. In a terminal in the web server's container, set the same three URLs for the new database, with `DATABASE_SETUP_URL` from its Internal URL, and make its roles:
+```sh
+chmod 600 restore.env
+clientsearch() {
+  docker run --rm --network <network> --env-file restore.env \
+    --volume /data/coolify/ssl/coolify-ca.crt:/etc/ssl/certs/coolify-ca.crt:ro <image> node "build/cli/$1.js"
+}
+```
 
-   ```sh
-   export DATABASE_SETUP_URL='...' MIGRATION_DATABASE_URL='...' DATABASE_URL='...'
-   npm run db:setup
-   ```
+### Restore into a new database
 
-2. Download the newest backup from the bucket to the server. In the server's terminal, with the new database's container name:
+1. In Coolify, make a new database as in [step 1](#1-database), of the same Postgres version, and write `restore.env` for it.
+2. Run `clientsearch setup-database`, which makes its roles.
+3. Download the backup from the bucket to the server, and load it with the new database's container name:
 
    ```sh
    docker exec -i <container> pg_restore --username postgres --dbname clientsearch \
@@ -88,21 +93,29 @@ Coolify's **Import backup** button makes the superuser the owner of every table.
    ```
 
    It prints nothing when all went well. One error undoes it all.
-3. Back in the web server's container, run `npm run db:migrate`. It ends with `Migrations up to date`, which shows that the owner role has its tables.
-4. Count what came back, as the app role:
+4. Run `clientsearch migrate`. It ends with `Migrations up to date`, which shows that the owner role has its tables.
+5. As the app role, look at what came back:
 
    ```sh
-   docker exec -it <container> psql --username postgres --dbname clientsearch \
-     --command 'set role clientsearch_app' --command 'select count(*), max(created_at) from users'
+   docker exec -i <container> psql --username postgres --dbname clientsearch \
+     --command 'set role clientsearch_app' --command 'select count(*) from users' --command 'select max(created_at) from jobs'
    ```
 
-   The newest account should be about as old as the backup.
-5. Delete the downloaded file and the new database. Write down the date, how long it took and which backup it was.
+   The worker queues a job every few minutes, so the newest job is about as old as the backup.
 
-**For real**, do the same, and then:
+### The drill
 
-1. Stop the web server and the worker first, so nothing is written meanwhile, and take one more backup of the damaged database if it still answers.
-2. Point both applications' URLs at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy).
-3. Accounts deleted since the backup are back. The web server's log has an `Account deleted` line with the `userId` of each. Delete each one's workspaces and account again, as the owner role: `delete from workspaces where id in (select workspace_id from memberships where user_id = '<userId>' and role = 'owner'); delete from users where id = '<userId>';`
-4. What was paid since the backup is not known to the app. In Stripe, under Developers, Webhooks, send the `invoice.paid` and `customer.subscription` events since then again, which gives those months back. The app has no record of the checkouts of packs and lifetime plans since then, so refund those payments in Stripe and tell their buyers.
-5. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
+A backup that was never restored is not known to work. Before launch and every three months, restore the newest one into a new database. Write down the date, how long it took and which backup it was. Then delete that database, the downloaded file and `restore.env`.
+
+### After a loss
+
+1. Stop the worker and the web server, so nothing is written meanwhile. Save the web server's log first, since stopping deletes it.
+2. If the damaged database still answers, back it up once more, and list the accounts deleted since the backup you will restore: `select details->>'userId', created_at from security_events where event = 'account_deleted' and succeeded order by created_at desc`. If it does not, the saved log has an `Account deleted` line with the `userId` of each.
+3. [Restore into a new database](#restore-into-a-new-database).
+4. Delete those accounts again, before the worker can send them anything. As `clientsearch_owner`, for each: `delete from workspaces where id in (select workspace_id from memberships where user_id = '<userId>' and role = 'owner'); delete from users where id = '<userId>';`
+5. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
+6. Give the new database its own [backup schedule](#5-backups). It has none until you do.
+7. On the hosted service, go through Stripe from the backup's time on:
+   - Under Developers, Webhooks, send these events again: `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`. Customers the backup knows get their months back, and what was refunded is taken back again.
+   - The app has no record of the packs, lifetime plans and first monthly plans bought since. Cancel those subscriptions and refund those payments in Stripe, and tell their buyers.
+8. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
