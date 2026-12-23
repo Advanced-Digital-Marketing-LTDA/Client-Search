@@ -9,7 +9,7 @@
 
 <p class="muted"><strong>Score {find.score}</strong> · {[KIND_NAMES[find.kind], find.site, age, find.location, find.budget].filter(Boolean).join(' · ')}</p>
 {#if find.title !== null}<p>{find.summary}</p>{/if}
-<p class="muted">{STATUS_NAMES[find.status]}{find.saved ? ' · Saved' : ''}{find.search ? ` · From ${find.search}` : ''}</p>
+<p class="muted">{STATUS_NAMES[find.status]}{find.done ? ' · Done' : ''}{find.saved ? ' · Saved' : ''}{find.search ? ` · From ${find.search}` : ''}</p>
 
 <style>
   p { margin: 0; overflow-wrap: anywhere; }

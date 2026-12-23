@@ -574,6 +574,32 @@ export const clientTasks = pgTable(
   ]
 );
 
+/** What a user did on a post: a comment, a bid, a reply, a private message or a post of their own. */
+export const actionType = pgEnum('action_type', ['comment', 'bid', 'reply', 'message', 'post']);
+
+/** What a user did about a find, once they marked it done, which keeps the find until they undo it. */
+export const actions = pgTable(
+  'actions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    findId: uuid('find_id').notNull(),
+    /** The client it was done for; null for none, and once that client is deleted. */
+    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    type: actionType('type').notNull(),
+    doneAt: timestamp('done_at', { withTimezone: true }).notNull(),
+    /** The date it was done in its client's time zone; null when it was for none. It stays once that client is deleted. */
+    day: date('day', { mode: 'string' }),
+    /** The link to the user's own comment, bid or post, when they gave it. */
+    ownUrl: text('own_url')
+  },
+  table => [
+    unique('actions_workspace_find_unique').on(table.workspaceId, table.findId),
+    index('actions_client_day_idx').on(table.clientId, table.day),
+    foreignKey({ name: 'actions_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade')
+  ]
+);
+
 /**
  * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
  * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs

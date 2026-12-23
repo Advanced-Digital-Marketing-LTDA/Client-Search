@@ -10,7 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, billingAccounts, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -163,7 +163,7 @@ describe('accountExport', () => {
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
           clients: [], clientDays: [],
-          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
+          finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
             { amount: 2000, reason: 'monthly plan', expiresAt: now, createdAt: granted },
@@ -215,7 +215,7 @@ describe('accountExport', () => {
     expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }] });
   });
 
-  it('holds the clients of its workspaces with their days, tasks and searches, and none of another’s', async () => {
+  it('holds the clients of its workspaces with their days, tasks, searches and what was done for them, and none of another’s', async () => {
     const now = new Date('2026-12-22T12:00:00.000Z');
     const [mine, theirs] = [await newOwner(db), await newOwner(db)];
     const find = await newFind(db);
@@ -225,11 +225,13 @@ describe('accountExport', () => {
       await db.insert(clientDays).values({ clientId: client!.id, day: '2026-12-21', wanted: 2, picked: 1 });
       await db.insert(workspaceFinds).values({ workspaceId, findId: find.id });
       await db.insert(clientTasks).values({ workspaceId, findId: find.id, clientId: client!.id, day: '2026-12-21' });
+      const [other] = await db.insert(clients).values({ ...fields, createdAt: new Date(now.getTime() + 1), workspaceId, name: `${name} Spas`, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
+      await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', clientId: other!.id, ownUrl: `https://${name.toLowerCase()}.example/bid`, doneAt: now, day: '2026-12-22' });
       await db.insert(searches).values({ workspaceId, clientId: client!.id, name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now });
     }
     const [user] = await db.select().from(users).where(eq(users.id, mine.userId));
     const { workspaces: held } = await accountExport(deps(captureLogs(), now), user!);
-    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21' }] }]);
+    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }, { name: 'Acme Spas' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme Spas', ownUrl: 'https://acme.example/bid' }] }]);
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {
@@ -557,6 +559,7 @@ describe('deleteAccount', () => {
     const workspaceId = await workspaceOf(user);
     const find = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: find.id, savedAt: new Date() });
+    await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', ownUrl: 'https://acme.example/bid', doneAt: new Date() });
     await db.insert(providerKeys).values({ workspaceId, provider: 'exa', sealed: Buffer.from('sealed'), savedAt: new Date() });
     await createSession(db, captureLogs().logger, user.id, 'signed_in', new Date());
     await issueEmailToken(db, captureLogs().logger, { purpose: 'sign_in', email: user.email, userId: null }, new Date());
@@ -569,6 +572,7 @@ describe('deleteAccount', () => {
     expect(await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))).toEqual([]);
     expect(await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload} -> 'customerIds' ? ${customerId}`))).toEqual([{ payload: { customerIds: [customerId], sessionIds: [], topUps: [] } }]);
     expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([]);
+    expect(await db.select().from(actions).where(eq(actions.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);
     expect(await db.select().from(emailTokens).where(eq(emailTokens.email, user.email))).toEqual([]);

@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, billingAccounts, businessProfiles, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -44,9 +44,10 @@ const rowsOf = <T extends { workspaceId: string }>(rows: readonly T[], workspace
 
 // A find can be told of once on each channel.
 const [pushFinds, pushes] = [alias(notificationFinds, 'push_finds'), alias(notifications, 'pushes')];
+const actionClients = alias(clients, 'action_clients');
 const [telegramFinds, telegrams] = [alias(notificationFinds, 'telegram_finds'), alias(notifications, 'telegrams')];
 
-/** The finds of the given workspaces, each with its score, its reply idea, when its user was told of it and the client and day it was a sales task for. */
+/** The finds of the given workspaces, each with its score, its reply idea, when its user was told of it, the client and day it was a sales task for and what they did about it. */
 const findsOf = (db: Queryable, workspaceIds: string[]) =>
   db
     .select({
@@ -74,7 +75,11 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
       notifiedAt: pushes.sentAt,
       sentToTelegramAt: telegrams.sentAt,
       taskFor: clients.name,
-      taskDay: clientTasks.day
+      taskDay: clientTasks.day,
+      doneAt: actions.doneAt,
+      doneAs: actions.type,
+      doneFor: actionClients.name,
+      ownUrl: actions.ownUrl
     })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
@@ -88,6 +93,8 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
     .leftJoin(telegrams, eq(telegrams.id, telegramFinds.notificationId))
     .leftJoin(clientTasks, and(eq(clientTasks.workspaceId, workspaceFinds.workspaceId), eq(clientTasks.findId, workspaceFinds.findId)))
     .leftJoin(clients, eq(clients.id, clientTasks.clientId))
+    .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
+    .leftJoin(actionClients, eq(actionClients.id, actions.clientId))
     .where(inArray(workspaceFinds.workspaceId, workspaceIds))
     .orderBy(asc(finds.firstSeenAt));
 

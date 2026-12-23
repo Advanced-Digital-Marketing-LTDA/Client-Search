@@ -10,11 +10,11 @@
   let { data, form } = $props();
   let busy = $state(false);
   const inbox = $derived(data.inbox);
-  const LISTS = { inbox: 'Inbox', new: STATUS_NAMES.new, contacted: STATUS_NAMES.contacted, won: STATUS_NAMES.won, lost: STATUS_NAMES.lost, saved: 'Saved', hidden: STATUS_NAMES.hidden };
+  const LISTS = { inbox: 'Inbox', new: STATUS_NAMES.new, done: 'Done', won: STATUS_NAMES.won, lost: STATUS_NAMES.lost, saved: 'Saved', hidden: STATUS_NAMES.hidden };
   const EMPTY: Record<FindQuery['show'], string> = {
     inbox: 'No finds yet. Your searches add them here as they run.',
     new: 'Nothing new. Finds you have not opened yet show here.',
-    contacted: 'None contacted yet. Open a find and set where it stands.',
+    done: 'None done yet. Once you comment, bid or write to someone, open the find and mark it done.',
     won: 'None won yet. Open a find and set where it stands.',
     lost: 'None lost. Open a find to set where it stands.',
     saved: 'None saved yet. Save a find to keep it.',
@@ -115,6 +115,7 @@
             <FindFacts {find} now={inbox.now} />
             <div class="actions">
               <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post on {find.site}: {nameOf(find)}">Open post on {find.site}</a>
+              {#if !find.done}<a class="button" href="{resolve('/app/finds/[id]', { id: find.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {nameOf(find)}">Mark done</a>{/if}
               {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
               {#if find.status === 'hidden'}{@render press('unhide', 'Unhide', find)}{:else}{@render press('hide', 'Hide', find)}{/if}
             </div>
@@ -140,7 +141,7 @@
         {#if inbox.more}<a class="button" href={listed({ page: inbox.query.page + 1 })}>Older finds</a>{/if}
       </nav>
     {/if}
-    <p class="muted">A saved find stays until you unsave it. Any other is deleted 90 days after ClientSearch first found it.</p>
+    <p class="muted">A find stays while it is saved or marked done. Any other is deleted 90 days after ClientSearch first found it.</p>
   {/if}
 </main>
 

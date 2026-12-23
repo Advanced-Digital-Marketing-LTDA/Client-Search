@@ -4,12 +4,12 @@ import { z } from 'zod';
 import { FIND_TYPES } from './ai/find-types.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
+import { actions, clientTasks, DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
 
 export type FindStatus = (typeof findStatus.enumValues)[number];
 
 /** The lists of finds: the inbox, which leaves out hidden ones, the finds of one status, and the saved ones. */
-export const LISTS = ['inbox', 'new', 'contacted', 'won', 'lost', 'saved', 'hidden'] as const;
+export const LISTS = ['inbox', 'new', 'done', 'won', 'lost', 'saved', 'hidden'] as const;
 /** The lowest scores the list can be narrowed to. */
 export const SCORES = ['0', '50', '70', '80', '90'] as const;
 /** How many finds a page of the list holds. */
@@ -26,15 +26,20 @@ export const findQuery = z.object({
 });
 export type FindQuery = z.infer<typeof findQuery>;
 
+/** Whether the user marked a find done. */
+const done = sql<boolean>`exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId})`;
+
 /**
  * Whether a find scores high enough for the search that brought it. A find its user saved or acted on stays in its
  * lists whatever it scored, and one whose search was deleted needs the score a new search starts with.
  */
-export const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
+export const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${done} or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
 
 /** The finds of a list, whatever they score. */
 function listed({ show }: FindQuery): SQL {
   if (show === 'inbox') return sql`${workspaceFinds.status} <> 'hidden'`;
+  // Finds marked as contacted before they could be marked done count as done too.
+  if (show === 'done') return sql`${workspaceFinds.status} <> 'hidden' and (${done} or ${workspaceFinds.status} = 'contacted')`;
   return show === 'saved' ? sql`${workspaceFinds.savedAt} is not null` : eq(workspaceFinds.status, show);
 }
 
@@ -53,6 +58,7 @@ export const shown = {
   budget: findScores.budget,
   status: workspaceFinds.status,
   saved: sql<boolean>`${workspaceFinds.savedAt} is not null`,
+  done,
   search: searches.name
 };
 
@@ -88,17 +94,19 @@ function changed(logger: Logger, workspaceId: string, findId: string, change: st
   return rows.length > 0;
 }
 
-/** A workspace's find with its user's notes, their mark for the search that brought it and its reply idea, marked as opened when it was new, or null when the workspace has no such find. */
+/** A workspace's find with its user's notes, what they did about it, the client it is for, their mark for the search that brought it and its reply idea, marked as opened when it was new, or null when the workspace has no such find. */
 export async function openFind(db: Database, logger: Logger, workspaceId: string, findId: string, now: Date) {
   const opened = await db.update(workspaceFinds).set({ status: 'opened', updatedAt: now }).where(and(isOf(workspaceId, findId), eq(workspaceFinds.status, 'new'))).returning({ findId: workspaceFinds.findId });
   const [find] = await db
-    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents, relevant: findRatings.relevant, reply: replyIdeas.text })
+    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents, relevant: findRatings.relevant, reply: replyIdeas.text, action: { type: actions.type, clientId: actions.clientId, ownUrl: actions.ownUrl, doneAt: actions.doneAt }, forClient: sql<string | null>`coalesce(${clientTasks.clientId}, ${searches.clientId})` })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
     .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
     .leftJoin(findRatings, and(eq(findRatings.searchId, workspaceFinds.searchId), eq(findRatings.findId, workspaceFinds.findId)))
     .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
+    .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
+    .leftJoin(clientTasks, and(eq(clientTasks.workspaceId, workspaceFinds.workspaceId), eq(clientTasks.findId, workspaceFinds.findId)))
     .where(isOf(workspaceId, findId));
   logger.debug({ workspaceId, findId, found: find !== undefined, wasNew: opened.length > 0 }, 'Find opened');
   return find ?? null;

@@ -1,12 +1,13 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
+import { actionForm, markDone } from './actions.js';
 import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
 import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
-import { formError } from './forms.js';
+import { fieldError, formError, readForm } from './forms.js';
 import { keepFind, markFind, searchThatFound, unhideFind } from './finds.js';
 import { limitForm, LIMITS } from './limits.js';
 import { rateFind } from './runner/scoring.js';
@@ -31,7 +32,7 @@ const GONE = 'That find is not there any more.';
 export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange, gone = GONE) {
   const workspace = await ownWorkspace(event, 'finds');
   if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) {
-    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find, or not the search a mark needs');
+    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find, or it was not marked done, or the search a mark needs is gone');
     return formError(404, gone);
   }
   return { did };
@@ -44,6 +45,18 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
     return searchId !== null && rateFind(db, logger, workspaceId, { searchId, findId, relevant }, now);
   };
   return changeFind(event, findId, relevant ? 'relevant' : 'irrelevant', rate, 'That find, or the search that brought it, is not there any more.');
+}
+
+/** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. */
+export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
+  const workspace = await ownWorkspace(event, 'finds');
+  const form = await readForm(event.request, actionForm);
+  if (!form.ok) return form.failure;
+  const { type, client, link } = form.data;
+  const marked = await markDone({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, { workspaceId: workspace.id, findId }, { type, clientId: client, ownUrl: link });
+  if (marked === 'done') return { did: 'done' as const };
+  event.locals.log.warn({ workspaceId: workspace.id, findId, clientId: client, why: marked }, 'Find not marked done');
+  return marked === 'no-client' ? fieldError(409, 'client', 'That client is not there any more. Reload the page and pick another.', { type, link: link ?? '' }) : formError(404, GONE);
 }
 
 /** What the user is told when a find gets no reply idea. */
