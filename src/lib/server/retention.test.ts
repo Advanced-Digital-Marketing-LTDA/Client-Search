@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, inject, it } from 'vitest';
-import { markDone } from './actions.js';
+import { markDone, undoDone } from './actions.js';
 import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
@@ -98,7 +98,6 @@ describe('sweepRetention', () => {
     const savedSomewhere = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS, 1) });
     const unsavedOnly = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 30) });
     const heldByNobody = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
-    const markedDone = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 2) });
     const atCutoff = await newFind(db, { firstSeenAt: findCutoff });
     const recent = await newFind(db, { firstSeenAt: daysBefore(10) });
     await db.insert(workspaceFinds).values([
@@ -106,12 +105,8 @@ describe('sweepRetention', () => {
       { workspaceId: second.id, findId: savedSomewhere.id, savedAt: daysBefore(UNSAVED_FIND_DAYS + 5) },
       { workspaceId: first.id, findId: unsavedOnly.id, status: 'won' },
       { workspaceId: first.id, findId: atCutoff.id },
-      { workspaceId: first.id, findId: markedDone.id },
       { workspaceId: first.id, findId: recent.id }
     ]);
-    // Done in the workspace that saved it, which keeps no other's copy.
-    const done = { type: 'bid', doneAt: daysBefore(100) } as const;
-    await db.insert(actions).values([{ ...done, workspaceId: first.id, findId: markedDone.id }, { ...done, workspaceId: second.id, findId: savedSomewhere.id }]);
     const [rating] = await db.insert(searches).values({ workspaceId: first.id, name: 'Pools', offer: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: NOW }).returning();
     const scoredFinds = [unsavedOnly.id, recent.id];
     await db.insert(findScores).values(scoredFinds.map(findId => ({ workspaceId: first.id, findId, type: 'request' as const, intent: 80, summary: 'Wants a pool.', scoredAt: daysBefore(100) })));
@@ -152,14 +147,14 @@ describe('sweepRetention', () => {
     expect(await db.select({ workerId: workerHeartbeats.workerId }).from(workerHeartbeats).where(inArray(workerHeartbeats.workerId, [`silent-${user.id}`, `recent-${user.id}`]))).toEqual([{ workerId: `recent-${user.id}` }]);
 
     const held = await db.select({ workspaceId: workspaceFinds.workspaceId, findId: workspaceFinds.findId }).from(workspaceFinds).where(inArray(workspaceFinds.workspaceId, [first.id, second.id]));
-    expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${markedDone.id}`, `first:${recent.id}`]));
+    expect(new Set(held.map(row => `${row.workspaceId === first.id ? 'first' : 'second'}:${row.findId}`))).toEqual(new Set([`second:${savedSomewhere.id}`, `first:${atCutoff.id}`, `first:${recent.id}`]));
     // What Claude said of a find and how it was rated go with it.
     expect(await db.select({ findId: findScores.findId }).from(findScores).where(eq(findScores.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     expect(await db.select({ findId: findRatings.findId }).from(findRatings).where(eq(findRatings.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     // So does the record of an email that told of it, once it told of no other.
     expect(new Set(ids(await db.select({ id: notifications.id }).from(notifications).where(eq(notifications.workspaceId, first.id))))).toEqual(new Set([someLeft!.id, justMade!.id]));
-    const all = [savedSomewhere, unsavedOnly, heldByNobody, markedDone, atCutoff, recent];
-    expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, markedDone.id, atCutoff.id, recent.id]));
+    const all = [savedSomewhere, unsavedOnly, heldByNobody, atCutoff, recent];
+    expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, atCutoff.id, recent.id]));
     const expired = await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, all.map(find => find.urlHash)));
     expect(new Set(expired.map(row => row.urlHash))).toEqual(new Set([unsavedOnly.urlHash, heldByNobody.urlHash]));
     expect(expired.map(row => row.expiredAt)).toEqual([NOW, NOW]);
@@ -173,6 +168,17 @@ describe('sweepRetention', () => {
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
+  });
+
+  it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
+    const [marker, other] = [await newWorkspace(db), await newWorkspace(db)];
+    const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
+    await db.insert(workspaceFinds).values([marker, other].map(({ id: workspaceId }) => ({ workspaceId, findId })));
+    await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
+    expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
+    expect(await undoDone(db, quiet(), { workspaceId: marker.id, findId })).toBe('undone');
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
   });
 
   it('keeps a find that is being marked done while it runs', async () => {

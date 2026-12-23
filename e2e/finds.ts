@@ -5,6 +5,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
+import { single } from '../src/lib/server/db/rows.js';
 import { actions, clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, searchUsageDays, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import type { FindStatus } from '../src/lib/server/finds.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
@@ -127,14 +128,14 @@ export async function sendAlerts(email: string): Promise<void> {
  */
 export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', subreddit }: { emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string } = {}): Promise<string[]> {
   return inWorkspaceOf(email, async (db, owned) => {
-    const [search] = await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id });
+    const search = single(await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id }));
     const links: string[] = [];
     for (const [at, title] of titles.entries()) {
       const { id, url } = await newFind(db);
       const link = subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${id}/` : url;
       const communityIn = await joinCommunities(db, captureLogs().logger, [{ url: link, site: 'reddit', workspaceIds: [owned.workspaceId] }]);
       await db.update(finds).set({ url: link, title, publishedAt: new Date(Date.now() - (at + 1) * 3_600_000) }).where(eq(finds.id, id));
-      await db.insert(workspaceFinds).values({ ...owned, findId: id, searchId: search!.id, status, communityId: communityIn(owned.workspaceId, { url: link, site: 'reddit' }) });
+      await db.insert(workspaceFinds).values({ ...owned, findId: id, searchId: search.id, status, communityId: communityIn(owned.workspaceId, { url: link, site: 'reddit' }) });
       await db.insert(findScores).values({ ...owned, findId: id, type: 'request', intent: 90 - at, summary: 'Wants a pool built.', location: 'Austin', budget: '$50,000', scoredAt: new Date() });
       links.push(link);
     }
