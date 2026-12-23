@@ -32,7 +32,7 @@ const GONE = 'That find is not there any more.';
 export async function changeFind<T extends string>(event: Pick<RequestEvent, 'locals'>, findId: string, did: T, change: FindChange, gone = GONE) {
   const workspace = await ownWorkspace(event, 'finds');
   if (!(await change(webDatabase().db, event.locals.log, workspace.id, findId, new Date()))) {
-    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find, or not the search a mark needs');
+    event.locals.log.warn({ workspaceId: workspace.id, findId, change: did }, 'Find not changed: the workspace has no such find, or it was not marked done, or the search a mark needs is gone');
     return formError(404, gone);
   }
   return { did };
