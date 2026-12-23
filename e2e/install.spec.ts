@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures.js';
 import { hosted } from './hosted.js';
 
-test('a visitor learns how to get the app, which the browser can install, and signs in to turn notifications on', async ({ page }) => {
+test('a visitor learns how to get the app, which the browser can install, and is asked to sign in before turning notifications on', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Get the app for your phone' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Get the app' })).toBeVisible();
