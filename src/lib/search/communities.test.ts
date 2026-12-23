@@ -22,6 +22,11 @@ describe('communityKey', () => {
     // A pitch is expected here.
     ['https://www.linkedin.com/jobs/view/123', 'web', null],
     ['https://news.ycombinator.com/jobs', 'web', null],
+    ['https://x.com/jobs/123', 'web', null],
+    // Of users and questions whose names start like that, not job ads.
+    ['https://x.com/jobsana/status/1', 'x', 'x.com'],
+    ['https://x.com/jobs/status/1', 'x', 'x.com'],
+    ['https://www.quora.com/jobs-for-pool-builders', 'forums', 'quora.com'],
     ['https://www.upwork.com/jobs/1', 'upwork', null],
     ['https://weworkremotely.com/remote-jobs/1', 'jobBoards', null],
     ['https://mastodon.example/@ana/1', 'web', null],

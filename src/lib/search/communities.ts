@@ -36,8 +36,8 @@ const WHOLE = [
 
 /** A group's name as the grouped sites write it. A subreddit called u_ and a name is one user's own page. */
 const GROUP_NAME = /^(?!u_)[\w.-]{1,100}$/;
-/** Where the whole sites keep their job ads, on which a pitch is expected. */
-const JOBS = '/jobs';
+/** Where the whole sites keep their job ads, on which a pitch is expected; on X, /jobs/status/ holds the posts of a user called jobs. */
+const JOBS = /^\/jobs(?:$|\/(?!status\/))/;
 
 const isOn = (url: URL, domain: string) => onFilter(url, { domain, path: null });
 
@@ -55,7 +55,7 @@ export function communityKey({ url: link, site }: { url: string; site: string })
     return GROUP_NAME.test(name) ? `${domain}${start}${name}` : null;
   }
   const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));
-  if (whole) return url.pathname.startsWith(JOBS) ? null : whole.domains[0];
+  if (whole) return JOBS.test(url.pathname) ? null : whole.domains[0];
   return site === 'mastodon' ? url.hostname : null;
 }
 
