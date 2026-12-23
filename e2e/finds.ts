@@ -5,7 +5,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { actions, clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { actions, clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, searchUsageDays, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import type { FindStatus } from '../src/lib/server/finds.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
@@ -51,11 +51,13 @@ export async function overdraw(email: string, credits: number): Promise<void> {
   });
 }
 
-/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 3 credits each and wrote a reply idea so far this month. */
+/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 3 credits each and wrote a reply idea so far this month. One of those was for a search it deleted. */
 export async function useExa(email: string, calls: number): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
-    await db.insert(searches).values({ ...owned, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [{ provider: 'exa', sites: ['reddit'] }], lookBack: '24h', frequency: '1d' });
-    await db.insert(usageDays).values({ ...owned, day: new Date().toISOString().slice(0, 10), provider: 'exa', calls, postsFetched: 0, credits: calls * 3 });
+    const [search] = await db.insert(searches).values({ ...owned, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [{ provider: 'exa', sites: ['reddit'] }], lookBack: '24h', frequency: '1d' }).returning({ id: searches.id });
+    const used = { day: new Date().toISOString().slice(0, 10), calls, postsFetched: 0, credits: calls * 3 };
+    await db.insert(usageDays).values({ ...owned, ...used, provider: 'exa' });
+    await db.insert(searchUsageDays).values({ ...used, searchId: search!.id, calls: calls - 1, credits: used.credits - 3 });
     await db.insert(creditEntries).values([{ ...owned, amount: 100, reason: 'test grant' }, { ...owned, amount: -calls * 3, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
   });
 }

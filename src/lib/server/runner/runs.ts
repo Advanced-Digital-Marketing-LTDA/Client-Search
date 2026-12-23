@@ -6,7 +6,7 @@ import { creditBalance, RUN_HOLD } from '../billing/credits.js';
 import type { Database, Queryable } from '../db/client.js';
 import { joinCommunities } from '../communities.js';
 import { single } from '../db/rows.js';
-import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
+import { creditEntries, finds, findScores, jobs, queries, queryRuns, searches, searchQueries, searchUsageDays, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
@@ -544,9 +544,9 @@ class RunLost extends Error {}
 
 /**
  * Locks the run and its workspaces, checks that it is still this attempt's to store, and returns those of its workspaces
- * that were not deleted meanwhile. Throws a RunLost, after logging it, when the run is no longer this attempt's.
+ * that were not deleted meanwhile, with the ids of the searches that still exist. Throws a RunLost, after logging it, when the run is no longer this attempt's.
  */
-async function stillOurs(tx: Queryable, { logger, run, holds }: Attempt, recipients: readonly Recipient[]): Promise<Recipient[]> {
+async function stillOurs(tx: Queryable, { logger, run, holds }: Attempt, recipients: readonly Recipient[]): Promise<{ staying: Recipient[]; searches: Set<string> }> {
   const kept = await keep(tx, recipients);
   const staying = recipients.filter(each => kept.workspaces.has(each.workspaceId));
   const [locked] = await tx.select({ status: queryRuns.status }).from(queryRuns).where(eq(queryRuns.id, run.id)).for('update');
@@ -561,7 +561,7 @@ async function stillOurs(tx: Queryable, { logger, run, holds }: Attempt, recipie
     logger.warn({ runId: run.id, holds: holds.length }, 'Run results not stored: another attempt took the run over');
     throw new RunLost(`run ${run.id} was taken over`);
   }
-  return staying;
+  return { staying, searches: kept.searches };
 }
 
 /** Stores and gives out some of a run's finds, and counts them on the run, so a later attempt knows of them. */
@@ -582,19 +582,26 @@ function checkLeftOut({ turnedDown, limited }: Scored, recipients: number, last:
   if (nobody || !last) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
 }
 
-/** Adds what a workspace searched to its usage of the day. */
-export async function countUsage(tx: Queryable, workspaceId: string, provider: SearchProviderId, { calls, postsFetched, credits }: { calls: number; postsFetched: number; credits: number }, now: Date): Promise<void> {
-  await tx
-    .insert(usageDays)
-    .values({ workspaceId, day: isoDay(now), provider, calls, postsFetched, credits })
-    .onConflictDoUpdate({
-      target: [usageDays.workspaceId, usageDays.day, usageDays.provider],
-      set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${credits}` }
-    });
+/** What a search on an engine took. */
+interface Used {
+  calls: number;
+  postsFetched: number;
+  credits: number;
 }
 
-/** Takes a run's credits from each of the workspaces and counts its usage. Free sources take no credits and make no paid calls, so they count none. */
-async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored, calls, postsFetched }: Results, staying: readonly Recipient[]): Promise<number> {
+/** What a day's row holds once this is added to it. */
+const addedTo = (day: typeof usageDays | typeof searchUsageDays, { calls, postsFetched, credits }: Used) => ({ calls: sql`${day.calls} + ${calls}`, postsFetched: sql`${day.postsFetched} + ${postsFetched}`, credits: sql`${day.credits} + ${credits}` });
+
+/** Adds what a workspace searched to its usage of the day. */
+export async function countUsage(tx: Queryable, workspaceId: string, provider: SearchProviderId, used: Used, now: Date): Promise<void> {
+  await tx
+    .insert(usageDays)
+    .values({ workspaceId, day: isoDay(now), provider, ...used })
+    .onConflictDoUpdate({ target: [usageDays.workspaceId, usageDays.day, usageDays.provider], set: addedTo(usageDays, used) });
+}
+
+/** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */
+async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored, calls, postsFetched }: Results, { staying, searches: existing }: Awaited<ReturnType<typeof stillOurs>>): Promise<number> {
   if (isFreeSource(provider)) return 0;
   // A run whose every new find went unscored, in this attempt and those before it, brought nothing, so it takes no credits.
   const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
@@ -602,7 +609,14 @@ async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored,
   for (const recipient of staying) {
     const charge = recipient.charged ? credits : 0;
     if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
-    await countUsage(tx, recipient.workspaceId, provider, { calls, postsFetched, credits: charge }, now);
+    const used = { calls, postsFetched, credits: charge };
+    await countUsage(tx, recipient.workspaceId, provider, used, now);
+    if (existing.has(recipient.searchId)) {
+      await tx
+        .insert(searchUsageDays)
+        .values({ searchId: recipient.searchId, day: isoDay(now), ...used })
+        .onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: addedTo(searchUsageDays, used) });
+    }
   }
   return credits;
 }
@@ -621,10 +635,11 @@ function leftOut({ scored, unread }: Results): string | null {
 /** Ends a run whose finds were given out: takes its credits, counts its usage and moves its query's coverage on. */
 async function endRun(tx: Queryable, results: Results): Promise<void> {
   const { logger, now, run, query, recipients, holds, scored, calls, postsFetched, unread } = results;
-  const staying = await stillOurs(tx, results, recipients);
-  if (staying.length < recipients.length) logger.info({ runId: run.id, deleted: recipients.length - staying.length }, 'Run left out workspaces deleted while its finds were fetched and scored');
+  const kept = await stillOurs(tx, results, recipients);
+  const deleted = recipients.length - kept.staying.length;
+  if (deleted > 0) logger.info({ runId: run.id, deleted }, 'Run left out workspaces deleted while its finds were fetched and scored');
   await releaseHolds(tx, run.id, holds);
-  const credits = await chargeRun(tx, results, staying);
+  const credits = await chargeRun(tx, results, kept);
   // The span is covered even where part of a free source went unread or some finds unscored, as each was logged; the
   // run records what.
   const error = leftOut(results);

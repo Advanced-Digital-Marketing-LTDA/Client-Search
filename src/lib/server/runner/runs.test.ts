@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
-import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
+import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, searchUsageDays, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
 import type { ClaimedJob } from '../jobs/queue.js';
@@ -86,6 +86,7 @@ const queriesOf = (searchId: string) => linkedQueries(searchId, false);
 /** The search's queries on the free sources. */
 const freeQueriesOf = (searchId: string) => linkedQueries(searchId, true);
 const runsOf = (queryId: string) => db.select().from(queryRuns).where(eq(queryRuns.queryId, queryId)).orderBy(asc(queryRuns.startedAt), asc(queryRuns.searchId));
+const usedBy = (searchId: string) => db.select().from(searchUsageDays).where(eq(searchUsageDays.searchId, searchId));
 const findsOf = (workspaceId: string) =>
   db
     .select({ url: finds.url, title: finds.title, snippet: finds.snippet, site: finds.site, searchId: workspaceFinds.searchId })
@@ -604,6 +605,7 @@ describe('runQuery', () => {
       expect(given[0]).toEqual({ url: 'https://www.reddit.com/r/pools/comments/a1/', title: 'Need a pool builder', snippet: null, site: 'reddit', searchId });
       expect(await creditBalance(db, workspaceId)).toBe(9);
       expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([{ workspaceId, day: ran.toISOString().slice(0, 10), provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 }]);
+      expect(await usedBy(searchId)).toEqual([{ searchId, day: ran.toISOString().slice(0, 10), calls: 1, postsFetched: 0, credits: 1 }]);
     }
     expect(await db.select().from(finds).where(eq(finds.urlHash, findLink(expired).urlHash))).toEqual([]);
     expect((await db.select().from(queries).where(eq(queries.id, query!.id)))[0]!.coveredUntil).toEqual(ran);
@@ -648,6 +650,7 @@ describe('runQuery', () => {
       expect(await creditBalance(db, workspaceId)).toBe(50 - 9 - 4);
       expect(await db.select().from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, scheduled.id)))).toEqual([expect.objectContaining({ amount: -4, reason: 'search run' })]);
       expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([{ workspaceId, day: '2026-12-21', provider: 'xai', calls: 2, postsFetched: 13, credits: 13 }]);
+      expect(await usedBy(searchId)).toEqual([{ searchId, day: '2026-12-21', calls: 2, postsFetched: 13, credits: 13 }]);
       expect(await findsOf(workspaceId)).toEqual([{ url: post, title: null, snippet: null, site: 'x', searchId }]);
     } finally {
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
@@ -795,6 +798,8 @@ describe('shared queries', () => {
     expect([await creditBalance(db, early), await creditBalance(db, late)]).toEqual([9, 8]);
     expect((await findsOf(late)).filter(find => find.url === url)).toEqual([expect.objectContaining({ searchId: lateSearch })]);
     expect(await db.select({ calls: usageDays.calls }).from(usageDays).where(eq(usageDays.workspaceId, late))).toEqual([{ calls: 2 }]);
+    // What the workspace's searches share counts on the first of them alone.
+    expect([await usedBy(earlySearch), await usedBy(lateSearch), await usedBy(twin)]).toMatchObject([[{ calls: 1, credits: 1 }], [{ calls: 2, credits: 2 }], []]);
   });
 
   it('makes a run for a workspace that holds exactly its fewest credits, and not for one a credit short', async () => {
@@ -966,6 +971,8 @@ describe('shared queries', () => {
       expect(claude.received().slice(-2).map(request => claudeRequest(request).context)).toEqual([expect.objectContaining(asked), expect.objectContaining(asked)]);
       expect(await findsOf(leaving)).toMatchObject([{ url, searchId: null }]);
       expect(await findsOf(staying)).toMatchObject([{ url, searchId: searchIds[1] }]);
+      expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, leaving))).toMatchObject([{ calls: 1, credits: 1 }]);
+      expect([await usedBy(searchIds[0]!), await usedBy(searchIds[1]!)]).toMatchObject([[], [{ calls: 1, credits: 1 }]]);
       for (const workspaceId of [leaving, staying]) expect(await creditBalance(db, workspaceId)).toBe(4);
     }
   });

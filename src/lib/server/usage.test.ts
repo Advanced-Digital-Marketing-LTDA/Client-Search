@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { REPLY_HOLD } from './billing/credits.js';
-import { creditEntries, searches, usageDays } from './db/schema.js';
+import { creditEntries, searches, searchUsageDays, usageDays } from './db/schema.js';
 import { FREQUENCIES, FREQUENCY_MS } from './runner/plan.js';
 import { appConnection } from './testing/database.js';
 import { newWorkspace } from './testing/finds.js';
@@ -16,7 +16,11 @@ const read = (workspaceId: string, now = NOW) => usageOf(db, captureLogs().logge
 type Day = typeof usageDays.$inferInsert;
 const use = (workspaceId: string, days: Omit<Day, 'workspaceId'>[]) => db.insert(usageDays).values(days.map(day => ({ workspaceId, ...day })));
 const search = (workspaceId: string, fields: Partial<typeof searches.$inferInsert> = {}) =>
-  db.insert(searches).values({ workspaceId, name: 'Pools', phrases: ['need a pool', 'pool builder'], exclusions: [], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1d', ...fields });
+  db
+    .insert(searches)
+    .values({ workspaceId, name: 'Pools', phrases: ['need a pool', 'pool builder'], exclusions: [], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1d', ...fields })
+    .returning({ id: searches.id })
+    .then(([saved]) => saved!.id);
 
 describe('usageOf', () => {
   it('adds up each engine’s days of this month in UTC, and the reply ideas written in it, of this workspace alone', async () => {
@@ -70,6 +74,33 @@ describe('usageOf', () => {
     expect(await read(weekly, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 9 }, credits: { expected: 17 } });
   });
 
+  it('splits this month between the searches that took it, and what deleted ones and searches for posts to answer took', async () => {
+    const [{ id }, { id: other }] = [await newWorkspace(db), await newWorkspace(db)];
+    const at = (minute: number) => ({ createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)) });
+    const first = await search(id, { name: 'First', ...at(1) });
+    // Its first phrase is the first search's too, so it is estimated and counted there.
+    const second = await search(id, { name: 'Second', phrases: ['Need a  pool', 'pool repair'], ...at(2) });
+    const paused = await search(id, { name: 'Paused', pausedAt: NOW, ...at(3) });
+    await search(id, { name: 'Never ran', pausedAt: NOW, ...at(4) });
+    const theirs = await search(other);
+    await db.insert(searchUsageDays).values([
+      { searchId: first, day: '2026-05-31', calls: 100, postsFetched: 0, credits: 100 },
+      { searchId: first, day: '2026-06-01', calls: 5, postsFetched: 0, credits: 5 },
+      { searchId: first, day: '2026-06-30', calls: 6, postsFetched: 2, credits: 8 },
+      { searchId: first, day: '2026-07-01', calls: 100, postsFetched: 0, credits: 100 },
+      { searchId: paused, day: '2026-06-02', calls: 3, postsFetched: 0, credits: 3 },
+      { searchId: theirs, day: '2026-06-02', calls: 50, postsFetched: 0, credits: 50 }
+    ]);
+    await use(id, [{ day: '2026-06-03', provider: 'perplexity', calls: 18, postsFetched: 2, credits: 21 }]);
+    const usage = await read(id, new Date('2026-06-30T12:00:00.000Z'));
+    expect(usage.bySearch).toEqual([
+      { id: first, name: 'First', paused: false, searches: 11, credits: 13, expected: 60 },
+      { id: second, name: 'Second', paused: false, searches: 0, credits: 0, expected: 30 },
+      { id: paused, name: 'Paused', paused: true, searches: 3, credits: 3, expected: 0 }
+    ]);
+    expect(usage.elsewhere).toEqual({ searches: 4, credits: 5 });
+  });
+
   it('counts what an engine it no longer has took, and says so in the logs', async () => {
     const { id } = await newWorkspace(db);
     await use(id, [
@@ -94,6 +125,7 @@ describe('usageOf', () => {
         const wanted = Math.round(list.filter(({ paused }) => !paused).reduce((sum, { phrases, frequency }) => sum + (phrases * (end - start)) / FREQUENCY_MS[frequency], 0));
         const usage = await read(id, new Date(start));
         expect([usage.searches.expected, usage.credits.expected]).toEqual([wanted, wanted]);
+        expect(usage.bySearch.reduce((sum, { expected }) => sum + expected, 0)).toBe(wanted);
         expect(usage.paused).toBe(list.filter(({ paused }) => paused).length);
       }),
       { numRuns: 25 }

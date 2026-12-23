@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -184,6 +184,12 @@ async function workspacesOf(db: Queryable, user: User) {
     .from(usageDays)
     .where(inArray(usageDays.workspaceId, workspaceIds))
     .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  const searchUsageRows = await db
+    .select({ workspaceId: searches.workspaceId, search: searches.name, day: searchUsageDays.day, calls: searchUsageDays.calls, postsFetched: searchUsageDays.postsFetched, credits: searchUsageDays.credits })
+    .from(searchUsageDays)
+    .innerJoin(searches, eq(searches.id, searchUsageDays.searchId))
+    .where(inArray(searches.workspaceId, workspaceIds))
+    .orderBy(asc(searchUsageDays.day), asc(searches.createdAt));
   return workspaceRows.map(workspace => ({
     ...workspace,
     business: rowsOf(businessRows, workspace.id)[0] ?? null,
@@ -200,7 +206,8 @@ async function workspacesOf(db: Queryable, user: User) {
     checkouts: rowsOf(checkoutRows, workspace.id),
     automaticTopUps: rowsOf(topUpRows, workspace.id),
     credits: rowsOf(creditRows, workspace.id),
-    usage: rowsOf(usageRows, workspace.id)
+    usage: rowsOf(usageRows, workspace.id),
+    usageBySearch: rowsOf(searchUsageRows, workspace.id)
   }));
 }
 

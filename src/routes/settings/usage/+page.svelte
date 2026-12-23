@@ -68,6 +68,24 @@
     {/if}
     <p class="muted">Bluesky, Hacker News and Mastodon are free.</p>
   </section>
+
+  {#if usage.bySearch.length > 0 || usage.elsewhere.searches > 0}
+    <section class="card stack" aria-labelledby="searches-used">
+      <h2 id="searches-used">Used by each search</h2>
+      <Table>
+        <thead>
+          <tr><th scope="col">Search</th><th scope="col">Searches</th><th scope="col">Estimate</th>{#if data.credits}<th scope="col">Credits</th>{/if}</tr>
+        </thead>
+        <tbody>
+          {#each usage.bySearch as search (search.id)}
+            <tr><th scope="row"><a href="/app/searches/{search.id}">{search.name}</a>{search.paused ? ' (paused)' : ''}</th><td>{count(search.searches)}</td><td>{count(search.expected)}</td>{#if data.credits}<td>{count(search.credits)}</td>{/if}</tr>
+          {/each}
+          {#if usage.elsewhere.searches > 0}<tr><th scope="row">Deleted searches and posts to answer</th><td>{count(usage.elsewhere.searches)}</td><td></td>{#if data.credits}<td>{count(usage.elsewhere.credits)}</td>{/if}</tr>{/if}
+        </tbody>
+      </Table>
+      <p>A phrase that several of your searches share runs once, and counts on the oldest of them.</p>
+    </section>
+  {/if}
 </main>
 
 <style>
