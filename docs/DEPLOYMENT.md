@@ -51,7 +51,7 @@ Deploy the web server first and the worker once it is healthy, on every new vers
 | `curl <ORIGIN>/build.json` | The commit you deployed. |
 | `curl -i <ORIGIN>/no-such-page` | 404 and the app's own page. |
 | Sign up with a new address | The sign-in email arrives, which shows that `SMTP_URL` and `EMAIL_FROM` work. |
-| The web server's and the worker's logs | No line at `error` or `fatal`. At start each names the provider keys it lacks. |
+| The web server's and the worker's logs | No line at `error` or `fatal`, except `Worker health check failed` from before the worker was up. At start each names the provider keys it lacks. |
 | Stripe, Developers, Webhooks (hosted only) | The endpoint's last deliveries were answered with 200. |
 
 Point an uptime monitor at `/healthz` and `/healthz/worker`.
@@ -93,7 +93,7 @@ clientsearch() {
    ```
 
    It prints nothing when all went well. One error undoes it all.
-4. Run `clientsearch migrate`. It ends with `Migrations up to date`, which shows that the owner role has its tables.
+4. Run `clientsearch migrate`. Its output has a line with `Migrations up to date`, which shows that the owner role has its tables, and ends with `Command finished`.
 5. As the app role, look at what came back:
 
    ```sh
@@ -112,7 +112,28 @@ A backup that was never restored is not known to work. Before launch and every t
 1. Stop the worker and the web server, so nothing is written meanwhile. Save the web server's log first, since stopping deletes it.
 2. If the damaged database still answers, back it up once more, and list the accounts deleted since the backup you will restore: `select details->>'userId', created_at from security_events where event = 'account_deleted' and succeeded order by created_at desc`. If it does not, the saved log has an `Account deleted` line with the `userId` of each.
 3. [Restore into a new database](#restore-into-a-new-database).
-4. Delete those accounts again, before the worker can send them anything. As `clientsearch_owner`, for each: `delete from workspaces where id in (select workspace_id from memberships where user_id = '<userId>' and role = 'owner'); delete from users where id = '<userId>';`
+4. Delete those accounts again, before the worker can send them anything. A backup from before the deletion brings back their billing too, so this also queues the job that ends it in Stripe, as the app does when a user deletes an account. For each:
+
+   ```sh
+   docker exec -i <container> psql --username postgres --dbname clientsearch \
+     --set ON_ERROR_STOP=1 --single-transaction --set user=<userId> <<'SQL'
+   set role clientsearch_owner;
+   create temp table gone on commit drop as
+     select workspace_id from memberships where user_id = :'user' and role = 'owner';
+   insert into jobs (kind, payload, run_at, max_attempts)
+     select 'end-billing', jsonb_build_object(
+       'customerIds', jsonb_agg(customer_id),
+       'sessionIds', (select coalesce(jsonb_agg(session_id), '[]') from checkouts
+         where workspace_id in (select workspace_id from gone) and closed_at is null and session_id is not null)
+     ), now(), 50
+     from billing_accounts where workspace_id in (select workspace_id from gone) having count(*) > 0;
+   delete from email_tokens where email = (select email from users where id = :'user');
+   delete from workspaces where id in (select workspace_id from gone);
+   delete from users where id = :'user';
+   SQL
+   ```
+
+   It ends with `DELETE 1`, or `DELETE 0` for an account made after the backup. `INSERT 0 1` means the account had billing: once the worker runs, its log has `Customer of a deleted workspace deleted` for it.
 5. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
 6. Give the new database its own [backup schedule](#5-backups). It has none until you do.
 7. On the hosted service, go through Stripe from the backup's time on:
