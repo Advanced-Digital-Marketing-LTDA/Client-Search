@@ -10,6 +10,7 @@ import { END_BILLING_JOB, endBilling } from '../billing/end.js';
 import { actOnEvent, STRIPE_EVENT_JOB } from '../billing/events.js';
 import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
+import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
 import { sweepRetention } from '../retention.js';
 import { dispatchRuns, RUN_JOB, runQuery, type RunnerSettings } from '../runner/runs.js';
@@ -30,6 +31,8 @@ export const ALERTS_JOB = 'alert-dispatch';
 const EXPIRY_JOB = 'plan-credit-expiry';
 const CHECKOUTS_JOB = 'open-checkouts';
 const RENEWALS_JOB = 'late-months';
+/** The job that buys packs for the workspaces that turned automatic top-up on. */
+const TOP_UPS_JOB = 'top-ups';
 
 /** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
 function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
@@ -46,7 +49,11 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
       if (stripe === null) logger.debug('No plans to look up: this server sells nothing');
       else await settleLateMonths(db, stripe, logger, now, signal);
     },
-    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent(db, ask(), logger, payload, now),
+    [TOP_UPS_JOB]: async (_payload, { logger, now, signal }) => {
+      if (stripe === null) logger.debug('No credits to top up: this server sells nothing');
+      else await topUpCredits({ db, ask: stripe, logger, now }, signal);
+    },
+    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent({ db, ask: ask(), logger, now }, payload),
     [CUSTOMERS_JOB]: async (payload, { logger, now, signal }) => settleStrayCustomers(db, ask(), logger, payload, now, signal),
     [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
   };
@@ -84,5 +91,6 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
   { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },
-  { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 }
+  { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 },
+  { key: TOP_UPS_JOB, kind: TOP_UPS_JOB, payload: {}, everySeconds: 300 }
 ];

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountOf } from '#lib/server/billing/accounts.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
@@ -29,7 +29,7 @@ afterAll(async () => {
 
 const PATH = '/settings/billing';
 const tokenOf = (user: Owned) => tokenFor(app.connection, { id: user.userId });
-async function press(action: 'buy' | 'manage', user: Owned | undefined, form: Record<string, string> = {}, logs = captureLogs()) {
+async function press(action: keyof typeof actions & string, user: Owned | undefined, form: Record<string, string> = {}, logs = captureLogs()) {
   const event = await webEvent(app.connection, `${PATH}?/${action}`, { method: 'POST', token: user && (await tokenOf(user)), form });
   Object.assign(event.locals, { log: logs.logger });
   return outcomeOf(() => actions[action]!(event as never));
@@ -115,9 +115,9 @@ describe('the plan and credits page', () => {
     const no = { error: { status: 403, message: 'Only the workspace’s owner can see and change its plan and credits.' } };
     expect(await open(member)).toEqual(no);
     expect(await press('buy', member, { product: 'monthly' })).toEqual(no);
-    expect(await press('manage', member)).toEqual(no);
+    for (const action of ['manage', 'topUp', 'stopTopUp']) expect(await press(action, member)).toEqual(no);
     await expect(open(undefined)).rejects.toThrow('A guarded route ran without a session');
-    for (const action of ['buy', 'manage'] as const) await expect(press(action, undefined, { product: 'monthly' })).rejects.toThrow('A guarded route ran without a session');
+    for (const action of ['buy', 'manage', 'topUp', 'stopTopUp']) await expect(press(action, undefined, { product: 'monthly' })).rejects.toThrow('A guarded route ran without a session');
   });
 });
 
@@ -151,6 +151,83 @@ describe('buying', () => {
     stripe.prices.set(lookupKey, { ...right, unit_amount: 1 });
     expect(await press('buy', user, { product: 'credits_10000' })).toEqual(refused(502, 'This is not for sale right now, and this try charged nothing.'));
     stripe.prices.set(lookupKey, right);
+  });
+});
+
+describe('automatic top-up', () => {
+  const form = { pack: 'credits_1500', below: '100', most: '2' };
+  /** A user with credits, so the worker's tests never find them low. */
+  const withCredits = async () => {
+    const user = await newOwner(app.connection.db);
+    await page(user, await buy(user, 'credits_1500'));
+    return user;
+  };
+  /** Follows the button to Stripe's page for saving a card, and saves one there or not. */
+  const savingCard = async (user: Owned, save: boolean) => {
+    const sent = (await press('topUp', user, form)) as { redirect: { status: number; location: string } };
+    expect(sent.redirect.status).toBe(303);
+    const session = [...stripe.sessions.values()].find(each => each.url === sent.redirect.location)!;
+    if (save) stripe.pay(session.id);
+    return new URL(session.success_url).search;
+  };
+
+  it('goes on once the user saved a card at Stripe, is changed there and then, and goes off when they say so', async () => {
+    const user = await withCredits();
+    expect(await page(user)).toMatchObject({ topUp: null });
+    const early = await savingCard(user, false);
+    expect(await page(user, early)).toMatchObject({ checkout: 'no-card', topUp: { on: false, pack: 'credits_1500', below: 100, most: 2 } });
+    const back = await savingCard(user, true);
+    expect(back).toBe(early);
+    expect(await page(user, back)).toMatchObject({ checkout: 'card', topUp: { on: true, bought: 0, refusedAt: null }, credits: { total: 1_500 } });
+    expect(await press('topUp', user, { ...form, below: '1500' })).toEqual({ data: { saved: true } });
+    expect(await page(user)).toMatchObject({ topUp: { on: true, below: 1_500 } });
+    expect(await press('stopTopUp', user)).toEqual({ data: { saved: true } });
+    expect(await page(user)).toMatchObject({ topUp: { on: false, below: 1_500, refusedAt: null } });
+  });
+
+  it('says a card may be saved when Stripe cannot tell, for top-up turns on once it can', async () => {
+    const user = await withCredits();
+    const back = await savingCard(user, true);
+    const [checkout] = await app.connection.db.select().from(checkouts).where(and(eq(checkouts.workspaceId, user.workspaceId), eq(checkouts.product, 'card')));
+    service.answer(`/v1/checkout/sessions/${checkout!.sessionId}`, { status: 400, body: { error: { type: 'invalid_request_error', message: 'no' } } });
+    expect(await page(user, back)).toMatchObject({ checkout: 'card-unknown', topUp: { on: false } });
+  });
+
+  it('refuses a pack, a number of credits or a number of packs that makes no sense, keeping what was typed', async () => {
+    const user = await newOwner(app.connection.db);
+    const wrong: [Partial<typeof form>, Record<string, string>][] = [
+      [{ pack: 'monthly' }, { pack: 'Pick a pack.' }],
+      [{ below: '' }, { below: 'Type at least 1.' }],
+      [{ below: '0' }, { below: 'Type at least 1.' }],
+      [{ below: 'few' }, { below: 'Type a number of credits.' }],
+      [{ below: '1.5' }, { below: 'Type a whole number.' }],
+      [{ below: '1501' }, { below: 'Type 1,500 or less, the credits in the pack.' }],
+      [{ most: '0' }, { most: 'Type at least 1.' }],
+      [{ most: '31' }, { most: 'Type 30 or less.' }],
+      [{ most: 'x' }, { most: 'Type a number of packs.' }],
+      [{ most: '1.5' }, { most: 'Type a whole number.' }]
+    ];
+    for (const [change, errors] of wrong) {
+      const typed = { ...form, ...change };
+      expect(await press('topUp', user, typed)).toEqual({ failure: { status: 400, data: { errors, values: typed } } });
+    }
+    expect(await page(user)).toMatchObject({ customer: false, topUp: null });
+  });
+
+  it('can be turned off however often the user pressed the other buttons', async () => {
+    const user = await withCredits();
+    await page(user, await savingCard(user, true));
+    await app.connection.db.update(billingAccounts).set({ customerId: 'cus_gone' }).where(eq(billingAccounts.workspaceId, user.workspaceId));
+    for (let time = 0; time < LIMITS.billing.max; time += 1) await press('manage', user);
+    expect(await press('topUp', user, form)).toMatchObject({ failure: { status: 429 } });
+    expect(await press('stopTopUp', user)).toEqual({ data: { saved: true } });
+    expect(await page(user)).toMatchObject({ topUp: { on: false } });
+  });
+
+  it('is refused on the lifetime plan', async () => {
+    const user = await newOwner(app.connection.db);
+    await app.connection.db.update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, user.workspaceId));
+    expect(await press('topUp', user, form)).toEqual(refused(409, 'You have the lifetime plan. Its searches run on your own provider keys and use no credits.'));
   });
 });
 

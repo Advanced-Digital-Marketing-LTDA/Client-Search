@@ -1,6 +1,6 @@
 # Worker
 
-The worker is a second process from the same Docker image as the web server. It runs background jobs from a queue in Postgres, so no other service is needed. It runs the saved searches ([SEARCH.md](SEARCH.md#runs)), scoring what they find ([SCORING.md](SCORING.md)), the daily retention sweep, the emails and notifications of new finds ([ALERTS.md](ALERTS.md)), Stripe's events, the end of a month's plan credits and checkouts left open ([BILLING.md](BILLING.md)), and a check every 5 minutes for reply ideas lost with their server.
+The worker is a second process from the same Docker image as the web server. It runs background jobs from a queue in Postgres, so no other service is needed. It runs the saved searches ([SEARCH.md](SEARCH.md#runs)), scoring what they find ([SCORING.md](SCORING.md)), the daily retention sweep, the emails and notifications of new finds ([ALERTS.md](ALERTS.md)), Stripe's events, the end of a month's plan credits, checkouts left open and automatic top-ups ([BILLING.md](BILLING.md)), and a check every 5 minutes for reply ideas lost with their server.
 
 ## How it works
 

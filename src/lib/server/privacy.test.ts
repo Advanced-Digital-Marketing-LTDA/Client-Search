@@ -10,7 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, billingAccounts, checkouts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, billingAccounts, checkouts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -62,6 +62,17 @@ describe('workspaceName', () => {
     expect(workspaceName.parse('x'.repeat(80))).toBe('x'.repeat(80));
   });
 });
+
+/** Gives a workspace a plan, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first. */
+async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: string; elsewhere: string; granted: Date; now: Date }) {
+  const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
+  const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  const toppedUp = { pack: 'credits_5000', startedAt: granted, outcome: 'paid', closedAt: now } as const;
+  await db.insert(billingAccounts).values([{ workspaceId, ...billing }, { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }]);
+  await db.insert(checkouts).values([{ workspaceId, ...bought }, { workspaceId: elsewhere, product: 'monthly', startedAt: granted }]);
+  await db.insert(topUps).values([{ workspaceId, ...toppedUp }, { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }]);
+  return { billing, bought, toppedUp };
+}
 
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
@@ -126,16 +137,7 @@ describe('accountExport', () => {
       { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
       { workspaceId, amount: -1, reason: 'search run', createdAt: now }
     ]);
-    const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, createdAt: granted };
-    await db.insert(billingAccounts).values([
-      { workspaceId, ...billing },
-      { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }
-    ]);
-    const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
-    await db.insert(checkouts).values([
-      { workspaceId, ...bought },
-      { workspaceId: elsewhere, product: 'monthly', startedAt: granted }
-    ]);
+    const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
     await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
     const other = await newUser();
     await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });
@@ -171,6 +173,7 @@ describe('accountExport', () => {
           ],
           billing,
           checkouts: [bought],
+          automaticTopUps: [toppedUp],
           usage: [{ day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 }]
         }
       ],
@@ -211,7 +214,7 @@ describe('accountExport', () => {
     // A member's export holds the workspace, but not the business profile, plan and checkouts, which only its owner sees.
     await db.insert(memberships).values({ workspaceId, userId: other.id, role: 'member' });
     const members = await accountExport(deps(captureLogs(), now), other);
-    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], searches: [{ name: 'Pools' }] });
+    expect(members.workspaces.find(({ id }) => id === workspaceId)).toMatchObject({ role: 'member', business: null, billing: null, checkouts: [], automaticTopUps: [], searches: [{ name: 'Pools' }] });
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {
@@ -549,7 +552,7 @@ describe('deleteAccount', () => {
     expect(await deleteAccount(deps(logs), user)).toEqual({ workspaces: 1 });
     expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
     expect(await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))).toEqual([]);
-    expect(await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload} -> 'customerIds' ? ${customerId}`))).toEqual([{ payload: { customerIds: [customerId], sessionIds: [] } }]);
+    expect(await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload} -> 'customerIds' ? ${customerId}`))).toEqual([{ payload: { customerIds: [customerId], sessionIds: [], topUps: [] } }]);
     expect(await db.select().from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(providerKeys).where(eq(providerKeys.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([]);

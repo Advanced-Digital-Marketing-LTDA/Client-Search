@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, isNull } from 'drizzle-orm';
+import { eq, inArray, or } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { billingAccounts, checkouts, creditEntries, jobs, workspaces } from '../db/schema.js';
@@ -396,9 +396,9 @@ describe('syncSubscription', () => {
   });
 
   it('leaves alone a subscription of a customer it does not know', async () => {
-    const before = await db.$count(billingAccounts);
-    await syncSubscription(db, ask, quiet(), stripe.subscribe('cus_unknown').subscription.id, new Date());
-    expect(await db.$count(billingAccounts)).toBe(before);
+    const { subscription } = stripe.subscribe('cus_unknown');
+    await syncSubscription(db, ask, quiet(), subscription.id, new Date());
+    expect(await db.$count(billingAccounts, or(eq(billingAccounts.customerId, 'cus_unknown'), eq(billingAccounts.subscriptionId, subscription.id)))).toBe(0);
   });
 });
 
@@ -446,9 +446,13 @@ describe('Stripe’s events', () => {
     Object.assign(stripe.sessions.get(sessionId)!, { status: 'expired', url: null });
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.expired', id: sessionId });
     expect((await checkoutOf(db, workspaceId, checkout.id))!.outcome).toBe('expired');
-    const before = [await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))];
+    // Other test files write to the table at the same time, so only what this test made is compared.
+    const other = await opened('credits_1500');
+    const rows = () => db.select().from(checkouts).where(or(inArray(checkouts.workspaceId, [workspaceId, other.workspaceId]), eq(checkouts.sessionId, 'cs_of_another_app'))).orderBy(checkouts.id);
+    const before = await rows();
     await work(STRIPE_EVENT_JOB, { type: 'checkout.session.completed', id: 'cs_of_another_app' });
-    expect([await db.$count(checkouts), await db.$count(checkouts, isNull(checkouts.closedAt))]).toEqual(before);
+    expect(before).toHaveLength(2);
+    expect(await rows()).toEqual(before);
   });
 
   it('ends a plan Stripe says is over', async () => {
