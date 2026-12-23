@@ -4,7 +4,7 @@ import { EMAIL_JOB, sendAlert } from '../src/lib/server/alerts/email.js';
 import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
-import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
@@ -45,6 +45,15 @@ export async function giveReply(email: string, link: string, text: string): Prom
 export async function overdraw(email: string, credits: number): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
     await db.insert(creditEntries).values({ ...owned, amount: -credits, reason: 'search run' });
+  });
+}
+
+/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 3 credits each and wrote a reply idea so far this month. */
+export async function useExa(email: string, calls: number): Promise<void> {
+  await inWorkspaceOf(email, async (db, owned) => {
+    await db.insert(searches).values({ ...owned, name: 'Pools', phrases: ['need a pool'], exclusions: [], routes: [{ provider: 'exa', sites: ['reddit'] }], lookBack: '24h', frequency: '1d' });
+    await db.insert(usageDays).values({ ...owned, day: new Date().toISOString().slice(0, 10), provider: 'exa', calls, postsFetched: 0, credits: calls * 3 });
+    await db.insert(creditEntries).values([{ ...owned, amount: 100, reason: 'test grant' }, { ...owned, amount: -calls * 3, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
   });
 }
 
