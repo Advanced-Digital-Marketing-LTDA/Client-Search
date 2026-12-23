@@ -64,7 +64,7 @@ test('build marker reports the deployed commit', async ({ request }) => {
   expect(await response.json()).toEqual({ commit: expected });
 });
 
-test('robots.txt blocks every crawler from the whole site until public pages are ready', async ({ request }) => {
+test('robots.txt blocks every crawler from the whole site until public pages are ready, but for what Google checks the Android app against', async ({ request }) => {
   const response = await request.get('/robots.txt');
   expect(response.status()).toBe(200);
   const rules = (await response.text())
@@ -74,6 +74,7 @@ test('robots.txt blocks every crawler from the whole site until public pages are
     .map(line => line.split(':').map(part => part.trim()));
   expect(rules).toEqual([
     ['User-agent', '*'],
+    ['Allow', '/.well-known/assetlinks.json'],
     ['Disallow', '/']
   ]);
 });

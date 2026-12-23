@@ -1,0 +1,38 @@
+name: Android app
+# Started by hand for each version of the app, from main. docs/ANDROID.md lists the settings it needs.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # Publishes the app as a release.
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and sign the app of the server at ANDROID_ORIGIN
+        env:
+          ORIGIN: ${{ vars.ANDROID_ORIGIN }}
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE: ${{ runner.temp }}/clientsearch.jks
+        run: |
+          : "${KEYSTORE:?Set the ANDROID_KEYSTORE secret to the keystore file in base64}"
+          base64 --decode <<< "$KEYSTORE" > "$ANDROID_KEYSTORE"
+          unset KEYSTORE
+          android/build.sh
+      - name: Delete the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/clientsearch.jks"
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-${{ github.run_number }}
+        run: gh release create "$TAG" android/clientsearch.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android app $GITHUB_RUN_NUMBER" --notes "Download clientsearch.apk on an Android phone and open it."

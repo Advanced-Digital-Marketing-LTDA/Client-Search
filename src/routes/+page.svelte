@@ -19,6 +19,7 @@
     <div class="card"><h2>Score</h2><p>AI rates each post by how likely the writer is to hire, and hides sellers and job seekers.</p></div>
     <div class="card"><h2>Reply</h2><p>Open a find to get a reply idea, then answer on the site with your own account.</p></div>
   </section>
+  <p><a href="/install">Get the app for your phone</a></p>
 </main>
 
 <style>
