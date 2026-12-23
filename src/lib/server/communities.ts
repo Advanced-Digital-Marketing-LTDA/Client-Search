@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { OrdinaryFirst } from '../tasks.js';
 import { communityKey, communityOf } from '../search/communities.js';
+import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, communities, communityPosts, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
 
@@ -135,7 +136,7 @@ export async function ordinaryNeeded(db: Queryable, logger: Logger, workspaceId:
 }
 
 /** Turns stealth mode of a workspace on or off. Turned on again while it is on, it keeps since when. */
-export async function setStealth(db: Queryable, logger: Logger, workspaceId: string, on: boolean, now: Date): Promise<void> {
+export async function setStealth({ db, logger, now }: Books, workspaceId: string, on: boolean): Promise<void> {
   await db.update(workspaces).set({ stealthSince: on ? sql`coalesce(${workspaces.stealthSince}, ${now})` : null }).where(eq(workspaces.id, workspaceId));
   logger.info({ workspaceId, on }, 'Stealth mode set');
 }
@@ -149,7 +150,7 @@ export const ratioForm = z.object({
 });
 
 /** Sets how many ordinary interactions go before each sales reply in a workspace's community. False when it has no such community. */
-export async function setRatio(db: Queryable, logger: Logger, workspaceId: string, communityId: string, ratio: number): Promise<boolean> {
+export async function setRatio(db: Queryable, logger: Logger, { workspaceId, communityId, ratio }: { workspaceId: string; communityId: string; ratio: number }): Promise<boolean> {
   const changed = await db.update(communities).set({ ratio }).where(and(eq(communities.id, communityId), eq(communities.workspaceId, workspaceId))).returning({ id: communities.id });
   logger.debug({ workspaceId, communityId, ratio, found: changed.length > 0 }, 'Community ratio set');
   return changed.length > 0;

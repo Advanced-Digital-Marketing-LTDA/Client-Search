@@ -7,6 +7,7 @@ import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { actionForm, LINK_LIMIT } from '#lib/server/actions.js';
+import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
@@ -354,7 +355,7 @@ describe('a find’s page', () => {
 
 describe('marking a find done', () => {
   const CLIENT = { tasksPerDay: 1, hour: 9, timeZone: 'Pacific/Kiritimati', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00.000Z') };
-  const addClient = async (user: User, name = 'Acme', timeZone = CLIENT.timeZone) => (await db().insert(clients).values({ ...CLIENT, name, timeZone, workspaceId: await workspaceIdOf(user) }).returning({ id: clients.id }))[0]!.id;
+  const addClient = async (user: User, name = 'Acme', timeZone = CLIENT.timeZone) => single(await db().insert(clients).values({ ...CLIENT, name, timeZone, workspaceId: await workspaceIdOf(user) }).returning({ id: clients.id })).id;
   const OWN = 'https://reddit.com/r/pools/comments/1/x/abc';
   const done = (user: User | undefined, id: string, form: Record<string, string> = {}, logs = captureLogs()) => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '', ...form }, logs });
   const undo = (user: User | undefined, id: string) => ask(findActions.undo, user, { id, form: {} });
@@ -472,7 +473,7 @@ describe('marking a find done', () => {
     const id = await addFind(user);
     const client = await addClient(user);
     await done(user, id, { client });
-    expect(await deleteClient(app.connection.db, quiet(), await workspaceIdOf(user), client)).toBe(true);
+    expect(await deleteClient(app.connection.db, quiet(), { workspaceId: await workspaceIdOf(user), clientId: client })).toBe(true);
     expect(await actionsOf(user)).toMatchObject([{ findId: id, clientId: null }]);
   });
 });
@@ -582,7 +583,7 @@ describe('a find’s reply idea', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
     expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
     expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
-    await setStealth(db(), quiet(), workspaceId, true, new Date());
+    await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
     const before = claude.received().length;
     expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null } });
     expect(await reply(user, id)).toEqual(refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.'));
@@ -690,8 +691,8 @@ describe('findForm', () => {
     expect(centsOf(value)).toEqual(expected);
   });
 
-  it('reads back every amount of cents exactly', () => {
-    fc.assert(
+  it('reads back every amount of cents exactly', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: MOST_WON * 100 }), cents => {
         expect(centsOf(`${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`)).toBe(cents);
       })

@@ -3,11 +3,12 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
 import { communityOf } from '../search/communities.js';
-import { actionForm, holdPost } from './actions.js';
+import { actionForm, holdPost, type OwnPost } from './actions.js';
 import { ClaudeDeclined } from './ai/claude.js';
 import { pickOrdinary } from './ai/ordinary.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
+import type { Books } from './billing/desk.js';
 import { businessOf } from './business.js';
 import { placesIn, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
@@ -99,7 +100,7 @@ async function newPosts(db: Queryable, { workspaceId, communityId }: Begun, foun
 }
 
 /** Stores the picked posts, charges the credits held for the search and counts its usage. Null, after logging, when it no longer runs. */
-async function finish({ db, logger, clock }: RefreshContext, begun: Begun, service: { provider: SearchProviderId; credits: number }, calls: number, picked: readonly { post: { url: string; urlHash: string; title: string | null; published: { at: Date } | null }; summary: string }[]): Promise<number | null> {
+async function finish({ db, logger, clock }: RefreshContext, begun: Begun, { provider, credits, calls }: { provider: SearchProviderId; credits: number; calls: number }, picked: readonly { post: { url: string; urlHash: string; title: string | null; published: { at: Date } | null }; summary: string }[]): Promise<number | null> {
   const { workspaceId, communityId, chargeId } = begun;
   return db.transaction(async tx => {
     const now = clock();
@@ -110,7 +111,7 @@ async function finish({ db, logger, clock }: RefreshContext, begun: Begun, servi
       return null;
     }
     if (chargeId !== null) await tx.update(creditEntries).set({ reason: POSTS_REASON }).where(eq(creditEntries.id, chargeId));
-    await countUsage(tx, workspaceId, service.provider, { calls, postsFetched: 0, credits: service.credits }, now);
+    await countUsage(tx, workspaceId, provider, { calls, postsFetched: 0, credits }, now);
     if (picked.length === 0) return 0;
     const rows = picked.map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
     return (await tx.insert(communityPosts).values(rows).onConflictDoNothing().returning({ id: communityPosts.id })).length;
@@ -157,7 +158,7 @@ export async function refreshPosts(context: RefreshContext, workspaceId: string,
     const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, topic });
     const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
     const picked = posts.length === 0 ? [] : await inTime(context, stopping => pickOrdinary(claude.client, logger, stopping, { community: communityOf(key).name, topic, business }, posts));
-    const added = await finish(context, begun, service, calls, picked);
+    const added = await finish(context, begun, { ...service, calls }, picked);
     if (added === null) return 'lost';
     logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');
     return { added };
@@ -177,9 +178,9 @@ export const TASK_POSTS_WAIT_MS = 60_000;
 export const LOOK_AGAIN_MS = 20 * HOUR_MS;
 
 /** Queues a look for posts in each community where replies to a client's sales tasks of a day take ordinary interactions first. */
-export async function queueTaskPosts(tx: Queryable, logger: Logger, { workspaceId, clientId, day }: { workspaceId: string; clientId: string; day: string }, needed: ReadonlyMap<string, number>, now: Date): Promise<void> {
+export async function queueTaskPosts({ db, logger, now }: Books, { workspaceId, clientId, day }: { workspaceId: string; clientId: string; day: string }, needed: ReadonlyMap<string, number>): Promise<void> {
   const runAt = new Date(now.getTime() + TASK_POSTS_WAIT_MS);
-  for (const [communityId, count] of needed) await enqueueJob(tx, logger, { kind: TASK_POSTS_JOB, payload: { workspaceId, communityId, needed: count }, runAt, dedupeKey: `${TASK_POSTS_JOB}:${communityId}:${clientId}:${day}` });
+  for (const [communityId, count] of needed) await enqueueJob(db, logger, { kind: TASK_POSTS_JOB, payload: { workspaceId, communityId, needed: count }, runAt, dedupeKey: `${TASK_POSTS_JOB}:${communityId}:${clientId}:${day}` });
 }
 
 const taskPosts = z.object({ workspaceId: z.uuid(), communityId: z.uuid(), needed: z.int().positive() });
@@ -270,10 +271,10 @@ export async function postsOf(db: Queryable, logger: Logger, workspaceId: string
 }
 
 /** Takes an ordinary post its user has no answer for off their list for good. False when the workspace has no such post to answer. */
-export async function dismissPost(db: Queryable, logger: Logger, workspaceId: string, postId: string, now: Date): Promise<boolean> {
+export async function dismissPost({ db, logger, now }: Books, { workspaceId, postId }: OwnPost): Promise<boolean> {
   const found = await db.transaction(async tx => {
     // Held first, which waits for it being marked done right now: only a second statement sees that.
-    if (!(await holdPost(tx, workspaceId, postId))) return false;
+    if (!(await holdPost(tx, { workspaceId, postId }))) return false;
     const answered = tx.select({ id: actions.postId }).from(actions).where(and(eq(actions.workspaceId, workspaceId), eq(actions.postId, postId)));
     return (await tx.update(communityPosts).set({ dismissedAt: now }).where(and(eq(communityPosts.id, postId), sql`not exists ${answered}`)).returning({ id: communityPosts.id })).length > 0;
   });

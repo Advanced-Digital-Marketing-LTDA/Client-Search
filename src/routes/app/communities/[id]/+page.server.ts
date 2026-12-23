@@ -82,19 +82,19 @@ export const actions: Actions = {
     const form = await readForm(event.request, answeredForm);
     if (!form.ok) return form.failure;
     const { post, ...fields } = form.data;
-    return markTarget(event, workspace, { postId: post }, fields, GONE);
+    return markTarget(event, { workspaceId: workspace.id, postId: post }, fields, GONE);
   },
   undo: async event => {
     const workspace = await ownWorkspace(event, 'communities');
     const form = await readForm(event.request, postForm);
-    return form.ok ? undoTarget(event, workspace, { postId: form.data.post }, 'That post is not marked done any more.') : form.failure;
+    return form.ok ? undoTarget(event, { workspaceId: workspace.id, postId: form.data.post }, 'That post is not marked done any more.') : form.failure;
   },
   dismiss: async event => {
     const workspace = await ownWorkspace(event, 'communities');
     const form = await readForm(event.request, postForm);
     if (!form.ok) return form.failure;
     const { post } = form.data;
-    if (await dismissPost(webDatabase().db, event.locals.log, workspace.id, post, new Date())) return { did: 'dismiss' as const };
+    if (await dismissPost({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, { workspaceId: workspace.id, postId: post })) return { did: 'dismiss' as const };
     event.locals.log.warn({ workspaceId: workspace.id, postId: post }, 'Post not taken off the list: the workspace has no such post to answer');
     return formError(404, GONE);
   }

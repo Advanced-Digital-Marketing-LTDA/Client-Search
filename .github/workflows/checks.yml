@@ -121,7 +121,7 @@ jobs:
 
   container:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       # The E2E suite's mail catcher listens here; the container shares the runner's network.
       SMTP_URL: smtp://127.0.0.1:2525
@@ -154,6 +154,10 @@ jobs:
           echo "TOTP_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
           echo "PUSH_PRIVATE_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
           echo "PROVIDER_KEY_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      - name: List the settings of every web server started here, whose values come from the environment
+        run: |
+          printf '%s\n' HOST=127.0.0.1 ORIGIN ADDRESS_HEADER XFF_DEPTH DATABASE_URL SMTP_URL EMAIL_FROM PUSH_PRIVATE_KEY TOTP_ENCRYPTION_KEY ADMIN_EMAILS DEPLOYMENT_MODE PROVIDER_KEY_ENCRYPTION_KEY > "$RUNNER_TEMP/app.env"
+          echo "APP_ENV=$RUNNER_TEMP/app.env" >> "$GITHUB_ENV"
       - name: Build production image
         run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t clientsearch .
       - name: Set up the database and run migrations from the image
@@ -167,7 +171,7 @@ jobs:
         run: |
           docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
-          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e HOST=127.0.0.1 -e PORT=4330 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch
+          docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4330 --env-file "$APP_ENV" clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
       - name: Start the app as the hosted service too, for the tests that buy credits from the suite's stand-in for Stripe
         env:
@@ -175,8 +179,10 @@ jobs:
           DEPLOYMENT_MODE: hosted
           STRIPE_SECRET_KEY: sk_test_clientsearch
           STRIPE_WEBHOOK_SECRET: whsec_clientsearch
+          ANDROID_CERT_SHA256: 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F
+          ANDROID_APP_URL: https://downloads.example/clientsearch.apk
         run: |
-          docker run -d --name clientsearch-hosted --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e HOST=127.0.0.1 -e PORT=4333 -e ORIGIN -e ADDRESS_HEADER -e XFF_DEPTH -e DATABASE_URL -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e TOTP_ENCRYPTION_KEY -e ADMIN_EMAILS -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY -e STRIPE_SECRET_KEY -e STRIPE_WEBHOOK_SECRET clientsearch
+          docker run -d --name clientsearch-hosted --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4333 --env-file "$APP_ENV" -e STRIPE_SECRET_KEY -e STRIPE_WEBHOOK_SECRET -e ANDROID_CERT_SHA256 -e ANDROID_APP_URL clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4333/healthz
       - name: Log a refused cross-site form post
         run: |
@@ -233,6 +239,42 @@ jobs:
           docker logs clientsearch 2>&1 | grep -q '"msg":"Worker health check failed: no worker is running"' || { echo 'The stale heartbeat was not logged'; exit 1; }
           curl --fail --max-time 5 http://127.0.0.1:4330/healthz
           [ "$(docker inspect --format '{{.State.Health.Status}}' clientsearch)" = healthy ] || { echo 'The web container went unhealthy without a worker'; exit 1; }
+      - name: Keep the Android build's libraries from one run to the next
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Build the Android app the server vouches for, and refuse one it does not
+        env:
+          ANDROID_KEYSTORE: ${{ runner.temp }}/android.jks
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          ANDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+          export ANDROID_KEYSTORE_PASSWORD
+          new_keystore() {
+            local name=$1
+            rm -f "$ANDROID_KEYSTORE"
+            keytool -genkeypair -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch -keyalg RSA -keysize 4096 -validity 30 -dname "CN=$name"
+          }
+          new_keystore ClientSearch
+          ANDROID_CERT_SHA256=$(keytool -list -v -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias clientsearch | sed -n 's/^[[:space:]]*SHA256: //p')
+          export ANDROID_CERT_SHA256
+          export ORIGIN=https://app.clientsearch.example
+          docker run -d --name clientsearch-android --network host --read-only --tmpfs /tmp -e PORT=4334 --env-file "$APP_ENV" -e ANDROID_CERT_SHA256 clientsearch
+          curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4334/healthz
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout https.key -out https.crt -days 2 -subj /CN=app.clientsearch.example -addext subjectAltName=DNS:app.clientsearch.example
+          echo '127.0.0.1 app.clientsearch.example' | sudo tee -a /etc/hosts
+          sudo "$(which node)" "$GITHUB_WORKSPACE/e2e/https-front.mjs" 443 4334 > https.log 2>&1 &
+          export CURL_CA_BUNDLE="$RUNNER_TEMP/https.crt"
+          curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 "$ORIGIN/healthz" || { cat https.log; exit 1; }
+          "$GITHUB_WORKSPACE/android/build.sh"
+          new_keystore Other
+          if "$GITHUB_WORKSPACE/android/build.sh" 2> refused.log; then echo 'It built an app the server does not vouch for'; exit 1; fi
+          grep -q "but this keystore's is" refused.log || { cat refused.log; exit 1; }
       - name: Upload E2E report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -247,7 +289,8 @@ jobs:
         run: |
           docker logs clientsearch || true
           docker logs clientsearch-hosted || true
+          docker logs clientsearch-android || true
           docker logs clientsearch-worker || true
       - name: Stop containers
         if: always()
-        run: docker rm -f clientsearch clientsearch-hosted clientsearch-worker || true
+        run: docker rm -f clientsearch clientsearch-hosted clientsearch-android clientsearch-worker || true

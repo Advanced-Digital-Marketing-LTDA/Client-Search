@@ -12,9 +12,9 @@ A search of a client tells of nothing itself: its finds become that client's sal
 
 A client (`clients`) gets a number of sales tasks a day, from 1 to 10, picked from the finds of its searches, and one message a day of them. Everything else its searches find stays in the inbox without an alert.
 
-- **When.** At the hour the user picks for the client, in their time zone, once a day. The `alert-dispatch` job picks them (`tasks.ts`) and records the day in `client_days` and the tasks in `client_tasks`. A worker that was down for days picks those of the last day only.
+- **When.** At the hour the user picks for the client, in their time zone, once a day. The `alert-dispatch` job picks them (`tasks.ts`) and records the day in `client_days` and the tasks in `client_tasks`. A worker that was down for days picks those of the last day only, and logs which days it skipped. When the user moves the client to another hour or time zone, it goes on with the day after the last it had.
 - **Which.** The best scores first, then the newest: finds of its running searches that reach the search's lowest score, came in the last 7 days, and that the user has not opened, marked or saved. A find that was a task before, or that is in a message already, is not picked.
-- **Too few.** With fewer finds than tasks asked for, the client's page says so. With none, nothing is sent.
+- **Too few.** With fewer finds than tasks asked for, the client's page says so, and it shows when the searches wait for credits or a key. With none, nothing is sent.
 - **Channels.** "Notify me" sends one notification to each device and one Telegram message, and "Email me the day's tasks" one email. Each lists the day's tasks and is sent as below.
 - **Stealth mode.** While it is on, the message also says how many ordinary interactions go before the next sales reply in the tasks' communities ([COMMUNITIES.md](COMMUNITIES.md#stealth-mode)).
 - **Its searches.** A search belongs to one client at most. Picking a client for a search turns that search's own alerts off, and deleting the client leaves its searches without alerts.

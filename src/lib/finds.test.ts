@@ -22,9 +22,9 @@ describe('ago', () => {
     expect(before(ms)).toBe(words);
   });
 
-  it('never claims more time than has passed', () => {
+  it('never claims more time than has passed', async () => {
     const lengths = { minute: 60_000, hour: 3_600_000, day: 86_400_000 };
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 60_000, max: 400 * 86_400_000 }), ms => {
         const [, count, unit] = /^([\d,]+) (minute|hour|day)s? ago$/.exec(before(ms))!;
         const claimed = Number(count!.replaceAll(',', '')) * lengths[unit as keyof typeof lengths];
@@ -51,9 +51,9 @@ describe('listAddress', () => {
     expect(listAddress(findQuery.parse({ show: 'won', page: '3' }))).toBe('/app?show=won&page=3');
   });
 
-  it('is read back by the page as the list it was made for', () => {
+  it('is read back by the page as the list it was made for', async () => {
     const query = fc.record({ show: fc.constantFrom(...LISTS), kind: fc.constantFrom('' as const, ...FIND_TYPES), score: fc.constantFrom('' as const, ...SCORES), search: fc.oneof(fc.constant(''), fc.uuid()), page: fc.integer({ min: 1, max: 10_000 }) });
-    fc.assert(
+    await fc.assert(
       fc.property(query, asked => {
         const [list, pressed] = [listAddress(asked), listAddress(asked, 'save')].map(address => new URL(address, 'https://clientsearch.example').searchParams);
         expect(findQuery.parse(Object.fromEntries(list!))).toEqual(asked);
