@@ -260,6 +260,13 @@
       "when": 1798051457890,
       "tag": "0036_search_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798058704738,
+      "tag": "0037_client_workspace",
+      "breakpoints": true
     }
   ]
 }

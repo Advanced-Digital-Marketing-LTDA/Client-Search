@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { deleteClient, saveClient } from './clients.js';
-import { clientDays, clients, clientTasks, MOST_TASKS, notifications, searches, workspaceFinds } from './db/schema.js';
+import { actions, clientDays, clients, clientTasks, MOST_TASKS, notifications, searches, workspaceFinds } from './db/schema.js';
 import { newOwner } from './testing/alerts.js';
 import { appConnection } from './testing/database.js';
 import { newFind } from './testing/finds.js';
@@ -66,5 +66,27 @@ describe('the database', () => {
     await db.insert(workspaceFinds).values({ workspaceId, findId });
     await expect(db.insert(clientTasks).values({ workspaceId, findId, clientId, day: '2459-01-02' })).rejects.toMatchObject(refusal('client_tasks_client_day_fk'));
     await db.insert(clientTasks).values({ workspaceId, findId, clientId, day: '2459-01-01' });
+  });
+
+  it('refuses another workspace’s client for a search, a message, a task and what was done, and lets go of a deleted one without losing them', async () => {
+    const [mine, theirs] = [await newOwner(db), await newOwner(db)];
+    const [{ id: own }, { id: foreign }] = (await db.insert(clients).values([mine, theirs].map(({ workspaceId }) => ({ ...client, workspaceId }))).returning({ id: clients.id })) as [{ id: string }, { id: string }];
+    const { workspaceId } = mine;
+    const { id: findId } = await newFind(db);
+    await db.insert(workspaceFinds).values({ workspaceId, findId });
+    for (const clientId of [own, foreign]) await db.insert(clientDays).values({ clientId, day: '2459-01-01', wanted: 1, picked: 1 });
+    const adding = [
+      ['searches_client_fk', (clientId: string) => db.insert(searches).values({ ...search, phrases: [...search.phrases], exclusions: [], routes: [], workspaceId, clientId })],
+      ['notifications_client_fk', (clientId: string) => db.insert(notifications).values({ workspaceId, channel: 'email', clientId })],
+      ['client_tasks_client_fk', (clientId: string) => db.insert(clientTasks).values({ workspaceId, findId, clientId, day: '2459-01-01' })],
+      ['actions_client_fk', (clientId: string) => db.insert(actions).values({ workspaceId, findId, type: 'bid', clientId, doneAt: far, day: '2459-01-01' })]
+    ] as const;
+    for (const [constraint, add] of adding) {
+      await expect(add(foreign)).rejects.toMatchObject(refusal(constraint));
+      await add(own);
+    }
+    await db.delete(clients).where(eq(clients.id, own));
+    for (const table of [searches, notifications, actions]) expect(await db.select({ workspaceId: table.workspaceId, clientId: table.clientId }).from(table).where(eq(table.workspaceId, workspaceId))).toEqual([{ workspaceId, clientId: null }]);
+    expect(await db.$count(clientTasks, eq(clientTasks.workspaceId, workspaceId))).toBe(0);
   });
 });

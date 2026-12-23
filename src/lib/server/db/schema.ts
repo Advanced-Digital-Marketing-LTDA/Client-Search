@@ -595,6 +595,8 @@ export const clients = pgTable(
   },
   table => [
     index('clients_workspace_id_idx').on(table.workspaceId),
+    // For the rows that name a client, so none can name another workspace's.
+    unique('clients_id_workspace_unique').on(table.id, table.workspaceId),
     index('clients_next_at_idx').on(table.nextAt),
     check('clients_tasks_per_day', sql`${table.tasksPerDay} between 1 and ${sql.raw(String(MOST_TASKS))}`),
     check('clients_hour', sql`${table.hour} between 0 and 23`)
@@ -628,6 +630,7 @@ export const clientTasks = pgTable(
   },
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
+    foreignKey({ name: 'client_tasks_client_fk', columns: [table.clientId, table.workspaceId], foreignColumns: [clients.id, clients.workspaceId] }).onDelete('cascade'),
     index('client_tasks_client_day_idx').on(table.clientId, table.day),
     foreignKey({ name: 'client_tasks_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
     foreignKey({ name: 'client_tasks_client_day_fk', columns: [table.clientId, table.day], foreignColumns: [clientDays.clientId, clientDays.day] }).onDelete('cascade')
@@ -648,7 +651,7 @@ export const actions = pgTable(
     /** The ordinary post it was done on; null for a sales action. */
     postId: uuid('post_id'),
     /** The client it was done for; null for none, and once that client is deleted. */
-    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    clientId: uuid('client_id'),
     type: actionType('type').notNull(),
     doneAt: timestamp('done_at', { withTimezone: true }).notNull(),
     /** The date it was done in its client's time zone; null when it was for none. */
@@ -660,6 +663,8 @@ export const actions = pgTable(
     unique('actions_workspace_find_unique').on(table.workspaceId, table.findId),
     unique('actions_workspace_post_unique').on(table.workspaceId, table.postId),
     check('actions_find_or_post', sql`num_nonnulls(${table.findId}, ${table.postId}) = 1`),
+    // Its migration lets go of the client alone, which this cannot say: the workspace stays.
+    foreignKey({ name: 'actions_client_fk', columns: [table.clientId, table.workspaceId], foreignColumns: [clients.id, clients.workspaceId] }).onDelete('set null'),
     index('actions_client_day_idx').on(table.clientId, table.day),
     foreignKey({ name: 'actions_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
     foreignKey({ name: 'actions_workspace_post_fk', columns: [table.workspaceId, table.postId], foreignColumns: [communityPosts.workspaceId, communityPosts.id] }).onDelete('cascade')
@@ -727,11 +732,13 @@ export const searches = pgTable(
     /** When it was last set to notify its owner of new finds, on their devices and in Telegram: it tells of no find that came before. Null when it notifies none. */
     notifySince: timestamp('notify_since', { withTimezone: true }),
     /** The client its finds are sales tasks for; it then tells of none itself. Null when it is for none. */
-    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' })
+    clientId: uuid('client_id')
   },
   table => [
     index('searches_workspace_id_idx').on(table.workspaceId),
     index('searches_email_next_at_idx').on(table.emailNextAt),
+    // Its migration lets go of the client alone, which this cannot say: the workspace stays.
+    foreignKey({ name: 'searches_client_fk', columns: [table.clientId, table.workspaceId], foreignColumns: [clients.id, clients.workspaceId] }).onDelete('set null'),
     index('searches_client_id_idx').on(table.clientId),
     check('searches_client_alerts', sql`${table.clientId} is null or (${table.emailFrequency} is null and ${table.notifySince} is null)`),
     unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId),
@@ -760,7 +767,7 @@ export const notifications = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     /** What it tells of: a search's new finds, or a client's tasks of a day. */
     searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
-    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    clientId: uuid('client_id'),
     channel: alertChannel('channel').notNull(),
     createdAt: createdAt(),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }),
@@ -770,6 +777,8 @@ export const notifications = pgTable(
   table => [
     index('notifications_workspace_id_idx').on(table.workspaceId),
     index('notifications_search_id_idx').on(table.searchId, table.createdAt),
+    // Its migration lets go of the client alone, which this cannot say: the workspace stays.
+    foreignKey({ name: 'notifications_client_fk', columns: [table.clientId, table.workspaceId], foreignColumns: [clients.id, clients.workspaceId] }).onDelete('set null'),
     index('notifications_client_id_idx').on(table.clientId),
     check('notifications_one_teller', sql`${table.searchId} is null or ${table.clientId} is null`),
     check('notifications_sent_or_failed', sql`${table.sentAt} is null or (${table.attemptedAt} is not null and ${table.failedAt} is null)`)
