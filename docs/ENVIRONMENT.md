@@ -1,6 +1,6 @@
 # Environment variables
 
-Set these in Coolify for the app and the worker ([WORKER.md](WORKER.md)). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every bad variable.
+Set these in Coolify for the app ([DEPLOYMENT.md](DEPLOYMENT.md)) and the worker ([WORKER.md](WORKER.md)). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every bad variable.
 
 ## Core
 
@@ -10,7 +10,7 @@ Set these in Coolify for the app and the worker ([WORKER.md](WORKER.md)). Secret
 | `HOST` | Yes in Coolify | `0.0.0.0` in the container. |
 | `PORT` | Yes in Coolify | `3000`. |
 | `LOG_LEVEL` | No | `fatal`, `error`, `warn`, `info`, `debug` or `trace`. Unset means `debug`, so every request and error is logged. |
-| `SOURCE_COMMIT` | Yes | Full Git commit SHA the build came from, or `local` on a developer machine. A build argument of the Docker image, which sets it at runtime too; Coolify supplies it. Shown at `/build.json` and in the startup log. |
+| `SOURCE_COMMIT` | Yes | Full Git commit SHA the build came from, or `local` on a developer machine. A build argument of the Docker image, which sets it at runtime too; Coolify supplies it once **Source commit availability** is **Available during build**. Shown at `/build.json` and in the startup log. |
 
 ## Database
 
