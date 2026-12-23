@@ -137,9 +137,18 @@ A backup that was never restored is not known to work. Before launch and every t
    ```
 
    It ends with `DELETE 1`, or `DELETE 0` for an account made after the backup. `INSERT 0 1` means the account had billing: once the worker runs, its log has `Customer of a deleted workspace deleted` for it.
-5. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
-6. Give the new database its own [backup schedule](#5-backups). It has none until you do.
-7. On the hosted service, go through Stripe from the backup's time on:
+5. On the hosted service, turn automatic top-up off for everyone, also before the worker starts. The backup lacks the credits and top-ups since, and what users turned off since, so the worker could charge cards it should not:
+
+   ```sh
+   docker exec -i <container> psql --username postgres --dbname clientsearch --command 'set role clientsearch_app' \
+     --command "update billing_accounts b set top_up_since = null from memberships m join users u on u.id = m.user_id where m.workspace_id = b.workspace_id and m.role = 'owner' and b.top_up_since is not null returning u.email"
+   ```
+
+   Keep the addresses it prints for step 8.
+6. Point the URLs of the web server and the worker at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
+7. Give the new database its own [backup schedule](#5-backups). It has none until you do.
+8. On the hosted service, go through Stripe from the backup's time on:
    - Under Developers, Webhooks, send these events again: `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`. Customers the backup knows get their months back, and what was refunded is taken back again.
-   - The app has no record of the packs, lifetime plans and first monthly plans bought since. Cancel those subscriptions and refund those payments in Stripe, and tell their buyers.
-8. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
+   - The app has no record of the packs, automatic top-ups' too, lifetime plans and first monthly plans bought since. Cancel those subscriptions and refund those payments in Stripe, and tell their buyers.
+   - When that is done, tell the users whose addresses step 5 printed that automatic top-up is off, and that they can turn it on again at `/settings/billing`.
+9. If people's data was lost or seen by others, record it at `/admin/incidents`, which shows when a notice to the ANPD is due.
