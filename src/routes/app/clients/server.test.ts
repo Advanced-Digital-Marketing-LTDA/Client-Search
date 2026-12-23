@@ -5,9 +5,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { emailFields } from '#lib/server/alerts/settings.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import type { ClientForm, ClientValues } from '#lib/server/client-actions.js';
-import { clientDays, clients, clientTasks, memberships, notifications, searches } from '#lib/server/db/schema.js';
+import { clientDays, clients, clientTasks, memberships, notifications, searches, workspaceFinds } from '#lib/server/db/schema.js';
 import { found } from '#lib/server/testing/alerts.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { setRatio, setStealth } from '#lib/server/communities.js';
+import { addPost, joinAt } from '#lib/server/testing/communities.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
 import { actions as listActions, load as loadList } from './+page.server.js';
@@ -211,6 +213,40 @@ describe('the tasks of a client', () => {
     // They stay when the search that found them goes.
     await db().delete(searches).where(eq(searches.id, search.id));
     expect(((await ask(loadTasks, user, { id: row.id })) as typeof all).data.days.map(({ tasks }) => tasks.length)).toEqual(data.days.map(({ tasks }) => tasks.length));
+  });
+});
+
+describe('the tasks of a client in stealth mode', () => {
+  it('say where they are locked, with the ordinary posts to answer first, unless they need no reply any more', async () => {
+    const user = await newUser();
+    const search = await newSearch(user);
+    const { id, workspaceId } = await added(user, fields({ searches: [search.id] }));
+    const [pools, onX] = [await joinAt(db(), workspaceId), await joinAt(db(), workspaceId, 'https://x.com/ana/status/1')];
+    await db().insert(clientDays).values({ clientId: id, day: '2449-12-31', wanted: 4, picked: 4 });
+    const task = async (communityId: string | null, score: number, status: 'new' | 'opened' | 'lost' | 'hidden') => {
+      const findId = await found(db(), search, START, { score, title: `Pool ${score}` });
+      await db().update(workspaceFinds).set({ communityId, status, statusBeforeHidden: status === 'hidden' ? 'new' : null }).where(eq(workspaceFinds.findId, findId));
+      await db().insert(clientTasks).values({ workspaceId, findId, clientId: id, day: '2449-12-31' });
+    };
+    await task(pools, 95, 'new');
+    await task(pools, 94, 'opened');
+    await task(null, 93, 'new');
+    await task(onX, 92, 'lost');
+    await task(onX, 91, 'hidden');
+    await setRatio(db(), captureLogs().logger, workspaceId, pools, 2);
+    await addPost(db(), { workspaceId, communityId: pools }, 'green');
+    interface Page {
+      first: { name: string; posts: { title: string }[] }[];
+      days: { tasks: { title: string; lockedIn: string | null }[] }[];
+    }
+    const page = async () => ((await ask(loadTasks, user, { id })) as { data: Page }).data;
+    const open = await page();
+    expect(open.first).toEqual([]);
+    expect(open.days[0]!.tasks.every(({ lockedIn }) => lockedIn === null)).toBe(true);
+    await setStealth(db(), captureLogs().logger, workspaceId, true, START);
+    const locked = await page();
+    expect(locked.first).toMatchObject([{ id: pools, name: 'r/pools', ratio: 2, ordinary: 0, posts: [{ title: 'green' }] }]);
+    expect(Object.fromEntries(locked.days[0]!.tasks.map(({ title, lockedIn }) => [title, lockedIn]))).toMatchObject({ 'Pool 95': 'r/pools', 'Pool 94': 'r/pools', 'Pool 93': null, 'Pool 92': null });
   });
 });
 

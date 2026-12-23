@@ -4,7 +4,9 @@ import type { Logger } from 'pino';
 import { generateRequestDetails } from 'web-push';
 import { z } from 'zod';
 import type { PushMessage } from '../../push-message.js';
+import { ordinaryLines } from '../../tasks.js';
 import { shortened } from '../../text.js';
+import { ordinaryFirst } from '../communities.js';
 import type { Database, Queryable } from '../db/client.js';
 import { clients, finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
@@ -123,8 +125,9 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
 export function pushMessage(tag: string, from: Sender, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
   const best = told[0]!;
   const title = shortened(best.title ?? best.summary, LONGEST_TEXT);
-  if (told.length === 1) return { title, body: `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, path: `/app/finds/${best.id}`, tag };
-  if (from.client) return { title: `${told.length} sales tasks today: ${from.name}`, body: told.map((task, at) => `${at + 1}. ${shortened(titleOf(task), LISTED_TEXT)}`).join('\n'), path: listPath(from), tag };
+  const first = ordinaryLines(from.first);
+  if (told.length === 1) return { title, body: [`${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, ...first].join('\n'), path: `/app/finds/${best.id}`, tag };
+  if (from.client) return { title: `${told.length} sales tasks today: ${from.name}`, body: [...first, ...told.map((task, at) => `${at + 1}. ${shortened(titleOf(task), LISTED_TEXT)}`)].join('\n'), path: listPath(from), tag };
   return { title: `${told.length} new finds: ${from.name}`, body: `Best: ${title}`, path: listPath(from), tag };
 }
 
@@ -202,7 +205,7 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
   const { notificationId, deviceId } = pushPayload.parse(payload);
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
-    .select({ device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
+    .select({ workspaceId: notifications.workspaceId, device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
     .from(notifications)
     .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
     .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
@@ -216,7 +219,7 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
     logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
     return;
   }
-  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search }, told), context))) return;
+  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first: search ? [] : await ordinaryFirst(db, logger, row!.workspaceId, told.map(({ id }) => id)) }, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })

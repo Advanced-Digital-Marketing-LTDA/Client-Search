@@ -6,14 +6,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { markDone, undoDone, type DoneFields } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { deleteClient } from '#lib/server/clients.js';
+import { setRatio } from '#lib/server/communities.js';
 import type { Queryable } from '#lib/server/db/client.js';
-import { actions, clientReports, clients, finds, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import { actions, clientReports, clients, communityPosts, finds, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { builtInSchedules, jobHandlers } from '#lib/server/jobs/kinds.js';
-import { actionFacts } from '#lib/reports.js';
+import { actionFacts, doneText } from '#lib/reports.js';
 import { monthText } from '#lib/text.js';
 import { reportCsv, reportPdf } from '#lib/server/report-files.js';
 import { groupOf, makeReports, type Report } from '#lib/server/reports.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
+import { addPost, joinAt } from '#lib/server/testing/communities.js';
 import { appConnection } from '#lib/server/testing/database.js';
 import { newFind } from '#lib/server/testing/finds.js';
 import { whileHeld } from '#lib/server/testing/locks.js';
@@ -270,11 +272,11 @@ describe('a client’s report', () => {
     expect(link).toBeNull();
     expect(report).toMatchObject({ client: 'Acme', month: '1967-03', final: true });
     expect(report.actions).toEqual([
-      { id: expect.any(String), day: '1967-03-02', type: 'comment', site: 'example.com', community: 'r/pools', title: 'Need a pool', url: expect.stringContaining('reddit.com/r/pools'), ownUrl: null },
-      { id: expect.any(String), day: '1967-03-20', type: 'bid', site: 'example.com', community: null, title: 'Wants a pool.', url: expect.any(String), ownUrl: 'https://pools.example/bid' }
+      { id: expect.any(String), sales: true, day: '1967-03-02', type: 'comment', site: 'example.com', community: 'r/pools', title: 'Need a pool', url: expect.stringContaining('reddit.com/r/pools'), ownUrl: null },
+      { id: expect.any(String), sales: true, day: '1967-03-20', type: 'bid', site: 'example.com', community: null, title: 'Wants a pool.', url: expect.any(String), ownUrl: 'https://pools.example/bid' }
     ]);
     expect((await shownTo(owner.user, client, '1967-04')).report).toMatchObject({ final: false, actions: [{ day: '1967-04-01' }] });
-    expect(await ask(loadClient, owner.user, { id: client })).toMatchObject({ data: { months: [{ month: '1967-04', done: 1, final: false }, { month: '1967-03', done: 2, final: true }] } });
+    expect(await ask(loadClient, owner.user, { id: client })).toMatchObject({ data: { months: [{ month: '1967-04', sales: 1, ordinary: 0, final: false }, { month: '1967-03', sales: 2, ordinary: 0, final: true }] } });
   });
 
   it('stays as it was made when its client is renamed or a find in it is hidden', async () => {
@@ -296,15 +298,96 @@ describe('a client’s report', () => {
     const csv = await get(getCsv);
     expect(Object.fromEntries(csv.headers)).toMatchObject({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="report-1967-03.csv"', 'cache-control': 'no-store' });
     expect(Buffer.from(await csv.arrayBuffer()).toString()).toBe(
-      '\uFEFF"Date","Action","Platform","Community","Post","Post link","Own link"\r\n' +
-        `"1967-03-02","Comment","example.com","r/pools","Need a pool","${report.actions[0]!.url}",""\r\n` +
-        `"1967-03-20","Bid","example.com","","Wants a pool.","${report.actions[1]!.url}","https://pools.example/bid"\r\n`
+      '\uFEFF"Date","Kind","Action","Platform","Community","Post","Post link","Own link"\r\n' +
+        `"1967-03-02","Sales","Comment","example.com","r/pools","Need a pool","${report.actions[0]!.url}",""\r\n` +
+        `"1967-03-20","Sales","Bid","example.com","","Wants a pool.","${report.actions[1]!.url}","https://pools.example/bid"\r\n`
     );
     const pdf = await get(getPdf);
     expect(Object.fromEntries(pdf.headers)).toMatchObject({ 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="report-1967-03.pdf"' });
     const bytes = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
     expect(bytes.startsWith('%PDF-')).toBe(true);
     for (const link of [...report.actions.map(({ url }) => url), 'https://pools.example/bid']) expect(bytes).toContain(`(${link})`);
+  });
+
+  describe('with ordinary interactions', () => {
+    const REDDIT = 'https://www.reddit.com/r/pools/comments/';
+    /** An owner whose client had a sales reply and two ordinary interactions in r/pools and one on X in May 1967, and an owner's own ordinary one for no client. */
+    async function mixed() {
+      const owner = await newOwner();
+      const client = await newClient(owner);
+      const { workspaceId } = owner;
+      const [pools, onX] = [await joinAt(db(), workspaceId), await joinAt(db(), workspaceId, 'https://x.com/ana/status/1')];
+      const sale = await addFind(owner, { title: 'Need a pool', url: `${REDDIT}${randomUUID()}` });
+      await db().update(workspaceFinds).set({ communityId: pools }).where(eq(workspaceFinds.findId, sale));
+      // Another workspace has the find too, in a community of its own.
+      const other = await newOwner();
+      await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: sale, communityId: await joinAt(db(), other.workspaceId) });
+      const mine = [await addPost(db(), { workspaceId, communityId: pools }, 'green', { title: 'Green water' }), await addPost(db(), { workspaceId, communityId: pools }, 'tiles', { title: null, summary: 'Asks about tiles.' }), await addPost(db(), { workspaceId, communityId: onX }, 'x', { title: 'On X', url: 'https://x.com/ana/status/2' })];
+      const answer = (postId: string, day: number, clientId: string | null = client, ownUrl: string | null = null) => markDone(db(), quiet(), workspaceId, { postId }, { type: 'comment', clientId, ownUrl }, new Date(Date.UTC(1967, 4, day, 12)));
+      await answer(mine[0]!, 1, client, `${REDDIT}green/mine`);
+      await answer(mine[1]!, 3);
+      await answer(mine[2]!, 4);
+      await answer(await addPost(db(), { workspaceId, communityId: pools }, 'own'), 5, null);
+      await mark(owner, sale, client, '1967-05-02T12:00:00Z');
+      return { owner, client, pools, onX, posts: mine };
+    }
+    const MAY = '1967-05';
+
+    it('lists them beside the sales actions with their links, and what was done in each community against its goal', async () => {
+      const { owner, client, pools, onX } = await mixed();
+      const { report } = await shownTo(owner.user, client, MAY);
+      expect(report.actions.map(({ sales, day, site, community, title, url, ownUrl }) => ({ sales, day, site, community, title, url, ownUrl }))).toEqual([
+        { sales: false, day: '1967-05-01', site: 'reddit', community: 'r/pools', title: 'Green water', url: `${REDDIT}green`, ownUrl: `${REDDIT}green/mine` },
+        { sales: true, day: '1967-05-02', site: 'example.com', community: 'r/pools', title: 'Need a pool', url: expect.stringContaining(REDDIT), ownUrl: null },
+        { sales: false, day: '1967-05-03', site: 'reddit', community: 'r/pools', title: 'Asks about tiles.', url: `${REDDIT}tiles`, ownUrl: null },
+        { sales: false, day: '1967-05-04', site: 'x', community: null, title: 'On X', url: 'https://x.com/ana/status/2', ownUrl: null }
+      ]);
+      expect(report.communities).toEqual([{ id: pools, name: 'r/pools', sales: 1, ordinary: 2, ratio: 9 }, { id: onX, name: 'X', sales: 0, ordinary: 1, ratio: 5 }]);
+      expect(await ask(loadClient, owner.user, { id: client })).toMatchObject({ data: { months: [{ month: MAY, sales: 1, ordinary: 3, final: false }] } });
+    });
+
+    it('keeps the goals it was made with, and shows none for a report from before they were kept', async () => {
+      const { owner, client, pools } = await mixed();
+      const ratios = async () => (await shownTo(owner.user, client, MAY)).report.communities.map(({ ratio }) => ratio);
+      await setRatio(db(), quiet(), owner.workspaceId, pools, 4);
+      expect(await ratios()).toEqual([4, 5]);
+      await make('1967-06-02T12:00:00Z');
+      await setRatio(db(), quiet(), owner.workspaceId, pools, 20);
+      expect(await ratios()).toEqual([4, 5]);
+      await ask(reportActions.share, owner.user, { id: client, month: MAY }, {});
+      const { report, link } = await shownTo(owner.user, client, MAY);
+      expect((await open(link!)).outcome).toEqual({ data: { report } });
+      await db().update(clientReports).set({ ratios: null }).where(eq(clientReports.clientId, client));
+      expect(await ratios()).toEqual([null, null]);
+      expect((await open(link!)).outcome).toMatchObject({ data: { report: { communities: [{ ratio: null }, { ratio: null }] } } });
+    });
+
+    it('is final for them too', async () => {
+      const { owner, client, posts, pools } = await mixed();
+      await make('1967-06-02T12:00:00Z');
+      expect(await undoDone(db(), quiet(), owner.workspaceId, { postId: posts[0]! })).toBe('final');
+      expect(await markDone(db(), quiet(), owner.workspaceId, { postId: await addPost(db(), { workspaceId: owner.workspaceId, communityId: pools }, 'late') }, { type: 'comment', clientId: client, ownUrl: null }, new Date('1967-05-31T12:00:00Z'))).toBe('client-final');
+      expect(await db().$count(communityPosts, eq(communityPosts.workspaceId, owner.workspaceId))).toBe(5);
+    });
+
+    it('leaves the communities out of a month with sales actions alone', async () => {
+      const owner = await newOwner();
+      const client = await newClient(owner);
+      const sale = await addFind(owner);
+      await db().update(workspaceFinds).set({ communityId: await joinAt(db(), owner.workspaceId) }).where(eq(workspaceFinds.findId, sale));
+      await mark(owner, sale, client, '1967-05-02T12:00:00Z');
+      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ actions: [{ sales: true }], communities: [] });
+    });
+
+    it('names a site finds have no name for by its address', async () => {
+      const owner = await newOwner();
+      const client = await newClient(owner);
+      const community = { workspaceId: owner.workspaceId, communityId: await joinAt(db(), owner.workspaceId, 'https://www.pools.example/@ana/1', 'mastodon') };
+      await markDone(db(), quiet(), owner.workspaceId, { postId: await addPost(db(), community, 'm', { url: 'https://www.pools.example/@ana/2' }) }, { type: 'reply', clientId: client, ownUrl: null }, new Date('1967-05-10T12:00:00Z'));
+      // A month of ordinary interactions alone gets its final report too.
+      await make('1967-06-02T12:00:00Z');
+      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ final: true, actions: [{ sales: false, site: 'pools.example' }], communities: [{ sales: 0, ordinary: 1, ratio: 5 }] });
+    });
   });
 
   it('is shared by a link that shows it and nothing else, until the link is turned off for good', async () => {
@@ -356,13 +439,19 @@ describe('a client’s report', () => {
 });
 
 describe('reportPdf', () => {
-  const done = { id: '', day: '2027-01-02', type: 'bid', site: 'example.com', community: 'r/pools', title: 'Preciso de orçamento', url: 'https://example.com/1', ownUrl: 'https://pools.example/orçamento' } as const;
-  const file = (report: Partial<Report>) => reportPdf(quiet(), { client: 'Бассейны', month: '2027-01', final: true, actions: [done], ...report });
+  const done = { id: '', sales: true, day: '2027-01-02', type: 'bid', site: 'example.com', community: 'r/pools', title: 'Preciso de orçamento', url: 'https://example.com/1', ownUrl: 'https://pools.example/orçamento' } as const;
+  const file = (report: Partial<Report>) => reportPdf(quiet(), { client: 'Бассейны', month: '2027-01', final: true, communities: [], actions: [done], ...report });
   const textOf = async (pdf: Uint8Array) => (await extractText(await getDocumentProxy(pdf), { mergePages: true })).text;
 
   it('says what was done, for whom and when, in any of its alphabets', async () => {
     const text = await textOf(await file({ actions: [done, { ...done, day: '2027-01-31', type: 'comment', community: null, title: 'Second', ownUrl: null }] }));
     expect(text.replace(/\s+/g, ' ').trim()).toBe('Бассейны, January 2027 2 sales actions Preciso de orçamento Jan 2 · Bid · example.com · r/pools See the bid Second Jan 31 · Comment · example.com');
+  });
+
+  it('sets sales actions apart from ordinary interactions, and says what was done in each community', async () => {
+    const communities = [{ id: 'a', name: 'r/pools', sales: 1, ordinary: 1, ratio: 9 }, { id: 'b', name: 'X', sales: 0, ordinary: 2, ratio: null }];
+    const text = await textOf(await file({ communities, actions: [{ ...done, id: '1', sales: false, type: 'comment', title: 'First', ownUrl: null }, { ...done, title: 'Second', ownUrl: null }] }));
+    expect(text.replace(/\s+/g, ' ').trim()).toBe('Бассейны, January 2027 1 sales action and 1 ordinary interaction r/pools: 1 ordinary interaction, 1 sales action. Goal: 9 to 1 X: 2 ordinary interactions, 0 sales actions 1 sales action Second Jan 2 · Bid · example.com · r/pools 1 ordinary interaction First Jan 2 · Comment · example.com · r/pools');
   });
 
   it('says when its month is not over', async () => {
@@ -371,6 +460,17 @@ describe('reportPdf', () => {
 
   it('writes a link with accents as readers open it', async () => {
     expect(Buffer.from(await file({})).toString('latin1')).toContain('(https://pools.example/or%C3%A7amento)');
+  });
+});
+
+describe('what was done, in words', () => {
+  it.each([
+    [{ sales: 0, ordinary: 0 }, '0 sales actions'],
+    [{ sales: 1, ordinary: 0 }, '1 sales action'],
+    [{ sales: 0, ordinary: 1 }, '1 ordinary interaction'],
+    [{ sales: 2, ordinary: 1_200 }, '2 sales actions and 1,200 ordinary interactions']
+  ])('of %o is %s', (done, text) => {
+    expect(doneText(done)).toBe(text);
   });
 });
 
@@ -385,7 +485,7 @@ describe('days and months', () => {
   it.each(['America/Los_Angeles', 'Pacific/Auckland'])('read the same in %s', zone => {
     process.env.TZ = zone;
     expect(monthText('2026-12')).toBe('December 2026');
-    expect(actionFacts({ id: '', day: '2026-12-01', type: 'bid', site: 'reddit.com', community: 'r/pools', title: '', url: '', ownUrl: null })).toBe('Dec 1 · Bid · reddit.com · r/pools');
+    expect(actionFacts({ id: '', sales: true, day: '2026-12-01', type: 'bid', site: 'reddit.com', community: 'r/pools', title: '', url: '', ownUrl: null })).toBe('Dec 1 · Bid · reddit.com · r/pools');
   });
 });
 
@@ -396,15 +496,23 @@ describe('reportCsv', () => {
   it('keeps every title whole and never as a formula', async () => {
     const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', 'a') }));
     await fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 5 }), titles => {
-      const csv = reportCsv({ client: 'Acme', month: '2027-01', final: true, actions: titles.map(title => ({ id: '', day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title, url: 'https://a.example', ownUrl: null })) });
+      const csv = reportCsv({ client: 'Acme', month: '2027-01', final: true, communities: [], actions: titles.map(title => ({ id: '', sales: true, day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title, url: 'https://a.example', ownUrl: null })) });
       const [head, ...rows] = read(csv);
-      expect(head).toHaveLength(7);
+      expect(head).toHaveLength(8);
       expect(rows).toHaveLength(titles.length);
       for (const [at, row] of rows.entries()) {
-        expect(row).toHaveLength(7);
-        expect(row[4]).toBe(/^[=+\-@\t\r]/.test(titles[at]!) ? `'${titles[at]}` : titles[at]);
+        expect(row).toHaveLength(8);
+        expect(row[5]).toBe(/^[=+\-@\t\r]/.test(titles[at]!) ? `'${titles[at]}` : titles[at]);
       }
     }));
+  });
+});
+
+describe('the kind of each row of reportCsv', () => {
+  it('is sales or ordinary', () => {
+    const action = { id: '', day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title: 'Pool', url: 'https://a.example', ownUrl: null } as const;
+    const rows = reportCsv({ client: 'Acme', month: '2027-01', final: true, communities: [], actions: [{ ...action, sales: false }, { ...action, sales: true }] }).split('\r\n');
+    expect(rows.slice(1, 3).map(row => row.split(',')[1])).toEqual(['"Ordinary"', '"Sales"']);
   });
 });
 

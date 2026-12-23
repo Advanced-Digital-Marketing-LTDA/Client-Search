@@ -27,7 +27,7 @@
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}</p>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ' On a day with a sales task here, ClientSearch looks by itself when you have too few posts to answer, once a day at most.' : ''}</p>
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         What you can talk about here
@@ -64,13 +64,22 @@
             {#each ORDINARY_TYPES as type (type)}<option value={type}>{ACTION_NAMES[type]}</option>{/each}
           </select>
         </label>
+        {#if data.clients.length > 0}
+          <label>
+            Client
+            <select name="client" value={(refused === post.id ? form?.values?.client : undefined) ?? data.forClient ?? ''}>
+              <option value="">No client</option>
+              {#each data.clients as client (client.id)}<option value={client.id}>{client.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
         <label>
           Link to yours (optional)
           <input name="link" type="url" maxlength="2000" value={refused === post.id ? form?.values?.link : ''} aria-invalid={refused === post.id ? 'true' : undefined} aria-describedby={refused === post.id ? 'done-error' : undefined} />
         </label>
         <button disabled={busy} aria-label="Mark done: {nameOf(post)}">Mark done</button>
       </form>
-      {#if refused === post.id}<p class="error" id="done-error" role="alert">{form?.errors?.link ?? form?.errors?.type}</p>{/if}
+      {#if refused === post.id}<p class="error" id="done-error" role="alert">{form?.errors?.link ?? form?.errors?.type ?? form?.errors?.client}</p>{/if}
     </article>
   {:else}
     <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>
@@ -81,11 +90,15 @@
     <ul class="stack">
       {#each data.answered as post (post.id)}
         <li class="actions">
-          <span>{ACTION_NAMES[post.type]} on <a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
-          <form method="POST" action="?/undo" {@attach submitted}>
-            <input type="hidden" name="post" value={post.id} />
-            <button disabled={busy} aria-label="Undo {nameOf(post)}">Undo</button>
-          </form>
+          <span>{ACTION_NAMES[post.type]} on <a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>{post.client ? ` for ${post.client}` : ''}, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
+          {#if post.final}
+            <span class="muted">In a final report</span>
+          {:else}
+            <form method="POST" action="?/undo" {@attach submitted}>
+              <input type="hidden" name="post" value={post.id} />
+              <button disabled={busy} aria-label="Undo {nameOf(post)}">Undo</button>
+            </form>
+          {/if}
         </li>
       {/each}
     </ul>

@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { ordinaryLines } from '../../tasks.js';
 import { shortened } from '../../text.js';
 import type { Queryable } from '../db/client.js';
 import { clients, memberships, searches, telegramChats, workspaceFinds } from '../db/schema.js';
@@ -107,12 +108,13 @@ export function telegramText(origin: string, from: Sender, told: DueMessage['tol
   const [best, ...others] = told;
   if (!best) throw new Error('A Telegram message needs at least one find');
   const link = (find: { id: string }) => pageLink(origin, find);
-  if (others.length === 0) return [shortened(titleOf(best), LONGEST_TEXT), ...(best.title === null ? [] : [shortened(best.summary, LONGEST_TEXT)]), `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, link(best)].join('\n\n');
+  const first = ordinaryLines(from.first);
+  if (others.length === 0) return [shortened(titleOf(best), LONGEST_TEXT), ...(best.title === null ? [] : [shortened(best.summary, LONGEST_TEXT)]), `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, ...first, link(best)].join('\n\n');
   const listed = from.client ? told : told.slice(0, LISTED_FINDS);
   const titleLength = listed.length > LISTED_FINDS ? LISTED_TITLE / 2 : LISTED_TITLE;
   const more = told.length - listed.length;
   const all = listLink(origin, from);
-  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${link(find)}`), more > 0 ? `The other ${more}: ${all}` : `${from.client ? 'All its tasks' : 'All its finds'}: ${all}`].join('\n\n');
+  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...first, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${link(find)}`), more > 0 ? `The other ${more}: ${all}` : `${from.client ? 'All its tasks' : 'All its finds'}: ${all}`].join('\n\n');
 }
 
 /** Whether a refusal says that a chat takes no more messages of the bot: its user blocked it or left Telegram, or the bot was changed. */

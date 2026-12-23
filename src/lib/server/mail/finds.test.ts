@@ -4,7 +4,7 @@ import { alertLink, EMAILED_FINDS, findsMessage, type EmailedFind } from './find
 const NOW = new Date('2026-12-22T12:00:00Z');
 const ORIGIN = 'https://app.clientsearch.example';
 const TO = 'owner@clientsearch.example';
-const SEARCH = { id: 'search-1', name: 'Pools & spas', emailKey: 'key-1', client: false };
+const SEARCH = { id: 'search-1', name: 'Pools & spas', emailKey: 'key-1', client: false, first: [] };
 const find = (id: number, overrides: Partial<EmailedFind> = {}): EmailedFind => ({ id: `find-${id}`, url: `https://example.com/${id}?a=1&b=2`, site: 'example.com', title: `Need pool ${id}`, publishedAt: new Date('2026-12-22T09:00:00Z'), foundAt: new Date('2026-12-22T11:58:00Z'), kind: 'request', score: 91, summary: 'Wants a pool built.', ...overrides });
 
 describe('findsMessage', () => {
@@ -90,7 +90,7 @@ describe('alertLink', () => {
   });
 
   it('calls the finds of a client its sales tasks of the day, and links to them', () => {
-    const CLIENT = { id: 'client-1', name: 'Acme & co', emailKey: 'key-2', client: true };
+    const CLIENT = { id: 'client-1', name: 'Acme & co', emailKey: 'key-2', client: true, first: [] };
     const mail = findsMessage(TO, ORIGIN, CLIENT, [find(1), find(2)], NOW);
     expect(mail).toMatchObject({ subject: '2 sales tasks today: Acme & co', unsubscribe: alertLink(ORIGIN, 'key-2', 'stop') });
     expect(mail.text).toMatch(/^Today’s 2 sales tasks for “Acme & co”, best first\.\n/);
@@ -99,5 +99,8 @@ describe('alertLink', () => {
     const one = findsMessage(TO, ORIGIN, CLIENT, [find(1)], NOW);
     expect(one.subject).toBe('Sales task: Need pool 1');
     expect(one.text).toMatch(/^Today’s sales task for “Acme & co”\.\n/);
+    const first = findsMessage(TO, ORIGIN, { ...CLIENT, first: [{ name: 'Tom & co', left: 9 }] }, [find(1), find(2)], NOW);
+    expect(first.text).toMatch(/^Today’s 2 sales tasks for “Acme & co”, best first\.\n\nStealth mode: do 9 ordinary interactions in Tom & co before your next sales reply there\.\n\n/);
+    expect(first.html).toContain('<p>Stealth mode: do 9 ordinary interactions in Tom &amp; co before your next sales reply there.</p>');
   });
 });

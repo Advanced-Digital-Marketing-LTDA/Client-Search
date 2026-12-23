@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import FindFacts from '#lib/components/FindFacts.svelte';
-  import { actionsText } from '#lib/reports.js';
+  import { doneText } from '#lib/reports.js';
   import { dayText, monthText } from '#lib/text.js';
   import { searchNames, tasksText } from '#lib/tasks.js';
   let { data } = $props();
@@ -27,12 +27,31 @@
     <h2 id="reports">Monthly reports</h2>
     {#if data.months.length > 0}
       <ul>
-        {#each data.months as { month, done, final } (month)}<li><a href={resolve('/app/clients/[id]/reports/[month]', { id: client.id, month })}>{monthText(month)}</a>: {actionsText(done)}{final ? '' : ' so far'}</li>{/each}
+        {#each data.months as { month, sales, ordinary, final } (month)}<li><a href={resolve('/app/clients/[id]/reports/[month]', { id: client.id, month })}>{monthText(month)}</a>: {doneText({ sales, ordinary })}{final ? '' : ' so far'}</li>{/each}
       </ul>
     {:else}
       <p class="muted">Mark what you do for {client.name} as done, and each month’s report shows here.</p>
     {/if}
   </section>
+  {#if data.first.length > 0}
+    <section aria-labelledby="first">
+      <h2 id="first">Take part first</h2>
+      <p class="muted">Stealth mode keeps the sales tasks of these communities locked until you have done this.</p>
+      {#each data.first as place (place.id)}
+        <section class="card stack" aria-labelledby="first-{place.id}">
+          <h3 id="first-{place.id}">{place.name}</h3>
+          <p>{place.ordinary} of {place.ratio} ordinary interactions done.</p>
+          {#if place.posts.length > 0}
+            <ul>
+              {#each place.posts as post (post.id)}<li><a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{post.title ?? post.summary}</a></li>{/each}
+            </ul>
+          {/if}
+          {#if place.posts.length < place.ratio - place.ordinary}<p class="muted">{place.topic === null ? 'Say what you can talk about there, and ClientSearch looks for posts to answer.' : `${place.posts.length === 0 ? 'No posts' : 'Too few posts'} to answer yet. Look for some there; when a search cannot run, that page says why.`}</p>{/if}
+          <p><a class="button" href={resolve('/app/communities/[id]', { id: place.id })}>{place.posts.length > 0 ? 'Mark them done' : 'Find posts to answer'} in {place.name}</a></p>
+        </section>
+      {/each}
+    </section>
+  {/if}
   {#each data.days as day (day.day)}
     <section aria-labelledby="day-{day.day}">
       <h2 id="day-{day.day}">{dayText(day.day)}</h2>
@@ -42,6 +61,7 @@
           <li class="card">
             <h3><a href={resolve('/app/finds/[id]', { id: task.id })} data-sveltekit-preload-data="off">{task.title ?? task.summary}</a></h3>
             <FindFacts find={task} now={data.now} />
+            {#if task.lockedIn}<p>Locked until you have taken part in {task.lockedIn}.</p>{/if}
             <p class="actions">
               <a class="button" href={task.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post on {task.site}: {task.title ?? task.summary}">Open post on {task.site}</a>
               {#if !task.done}<a class="button" href="{resolve('/app/finds/[id]', { id: task.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {task.title ?? task.summary}">Mark done</a>{/if}
@@ -58,6 +78,7 @@
 <style>
   h1, h3 { overflow-wrap: anywhere; }
   h2 { margin-bottom: .25rem; }
+  section ul { margin: 0; overflow-wrap: anywhere; }
   .tasks { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
   .tasks li { display: grid; gap: .5rem; min-width: 0; }
   .tasks h3 { margin: 0; font-size: 1.1rem; }

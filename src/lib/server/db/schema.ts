@@ -677,6 +677,8 @@ export const clientReports = pgTable(
     month: date('month', { mode: 'string' }).notNull(),
     /** What the client was called when it was made, so renaming the client changes no report already sent. */
     clientName: text('client_name').notNull(),
+    /** How many ordinary interactions the user wanted before each sales reply in its communities when it was made, by the community's id, so picking another number changes no report already sent. Null for one from before they were kept. */
+    ratios: jsonb('ratios').$type<Record<string, number>>(),
     /** What the link that shows it without signing in carries; null while it is not shared. */
     shareKey: uuid('share_key').unique(),
     createdAt: createdAt()

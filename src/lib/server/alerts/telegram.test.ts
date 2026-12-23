@@ -317,9 +317,12 @@ describe('sendTelegram', () => {
     }));
 });
 
+/** What goes first in a community with as long a name as there is. */
+const LONG_FIRST = [{ name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
+
 describe('telegramText', () => {
   const find = (at: number, fields: { title?: string | null; summary?: string; site?: string } = {}) => ({ id: `find-${at}`, url: 'https://example.com/a', site: 'example.com', title: `Title ${at}`, publishedAt: NOW, foundAt: NOW, kind: 'request' as const, score: 90 - at, summary: `Summary ${at}`, ...fields });
-  const SEARCH = { id: 'search-1', name: 'Pools', client: false };
+  const SEARCH = { id: 'search-1', name: 'Pools', client: false, first: [] };
 
   it('calls a find with no title by its summary, once', () => {
     expect(telegramText(ORIGIN, SEARCH, [find(1, { title: null })])).toBe(`Summary 1\n\nScore 89 · example.com · Pools\n\n${ORIGIN}/app/finds/find-1`);
@@ -338,21 +341,28 @@ describe('telegramText', () => {
   });
 
   it('lists every sales task of a client’s day, and links to its tasks', () => {
-    const CLIENT = { id: 'client-1', name: 'Acme', client: true };
+    const CLIENT = { id: 'client-1', name: 'Acme', client: true, first: [] };
     const text = telegramText(ORIGIN, CLIENT, Array.from({ length: LISTED_FINDS + 1 }, (_each, at) => find(at)));
     expect(text).toMatch(new RegExp(`^${LISTED_FINDS + 1} sales tasks today: Acme\n`));
     expect(text).toContain(`Title ${LISTED_FINDS}\n`);
     expect(text.endsWith(`\n\nAll its tasks: ${ORIGIN}/app/clients/client-1`)).toBe(true);
     const longest = Array.from({ length: MOST_TASKS }, (_each, at) => find(at, { title: '🏊'.repeat(200), site: 's'.repeat(253) }));
-    expect(telegramText(ORIGIN, CLIENT, longest).length).toBeLessThanOrEqual(4_096);
+    expect(telegramText(ORIGIN, { ...CLIENT, first: LONG_FIRST }, longest).length).toBeLessThanOrEqual(4_096);
     expect(telegramText(ORIGIN, CLIENT, [find(1)])).toContain('\n\nSales task · Score 89 · example.com · Acme\n\n');
+  });
+
+  it('says how much goes before the tasks in stealth mode', () => {
+    const client = { id: 'client-1', name: 'Acme', client: true, first: [{ name: 'r/pools', left: 18 }] };
+    const LINE = 'Stealth mode: do 18 ordinary interactions in r/pools before your next sales reply there.';
+    expect(telegramText(ORIGIN, client, [find(1), find(2)]).split('\n\n').slice(0, 2)).toEqual(['2 sales tasks today: Acme', LINE]);
+    expect(telegramText(ORIGIN, client, [find(1)]).split('\n\n').at(-2)).toBe(LINE);
   });
 
   it('stays within what Telegram takes, whatever the finds say', async () => {
     const long = fc.string({ unit: fc.constantFrom('a', ' ', '\n', '🏊'), minLength: 1, maxLength: 3_000, size: 'max' });
     await fc.assert(
       fc.property(fc.array(fc.record({ title: fc.option(long), summary: long, site: fc.string({ unit: fc.constant('s'), maxLength: 253, size: 'max' }) }), { minLength: 1, maxLength: 12, size: 'max' }), fc.string({ unit: fc.constantFrom('n', '🏊'), minLength: 1, maxLength: 100, size: 'max' }), (told, name) => {
-        for (const [client, listed] of [[false, told], [true, told.slice(0, MOST_TASKS)]] as const) expect(telegramText(ORIGIN, { id: randomUUID(), name, client }, listed.map((each, at) => find(at, each))).length).toBeLessThanOrEqual(4_096);
+        for (const [client, listed] of [[false, told], [true, told.slice(0, MOST_TASKS)]] as const) expect(telegramText(ORIGIN, { id: randomUUID(), name, client, first: client ? LONG_FIRST : [] }, listed.map((each, at) => find(at, each))).length).toBeLessThanOrEqual(4_096);
       }),
       // Such long texts take minutes to shrink.
       { endOnFailure: true }

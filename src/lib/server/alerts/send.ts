@@ -1,8 +1,10 @@
 import { and, asc, desc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import type { OrdinaryFirst } from '../../tasks.js';
 import type { Queryable } from '../db/client.js';
 import { clients, finds, findScores, jobs, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
+import { ordinaryFirst } from '../communities.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
@@ -72,6 +74,8 @@ export interface Sender {
   id: string;
   name: string;
   client: boolean;
+  /** In stealth mode, what goes before a client's tasks; nothing for a search. */
+  first: OrdinaryFirst[];
 }
 
 /** A recorded message that is due, with who sends it and what it tells of. */
@@ -155,7 +159,8 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
   const sender = search ?? client;
   if (await isOver(db, channel, notification, context)) return;
   const told = await stillTold(db, notificationId, channel.channel);
-  const send = sender && row.wanted && told.length > 0 ? await ready({ ...notification, from: { id: sender.id, name: sender.name, emailKey: sender.emailKey, client: client !== null }, told }) : null;
+  const first = client === null ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
+  const send = sender && row.wanted && told.length > 0 ? await ready({ ...notification, from: { id: sender.id, name: sender.name, emailKey: sender.emailKey, client: client !== null, first }, told }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);

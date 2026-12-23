@@ -2,13 +2,16 @@ import { and, eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
+import { setRatio, setStealth } from '../communities.js';
 import type { Queryable } from '../db/client.js';
 import { clientDays, clients, clientTasks, jobs, notificationFinds, notifications, searches, telegramChats, workspaceFinds, workspaces } from '../db/schema.js';
 import type { ClaimedJob } from '../jobs/queue.js';
 import { createMailer } from '../mail/mailer.js';
+import { TASK_POSTS_JOB, TASK_POSTS_WAIT_MS } from '../ordinary.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { found, newOwner, TEST_PUSH, type Owned } from '../testing/alerts.js';
 import { ORIGIN } from '../testing/auth.js';
+import { joinAt } from '../testing/communities.js';
 import { appConnection } from '../testing/database.js';
 import { unseen } from '../testing/jobs.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
@@ -170,6 +173,34 @@ describe('dispatchTasks', () => {
       expect(await messagesOf(tx, owner.workspaceId)).toEqual([]);
     }));
 
+  it('queues a look for the ordinary posts that go before the tasks of stealth mode, once for each client, community and day', () =>
+    unseen(db, async tx => {
+      const owner = await newOwner(tx);
+      const { workspaceId } = owner;
+      const search = await searchFor(tx, await newClient(tx, owner, { tasksPerDay: 4 }));
+      const [pools, onX] = [await joinAt(tx, workspaceId), await joinAt(tx, workspaceId, 'https://x.com/ana/status/1')];
+      await setRatio(tx, quiet(), workspaceId, onX, 2);
+      const add = async (communityId: string | null) => tx.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.findId, await found(tx, search, after(NINE, -1))));
+      const queued = async () => (await tx.select({ payload: jobs.payload, runAt: jobs.runAt }).from(jobs).where(eq(jobs.kind, TASK_POSTS_JOB))).map(({ payload, runAt }) => ({ ...(payload as { workspaceId: string; communityId: string; needed: number }), runAt })).filter(job => job.workspaceId === workspaceId);
+      await add(pools);
+      await dispatchTasks(tx, quiet(), NINE);
+      expect(await queued()).toEqual([]);
+      await setStealth(tx, quiet(), workspaceId, true, NINE);
+      for (const community of [pools, pools, onX, null]) await add(community);
+      const next = after(NINE, DAY_MS);
+      const other = await searchFor(tx, await newClient(tx, owner, { name: 'Best', nextAt: next }));
+      await tx.update(workspaceFinds).set({ communityId: pools }).where(eq(workspaceFinds.findId, await found(tx, other, after(NINE, -1))));
+      const job = (communityId: string, needed: number, now: Date) => ({ workspaceId, communityId, needed, runAt: after(now, TASK_POSTS_WAIT_MS) });
+      const first = [job(onX, 2, next), job(pools, 9, next), job(pools, 18, next)];
+      const sorted = async () => (await queued()).sort((a, b) => a.runAt.getTime() - b.runAt.getTime() || a.needed - b.needed);
+      await dispatchTasks(tx, quiet(), next);
+      expect(await sorted()).toEqual(first);
+      const last = after(next, DAY_MS);
+      await add(pools);
+      await dispatchTasks(tx, quiet(), last);
+      expect(await sorted()).toEqual([...first, job(pools, 9, last)]);
+    }));
+
   it('goes on with the next client when one fails, and says which', () =>
     unseen(db, async tx => {
       const broken = await newClient(tx, await newOwner(tx), { timeZone: 'Nowhere', nextAt: after(NINE, -1) });
@@ -231,6 +262,23 @@ describe('the message of a client’s tasks', () => {
       expect((await messagesOf(tx, owner.workspaceId)).map(({ sentAt }) => sentAt)).toEqual([NINE, NINE, NINE]);
       // The next day's pick has only the third left, and tells of that alone.
       expect(await dispatchTasks(tx, quiet(), after(NINE, DAY_MS))).toMatchObject({ messages: 3, finds: 1 });
+    });
+  });
+
+  it('says on each channel how much goes first in stealth mode', async () => {
+    answerAsTelegram(service);
+    await told({}, async ({ tx, owner, tasks, phone, send }) => {
+      const communityId = await joinAt(tx, owner.workspaceId);
+      await tx.update(workspaceFinds).set({ communityId }).where(inArray(workspaceFinds.findId, tasks));
+      await setStealth(tx, quiet(), owner.workspaceId, true, NINE);
+      const before = service.received().length;
+      await send();
+      const FIRST = 'Stealth mode: do 9 ordinary interactions in r/pools before your next sales reply there.';
+      expect(catcher.messages().find(each => each.to.includes(owner.email))!.text).toContain(FIRST);
+      const received = service.received().slice(before);
+      const pushed = received.find(request => request.path === phone.path)!;
+      expect((phone.read(pushed) as { body: string }).body.split('\n')[0]).toBe(FIRST);
+      expect(JSON.stringify(received.filter(request => request !== pushed).map(request => request.body))).toContain(FIRST);
     });
   });
 
