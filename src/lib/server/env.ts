@@ -131,6 +131,17 @@ const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stri
   }
 };
 
+/** The Android app this server offers: the certificate it is signed with, and where it is downloaded. */
+const androidSettings = {
+  ANDROID_CERT_SHA256: z.string().regex(/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/, 'must be the SHA-256 fingerprint of the signing certificate as keytool shows it: 32 pairs of capital hex digits with colons between').optional(),
+  ANDROID_APP_URL: z.url({ protocol: /^https$/, error: 'must be the https:// address the app is downloaded from' }).optional()
+};
+
+/** Android opens the app's pages without an address bar only when the server vouches for its certificate, so no app is offered without it. */
+function checkAndroid(value: Record<string, unknown>, context: z.RefinementCtx): void {
+  if (value.ANDROID_APP_URL !== undefined && value.ANDROID_CERT_SHA256 === undefined) context.addIssue({ code: CUSTOM, path: ['ANDROID_CERT_SHA256'], message: 'must be set with ANDROID_APP_URL: the certificate that app is signed with' });
+}
+
 /** What reaching the providers needs, on the web server and the worker alike. */
 const providerSettings = {
   DEPLOYMENT_MODE: z.enum(DEPLOYMENT_MODES, 'must be hosted or self-hosted'),
@@ -150,11 +161,13 @@ const webSchema = coreSchema
     XFF_DEPTH: forwardedDepth.optional(),
     ...providerSettings,
     ...stripeKey,
-    ...stripeWebhook
+    ...stripeWebhook,
+    ...androidSettings
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
   .superRefine(checkStripe(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']), { when: () => true })
+  .superRefine(checkAndroid, { when: () => true })
   // Runs even when either key failed its own check, so it compares them only when both are keys.
   .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {
     path: ['PROVIDER_KEY_ENCRYPTION_KEY'],

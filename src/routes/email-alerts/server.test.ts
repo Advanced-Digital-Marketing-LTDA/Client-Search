@@ -96,6 +96,8 @@ describe('the links in emails of new finds', () => {
     expect(await app.connection.db.select().from(clients).where(eq(clients.workspaceId, elsewhere))).toEqual([theirs]);
     expect(await emailsOf(id)).toEqual([{ frequency: null, pausedAt: null }]);
     expect(await open({ token, do: 'stop' })).toMatchObject({ data: { sender: { on: false, anyOn: false } } });
+    await app.connection.db.update(clients).set({ email: true }).where(eq(clients.id, other!.id));
+    expect(await open({ token, do: 'stop' })).toMatchObject({ data: { sender: { on: false, anyOn: true } } });
   });
 
   it('do nothing with a key no search has or that is not one', async () => {

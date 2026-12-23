@@ -4,13 +4,15 @@
   import { pushState, turnOnPush, type PushState } from '#lib/push.js';
   let { data, form } = $props();
   let busy = $state(false);
+  /** From the press of the button until the server has answered: only then is this device on. */
+  let turningOn = $state(false);
   let browser = $state<PushState>();
   let problem = $state('');
   let subscription = $state('');
   let turnedOnForm: HTMLFormElement;
   const here = $derived(data.devices.find(device => device.here));
   /** Whether this browser takes the notifications the server sends it. It may have dropped them on its own. */
-  const on = $derived(here !== undefined && here.endedAt === null && browser?.endpoint === here.endpoint);
+  const on = $derived(!turningOn && here !== undefined && here.endedAt === null && browser?.endpoint === here.endpoint);
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
 
   const since = (device: { here: boolean; createdAt: Date }) => `${device.here ? 'this device, ' : ''}since ${day(device.createdAt)}`;
@@ -27,7 +29,7 @@
 
   /** Signs this browser up and sends what it answers to the server. The button is free again once that has ended. */
   async function turnOn() {
-    busy = true;
+    busy = turningOn = true;
     problem = '';
     try {
       const answer = await turnOnPush(data.publicKey);
@@ -43,7 +45,7 @@
     } catch (error) {
       problem = `This browser could not turn on notifications: ${message(error)}`;
     }
-    busy = false;
+    busy = turningOn = false;
   }
 </script>
 
@@ -73,7 +75,7 @@
       <p>{here ? 'This browser stopped taking notifications. Turn them on again to get them.' : 'Off.'}</p>
       <button class="primary" onclick={turnOn} disabled={busy}>{busy ? 'Turning on…' : 'Turn on notifications on this device'}</button>
     {/if}
-    <form method="POST" action="?/on" hidden bind:this={turnedOnForm} {@attach submitting(sending => (busy = sending))}><input type="hidden" name="subscription" value={subscription} /></form>
+    <form method="POST" action="?/on" hidden bind:this={turnedOnForm} {@attach submitting(sending => (busy = turningOn = sending))}><input type="hidden" name="subscription" value={subscription} /></form>
   </section>
 
   <section class="card stack" aria-labelledby="telegram-heading">

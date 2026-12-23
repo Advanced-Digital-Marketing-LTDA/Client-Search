@@ -100,6 +100,7 @@
         {#if billing.credits.total < 0}<p>You have used {count(-billing.credits.total)} more than you had. They come off the next credits you get.</p>{/if}
         {#if billing.credits.plan > 0 && planCreditsEnd}<p>{count(billing.credits.plan)} of them came with your plan and run out on {day(planCreditsEnd)}. They are used first.</p>{/if}
         {#if billing.wait !== 'none'}<p>{WAITING[billing.wait]}</p>{/if}
+        <p><a href="/settings/usage">See what used them this month</a></p>
         <h3>Add credits</h3>
         <p class="muted">You pay for a pack once, and its credits never run out.</p>
         <ul class="packs">

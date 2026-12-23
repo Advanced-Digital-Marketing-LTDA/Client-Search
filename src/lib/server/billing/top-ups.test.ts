@@ -13,7 +13,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
-import { creditBalance, lockCredits, RUN_HOLD } from './credits.js';
+import { creditBalance, lockCredits, REPLY_HOLD } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
 import { PACK_IDS, PRODUCTS } from './products.js';
@@ -678,7 +678,7 @@ describe('a refund', () => {
   it('turns it off at once, though it waits to take back credits while some are held', async () => {
     const buyer = await toppedUp({ below: 1_500 });
     const { paid } = await bought('credits_1500', buyer.id);
-    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -5, reason: RUN_HOLD }).returning();
+    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -5, reason: REPLY_HOLD }).returning();
     const charge = stripe.refund(paid);
     await expect(refund(charge)).rejects.toThrow('are held');
     await run();

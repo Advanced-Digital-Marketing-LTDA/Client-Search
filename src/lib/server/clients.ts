@@ -81,7 +81,7 @@ export async function deleteClient(db: Queryable, logger: Logger, workspaceId: s
     await tx.delete(clients).where(eq(clients.id, clientId));
     return true;
   });
-  logger.debug({ workspaceId, clientId, found }, 'Client deleted');
+  logger.debug({ workspaceId, clientId }, found ? 'Client deleted' : 'Client not deleted: the workspace has no such client');
   return found;
 }
 
