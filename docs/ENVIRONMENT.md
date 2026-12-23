@@ -112,7 +112,7 @@ Both are optional, and read by the web server only. [ANDROID.md](ANDROID.md) has
 | `ANDROID_CERT_SHA256` | The SHA-256 fingerprint of the certificate the Android app is signed with, as `keytool` shows it. The server vouches for that app at `/.well-known/assetlinks.json`, so Android shows it without an address bar and opens the site's links in it. |
 | `ANDROID_APP_URL` | The `https://` address the app is downloaded from. `/install` offers it once it is set. Needs `ANDROID_CERT_SHA256`. |
 
-`android/build.sh` reads these to build the app, and the server never does. The **Android app** workflow sets them from the repository's settings that [ANDROID.md](ANDROID.md) lists.
+`android/build.sh` reads these to build the app. Of these, the server reads only its own `ORIGIN`. The **Android app** workflow takes the address, the keystore and its password from the repository's settings that [ANDROID.md](ANDROID.md) lists, numbers the version itself, and uses the Android SDK of GitHub's runner.
 
 | Variable | What it does |
 | --- | --- |
