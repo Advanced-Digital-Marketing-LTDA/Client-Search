@@ -379,14 +379,22 @@ describe('a client’s report', () => {
       expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ actions: [{ sales: true }], communities: [] });
     });
 
-    it('names a site finds have no name for by its address', async () => {
+    it.each([
+      ['https://www.pools.example/@ana/2', 'mastodon', 'mastodon'],
+      ['https://bsky.app/profile/ana/post/2', 'bluesky', 'bluesky'],
+      ['https://news.ycombinator.com/item?id=2', 'hackernews', 'hackernews'],
+      ['https://www.quora.com/a-question', 'web', 'forums'],
+      // Finds have no name for these.
+      ['https://www.instagram.com/p/2/', 'web', 'instagram.com'],
+      ['https://www.linkedin.com/groups/9/2', 'web', 'linkedin.com']
+    ])('calls the site of an ordinary post as finds from there do: %s found as %s is on %s', async (url, foundAs, site) => {
       const owner = await newOwner();
       const client = await newClient(owner);
-      const community = { workspaceId: owner.workspaceId, communityId: await joinAt(db(), owner.workspaceId, 'https://www.pools.example/@ana/1', 'mastodon') };
-      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId: owner.workspaceId, postId: await addPost(db(), community, 'm', { url: 'https://www.pools.example/@ana/2' }) }, { type: 'reply', clientId: client, ownUrl: null });
+      const community = { workspaceId: owner.workspaceId, communityId: await joinAt(db(), owner.workspaceId, url, foundAs) };
+      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId: owner.workspaceId, postId: await addPost(db(), community, 'm', { url }) }, { type: 'reply', clientId: client, ownUrl: null });
       // A month of ordinary interactions alone gets its final report too.
       await make('1967-06-02T12:00:00Z');
-      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ final: true, actions: [{ sales: false, site: 'pools.example' }], communities: [{ sales: 0, ordinary: 1, ratio: 5 }] });
+      expect((await shownTo(owner.user, client, MAY)).report).toMatchObject({ final: true, actions: [{ sales: false, site }], communities: [{ sales: 0, ordinary: 1, ratio: 5 }] });
     });
   });
 
@@ -494,7 +502,7 @@ describe('reportCsv', () => {
   const read = (csv: string) => csv.slice(1).split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/).slice(0, -1).map(row => [...row.matchAll(/"((?:[^"]|"")*)"/g)].map(([, text]) => text!.replaceAll('""', '"')));
 
   it('keeps every title whole and never as a formula', async () => {
-    const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', 'a') }));
+    const text = fc.oneof(fc.string({ unit: 'binary' }), fc.string({ unit: fc.constantFrom('"', ',', '\r', '\n', '=', '@', '-', '+', '\t', '＝', '＋', '－', '＠', 'a') }));
     await fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 5 }), titles => {
       const csv = reportCsv({ client: 'Acme', month: '2027-01', final: true, communities: [], actions: titles.map(title => ({ id: '', sales: true, day: '2027-01-02', type: 'comment', site: 'reddit', community: null, title, url: 'https://a.example', ownUrl: null })) });
       const [head, ...rows] = read(csv);
@@ -502,7 +510,8 @@ describe('reportCsv', () => {
       expect(rows).toHaveLength(titles.length);
       for (const [at, row] of rows.entries()) {
         expect(row).toHaveLength(8);
-        expect(row[5]).toBe(/^[=+\-@\t\r]/.test(titles[at]!) ? `'${titles[at]}` : titles[at]);
+        const runs = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'].some(first => titles[at]!.startsWith(first));
+        expect(row[5]).toBe(runs ? `'${titles[at]}` : titles[at]);
       }
     }));
   });

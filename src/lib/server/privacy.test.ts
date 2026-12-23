@@ -241,12 +241,13 @@ describe('accountExport', () => {
       const postId = await addPost(db, { workspaceId, communityId: community }, `${name} asks`);
       await db.insert(actions).values({ workspaceId, postId, type: 'comment', clientId: client!.id, doneAt: now, day: '2026-12-22' });
       await db.insert(clientReports).values([{ clientId: client!.id, clientName: `${name} then`, month: '2026-11-01', shareKey: randomUUID(), ratios: { [community]: 7 }, createdAt: now }, { clientId: client!.id, clientName: name, month: '2026-12-01', createdAt: now }]);
-      await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', clientId: client!.id, ownUrl: `https://${name.toLowerCase()}.example/bid`, doneAt: now, day: '2026-12-22' });
+      const [other] = await db.insert(clients).values({ ...fields, createdAt: new Date(now.getTime() + 1), workspaceId, name: `${name} Spas`, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
+      await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', clientId: other!.id, ownUrl: `https://${name.toLowerCase()}.example/bid`, doneAt: now, day: '2026-12-22' });
       await db.insert(searches).values({ workspaceId, clientId: client!.id, name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now });
     }
     const [user] = await db.select().from(users).where(eq(users.id, mine.userId));
     const { workspaces: held } = await accountExport(deps(captureLogs(), now), user!);
-    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true, ordinaryBeforeEachReply: { 'reddit.com/r/pools': 7 } }, { client: 'Acme', month: '2026-12-01', createdAt: now, shared: false, ordinaryBeforeEachReply: null }], ordinaryPosts: [{ title: 'Acme asks', doneAt: now, doneAs: 'comment', doneFor: 'Acme' }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme', ownUrl: 'https://acme.example/bid' }] }]);
+    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }, { name: 'Acme Spas' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true, ordinaryBeforeEachReply: { 'reddit.com/r/pools': 7 } }, { client: 'Acme', month: '2026-12-01', createdAt: now, shared: false, ordinaryBeforeEachReply: null }], ordinaryPosts: [{ title: 'Acme asks', doneAt: now, doneAs: 'comment', doneFor: 'Acme' }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme Spas', ownUrl: 'https://acme.example/bid' }] }]);
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {
