@@ -800,6 +800,15 @@ describe('shared queries', () => {
     expect(await db.select({ calls: usageDays.calls }).from(usageDays).where(eq(usageDays.workspaceId, late))).toEqual([{ calls: 2 }]);
     // What the workspace's searches share counts on the first of them alone.
     expect([await usedBy(earlySearch), await usedBy(lateSearch), await usedBy(twin)]).toMatchObject([[{ calls: 1, credits: 1 }], [{ calls: 2, credits: 2 }], []]);
+
+    // Only its own first run counts on the other one.
+    const later = new Date(query!.nextRunAt.getTime() + 1);
+    await db.update(searchQueries).set({ backfilledAt: null }).where(eq(searchQueries.searchId, twin));
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), later);
+    const own = (await runsOf(query!.id)).find(run => run.searchId === twin)!;
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    await runOnce(runnerOf('hosted'), own.id, later);
+    expect([await usedBy(lateSearch), await usedBy(twin)]).toMatchObject([[{ calls: 2, credits: 2 }], [{ calls: 1, credits: 1 }]]);
   });
 
   it('makes a run for a workspace that holds exactly its fewest credits, and not for one a credit short', async () => {

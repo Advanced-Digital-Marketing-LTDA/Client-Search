@@ -83,7 +83,7 @@
           {#if usage.elsewhere.searches > 0}<tr><th scope="row">Deleted searches and posts to answer</th><td>{count(usage.elsewhere.searches)}</td><td></td>{#if data.credits}<td>{count(usage.elsewhere.credits)}</td>{/if}</tr>{/if}
         </tbody>
       </Table>
-      <p>A phrase that several of your searches share runs once, and counts on the oldest of them.</p>
+      <p>The first run of each search counts on that search. After it, a phrase that several of your searches look for in the same way runs once, and counts on the oldest of them.</p>
     </section>
   {/if}
 </main>
