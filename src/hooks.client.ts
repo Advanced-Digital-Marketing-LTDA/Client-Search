@@ -1,6 +1,6 @@
 import type { HandleClientError } from '@sveltejs/kit/hooks';
 import type { ClientErrorReport } from '#lib/client-error.js';
-import { clientErrorReport } from '#lib/client-error-report.js';
+import { clientErrorReport, limitReports } from '#lib/client-error-report.js';
 import { statusOf } from '#lib/errors.js';
 
 function send(report: ClientErrorReport): void {
@@ -20,9 +20,11 @@ export const handleError: HandleClientError = ({ kind, error, event }) => {
   return kind === 'unknown' ? { message: 'Something went wrong', requestId } : { requestId };
 };
 
+const sendUncaught = limitReports(send, 10);
+
 /** Reports an error nothing caught, such as in a click handler or timer, which SvelteKit never passes to handleError. The browser already prints it. */
 function reportUncaught(error: unknown): void {
-  send(clientErrorReport({ requestId: crypto.randomUUID(), kind: 'unknown', status: undefined, url: location.href, routeId: null, error }));
+  sendUncaught(clientErrorReport({ requestId: crypto.randomUUID(), kind: 'unknown', status: undefined, url: location.href, routeId: null, error }));
 }
 
 window.addEventListener('error', event => reportUncaught(event.error ?? event.message));

@@ -25,8 +25,12 @@ function fit(text: string, { chars, bytes }: { chars: number; bytes: number }): 
 }
 
 function messageOf(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) return String(error.message);
-  return String(error);
+  try {
+    return String(typeof error === 'object' && error !== null && 'message' in error ? error.message : error);
+  } catch {
+    // Such as an object without a prototype. The report still goes out and says what was thrown.
+    return `A thrown ${typeof error} that cannot be read as text`;
+  }
 }
 
 /** Hides the token of an emailed link, such as a sign-in link, which opens an account for whoever reads it in the logs. */
@@ -45,5 +49,19 @@ export function clientErrorReport({ requestId, kind, status, url, routeId, error
     routeId: routeId === null ? null : fit(routeId, clientErrorLimits.routeId),
     message: fit(messageOf(error), clientErrorLimits.message),
     stack: stack === undefined ? undefined : fit(stack, clientErrorLimits.stack)
+  };
+}
+
+/**
+ * Sends each different error once, up to a limit, then one last report that the rest are left out. An error that repeats,
+ * such as in a timer or a browser extension, would otherwise use up the visitor's rate limit and crowd out other reports.
+ */
+export function limitReports(send: (report: ClientErrorReport) => void, limit: number): (report: ClientErrorReport) => void {
+  const seen = new Set<string>();
+  return report => {
+    const key = JSON.stringify([report.message, report.stack]);
+    if (seen.size > limit || seen.has(key)) return;
+    seen.add(key);
+    send(seen.size > limit ? { ...report, message: `More than ${limit} different uncaught errors on this page; the rest are only in the browser console`, stack: undefined } : report);
   };
 }
