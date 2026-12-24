@@ -19,7 +19,7 @@ export const workspaces = pgTable('workspaces', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  /** When the workspace bought the lifetime plan, which runs on its own provider keys. Billing sets it. */
+  /** When the workspace got the lifetime plan, which runs on its own provider keys: when it bought it, or its owner's account was first seen in FREE_ACCOUNT_EMAILS. Billing sets it. */
   lifetimeAt: timestamp('lifetime_at', { withTimezone: true }),
   /** When the workspace got its free preview of a search on the app's keys. */
   previewedAt: timestamp('previewed_at', { withTimezone: true }),

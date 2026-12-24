@@ -39,6 +39,8 @@ const OUTSIDE: Outside = { claude: CLAUDE_ENDPOINT, search: SEARCH_ENDPOINTS, pu
 export interface AppServices extends Outside {
   origin: string;
   adminEmails: readonly string[];
+  /** The accounts that pay nothing on the hosted service. */
+  freeEmails: readonly string[];
   totpKey: Buffer;
   mailer: Mailer;
   rp: RelyingParty;
@@ -62,8 +64,8 @@ export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetail
   const keys = keySettingsOf(env, logger);
   const { STRIPE_SECRET_KEY: stripeKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
   const billing = stripeKey === undefined || webhookSecret === undefined ? null : { ask: stripeAt(outside.stripe, stripeKey), webhookSecret };
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), ...outside };
-  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, freeEmails: env.FREE_ACCOUNT_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), ...outside };
+  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, freeAccounts: env.FREE_ACCOUNT_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
   return current;
 }
 

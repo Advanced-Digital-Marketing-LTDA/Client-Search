@@ -28,6 +28,7 @@ const parsedRest = {
   EMAIL_FROM: db.EMAIL_FROM,
   TOTP_ENCRYPTION_KEY: KEY,
   ADMIN_EMAILS: ['owner@clientsearch.example'],
+  FREE_ACCOUNT_EMAILS: [],
   ADDRESS_HEADER: 'X-Forwarded-For',
   DEPLOYMENT_MODE: 'hosted',
   PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY,
@@ -193,6 +194,21 @@ describe('Stripe settings', () => {
     for (const key of ['sk_test_a1', 'rk_live_B2']) expect(web({ STRIPE_SECRET_KEY: key })().STRIPE_SECRET_KEY).toBe(key);
     for (const key of ['pk_live_a1', 'sk_live_', 'sk_live_a1 ', 'xsk_live_a1', 'whsec_a1', '']) expect(web({ STRIPE_SECRET_KEY: key })).toThrow(new ConfigError(['STRIPE_SECRET_KEY: must be a secret or restricted key as Stripe shows it, such as sk_live_...']));
     for (const secret of ['sk_live_a1', 'whsec_', 'whsec_a b', '']) expect(web({ STRIPE_WEBHOOK_SECRET: secret })).toThrow(new ConfigError(['STRIPE_WEBHOOK_SECRET: must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...']));
+  });
+});
+
+describe('FREE_ACCOUNT_EMAILS', () => {
+  const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
+
+  it('is a lower-cased list of the free accounts, and none when it is not set', () => {
+    expect(web({ FREE_ACCOUNT_EMAILS: ' A@x.example , b@Y.example' })().FREE_ACCOUNT_EMAILS).toEqual(['a@x.example', 'b@y.example']);
+    expect(web({})().FREE_ACCOUNT_EMAILS).toEqual([]);
+    expect(web({ FREE_ACCOUNT_EMAILS: 'a@x.example,nope' })).toThrow(/^Invalid environment: FREE_ACCOUNT_EMAILS\.1: /);
+    expect(web({ FREE_ACCOUNT_EMAILS: '' })).toThrow(/^Invalid environment: FREE_ACCOUNT_EMAILS\.0: /);
+  });
+
+  it('is refused on a self-hosted server, where every account is free', () => {
+    expect(web({ ...selfHosted, FREE_ACCOUNT_EMAILS: 'a@x.example' })).toThrow(new ConfigError(['FREE_ACCOUNT_EMAILS: is read only on the hosted service; on a self-hosted server every account is free']));
   });
 });
 

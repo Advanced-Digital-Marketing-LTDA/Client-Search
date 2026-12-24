@@ -66,7 +66,8 @@
     <section class="card stack" aria-labelledby="plan">
       <h2 id="plan">Plan</h2>
       {#if billing.lifetime}
-        <p>{billing.workspace} has the lifetime plan. Its searches run on your own provider keys and use no credits. <a href="/settings/keys">See your provider keys</a></p>
+        <p>{billing.workspace} has the lifetime plan. Its searches run on your own provider keys and use no credits.</p>
+        <p><a class="button primary" href="/settings/keys">Add your provider keys</a></p>
       {:else if plan === null}
         <p>{billing.workspace} has no plan. The monthly plan gives you {count(monthly!.credits)} credits each month for {dollars(monthly!.cents)}. Each month starts at {count(monthly!.credits)} plan credits: what you did not use the month before is gone.</p>
         {@render buy(monthly!, `Get the monthly plan for ${dollars(monthly!.cents)} a month`, true)}
