@@ -22,6 +22,7 @@ export function coolifyAt(access: CoolifyAccess, logger: Logger, signal: AbortSi
     const name = `Coolify (${method} ${path})`;
     const answered = answer.safeParse(await callProvider(logger, request, { name, signal, timeoutMs: REQUEST_TIMEOUT_MS, kind: 'Coolify', secretAnswers: true }));
     if (answered.success) return answered.data;
-    throw new Error(`${name} answered with what does not fit: ${answered.error.issues.map(({ path: field, code }) => `${field.join('.')}: ${code}`).join('; ')}`);
+    const misfits = answered.error.issues.map(({ path: field, code }) => `${field.join('.')}: ${code}`);
+    throw new Error(`${name} answered with what does not fit: ${misfits.join('; ')}`);
   };
 }

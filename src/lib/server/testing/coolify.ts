@@ -72,7 +72,32 @@ export interface CoolifyStandIn {
 }
 
 const without = <Key extends string>(source: object, ...keys: Key[]) => Object.fromEntries(Object.entries(source).filter(([key]) => !keys.includes(key as Key)));
-const newVariable = (key: string, value: string | null, preview: boolean, flags = { is_buildtime: true, is_runtime: true }): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, ...flags });
+const newVariable = (key: string, value: string | null, preview: boolean, flags: Pick<Variable, 'is_buildtime' | 'is_runtime'>): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, ...flags });
+
+function newApplication(settings: Partial<TestApplication>, variables: Record<string, string | null>): TestApplication {
+  const flags = { is_buildtime: true, is_runtime: true };
+  return {
+    uuid: randomUUID(),
+    name: 'client-search',
+    status: 'exited:unhealthy',
+    build_pack: 'dockerfile',
+    git_repository: 'Example/Client-Search',
+    custom_docker_run_options: null,
+    environment_id: 7,
+    destination: DESTINATION,
+    fqdn: 'https://app.clientsearch.example',
+    include_source_commit_in_build: false,
+    envs: Object.entries(variables).flatMap(([key, value]) => [newVariable(key, value, false, flags), newVariable(key, value, true, flags)]),
+    files: [],
+    deployed: [],
+    ...settings
+  };
+}
+
+function newDatabase(settings: Partial<TestDatabase>): TestDatabase {
+  const uuid = randomUUID();
+  return { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', randomUUID(), 'postgres'), files: [], starts: 0, created: {}, ...settings };
+}
 
 /**
  * A real HTTP server on this machine that keeps applications and databases the way Coolify 4.7 does, for the calls the
@@ -156,7 +181,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     [/^GET \/(applications|databases)\/([^/]+)\/storages$/, (_call, kind, uuid) => ({ body: { persistent_storages: [], file_storages: filesOf(kind!, uuid!) } })],
     [/^POST \/(applications|databases)\/([^/]+)\/storages$/, ({ body }, kind, uuid) => {
       if (body.type !== 'file') return { status: 422, body: { message: 'Validation failed.' } };
-      filesOf(kind!, uuid!).push(without(body, 'type') as unknown as StoredFile);
+      filesOf(kind!, uuid!).push({ mount_path: String(body.mount_path), content: String(body.content), ...(body.fs_path === undefined ? {} : { fs_path: String(body.fs_path) }) });
       return { status: 201, body };
     }],
     [/^GET \/applications\/([^/]+)\/envs$/, (_call, uuid) => ({ body: appAt(uuid!).envs })],
@@ -182,27 +207,28 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     [/^GET \/deployments\/([^/]+)$/, (_call, uuid) => look(uuid!)]
   ];
 
-  function replyTo(request: IncomingMessage, body: string): Reply {
+  /** Whether this request is the change that `failChange` names. */
+  function failsNow({ method }: IncomingMessage): boolean {
+    if (method === 'GET' || standIn.failChange !== standIn.changes.length) return false;
+    standIn.failChange = null;
+    return true;
+  }
+
+  function replyTo(request: IncomingMessage, body: Call['body']): Reply {
     if (request.headers.authorization !== `Bearer ${TEST_TOKEN}`) return { status: 401, body: { message: 'Unauthenticated.' } };
     const name = `${request.method} ${request.url?.replace(/^\/api\/v1/, '')}`;
-    for (const [pattern, handle] of routes) {
-      const match = pattern.exec(name);
-      if (!match) continue;
-      if (request.method !== 'GET' && standIn.failChange === standIn.changes.length) {
-        standIn.failChange = null;
-        return { status: 500, body: { message: 'Server Error' } };
-      }
-      (request.method === 'GET' ? standIn.looks : standIn.changes).push(name);
-      return handle({ method: request.method!, path: request.url!, body: body === '' ? {} : (JSON.parse(body) as Record<string, unknown>) }, ...match.slice(1));
-    }
-    return { status: 404, body: { message: `Not found: ${name}` } };
+    const [pattern, handle] = routes.find(([route]) => route.test(name)) ?? [];
+    if (!pattern || !handle) return { status: 404, body: { message: `Not found: ${name}` } };
+    if (failsNow(request)) return { status: 500, body: { message: 'Server Error' } };
+    (request.method === 'GET' ? standIn.looks : standIn.changes).push(name);
+    return handle({ method: request.method!, path: request.url!, body }, ...pattern.exec(name)!.slice(1));
   }
 
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
-      const { status = 200, body } = replyTo(request, Buffer.concat(chunks).toString('utf8'));
+      const { status = 200, body } = replyTo(request, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Call['body']);
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     });
   });
@@ -221,28 +247,12 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     looks: [],
     failChange: null,
     addApplication(settings = {}, variables = {}) {
-      const app: TestApplication = {
-        uuid: randomUUID(),
-        name: 'client-search',
-        status: 'exited:unhealthy',
-        build_pack: 'dockerfile',
-        git_repository: 'Example/Client-Search',
-        custom_docker_run_options: null,
-        environment_id: 7,
-        destination: DESTINATION,
-        fqdn: 'https://app.clientsearch.example',
-        include_source_commit_in_build: false,
-        envs: Object.entries(variables).flatMap(([key, value]) => [newVariable(key, value, false), newVariable(key, value, true)]),
-        files: [],
-        deployed: [],
-        ...settings
-      };
+      const app = newApplication(settings, variables);
       standIn.applications.push(app);
       return app;
     },
     addDatabase(settings = {}) {
-      const uuid = randomUUID();
-      const made: TestDatabase = { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', 'superuserPassword1', 'postgres'), files: [], starts: 0, created: {}, ...settings };
+      const made = newDatabase(settings);
       standIn.databases.push(made);
       return made;
     },

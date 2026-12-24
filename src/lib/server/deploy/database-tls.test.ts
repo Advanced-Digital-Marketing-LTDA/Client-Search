@@ -45,9 +45,11 @@ describe('tlsScript', () => {
     expect(await handshake(folder, certificateIn(await tlsScript('db1')), 'db1')).not.toBe('trusted');
   });
 
-  // Windows keeps no such permissions, and Postgres runs in a Linux container.
-  it.skipIf(process.platform === 'win32')('keeps the key readable to Postgres alone, which refuses to start otherwise', async () => {
-    expect(statSync(join(runScript(await tlsScript('db1')), 'server.key')).mode & 0o777).toBe(0o600);
+  it('keeps the key readable to Postgres alone, which refuses to start otherwise', async () => {
+    const folder = runScript(await tlsScript('db1'));
+    // Compared with a file made for its owner alone, since Windows reports other numbers.
+    writeFileSync(join(folder, 'private'), '', { mode: 0o600 });
+    expect(statSync(join(folder, 'server.key')).mode).toBe(statSync(join(folder, 'private')).mode);
   });
 
   it('makes a certificate that lasts ten years', async () => {
@@ -72,5 +74,11 @@ describe('tlsScript', () => {
 describe('certificateIn', () => {
   it('fails on a script without a certificate', () => {
     expect(() => certificateIn('echo "ssl = on"')).toThrow('No certificate found');
+  });
+
+  it('fails on a certificate that is cut off', async () => {
+    const whole = certificateIn(await tlsScript('db1'));
+    expect(() => certificateIn(whole.slice(0, -10))).toThrow('No certificate found');
+    expect(() => certificateIn(whole.slice(10))).toThrow('No certificate found');
   });
 });

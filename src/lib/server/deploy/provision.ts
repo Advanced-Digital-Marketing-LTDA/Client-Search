@@ -13,8 +13,10 @@ const CERTIFICATE_PATH = '/etc/ssl/certs/clientsearch-db.crt';
 const TLS_SCRIPT_PATH = '/docker-entrypoint-initdb.d/clientsearch-tls.sh';
 
 /** The Custom Docker Options that run `steps` one after the other when the container starts, and then `server`, which never sees the owner's or the superuser's connection. */
-const startWith = (steps: string[], server: string) =>
-  `--entrypoint "sh -c '${steps.map(step => `node build/cli/${step}.js && `).join('')}unset MIGRATION_DATABASE_URL DATABASE_SETUP_URL && exec node build/cli/${server}.js'"`;
+function startWith(steps: string[], server: string): string {
+  const commands = [...steps.map(step => `node build/cli/${step}.js`), 'unset MIGRATION_DATABASE_URL DATABASE_SETUP_URL', `exec node build/cli/${server}.js`];
+  return `--entrypoint "sh -c '${commands.join(' && ')}'"`;
+}
 /** The web server's first start makes the roles and the database too. */
 export const FIRST_START = startWith(['setup-database', 'migrate'], 'serve');
 export const WEB_START = startWith(['migrate'], 'serve');
@@ -24,6 +26,12 @@ export const WORKER_START = startWith(['migrate'], 'worker');
 interface Connection {
   url: URL;
   certificate: string;
+}
+
+/** An application, as the calls that change it need it. */
+interface Named {
+  uuid: string;
+  name: string;
 }
 
 const id = z.object({ uuid: z.string().min(1) });
@@ -70,9 +78,10 @@ export function buildsFrom(gitRepository: string, repository: string): boolean {
 const isWorker = ({ name, custom_docker_run_options: options }: Application) => name === WORKER_NAME || (options ?? '').includes('build/cli/worker.js');
 
 /** The one item of a list, or null when it is empty. More than one fails, naming them, since choosing could change the wrong one. */
-function onlyOne<Item extends { name: string; uuid: string }>(items: Item[], what: string): Item | null {
-  if (items.length > 1) throw new Error(`Coolify has ${items.length} ${what}: ${items.map(({ name, uuid }) => `${name} (${uuid})`).join(', ')}. Delete the ones you do not use and run this again`);
-  return items[0] ?? null;
+function onlyOne<Item extends Named>(items: Item[], what: string): Item | null {
+  if (items.length < 2) return items[0] ?? null;
+  const names = items.map(({ name, uuid }) => `${name} (${uuid})`);
+  throw new Error(`Coolify has ${items.length} ${what}: ${names.join(', ')}. Delete the ones you do not use and run this again`);
 }
 
 /** The web server's application and, once there is one, the worker's. */
@@ -97,7 +106,7 @@ async function waitFor<Seen>({ poll }: Provisioning, what: string, look: () => P
 }
 
 /** Waits until Coolify reports a resource healthy. */
-async function waitUntilHealthy(provisioning: Provisioning, path: string, name: string): Promise<void> {
+async function waitUntilHealthy(provisioning: Provisioning, { path, name }: { path: string; name: string }): Promise<void> {
   const status = z.object({ status: z.string() });
   await waitFor(provisioning, `${name} to be healthy`, async () => ((await provisioning.ask('GET', path, status)).status === HEALTHY ? true : null));
   provisioning.logger.info({ name }, 'Running and healthy');
@@ -144,37 +153,40 @@ async function startDatabase(provisioning: Provisioning, found: Database): Promi
     logger.info({ database: found.uuid }, 'Database given its certificate');
   }
   if (!running) await ask('POST', `${path}/start`, nothing);
-  await waitUntilHealthy(provisioning, path, DATABASE_NAME);
+  await waitUntilHealthy(provisioning, { path, name: DATABASE_NAME });
   return { url: new URL(found.internal_db_url), certificate: certificateIn(script) };
 }
 
-const variablesOf = async ({ ask }: Provisioning, app: string) => ask('GET', `/applications/${app}/envs`, z.array(variable));
-const valueOf = (variables: Variable[], key: string) => variables.find(entry => entry.key === key && !entry.is_preview)?.value ?? '';
+const variablesOf = async ({ ask }: Provisioning, { uuid }: Named) => ask('GET', `/applications/${uuid}/envs`, z.array(variable));
+/** A variable of the live app, not its copy for preview deployments. */
+const liveVariable = (variables: Variable[], key: string) => variables.find(entry => entry.key === key && !entry.is_preview);
+const valueOf = (variables: Variable[], key: string) => liveVariable(variables, key)?.value ?? '';
+const isRunning = ({ custom_docker_run_options: options, status }: Application, start: string) => options === start && status === HEALTHY;
 
-async function deleteVariables({ ask }: Provisioning, app: string, variables: Variable[]): Promise<void> {
-  for (const { uuid } of variables) await ask('DELETE', `/applications/${app}/envs/${uuid}`, nothing);
+async function deleteVariables({ ask }: Provisioning, app: Named, variables: Variable[]): Promise<void> {
+  for (const { uuid } of variables) await ask('DELETE', `/applications/${app.uuid}/envs/${uuid}`, nothing);
 }
 
 /** Sets variables of the live app alone. Coolify copies each new one for preview deployments, which would then migrate the live database, so the copies go. */
-async function setVariables(provisioning: Provisioning, app: string, values: Record<string, string>): Promise<void> {
+async function setVariables(provisioning: Provisioning, app: Named, values: Record<string, string>): Promise<void> {
   const data = Object.entries(values).map(([key, value]) => ({ key, value, is_preview: false, is_literal: true, is_runtime: true, is_buildtime: false }));
-  await provisioning.ask('PATCH', `/applications/${app}/envs/bulk`, nothing, { data });
+  await provisioning.ask('PATCH', `/applications/${app.uuid}/envs/bulk`, nothing, { data });
   const copies = (await variablesOf(provisioning, app)).filter(({ key, is_preview: preview }) => preview && key in values);
   await deleteVariables(provisioning, app, copies);
 }
 
 /** Whether an application has the certificate to check the database against. Another file in its place fails. */
-async function hasCertificate(provisioning: Provisioning, { uuid, name }: { uuid: string; name: string }, certificate: string): Promise<boolean> {
+async function hasCertificate(provisioning: Provisioning, { uuid, name }: Named, certificate: string): Promise<boolean> {
   const given = await fileAt(provisioning, `/applications/${uuid}`, CERTIFICATE_PATH);
   if (given === null) return false;
   if (given.trim() !== certificate.trim()) throw new Error(`The file at ${CERTIFICATE_PATH} of ${name} is not the certificate of ${DATABASE_NAME}. Delete it under Persistent Storage and run this again`);
   return true;
 }
 
-const giveCertificate = ({ ask }: Provisioning, app: string, certificate: string) => ask('POST', `/applications/${app}/storages`, nothing, { type: 'file', mount_path: CERTIFICATE_PATH, content: certificate });
+const giveCertificate = ({ ask }: Provisioning, { uuid }: Named, certificate: string) => ask('POST', `/applications/${uuid}/storages`, nothing, { type: 'file', mount_path: CERTIFICATE_PATH, content: certificate });
 
 /** Deploys an application and waits until its new version is healthy. */
-async function deploy(provisioning: Provisioning, { uuid, name }: { uuid: string; name: string }): Promise<void> {
+async function deploy(provisioning: Provisioning, { uuid, name }: Named): Promise<void> {
   const { ask, logger } = provisioning;
   const { deployment_uuid: queued } = await ask('POST', `/applications/${uuid}/start`, deploymentQueued);
   logger.info({ name, deployment: queued }, 'Deployment started');
@@ -183,26 +195,27 @@ async function deploy(provisioning: Provisioning, { uuid, name }: { uuid: string
     return status === 'queued' || status === 'in_progress' ? null : status;
   });
   if (ended !== 'finished') throw new Error(`The deployment of ${name} ended as ${ended}. Look at its log in Coolify, then run this again`);
-  await waitUntilHealthy(provisioning, `/applications/${uuid}`, name);
+  await waitUntilHealthy(provisioning, { path: `/applications/${uuid}`, name });
 }
 
 /** The app's connection to the database as one role. */
-function roleUrl(server: URL, role: string, name: string, password: string): string {
+function roleUrl(server: URL, login: { role: string; password: string; database: string }): string {
   const url = new URL(server);
-  url.username = role;
-  url.password = password;
-  url.pathname = `/${name}`;
+  url.username = login.role;
+  url.password = login.password;
+  url.pathname = `/${login.database}`;
   url.search = new URLSearchParams({ sslmode: 'verify-full', sslrootcert: CERTIFICATE_PATH }).toString();
   return url.href;
 }
 
 /** Refuses to point an application away from a database elsewhere, which may hold data. `host` is this setup's own database. */
-async function checkNotElsewhere(provisioning: Provisioning, { uuid, name }: Application, host: string | null): Promise<void> {
-  const variables = await variablesOf(provisioning, uuid);
-  for (const { key, value } of variables.filter(({ key, is_preview: preview }) => URL_VARIABLES.includes(key) && !preview)) {
+async function checkNotElsewhere(provisioning: Provisioning, app: Application, host: string | null): Promise<void> {
+  const variables = await variablesOf(provisioning, app);
+  const { name } = app;
+  for (const { key, value } of URL_VARIABLES.flatMap(url => liveVariable(variables, url) ?? [])) {
     if (value == null) throw new Error(`Coolify does not show the value of ${key} of ${name}. Give the token the read:sensitive permission, unlock the variable if it is locked, and run this again`);
     const at = URL.parse(value)?.hostname;
-    if (value !== '' && at !== host && at !== '127.0.0.1' && at !== 'localhost') throw new Error(`${key} of ${name} already points to ${at ?? 'something that is not a URL'}. Delete the variable if nothing there is needed, and run this again`);
+    if (value !== '' && ![host, '127.0.0.1', 'localhost'].includes(at ?? '')) throw new Error(`${key} of ${name} already points to ${at ?? 'something that is not a URL'}. Delete the variable if nothing there is needed, and run this again`);
   }
 }
 
@@ -220,23 +233,24 @@ function passwordFor(variables: Variable[], key: string, host: string): string {
 async function connectWeb(provisioning: Provisioning, web: Application, { url, certificate }: Connection): Promise<void> {
   const { ask, logger } = provisioning;
   const path = `/applications/${web.uuid}`;
-  const variables = await variablesOf(provisioning, web.uuid);
+  const variables = await variablesOf(provisioning, web);
   const certified = await hasCertificate(provisioning, web, certificate);
-  const connected = URL_VARIABLES.every(key => URL.parse(valueOf(variables, key))?.hostname === url.hostname) && !variables.some(({ key }) => key === 'DATABASE_SETUP_URL');
-  if (connected && certified && web.custom_docker_run_options === WEB_START && web.status === HEALTHY) {
+  const setUp = URL_VARIABLES.every(key => URL.parse(valueOf(variables, key))?.hostname === url.hostname) && !variables.some(({ key }) => key === 'DATABASE_SETUP_URL');
+  const connected = setUp && certified;
+  if (connected && isRunning(web, WEB_START)) {
     logger.info({ name: web.name }, 'Already connected to the database');
     return;
   }
   await ask('PATCH', path, nothing, { custom_docker_run_options: FIRST_START, include_source_commit_in_build: true });
-  if (!certified) await giveCertificate(provisioning, web.uuid, certificate);
-  await setVariables(provisioning, web.uuid, {
-    DATABASE_SETUP_URL: roleUrl(url, url.username, 'postgres', url.password),
-    MIGRATION_DATABASE_URL: roleUrl(url, 'clientsearch_owner', 'clientsearch', passwordFor(variables, 'MIGRATION_DATABASE_URL', url.hostname)),
-    DATABASE_URL: roleUrl(url, 'clientsearch_app', 'clientsearch', passwordFor(variables, 'DATABASE_URL', url.hostname))
+  if (!certified) await giveCertificate(provisioning, web, certificate);
+  await setVariables(provisioning, web, {
+    DATABASE_SETUP_URL: roleUrl(url, { role: url.username, password: url.password, database: 'postgres' }),
+    MIGRATION_DATABASE_URL: roleUrl(url, { role: 'clientsearch_owner', password: passwordFor(variables, 'MIGRATION_DATABASE_URL', url.hostname), database: 'clientsearch' }),
+    DATABASE_URL: roleUrl(url, { role: 'clientsearch_app', password: passwordFor(variables, 'DATABASE_URL', url.hostname), database: 'clientsearch' })
   });
   await deploy(provisioning, web);
-  const spent = (await variablesOf(provisioning, web.uuid)).filter(({ key }) => key === 'DATABASE_SETUP_URL');
-  await deleteVariables(provisioning, web.uuid, spent);
+  const spent = (await variablesOf(provisioning, web)).filter(({ key }) => key === 'DATABASE_SETUP_URL');
+  await deleteVariables(provisioning, web, spent);
   await ask('PATCH', path, nothing, { custom_docker_run_options: WEB_START });
   logger.info({ name: web.name }, 'Connected to the database');
 }
@@ -252,11 +266,11 @@ async function createWorker({ ask, logger }: Provisioning, web: Application): Pr
 async function ensureWorker(provisioning: Provisioning, web: Application, worker: Application, certificate: string): Promise<void> {
   const { ask, logger } = provisioning;
   const path = `/applications/${worker.uuid}`;
-  const [wanted, given] = [await variablesOf(provisioning, web.uuid), await variablesOf(provisioning, worker.uuid)];
+  const [wanted, given] = [await variablesOf(provisioning, web), await variablesOf(provisioning, worker)];
   const urls = Object.fromEntries(URL_VARIABLES.map(key => [key, valueOf(wanted, key)]));
   const certified = await hasCertificate(provisioning, worker, certificate);
-  const upToDate = Object.entries(urls).every(([key, value]) => valueOf(given, key) === value) && worker.custom_docker_run_options === WORKER_START;
-  if (upToDate && certified && worker.status === HEALTHY) {
+  const connected = certified && Object.entries(urls).every(([key, value]) => valueOf(given, key) === value);
+  if (connected && isRunning(worker, WORKER_START)) {
     logger.info({ name: worker.name }, 'Already running');
     return;
   }
@@ -264,8 +278,8 @@ async function ensureWorker(provisioning: Provisioning, web: Application, worker
     await ask('POST', `${path}/stop`, nothing);
     await waitFor(provisioning, `${worker.name} to stop`, async () => ((await ask('GET', path, application)).status.startsWith('exited') ? true : null));
   }
-  if (!certified) await giveCertificate(provisioning, worker.uuid, certificate);
-  await setVariables(provisioning, worker.uuid, urls);
+  if (!certified) await giveCertificate(provisioning, worker, certificate);
+  await setVariables(provisioning, worker, urls);
   // It serves no pages, so it gives up the address Coolify made for the copy.
   await ask('PATCH', path, nothing, { custom_docker_run_options: WORKER_START, domains: '' });
   await deploy(provisioning, worker);

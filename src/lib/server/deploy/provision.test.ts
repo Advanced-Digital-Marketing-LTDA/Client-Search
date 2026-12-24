@@ -6,6 +6,7 @@ import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { databaseUrl } from '../env.js';
 import { startCoolifyStandIn, TEST_TOKEN, type CoolifyStandIn, type TestApplication } from '../testing/coolify.js';
+import { urlFor } from '../testing/global-setup.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { coolifyAt } from './coolify.js';
 import { certificateIn } from './database-tls.js';
@@ -26,6 +27,7 @@ async function run(times = 10) {
 }
 
 const LOCAL = 'postgres://clientsearch_app:change-me-app@127.0.0.1:5432/clientsearch?sslmode=disable';
+const ELSEWHERE = urlFor('postgres://db:5432', 'app', 'hunter2hunter2', 'clientsearch');
 /** A variable's value on an application, not its copy for previews. */
 const valueOn = (app: TestApplication, key: string) => app.envs.find(entry => entry.key === key && !entry.is_preview)?.value;
 const worker = () => coolify.applications.find(app => app.name === 'clientsearch-worker')!;
@@ -48,7 +50,7 @@ describe('provision', () => {
     expect(web.deployed).toHaveLength(1);
     const { options, variables } = web.deployed[0]!;
     expect(options).toBe(FIRST_START);
-    expect(partsOf(variables.DATABASE_SETUP_URL)).toEqual({ username: 'postgres', password: 'superuserPassword1', hostname: database!.uuid, port: '5432', pathname: '/postgres', query });
+    expect(partsOf(variables.DATABASE_SETUP_URL)).toEqual({ username: 'postgres', password: partsOf(database!.internal_db_url).password, hostname: database!.uuid, port: '5432', pathname: '/postgres', query });
     expect(partsOf(variables.MIGRATION_DATABASE_URL)).toEqual({ username: 'clientsearch_owner', password: expect.stringMatching(/^[0-9a-f]{64}$/), hostname: database!.uuid, port: '5432', pathname: '/clientsearch', query });
     expect(partsOf(variables.DATABASE_URL)).toEqual({ username: 'clientsearch_app', password: expect.stringMatching(/^[0-9a-f]{64}$/), hostname: database!.uuid, port: '5432', pathname: '/clientsearch', query });
     expect(partsOf(variables.DATABASE_URL).password).not.toBe(partsOf(variables.MIGRATION_DATABASE_URL).password);
@@ -82,6 +84,26 @@ describe('provision', () => {
     expect(logs.lines().filter(line => line.level === 30).map(line => line.msg)).toEqual(['Running and healthy', 'Already connected to the database', 'Already running']);
   });
 
+  /** Runs the setup on a fresh Coolify whose answer to one change is a 500, then runs it again. Returns the web server and the connection the first run left it. */
+  async function finishAfterFailing(index: number, step: string) {
+    for (const list of [coolify.applications, coolify.databases, coolify.changes]) list.length = 0;
+    const web = coolify.addApplication({}, { DATABASE_URL: LOCAL });
+    coolify.failChange = index;
+    await expect(run(), step).rejects.toThrow(/answered 500$/);
+    const left = valueOn(web, 'DATABASE_URL');
+    await run();
+    return { web, left };
+  }
+
+  /** Expects an application that was last deployed with the connections the web server has now. */
+  function expectConnected(app: TestApplication, web: TestApplication, step: string): void {
+    expect(app.envs.some(entry => entry.key === 'DATABASE_SETUP_URL'), step).toBe(false);
+    for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL']) {
+      expect(valueOn(app, key), step).toBe(valueOn(web, key));
+      expect(app.deployed.at(-1)!.variables[key], step).toBe(valueOn(web, key));
+    }
+  }
+
   it('finishes what a run that failed at any step left undone, with one database, one worker and the passwords it first made', async () => {
     coolify.addApplication({}, { DATABASE_URL: LOCAL });
     await run();
@@ -89,24 +111,14 @@ describe('provision', () => {
     expect(steps.length).toBeGreaterThan(10);
     for (const [index, change] of steps.entries()) {
       const step = `${index}: ${change}`;
-      for (const list of [coolify.applications, coolify.databases, coolify.changes]) list.length = 0;
-      const web = coolify.addApplication({}, { DATABASE_URL: LOCAL });
-      coolify.failChange = index;
-      await expect(run(), step).rejects.toThrow(/answered 500$/);
-      const made = valueOn(web, 'DATABASE_URL');
-      await run();
-      if (made !== LOCAL) expect(valueOn(web, 'DATABASE_URL'), step).toBe(made);
+      const { web, left } = await finishAfterFailing(index, step);
+      if (left !== LOCAL) expect(valueOn(web, 'DATABASE_URL'), step).toBe(left);
       expect(coolify.databases, step).toMatchObject([{ starts: 1, status: 'running:healthy' }]);
       expect(coolify.applications, step).toHaveLength(2);
       expect(web, step).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WEB_START });
       expect(worker(), step).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WORKER_START });
-      for (const app of [web, worker()]) {
-        expect(app.envs.some(entry => entry.key === 'DATABASE_SETUP_URL'), step).toBe(false);
-        for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL']) {
-          expect(valueOn(app, key), step).toBe(valueOn(web, key));
-          expect(app.deployed.at(-1)!.variables[key], step).toBe(valueOn(web, key));
-        }
-      }
+      expectConnected(web, web, step);
+      expectConnected(worker(), web, step);
     }
   });
 
@@ -199,13 +211,13 @@ describe('provision', () => {
       ['when the web server has another build pack', () => coolify.addApplication({ build_pack: 'nixpacks' }), /^client-search uses the nixpacks build pack/],
       ['when the web server has Docker options of its own', () => coolify.addApplication({ custom_docker_run_options: '--entrypoint "sh" --cap-add NET_ADMIN' }), /would overwrite: --entrypoint "sh" --cap-add NET_ADMIN$/],
       ['when options come before the start command', () => coolify.addApplication({ custom_docker_run_options: '--init --entrypoint "sh"' }), /would overwrite: --init --entrypoint "sh"$/],
-      ['when the app already uses a database elsewhere', () => coolify.addApplication({}, { DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' }), /^DATABASE_URL of client-search already points to db\. Delete the variable/],
-      ['when migrations go to a database elsewhere', () => coolify.addApplication({}, { MIGRATION_DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' }), /^MIGRATION_DATABASE_URL of client-search already points to db\./],
+      ['when the app already uses a database elsewhere', () => coolify.addApplication({}, { DATABASE_URL: ELSEWHERE }), /^DATABASE_URL of client-search already points to db\. Delete the variable/],
+      ['when migrations go to a database elsewhere', () => coolify.addApplication({}, { MIGRATION_DATABASE_URL: ELSEWHERE }), /^MIGRATION_DATABASE_URL of client-search already points to db\./],
       [
         'when the worker uses a database elsewhere',
         () => {
           coolify.addApplication();
-          coolify.addApplication({ name: 'clientsearch-worker' }, { DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' });
+          coolify.addApplication({ name: 'clientsearch-worker' }, { DATABASE_URL: ELSEWHERE });
         },
         /^DATABASE_URL of clientsearch-worker already points to db\./
       ],
@@ -286,8 +298,8 @@ describe('the start commands', () => {
 
 describe('buildsFrom', () => {
   const part = fc.stringMatching(/^[a-z][a-z0-9-]{0,12}$/);
-  it('knows a repository however Coolify reaches it, in any letter case, and no other', () => {
-    fc.assert(
+  it('knows a repository however Coolify reaches it, in any letter case, and no other', async () => {
+    await fc.assert(
       fc.property(part, part, part, (owner, name, other) => {
         const repository = `${owner}/${name}`;
         for (const form of [repository, `https://github.com/${repository}`, `https://github.com/${repository}.git`, `https://github.com/${repository}/`, `git@github.com:${repository}.git`]) {
@@ -299,6 +311,7 @@ describe('buildsFrom', () => {
           expect(buildsFrom(`${form.replace(/(\.git)?\/?$/, '')}-${other}`, repository)).toBe(false);
         }
         expect(buildsFrom(`x${repository}`, repository)).toBe(false);
+        expect(buildsFrom(`https://github.com/${repository}.github.io`, `${repository}.github.io`)).toBe(true);
       })
     );
   });

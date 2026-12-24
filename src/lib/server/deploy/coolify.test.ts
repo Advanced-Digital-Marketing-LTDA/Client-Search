@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { urlFor } from '../testing/global-setup.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { coolifyAt } from './coolify.js';
@@ -47,7 +48,7 @@ describe('coolifyAt', () => {
 
   it('names the fields of an answer that does not fit, and none of its values', async () => {
     const ask = coolifyAt({ url: standIn.origin, token: '1|t' }, captureLogs('provision').logger, signal);
-    standIn.answer('/api/v1/databases', { body: [{ uuid: 5, url: 'postgres://app:hunter2hunter2@db/x' }] });
+    standIn.answer('/api/v1/databases', { body: [{ uuid: 5, url: urlFor('postgres://db', 'app', 'hunter2hunter2', 'x') }] });
     await expect(ask('GET', '/databases', z.array(z.object({ uuid: z.string(), name: z.string() })))).rejects.toThrow(/^Coolify \(GET \/databases\) answered with what does not fit: 0\.uuid: invalid_type; 0\.name: invalid_type$/);
   });
 });
