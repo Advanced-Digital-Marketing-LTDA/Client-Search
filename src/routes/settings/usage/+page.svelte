@@ -90,6 +90,7 @@
 
 <style>
   section p { margin: 0; }
+  th a { overflow-wrap: anywhere; }
   meter { width: 100%; height: 1rem; }
   .total { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>

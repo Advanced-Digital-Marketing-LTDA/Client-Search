@@ -973,7 +973,8 @@ describe('shared queries', () => {
       standIn.answer(pathOf('perplexity'), { ...perplexityAnswer(url), delayMs: stage === 'provider' ? 400 : 0 });
       claude.answer(MESSAGES_PATH, { ...claudeAnswer(PLAIN_SCORE), delayMs: stage === 'claude' ? 400 : 0 });
       const before = waitFor().received().length;
-      const running = runOnce(runnerOf('hosted'), run!.id, now);
+      const logs = captureLogs();
+      const running = runOnce(runnerOf('hosted'), run!.id, now, logs);
       await expect.poll(() => waitFor().received().length, { interval: 5, timeout: 2_000 }).toBeGreaterThan(before);
       expect(await deleteSearch(db, captureLogs().logger, leaving, searchIds[0]!)).toBe(true);
       expect(await running).toMatchObject({ status: 'done', finds: 1 });
@@ -982,6 +983,7 @@ describe('shared queries', () => {
       expect(await findsOf(staying)).toMatchObject([{ url, searchId: searchIds[1] }]);
       expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, leaving))).toMatchObject([{ calls: 1, credits: 1 }]);
       expect([await usedBy(searchIds[0]!), await usedBy(searchIds[1]!)]).toMatchObject([[], [{ calls: 1, credits: 1 }]]);
+      expect(logs.lines().filter(({ msg }) => msg === 'Run counted on its workspace alone: its search was deleted meanwhile')).toMatchObject([{ level: 30, runId: run!.id, workspaceId: leaving, searchId: searchIds[0] }]);
       for (const workspaceId of [leaving, staying]) expect(await creditBalance(db, workspaceId)).toBe(4);
     }
   });
