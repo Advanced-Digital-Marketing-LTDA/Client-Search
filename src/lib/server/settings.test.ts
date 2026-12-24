@@ -104,10 +104,10 @@ describe('failingServices', () => {
       await query('xai', null, [[1, 'failed', 'xAI answered 500'], [2, 'done', 'xAI found 1 post it could not read']]);
       await query('exa', (await newWorkspace(db)).id, [[1, 'failed', 'Exa answered 401']]);
       await query('mastodon', null, [[1, 'failed', 'Mastodon answered 500']]);
-      await query('brave', null, [[5, 'failed', 'Claude answered 401']]);
+      await query('brave', null, [[5, 'failed', 'Claude’s answer is not a message: it is empty']]);
       await query('tavily', null, [[4, 'failed', 'Claude answered 500']]);
       await query('parallel', null, [[1, 'failed', 'Failed query: insert into "finds"']]);
-      expect((await failingServices(tx, quiet())).filter(({ at: when }) => when >= at(0))).toEqual([{ name: 'Anthropic (Claude)', error: 'Claude answered 401', at: at(5) }, { name: 'Perplexity', error: 'Perplexity answered 401', at: at(3) }]);
+      expect((await failingServices(tx, quiet())).filter(({ at: when }) => when >= at(0))).toEqual([{ name: 'Anthropic (Claude)', error: 'Claude’s answer is not a message: it is empty', at: at(5) }, { name: 'Perplexity', error: 'Perplexity answered 401', at: at(3) }]);
     });
   });
 });

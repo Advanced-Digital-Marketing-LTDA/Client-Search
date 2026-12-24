@@ -567,11 +567,11 @@ describe('the worker’s top-ups', () => {
     }
   });
 
-  it('have nothing to do on a self-hosted server', async () => {
+  it('charge no one while the worker has no working Stripe key', async () => {
     const buyer = await toppedUp();
     const logs = captureLogs();
     await run(new Date(), logs, null);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'No credits to top up: this server sells nothing' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Billing waits: this worker has no working STRIPE_SECRET_KEY' }));
     expect(await buyer.topUps()).toEqual([]);
     expect(await buyer.payments()).toEqual([]);
     expect(await buyer.state()).toMatchObject({ on: true, buying: false });

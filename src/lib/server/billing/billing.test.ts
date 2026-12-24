@@ -308,12 +308,22 @@ describe('the worker', () => {
     await settle(broken.checkout);
   });
 
-  it('has no checkouts to settle without Stripe’s key, and leaves queued work for Stripe waiting there', async () => {
-    const logs = captureLogs();
-    for (const kind of ['open-checkouts', 'late-months']) await work(kind, {}, new Date(), logs, null);
-    expect(errorsIn(logs)).toEqual([]);
-    const kinds = Object.keys(jobHandlers(db, {} as never, {} as never, null));
-    for (const kind of [STRIPE_EVENT_JOB, END_BILLING_JOB, CUSTOMERS_JOB]) expect(kinds).not.toContain(kind);
+  it('settles nothing without Stripe’s key, warns so on the hosted service alone, and leaves queued work for Stripe waiting', async () => {
+    const { checkout, sessionId, workspaceId } = await opened('credits_1500', undefined, new Date('1971-06-01T00:00:00.000Z'));
+    stripe.pay(sessionId);
+    const scheduled = ['open-checkouts', 'late-months', 'top-ups'];
+    const hosted = captureLogs();
+    for (const kind of scheduled) await work(kind, {}, new Date(), hosted, null);
+    expect(hosted.lines()).toMatchObject(scheduled.map(kind => ({ level: 40, kind, msg: 'Billing waits: this worker has no working STRIPE_SECRET_KEY' })));
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+    await settle(checkout);
+    expect(await creditBalance(db, workspaceId)).toBe(1_500);
+
+    const handlers = jobHandlers(db, { keys: { mode: 'self-hosted' } } as never, {} as never, null);
+    const selfHosted = captureLogs();
+    for (const kind of scheduled) await handlers[kind]!({}, { job: { kind } as never, logger: selfHosted.logger, now: new Date(), signal: new AbortController().signal });
+    expect(selfHosted.lines()).toMatchObject(scheduled.map(kind => ({ level: 20, kind, msg: 'No billing to do: a self-hosted server sells nothing' })));
+    for (const kind of [STRIPE_EVENT_JOB, END_BILLING_JOB, CUSTOMERS_JOB]) expect(handlers).not.toHaveProperty(kind);
   });
 
   it('takes back plan credits that ran out', async () => {

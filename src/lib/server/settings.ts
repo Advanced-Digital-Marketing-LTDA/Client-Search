@@ -116,7 +116,7 @@ const runsOnKey = (service: string): service is ProviderId => service in PROVIDE
 /** The service that ended a run with an error, which names it first; null when something else did, whose words stay in the logs. */
 function serviceBehind(provider: string, error: string): string | null {
   if (!runsOnKey(provider)) return null;
-  if (error.startsWith('Claude ')) return PROVIDERS.anthropic.name;
+  if (error.startsWith('Claude')) return PROVIDERS.anthropic.name;
   const { name } = PROVIDERS[provider];
   return error.startsWith(name) ? name : null;
 }

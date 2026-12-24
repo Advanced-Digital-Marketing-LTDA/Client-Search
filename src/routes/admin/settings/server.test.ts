@@ -7,6 +7,7 @@ import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { ADMIN_EMAIL, outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { POST } from '../../api/stripe/events/+server.js';
 import { actions, load as billing } from '../../settings/billing/+page.server.js';
+import { load as finds } from '../../app/+page.server.js';
 import { load } from './+page.server.js';
 
 let app: WebApp;
@@ -56,6 +57,7 @@ describe('a hosted server without working Stripe and Android settings', () => {
     const wrong = app.logs.lines().filter(line => line.level === 50 && String(line.msg).startsWith('A setting is wrong'));
     expect(wrong.map(line => line.setting)).toEqual(expect.arrayContaining(['STRIPE_SECRET_KEY', 'ANDROID_APP_URL', 'EXA_API_KEY', 'BRIGHT_DATA_ZONE']));
     expect(await outcomeOf(async () => billing((await webEvent(app.connection, '/settings/billing', { token: memberToken })) as never))).toMatchObject({ data: { billing: { sells: false, plan: null, credits: { total: 0 } } } });
+    expect(await outcomeOf(async () => finds((await webEvent(app.connection, '/app', { token: memberToken })) as never))).toMatchObject({ data: { hosted: true } });
     for (const [action, form] of [['buy', { product: 'credits_1500' }], ['manage', {}]] as const) {
       const event = await webEvent(app.connection, `/settings/billing?/${action}`, { method: 'POST', token: memberToken, form });
       expect(await outcomeOf(() => actions[action]!(event as never))).toMatchObject({ failure: { status: 404 } });

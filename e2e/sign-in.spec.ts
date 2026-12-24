@@ -263,12 +263,12 @@ async function recordAndUpdateIncident(page: Page) {
   await expect(page.getByRole('row', { name: new RegExp(summary) })).toContainText('Not reported');
 }
 
-/** Opens the server settings from the list of finds and checks they say how a setting is, and what the worker reported. */
+/** Opens the server settings from the list of finds and checks how they say this self-hosted server, without an Android app, and its worker are set. */
 async function readServerSettings(page: Page) {
   await page.goto('/app');
   await page.getByRole('link', { name: 'Server settings' }).click();
-  await expect(page.getByRole('region', { name: 'Web server' }).getByRole('row', { name: /Android app/ })).toContainText(/ANDROID_CERT_SHA256 (?:Set|Missing)/);
-  await expect(page.getByRole('region', { name: /^Worker, as it started/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Web server' }).getByRole('row')).toHaveText([/^For/, /^Android app.*OffANDROID_CERT_SHA256 MissingANDROID_APP_URL Missing$/]);
+  await expect(page.getByRole('region', { name: /^Worker, as it started/ })).toContainText('No setting is missing or wrong here.');
 }
 
 // The suite has one admin account, so this test runs in one browser project only and leaves the account as it found it.
