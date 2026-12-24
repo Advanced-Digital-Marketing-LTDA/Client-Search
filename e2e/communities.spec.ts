@@ -73,6 +73,7 @@ test('in stealth mode a find is locked until its user took part in the community
   await page.goto('/app/communities');
   await page.getByRole('button', { name: 'Turn stealth mode on' }).click();
   await expect(page.getByRole('heading', { name: 'Stealth mode is on' })).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('Stealth mode is now on.');
   await page.getByLabel('Ordinary interactions before each sales reply in r/pools').fill('2');
   await page.getByRole('button', { name: 'Save the number for r/pools' }).click();
   await expect(page.getByRole('status')).toContainText('Saved: 2');
@@ -96,6 +97,8 @@ test('in stealth mode a find is locked until its user took part in the community
   await link.fill('my comment');
   await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
   await expect(first.getByRole('alert')).toContainText('Use the full link');
+  await expect(link).toHaveAccessibleDescription(/Use the full link/);
+  await expect(first.getByLabel('What you did')).toHaveAccessibleDescription('');
   await link.fill('https://www.reddit.com/r/pools/comments/0/mine');
   await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
   await expect(page.getByRole('status')).toContainText('Marked done.');

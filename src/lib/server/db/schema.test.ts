@@ -5,7 +5,8 @@ import { LIFETIME_PLACES } from '../../pricing.js';
 import { appConnection } from '../testing/database.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
 import { uniqueKind } from '../testing/jobs.js';
-import { accessLogs, expiredFinds, finds, jobs, lifetimePlaces, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
+import { single } from './rows.js';
+import { accessLogs, actions, communities, communityPosts, expiredFinds, finds, jobs, lifetimePlaces, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -88,6 +89,32 @@ describe('workspace finds', () => {
     const [find, workspace] = [await newFind(), await newWorkspace()];
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: randomUUID(), findId: find.id }))).toBe('23503');
     expect(await pgCode(db.insert(workspaceFinds).values({ workspaceId: workspace.id, findId: randomUUID() }))).toBe('23503');
+  });
+});
+
+describe('ordinary posts and actions', () => {
+  const newCommunity = async (workspaceId: string) => single(await db.insert(communities).values({ workspaceId, key: 'x.com', ratio: 5 }).returning({ id: communities.id })).id;
+  const post = (of: { workspaceId: string; communityId: string }, urlHash = hash()) => db.insert(communityPosts).values({ ...of, url: 'https://x.com/ana/status/1', urlHash, summary: 'Asks.' }).returning({ id: communityPosts.id });
+
+  it('refuses a post in another workspace’s community, and the same link twice in one', async () => {
+    const [{ id: workspaceId }, other] = [await newWorkspace(), await newWorkspace()];
+    const own = { workspaceId, communityId: await newCommunity(workspaceId) };
+    const urlHash = hash();
+    expect(await pgCode(post({ ...own, workspaceId: other.id }, urlHash))).toBe('23503');
+    await post(own, urlHash);
+    expect(await pgCode(post(own, urlHash))).toBe('23505');
+    await post({ workspaceId: other.id, communityId: await newCommunity(other.id) }, urlHash);
+  });
+
+  it('refuses an action on both a find and a post, on neither, and on another workspace’s post', async () => {
+    const [{ id: workspaceId }, other, find] = [await newWorkspace(), await newWorkspace(), await newFind()];
+    const { id: postId } = single(await post({ workspaceId, communityId: await newCommunity(workspaceId) }));
+    await db.insert(workspaceFinds).values({ workspaceId, findId: find.id });
+    const act = (on: { workspaceId: string; findId?: string; postId?: string }) => pgCode(db.insert(actions).values({ ...on, type: 'comment', doneAt: new Date() }));
+    expect(await act({ workspaceId, findId: find.id, postId })).toBe('23514');
+    expect(await act({ workspaceId })).toBe('23514');
+    expect(await act({ workspaceId: other.id, postId })).toBe('23503');
+    expect([await act({ workspaceId, postId }), await act({ workspaceId, findId: find.id })]).toEqual(['no error', 'no error']);
   });
 });
 

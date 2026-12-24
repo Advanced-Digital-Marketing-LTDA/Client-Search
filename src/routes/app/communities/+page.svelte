@@ -26,6 +26,7 @@
     <form method="POST" action={data.stealth ? '?/off' : '?/on'} {@attach submitting(on => (busy = on), error => (broken = error))}>
       <button class={data.stealth ? undefined : 'primary'} disabled={busy}>Turn stealth mode {data.stealth ? 'off' : 'on'}</button>
     </form>
+    {#if form?.stealth !== undefined && !broken}<p class="success" role="status">Stealth mode is now {form.stealth ? 'on' : 'off'}.</p>{/if}
   </section>
   {#each data.communities as community (community.id)}
     <section class="card stack" aria-labelledby="community-{community.id}">
