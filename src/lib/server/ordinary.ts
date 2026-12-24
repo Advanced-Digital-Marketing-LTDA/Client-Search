@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
@@ -12,15 +12,19 @@ import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from '.
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
 import { businessOf, type Business } from './business.js';
+import { placesIn, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
-import { actions, communities, communityPosts, creditEntries, finds, workspaceFinds } from './db/schema.js';
+import { enqueueJob } from './jobs/queue.js';
+import { actions, clients, clientTasks, communities, communityPosts, creditEntries, finds, workspaceFinds, workspaces } from './db/schema.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
+import { inReport } from './reports.js';
 import { creditsFor, findLink } from './runner/plan.js';
 import { CALL_TIMEOUT_MS, countUsage } from './runner/runs.js';
 import { expiredAmong } from './runner/scoring.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
-import { searchCommunity, type Find } from './search/run.js';
+import { searchCommunity, SearchStopped, type Find } from './search/run.js';
+import { HOUR_MS } from './search/window.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */
 export const POSTS_REASON = 'ordinary posts';
@@ -37,7 +41,7 @@ export const topicForm = z.object({ topic: z.string().trim().min(1, 'Say what yo
 export const postForm = z.object({ post: z.uuid('Pick a post from the list.') });
 
 /** What the form that marks an ordinary post done must hold; an empty link is none. */
-export const answeredForm = z.object({ ...postForm.shape, type: z.enum(ORDINARY_TYPES, 'Pick what you did.'), link: actionForm.shape.link });
+export const answeredForm = z.object({ ...postForm.shape, type: z.enum(ORDINARY_TYPES, 'Pick what you did.'), client: actionForm.shape.client, link: actionForm.shape.link });
 
 /** The services that can look for ordinary posts: those that take the fewest credits first, and of these the ones that search a single group. */
 const SERVICES: readonly SearchProviderId[] = ['brightdata', 'dataforseo', 'perplexity', 'parallel', 'brave', 'tavily', 'youcom', 'exa'];
@@ -230,6 +234,52 @@ export async function refreshPosts(context: RefreshContext, workspaceId: string,
   }
 }
 
+/** The job that looks for the ordinary posts a client's sales tasks of a day still need in one community. */
+export const TASK_POSTS_JOB = 'task-posts';
+/** How long after the tasks are picked it runs, so the messages of the day go first. */
+export const TASK_POSTS_WAIT_MS = 60_000;
+/** How long after a search for posts in a community the worker runs none there: under a day, so one runs each day at most, also when the last began late. */
+export const LOOK_AGAIN_MS = 20 * HOUR_MS;
+
+/** Queues a look for posts in each community where replies to a client's sales tasks of a day take ordinary interactions first. */
+export async function queueTaskPosts({ db, logger, now }: Books, { workspaceId, clientId, day }: { workspaceId: string; clientId: string; day: string }, needed: ReadonlyMap<string, number>): Promise<void> {
+  const runAt = new Date(now.getTime() + TASK_POSTS_WAIT_MS);
+  for (const [communityId, count] of needed) await enqueueJob(db, logger, { kind: TASK_POSTS_JOB, payload: { workspaceId, communityId, needed: count }, runAt, dedupeKey: `${TASK_POSTS_JOB}:${communityId}:${clientId}:${day}` });
+}
+
+const taskPosts = z.object({ workspaceId: z.uuid(), communityId: z.uuid(), needed: z.int().positive() });
+
+/** Whether a community was searched for posts too short a time ago for the worker to search it again. */
+const lookedLately = (refreshedAt: Date | null, now: Date) => refreshedAt !== null && now.getTime() - refreshedAt.getTime() < LOOK_AGAIN_MS;
+
+/**
+ * Looks for ordinary posts in a community when it has fewer to answer than a client's sales tasks need. It does not when
+ * stealth mode was turned off, its user never said what they can talk about there, or it was searched within `LOOK_AGAIN_MS`.
+ * Throws, after logging, as `refreshPosts` does, and when another search there got in its way, so it is tried again.
+ */
+export async function findTaskPosts(context: RefreshContext, payload: unknown): Promise<void> {
+  const { db, logger, clock } = context;
+  const { workspaceId, communityId, needed } = taskPosts.parse(payload);
+  const [community] = await db.select({ topic: communities.topic, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
+  const waiting = (await postsToAnswer(db, workspaceId, communityId, 1))[0]?.waiting ?? 0;
+  const { topic = null, refreshedAt = null } = community ?? {};
+  const recent = lookedLately(refreshedAt, clock());
+  const enough = recent || waiting >= needed;
+  if (topic === null || enough) {
+    logger.info({ workspaceId, communityId, found: community !== undefined, noTopic: topic === null, recent, waiting, needed }, 'No posts looked for before sales tasks');
+    return;
+  }
+  logTaskPosts(logger, { workspaceId, communityId, needed, waiting }, await refreshPosts(context, workspaceId, communityId, topic));
+}
+
+/** Logs how a look for posts before sales tasks ended. Throws when it is worth another try. */
+function logTaskPosts(logger: Logger, about: { workspaceId: string; communityId: string; needed: number; waiting: number }, refreshed: Refreshed): void {
+  if (refreshed === 'busy') throw new Error(`Another search for posts in community ${about.communityId} got in the way of the one before its sales tasks`);
+  if (refreshed === 'lost') throw new Error(`The search for posts in community ${about.communityId} before its sales tasks took too long`);
+  if (typeof refreshed === 'string') logger.warn({ ...about, why: refreshed }, 'Posts not looked for before sales tasks');
+  else logger.info({ ...about, ...refreshed }, 'Posts looked for before sales tasks');
+}
+
 /** Gives back the credits held for searches for ordinary posts whose server stopped, and lets their communities be searched again. The worker runs it. */
 export async function dropLostRefreshes(db: Queryable, logger: Logger, now: Date): Promise<void> {
   const lost = new Date(now.getTime() - REFRESH_LOST_MS);
@@ -245,22 +295,48 @@ export async function dropLostRefreshes(db: Queryable, logger: Logger, now: Date
 const shownPost = { id: communityPosts.id, url: communityPosts.url, title: communityPosts.title, summary: communityPosts.summary, publishedAt: communityPosts.publishedAt, foundAt: communityPosts.createdAt };
 const ofAction = and(eq(actions.workspaceId, communityPosts.workspaceId), eq(actions.postId, communityPosts.id));
 
-/** A community's ordinary posts: those to answer, the newest first, how many there are, and those answered, the last first. */
-export async function postsOf(db: Queryable, logger: Logger, workspaceId: string, communityId: string) {
-  const own = and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
-  const waiting = and(own, isNull(communityPosts.dismissedAt), isNull(actions.id));
-  const toAnswer = await db
+const ownPosts = (workspaceId: string, communityId: string) => and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
+
+/** The ordinary posts to answer in a community, the newest first, each with how many there are in all. */
+const postsToAnswer = (db: Queryable, workspaceId: string, communityId: string, most: number) =>
+  db
     .select({ ...shownPost, waiting: sql<number>`(count(*) over ())::int` })
     .from(communityPosts)
     .leftJoin(actions, ofAction)
-    .where(waiting)
+    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id)))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
-    .limit(POSTS_SHOWN);
+    .limit(most);
+
+/** What is left to do before the next sales reply in each community these locks are in, with the posts to answer for it. */
+export async function ordinaryTasks(db: Queryable, logger: Logger, workspaceId: string, locks: Iterable<Place>) {
+  const tasks = [];
+  for (const lock of placesIn(locks)) tasks.push({ ...lock, posts: (await postsToAnswer(db, workspaceId, lock.id, lock.ratio - lock.ordinary)).map(({ id, url, title, summary }) => ({ id, url, title, summary })) });
+  logger.debug({ workspaceId, communities: tasks.length }, 'Ordinary tasks read');
+  return tasks;
+}
+
+/** The client whose sales tasks were in a community last, which is who taking part there is for; null when no client had any. */
+export async function clientIn(db: Queryable, logger: Logger, workspaceId: string, communityId: string): Promise<string | null> {
+  const [last] = await db
+    .select({ clientId: clientTasks.clientId })
+    .from(clientTasks)
+    .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, clientTasks.workspaceId), eq(workspaceFinds.findId, clientTasks.findId)))
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.communityId, communityId)))
+    .orderBy(desc(clientTasks.day), asc(clientTasks.clientId))
+    .limit(1);
+  logger.debug({ workspaceId, communityId, clientId: last?.clientId }, 'Client of a community read');
+  return last?.clientId ?? null;
+}
+
+/** A community's ordinary posts: those to answer, the newest first, how many there are, and those answered, the last first. */
+export async function postsOf(db: Queryable, logger: Logger, workspaceId: string, communityId: string) {
+  const toAnswer = await postsToAnswer(db, workspaceId, communityId, POSTS_SHOWN);
   const answered = await db
-    .select({ ...shownPost, doneAt: actions.doneAt, type: actions.type, ownUrl: actions.ownUrl })
+    .select({ ...shownPost, doneAt: actions.doneAt, type: actions.type, ownUrl: actions.ownUrl, client: clients.name, final: inReport })
     .from(communityPosts)
     .innerJoin(actions, ofAction)
-    .where(own)
+    .leftJoin(clients, eq(clients.id, actions.clientId))
+    .where(ownPosts(workspaceId, communityId))
     .orderBy(desc(actions.doneAt), asc(communityPosts.id))
     .limit(POSTS_SHOWN);
   logger.debug({ workspaceId, communityId, toAnswer: toAnswer.length, answered: answered.length }, 'Ordinary posts read');

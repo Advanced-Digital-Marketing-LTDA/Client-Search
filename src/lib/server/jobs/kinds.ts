@@ -2,8 +2,8 @@ import { dispatchAlerts, type AlertSettings } from '../alerts/dispatch.js';
 import { EMAIL_JOB, sendAlert } from '../alerts/email.js';
 import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { sendTelegram, TELEGRAM_JOB } from '../alerts/telegram.js';
-import { dropLostReplies } from '../assistant.js';
-import { dropLostRefreshes } from '../ordinary.js';
+import { ASSISTANT_TIMEOUT_MS, dropLostReplies } from '../assistant.js';
+import { dropLostRefreshes, findTaskPosts, TASK_POSTS_JOB } from '../ordinary.js';
 import { expirePlanCredits } from '../billing/credits.js';
 import { CUSTOMERS_JOB, settleStrayCustomers } from '../billing/accounts.js';
 import { settleOldCheckouts } from '../billing/checkouts.js';
@@ -82,6 +82,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [LOST_POSTS_JOB]: async (_payload, { logger, now }) => {
       await dropLostRefreshes(db, logger, now);
     },
+    [TASK_POSTS_JOB]: (payload, { logger, signal }) => findTaskPosts({ db, logger, keys: runner.keys, claude: runner.claude, search: runner.endpoints, timeoutMs: ASSISTANT_TIMEOUT_MS, signal, clock: () => new Date() }, payload),
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
       await dispatchAlerts(db, logger, now);

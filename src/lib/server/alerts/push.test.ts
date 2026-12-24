@@ -292,25 +292,35 @@ describe('sendPush', () => {
   });
 });
 
+/** What goes first in a community with as long a name as there is. */
+const LONG_FIRST = [{ name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
+
 describe('pushMessage', () => {
   it('names a find without a title by its summary, and cuts what is too long between characters', () => {
     const find = { id: 'f', title: null, summary: 'Wants a pool.', site: 'reddit.com', score: 88 };
-    const titled = (title: string) => pushMessage('t', { id: 's', name: 'Pools', client: false }, [{ ...find, title }]).title;
-    expect(pushMessage('t', { id: 's', name: 'Pools', client: false }, [find]).title).toBe('Wants a pool.');
+    const titled = (title: string) => pushMessage('t', { id: 's', name: 'Pools', client: false, first: [] }, [{ ...find, title }]).title;
+    expect(pushMessage('t', { id: 's', name: 'Pools', client: false, first: [] }, [find]).title).toBe('Wants a pool.');
     expect(titled('a'.repeat(200))).toBe('a'.repeat(200));
     expect(titled('🏊'.repeat(201))).toBe(`${'🏊'.repeat(199)}…`);
   });
 
   it('lists every sales task of a client’s day, and opens its tasks', () => {
     const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
-    const client = { id: 'c', name: 'Acme', client: true };
+    const client = { id: 'c', name: 'Acme', client: true, first: [] };
     expect(pushMessage('t', client, [task('1'), task('2')])).toEqual({ title: '2 sales tasks today: Acme', body: '1. Pool 1\n2. Pool 2', path: '/app/clients/c', tag: 't' });
     expect(pushMessage('t', client, [task('1')])).toEqual({ title: 'Pool 1', body: 'Sales task · Score 88 · reddit.com · Acme', path: '/app/finds/1', tag: 't' });
   });
 
+  it('says first how much goes before the tasks in stealth mode', () => {
+    const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
+    const client = (...first: { name: string; left: number }[]) => ({ id: 'c', name: 'Acme', client: true, first });
+    expect(pushMessage('t', client({ name: 'r/pools', left: 4 }, { name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 communities first. That opens one sales reply in each.\n1. Pool 1\n2. Pool 2');
+    expect(pushMessage('t', client({ name: 'r/pools', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
+  });
+
   it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {
     const told = Array.from({ length: MOST_TASKS }, (_each, at) => ({ id: `${at}`, title: 'Pool'.split('').join('\u0001'.repeat(100)), summary: '', site: 'reddit.com', score: 88 }));
-    const message = pushMessage('t', { id: 'c', name: 'Acme', client: true }, told);
+    const message = pushMessage('t', { id: 'c', name: 'Acme', client: true, first: [] }, told);
     expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
     expect(message.body).toMatch(/^1\. P o o l\n2\. P o o l\n/);
   });
@@ -319,7 +329,7 @@ describe('pushMessage', () => {
     const text = (maxLength: number) => fc.string({ unit: 'binary', maxLength, size: 'max' });
     await fc.assert(
       fc.property(fc.array(fc.record({ id: fc.uuid(), title: fc.option(text(2_000)), summary: text(2_000), site: fc.domain(), score: fc.nat({ max: 100 }) }), { minLength: 1, maxLength: MOST_TASKS, size: 'max' }), text(100), fc.boolean(), (told, name, client) => {
-        const message: PushMessage = pushMessage('tag', { id: 'search', name, client }, told);
+        const message: PushMessage = pushMessage('tag', { id: 'search', name, client, first: client ? LONG_FIRST : [] }, told);
         expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
       }),
       // Such long texts take minutes to shrink.

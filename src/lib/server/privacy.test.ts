@@ -18,6 +18,7 @@ import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
+import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
 import { newFind, newWorkspace } from './testing/finds.js';
@@ -185,7 +186,7 @@ describe('accountExport', () => {
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
           clients: [], clientDays: [], clientReports: [],
           communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, topic: 'pool care', postsLookedForAt: used, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, topic: null, postsLookedForAt: null, createdAt: now }],
-          ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],
+          ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', doneFor: null, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
@@ -248,14 +249,17 @@ describe('accountExport', () => {
       await db.insert(clientDays).values({ clientId: client!.id, day: '2026-12-21', wanted: 2, picked: 1 });
       await db.insert(workspaceFinds).values({ workspaceId, findId: find.id });
       await db.insert(clientTasks).values({ workspaceId, findId: find.id, clientId: client!.id, day: '2026-12-21' });
-      await db.insert(clientReports).values([{ clientId: client!.id, clientName: `${name} then`, month: '2026-11-01', shareKey: randomUUID(), createdAt: now }, { clientId: client!.id, clientName: name, month: '2026-12-01', createdAt: now }]);
+      const community = await joinAt(db, workspaceId);
+      const postId = await addPost(db, { workspaceId, communityId: community }, `${name} asks`);
+      await db.insert(actions).values({ workspaceId, postId, type: 'comment', clientId: client!.id, doneAt: now, day: '2026-12-22' });
+      await db.insert(clientReports).values([{ clientId: client!.id, clientName: `${name} then`, month: '2026-11-01', shareKey: randomUUID(), ratios: { [community]: 7 }, createdAt: now }, { clientId: client!.id, clientName: name, month: '2026-12-01', createdAt: now }]);
       const [other] = await db.insert(clients).values({ ...fields, createdAt: new Date(now.getTime() + 1), workspaceId, name: `${name} Spas`, nextAt: new Date('2460-01-01T00:00:00.000Z') }).returning();
       await db.insert(actions).values({ workspaceId, findId: find.id, type: 'bid', clientId: other!.id, ownUrl: `https://${name.toLowerCase()}.example/bid`, doneAt: now, day: '2026-12-22' });
       await db.insert(searches).values({ workspaceId, clientId: client!.id, name: 'Spas', phrases: ['hot tub'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', pausedAt: now });
     }
     const [user] = await db.select().from(users).where(eq(users.id, mine.userId));
     const { workspaces: held } = await accountExport(deps(captureLogs(), now), user!);
-    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }, { name: 'Acme Spas' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true }, { client: 'Acme', month: '2026-12-01', createdAt: now, shared: false }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme Spas', ownUrl: 'https://acme.example/bid' }] }]);
+    expect(held).toMatchObject([{ clients: [{ ...fields, name: 'Acme' }, { name: 'Acme Spas' }], clientDays: [{ client: 'Acme', day: '2026-12-21', wanted: 2, picked: 1 }], clientReports: [{ client: 'Acme then', month: '2026-11-01', createdAt: now, shared: true, ordinaryBeforeEachReply: { 'reddit.com/r/pools': 7 } }, { client: 'Acme', month: '2026-12-01', createdAt: now, shared: false, ordinaryBeforeEachReply: null }], ordinaryPosts: [{ title: 'Acme asks', doneAt: now, doneAs: 'comment', doneFor: 'Acme' }], searches: [{ name: 'Spas', client: 'Acme' }], finds: [{ url: find.url, taskFor: 'Acme', taskDay: '2026-12-21', doneAt: now, doneAs: 'bid', doneFor: 'Acme Spas', ownUrl: 'https://acme.example/bid' }] }]);
   });
 
   it('leaves out the events of an earlier, deleted account that had the same address', async () => {

@@ -12,7 +12,7 @@
 
 <main class="medium">
   <h1>{title}</h1>
-  <ReportedActions actions={data.report.actions} />
+  <ReportedActions report={data.report} />
 </main>
 
 <style>

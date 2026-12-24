@@ -2,7 +2,9 @@ import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
 import { clientDays, clients, clientTasks, findScores, notificationFinds, searches, workspaceFinds, workspaces } from '../db/schema.js';
+import { ordinaryNeeded } from '../communities.js';
 import { ofScore, scoredEnough } from '../finds.js';
+import { queueTaskPosts } from '../ordinary.js';
 import { DAY_MS } from '../search/window.js';
 import { EMAILS, NOTHING, type Queued } from './email.js';
 import { devicesOf, queueTaskPush } from './push.js';
@@ -70,7 +72,8 @@ function lastDue(client: typeof clients.$inferSelect, now: Date): Date {
 }
 
 /**
- * Picks a due client's sales tasks of the day, once a day, and queues one message of them on each channel it uses. With
+ * Picks a due client's sales tasks of the day, once a day, and queues one message of them on each channel it uses, and a look for the ordinary posts that
+ * go before them in stealth mode. With
  * no find to pick, the day is recorded and nothing is sent. Counts nothing when another worker has the client or its
  * tasks are not due any more.
  */
@@ -110,5 +113,6 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
     await queueMessage(tx, logger, EMAILS, teller, findIds, now);
     messages += 1;
   }
+  await queueTaskPosts({ db: tx, logger, now }, { workspaceId, clientId, day }, await ordinaryNeeded(tx, logger, workspaceId, findIds));
   return { messages, finds: findIds.length };
 }

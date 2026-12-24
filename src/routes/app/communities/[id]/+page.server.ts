@@ -3,13 +3,14 @@ import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
 import { businessOf } from '#lib/server/business.js';
 import { assistantContext, claudeProblem, missingKeys, stoppedMessage } from '#lib/server/claude-requests.js';
+import { clientsOf } from '#lib/server/clients.js';
 import { communityWith } from '#lib/server/communities.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { markTarget, undoTarget } from '#lib/server/find-actions.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { limitForm, LIMITS } from '#lib/server/limits.js';
-import { answeredForm, dismissPost, postForm, postsOf, postsService, refreshPosts, topicForm, type Refreshed } from '#lib/server/ordinary.js';
+import { answeredForm, clientIn, dismissPost, postForm, postsOf, postsService, refreshPosts, topicForm, type Refreshed } from '#lib/server/ordinary.js';
 import { pathId } from '#lib/server/path-id.js';
 import { SearchStopped } from '#lib/server/search/run.js';
 import { takesCredits } from '#lib/server/search-builder.js';
@@ -24,7 +25,8 @@ export const load: PageServerLoad = async event => {
   if (!community) httpError(event.locals, 404, 'Not Found');
   const service = await postsService(db, log, appServices().keys, workspace.id);
   const industry = (await businessOf(db, log, workspace.id))?.industry ?? null;
-  return { community, ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
+  const clients = (await clientsOf(db, log, workspace.id)).map(({ id, name }) => ({ id, name }));
+  return { community, clients, forClient: await clientIn(db, log, workspace.id, community.id), ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
 };
 
 /** What a search that brought nothing says of credits: they are taken only where the app's keys run it. */
@@ -83,7 +85,7 @@ export const actions: Actions = {
     const form = await readForm(event.request, answeredForm);
     if (!form.ok) return form.failure;
     const { post, ...fields } = form.data;
-    return markTarget(event, { workspaceId: workspace.id, postId: post }, { ...fields, client: null }, GONE);
+    return markTarget(event, { workspaceId: workspace.id, postId: post }, fields, GONE);
   },
   undo: async event => {
     const workspace = await ownWorkspace(event, 'communities');

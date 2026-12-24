@@ -38,7 +38,7 @@
       </form>
     </section>
   {/if}
-  <ReportedActions actions={report.actions} />
+  <ReportedActions {report} />
 </main>
 
 <style>

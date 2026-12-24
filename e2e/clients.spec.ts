@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { email, signInByLink } from './accounts.js';
 import { giveFinds, makeTasksDue, sendAlerts } from './finds.js';
 import { expect, test } from './fixtures.js';
+import { saveKey } from './keys.js';
 import { linkPath, waitForMail } from './mail.js';
 
 test('a client gets its number of sales tasks a day, the best finds of its searches, in the app and in one email', async ({ page }) => {
@@ -109,4 +110,59 @@ test('a search built for a client hides its own alerts, and deleting the client 
   await expect(page.getByText('No clients yet.')).toBeVisible();
   await page.goto('/app/searches');
   await expect(page.getByRole('region', { name: 'Pools' })).not.toContainText('Acme');
+});
+
+test('in stealth mode a client’s tasks wait for ordinary interactions, which its report lists beside the sales actions', async ({ page }) => {
+  const user = email('stealth-clients');
+  await signInByLink(page, user, 'new account');
+  await giveFinds(user, ['Pool builder wanted'], { notified: true, subreddit: 'pools' });
+  await page.goto('/settings/keys');
+  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
+  await page.goto('/app/communities');
+  await page.getByRole('button', { name: 'Turn stealth mode on' }).click();
+  await expect(page.getByRole('heading', { name: 'Stealth mode is on' })).toBeVisible();
+  await page.getByLabel('Ordinary interactions before each sales reply in r/pools').fill('1');
+  await page.getByRole('button', { name: 'Save the number for r/pools' }).click();
+  await expect(page.getByRole('status')).toContainText('Saved: 1');
+  await page.goto('/app/clients/new');
+  await page.getByLabel('Client name').fill('Acme Pools');
+  await page.getByRole('checkbox', { name: 'Pools, now sends its own alerts' }).check();
+  await page.getByLabel('Email me the day’s tasks').check();
+  await page.getByRole('button', { name: 'Save client' }).click();
+  await expect(page.getByText('No tasks yet.')).toBeVisible();
+  const clientPage = page.url();
+
+  await makeTasksDue(user);
+  await sendAlerts(user);
+  expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).toContain('Stealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
+  await page.reload();
+  await expect(page.getByText('Locked until you have taken part in r/pools.')).toBeVisible();
+  const first = page.getByRole('region', { name: 'Take part first' });
+  await expect(first).toContainText('0 of 1 ordinary interactions done.');
+  await first.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
+  await page.getByLabel('What you can talk about here').fill('pool care');
+  await page.getByRole('button', { name: 'Look for posts' }).click();
+  await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
+  await page.goto(clientPage);
+  await expect(first.getByRole('listitem')).toHaveCount(1);
+  await first.getByRole('link', { name: 'Mark them done in r/pools' }).click();
+
+  const post = page.getByRole('article', { name: 'Pool wanted in Austin' });
+  await expect(post.getByLabel('Client').locator('option:checked')).toHaveText('Acme Pools');
+  await post.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
+  await expect(page.getByText('for Acme Pools, just now')).toBeVisible();
+  await page.goto(clientPage);
+  await expect(first).toBeHidden();
+  await expect(page.getByText('Locked until')).toBeHidden();
+  await page.getByRole('link', { name: 'Mark done Pool builder wanted' }).click();
+  await page.getByLabel('What you did').selectOption('Comment');
+  await page.getByRole('button', { name: 'Mark done', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Marked done.');
+  await page.goto(clientPage);
+  const reports = page.getByRole('region', { name: 'Monthly reports' });
+  await expect(reports).toContainText('1 sales action and 1 ordinary interaction so far');
+  await reports.getByRole('link').click();
+  await expect(page.getByText('r/pools: 1 ordinary interaction, 1 sales action. Goal: 1 to 1')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Communities', '1 sales action', '1 ordinary interaction']);
+  await expect(page.getByRole('link', { name: 'Pool wanted in Austin', exact: true })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
 });

@@ -1,5 +1,6 @@
 import { addressOf } from '../../address.js';
 import { ago, KIND_NAMES } from '../../finds.js';
+import { ordinaryLines } from '../../tasks.js';
 import type { FindType } from '../ai/find-types.js';
 import type { Sender } from '../alerts/send.js';
 import type { Mail } from './mailer.js';
@@ -79,17 +80,19 @@ export function findsMessage({ to, origin, from }: Envelope, finds: readonly Ema
   const { emailKey } = from;
   const [pause, stop] = [alertLink(origin, { emailKey, what: 'pause' }), alertLink(origin, { emailKey, what: 'stop' })];
   const { subject, lead, rest, pause: pauseLabel } = wording({ ...from, name: oneLine(from.name) }, { count: finds.length, more, title: short(titleOf(first)) });
+  const before = ordinaryLines(from.first);
   const texts = listed.map(find => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
   const items = listed.map(find => {
     const summary = find.title === null ? '' : `<br>${escapeHtml(find.summary)}`;
     return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(titleOf(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`;
   });
-  const paragraphs = [lead, ...texts, `${rest}: ${list}`, `${pauseLabel}: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
+  const paragraphs = [lead, ...before, ...texts, `${rest}: ${list}`, `${pauseLabel}: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
+  const opening = [lead, ...before].map(text => `<p>${escapeHtml(text)}</p>`).join('');
   return {
     to,
     subject,
     text: paragraphs.join('\n\n') + '\n',
-    html: `<p>${escapeHtml(lead)}</p>${items.join('')}<p><a href="${escapeHtml(list)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">${escapeHtml(pauseLabel)}</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
+    html: `${opening}${items.join('')}<p><a href="${escapeHtml(list)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">${escapeHtml(pauseLabel)}</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
     unsubscribe: stop
   };
 }

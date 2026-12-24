@@ -1,6 +1,7 @@
-import { and, count, desc, eq, gt, isNotNull, isNull, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, max, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import type { OrdinaryFirst } from '../tasks.js';
 import { communityKey, communityOf } from '../search/communities.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
@@ -95,19 +96,56 @@ export async function communityWith(db: Queryable, logger: Logger, workspaceId: 
   return row ? named(row) : null;
 }
 
-/** Why a workspace's find is locked: stealth mode is on, it is not marked done, and its user did fewer ordinary interactions in its community than go before a sales reply there. Null for one that is not. */
-export async function lockOf(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<{ id: string; name: string; ratio: number; ordinary: number } | null> {
-  const [held] = await db
-    .select({ communityId: communities.id })
+/** A community finds are in, with how many ordinary interactions its user did there since their last sales reply. */
+export interface Place {
+  id: string;
+  name: string;
+  ratio: number;
+  ordinary: number;
+  topic: string | null;
+}
+
+/** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
+async function toReply(db: Queryable, workspaceId: string, findIds: readonly string[]): Promise<{ findId: string; place: Place }[]> {
+  const held = await db
+    .select({ findId: workspaceFinds.findId, communityId: communities.id })
     .from(workspaceFinds)
     .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
     .innerJoin(communities, and(eq(communities.workspaceId, workspaceFinds.workspaceId), eq(communities.id, workspaceFinds.communityId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId), isNotNull(workspaces.stealthSince), isNull(actions.id)));
-  const community = held ? await communityWith(db, logger, workspaceId, held.communityId) : null;
-  const locked = community !== null && community.ordinary < community.ratio;
-  logger.debug({ workspaceId, findId, locked }, 'Lock of a find read');
-  return locked ? { id: community.id, name: community.name, ratio: community.ratio, ordinary: community.ordinary } : null;
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
+  if (held.length === 0) return [];
+  const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
+  return rows.flatMap(({ id, key, ratio, ordinary, topic }) => {
+    const place = { id, name: communityOf(key).name, ratio, ordinary, topic };
+    return held.filter(({ communityId }) => communityId === id).map(({ findId }) => ({ findId, place }));
+  });
+}
+
+/** The locks of those of a workspace's finds that are locked: stealth mode is on, they are not marked done, and its user did fewer ordinary interactions in their community than go before a sales reply there. */
+export async function locksOf(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<Map<string, Place>> {
+  const locks = new Map((await toReply(db, workspaceId, findIds)).filter(({ place }) => place.ordinary < place.ratio).map(({ findId, place }) => [findId, place]));
+  logger.debug({ workspaceId, finds: findIds.length, locked: locks.size }, 'Locks of finds read');
+  return locks;
+}
+
+/** Why a workspace's find is locked, or null for one that is not. */
+export const lockOf = async (db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<Place | null> => (await locksOf(db, logger, workspaceId, [findId])).get(findId) ?? null;
+
+/** Each of these communities once. */
+export const placesIn = (places: Iterable<Place>): Place[] => [...new Map([...places].map(place => [place.id, place])).values()];
+
+/** What goes before the next sales reply in each community where some of these finds of a workspace are locked. */
+export async function ordinaryFirst(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<OrdinaryFirst[]> {
+  return placesIn((await locksOf(db, logger, workspaceId, findIds)).values()).map(({ name, ratio, ordinary }) => ({ name, left: ratio - ordinary }));
+}
+
+/** How many ordinary interactions replies to all of these finds of a workspace still take in stealth mode, by community: each reply takes a full set, and only the first one the set begun already. */
+export async function ordinaryNeeded(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<Map<string, number>> {
+  const needed = new Map<string, number>();
+  for (const { place: { id, ratio, ordinary } } of await toReply(db, workspaceId, findIds)) needed.set(id, (needed.get(id) ?? -Math.min(ordinary, ratio)) + ratio);
+  logger.debug({ workspaceId, finds: findIds.length, communities: needed.size }, 'Ordinary interactions sales tasks need read');
+  return new Map([...needed].filter(([, count]) => count > 0));
 }
 
 /** Turns stealth mode of a workspace on or off. Turned on again while it is on, it keeps since when. */

@@ -4,6 +4,7 @@ import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSession } from '../auth/sessions.js';
 import { createUser } from '../auth/users.js';
+import { setStealth } from '../communities.js';
 import type { Queryable } from '../db/client.js';
 import { finds, findScores, jobs, memberships, notificationFinds, notifications, searches, telegramChats, users, workspaceFinds } from '../db/schema.js';
 import { ALERTS_JOB, builtInSchedules, jobHandlers } from '../jobs/kinds.js';
@@ -11,6 +12,7 @@ import { failAbandonedJobs, failJob, type ClaimedJob } from '../jobs/queue.js';
 import { createMailer, MailNotSent } from '../mail/mailer.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 import { ORIGIN, uniqueEmail } from '../testing/auth.js';
+import { joinAt } from '../testing/communities.js';
 import { appConnection } from '../testing/database.js';
 import { newFind } from '../testing/finds.js';
 import { earlierEachTime, unseen } from '../testing/jobs.js';
@@ -249,6 +251,15 @@ describe('sendAlert', () => {
     await send(id, after(now, 1));
     expect(mailsTo(owner.email)).toHaveLength(1);
     expect(mailsTo(member)).toEqual([]);
+  });
+
+  it('says nothing of stealth mode in the email of a search', async () => {
+    const { owner, now, id } = await queued(['Best']);
+    const communityId = await joinAt(db, owner.workspaceId);
+    await db.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, owner.workspaceId));
+    await setStealth({ db, logger: quiet(), now }, owner.workspaceId, true);
+    await send(id, now);
+    expect((await catcher.waitFor(owner.email)).text).not.toContain('Stealth mode');
   });
 
   it('tries again after the mail server refused it', async () => {

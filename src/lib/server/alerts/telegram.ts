@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { ordinaryLines } from '../../tasks.js';
 import { shortened } from '../../text.js';
 import type { Queryable } from '../db/client.js';
 import { clients, memberships, searches, telegramChats, workspaceFinds } from '../db/schema.js';
@@ -107,7 +108,7 @@ type Told = DueMessage['told'][number];
 /** A message of one find: its title, what it wants, how it scores and its page. */
 function textOfOne(origin: string, from: Sender, find: Told): string {
   const summary = find.title === null ? [] : [shortened(find.summary, LONGEST_TEXT)];
-  return [shortened(titleOf(find), LONGEST_TEXT), ...summary, `${from.client ? 'Sales task · ' : ''}Score ${find.score} · ${find.site} · ${from.name}`, pageLink(origin, find)].join('\n\n');
+  return [shortened(titleOf(find), LONGEST_TEXT), ...summary, `${from.client ? 'Sales task · ' : ''}Score ${find.score} · ${find.site} · ${from.name}`, ...ordinaryLines(from.first), pageLink(origin, find)].join('\n\n');
 }
 
 /** A message of several finds: as many as fit it, or all of a client's tasks, and where the app lists the rest. */
@@ -117,7 +118,7 @@ function textOfList(origin: string, from: Sender, told: readonly Told[]): string
   const more = told.length - listed.length;
   const all = from.client ? 'All its tasks' : 'All its finds';
   const rest = more > 0 ? `The other ${more}` : all;
-  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${pageLink(origin, find)}`), `${rest}: ${listLink(origin, from)}`].join('\n\n');
+  return [from.client ? `${told.length} sales tasks today: ${from.name}` : `${told.length} new finds: ${from.name}`, ...ordinaryLines(from.first), ...listed.map(find => `${shortened(titleOf(find), titleLength)}\nScore ${find.score} · ${shortened(find.site, LISTED_SITE)}\n${pageLink(origin, find)}`), `${rest}: ${listLink(origin, from)}`].join('\n\n');
 }
 
 /** The message for these finds of a search, or these tasks of a client, best first, as plain text. */

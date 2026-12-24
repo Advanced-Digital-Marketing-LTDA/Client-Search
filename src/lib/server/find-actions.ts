@@ -63,7 +63,8 @@ export async function markTarget(event: Pick<RequestEvent, 'locals'>, target: Ta
   const marked = await markDone({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, target, { type, clientId: client, ownUrl: link });
   if (marked === 'done') return { did: 'done' as const };
   event.locals.log.warn({ ...target, clientId: client, why: marked }, 'Not marked done');
-  const typed = { type, link: link ?? '' };
+  // With the post, whose own form on a page of many then shows the refusal.
+  const typed = { ...('postId' in target ? { post: target.postId } : {}), type, link: link ?? '' };
   switch (marked) {
     case 'missing':
       return formError(404, gone);

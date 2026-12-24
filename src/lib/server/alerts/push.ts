@@ -4,7 +4,9 @@ import type { Logger } from 'pino';
 import { generateRequestDetails } from 'web-push';
 import { z } from 'zod';
 import type { PushMessage } from '../../push-message.js';
+import { ordinaryLines } from '../../tasks.js';
 import { shortened } from '../../text.js';
+import { ordinaryFirst } from '../communities.js';
 import type { Database, Queryable } from '../db/client.js';
 import { clients, finds, findScores, memberships, notificationFinds, notifications, pushDevices, searches, sessions, workspaceFinds } from '../db/schema.js';
 import { ofScore } from '../finds.js';
@@ -123,8 +125,9 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
 export function pushMessage(tag: string, from: Sender, told: readonly { id: string; title: string | null; summary: string; site: string; score: number }[]): PushMessage {
   const best = told[0]!;
   const title = shortened(best.title ?? best.summary, LONGEST_TEXT);
-  if (told.length === 1) return { title, body: `${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, path: `/app/finds/${best.id}`, tag };
-  if (from.client) return { title: `${told.length} sales tasks today: ${from.name}`, body: told.map((task, at) => `${at + 1}. ${shortened(titleOf(task), LISTED_TEXT)}`).join('\n'), path: listPath(from), tag };
+  const first = ordinaryLines(from.first);
+  if (told.length === 1) return { title, body: [`${from.client ? 'Sales task · ' : ''}Score ${best.score} · ${best.site} · ${from.name}`, ...first].join('\n'), path: `/app/finds/${best.id}`, tag };
+  if (from.client) return { title: `${told.length} sales tasks today: ${from.name}`, body: [...first, ...told.map((task, at) => `${at + 1}. ${shortened(titleOf(task), LISTED_TEXT)}`)].join('\n'), path: listPath(from), tag };
   return { title: `${told.length} new finds: ${from.name}`, body: `Best: ${title}`, path: listPath(from), tag };
 }
 
@@ -191,6 +194,24 @@ async function deliver(db: Database, settings: PushSettings, device: typeof push
   return taken;
 }
 
+/** What a notification still tells one device of, and who sends it. Null when there is nothing or nobody left to tell, after logging. */
+async function dueOn(db: Database, logger: Logger, { notificationId, deviceId }: z.infer<typeof pushPayload>) {
+  const isThis = eq(notifications.id, notificationId);
+  const [row] = await db
+    .select({ workspaceId: notifications.workspaceId, device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
+    .from(notifications)
+    .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
+    .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
+    .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
+    .where(isThis);
+  const told = await unseenFinds(db, notificationId);
+  const sender = row?.search ?? row?.client;
+  if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
+  if (row?.device && sender && told.length > 0) return { ...row, device: row.device, sender, told };
+  logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
+  return null;
+}
+
 /**
  * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
  * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
@@ -199,27 +220,16 @@ async function deliver(db: Database, settings: PushSettings, device: typeof push
  */
 export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
   const { logger, now } = context;
-  const { notificationId, deviceId } = pushPayload.parse(payload);
-  const isThis = eq(notifications.id, notificationId);
-  const [row] = await db
-    .select({ device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
-    .from(notifications)
-    .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
-    .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
-    .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
-    .where(isThis);
-  const told = await unseenFinds(db, notificationId);
-  const { device, search, client } = row ?? {};
-  const sender = search ?? client;
-  if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
-  if (!device || !sender || told.length === 0) {
-    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
-    return;
-  }
-  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search }, told), context))) return;
+  const about = pushPayload.parse(payload);
+  const { notificationId, deviceId } = about;
+  const due = await dueOn(db, logger, about);
+  if (!due) return;
+  const { workspaceId, device, search, client, sender, told } = due;
+  const first = search ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
+  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first }, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })
-    .where(and(isThis, isNull(notifications.sentAt)));
+    .where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
   logger.info({ notificationId, deviceId, searchId: search?.id, clientId: client?.id, finds: told.length }, 'Notification sent');
 }

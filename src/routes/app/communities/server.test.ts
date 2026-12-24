@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
@@ -7,8 +7,9 @@ import { joinCommunities } from '#lib/server/communities.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { single } from '#lib/server/db/rows.js';
-import { communities, communityPosts, creditEntries, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import { actions as marks, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { addPost } from '#lib/server/testing/communities.js';
 import { newWorkspaceFind } from '#lib/server/testing/finds.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
@@ -206,6 +207,31 @@ describe('the ordinary posts of a community', () => {
     // One taken off the list cannot be done, nor taken off again once it is gone.
     expect(await done({ post: idOf('Post b') })).toEqual({ failure: { status: 404, data: { errors: { form: 'That post is not on your list any more.' }, values: {} } } });
     expect(await ask(postActions.dismiss, user, { post: randomUUID() }, id)).toEqual(GONE);
+  });
+
+  it('are answered for a client, the one whose tasks were there last to start with, and stay as they are once its report is final', async () => {
+    const [{ user, workspaceId, id }, other] = [await newCommunity(), await newOwner()];
+    const client = { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00Z') };
+    const [acme, theirs] = (await db().insert(clients).values([{ ...client, workspaceId }, { ...client, workspaceId: other.workspaceId, name: 'Theirs' }]).returning({ id: clients.id })).map(row => row.id) as [string, string];
+    const choices = async () => {
+      const { clients: listed, forClient } = (await pageOf({ user, id })) as Page & { clients: unknown[]; forClient: string | null };
+      return { listed, forClient };
+    };
+    expect(await choices()).toEqual({ listed: [{ id: acme, name: 'Acme' }], forClient: null });
+    await db().insert(clientDays).values({ clientId: acme, day: '2026-12-01', wanted: 1, picked: 1 });
+    await db().insert(clientTasks).values({ workspaceId, findId: await addFind({ workspaceId, url: 'https://www.reddit.com/r/pools/comments/7' }), clientId: acme, day: '2026-12-01' });
+    expect((await choices()).forClient).toBe(acme);
+    const post = await addPost(db(), { workspaceId, communityId: id }, 'z');
+    const done = (forWhom: string) => ask(postActions.done, user, { post, type: 'comment', client: forWhom, link: '' }, id);
+    expect(await done(theirs)).toEqual(refused({ status: 409, message: 'That client is not there any more. Reload the page and pick another.', values: { post, type: 'comment', link: '' }, field: 'client' }));
+    expect(await done('')).toEqual({ data: { did: 'done' } });
+    expect((await pageOf({ user, id })).answered).toMatchObject([{ client: null, final: false }]);
+    expect(await done(acme)).toEqual({ data: { did: 'done' } });
+    expect((await pageOf({ user, id })).answered).toMatchObject([{ client: 'Acme', final: false }]);
+    const { month } = single(await db().select({ month: sql<string>`date_trunc('month', ${marks.day})::date` }).from(marks).where(eq(marks.postId, post)));
+    await db().insert(clientReports).values({ clientId: acme, clientName: 'Acme', month });
+    expect((await pageOf({ user, id })).answered).toMatchObject([{ client: 'Acme', final: true }]);
+    expect(await ask(postActions.undo, user, { post }, id)).toEqual(refused({ status: 409, message: 'This is in a report that is final, so it stays as it is.' }));
   });
 
   it('refuse what the form may not hold', async () => {
