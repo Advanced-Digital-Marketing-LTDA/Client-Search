@@ -245,7 +245,7 @@ describe('listenToBluesky', () => {
     const connection = await standIn.connection();
     // The same find, stored but not committed, holds the listener's insert until its query is cancelled.
     await db.transaction(async tx => {
-      await deliver(tx, [{ url: postUrl(40), urlHash: findLink(postUrl(40)).urlHash, title: null, published: { at: new Date(), precision: 'time' }, site: 'bluesky', scores: [] }], new Date());
+      await deliver(tx, captureLogs().logger, [{ url: postUrl(40), urlHash: findLink(postUrl(40)).urlHash, title: null, published: { at: new Date(), precision: 'time' }, site: 'bluesky', scores: [] }], new Date());
       connection.send(jetstreamPost(40, {}, phrase));
       await expect.poll(() => sessionsWaitingForLock(db, name, finds), { timeout: 5_000 }).toBe(1);
       listening.stop.abort();

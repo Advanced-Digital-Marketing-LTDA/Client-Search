@@ -1,0 +1,70 @@
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { communityKey, communityOf } from './communities.js';
+
+describe('communityKey', () => {
+  it.each([
+    ['https://www.reddit.com/r/Pools/comments/1/x', 'reddit', 'reddit.com/r/pools'],
+    ['https://old.reddit.com/r/pools', 'web', 'reddit.com/r/pools'],
+    ['https://www.facebook.com/groups/123/posts/4', 'facebookGroups', 'facebook.com/groups/123'],
+    ['https://www.linkedin.com/groups/9/', 'web', 'linkedin.com/groups/9'],
+    ['https://www.linkedin.com/posts/ana_pools-1', 'linkedin', 'linkedin.com'],
+    ['https://x.com/ana/status/1', 'x', 'x.com'],
+    ['https://twitter.com/ana/status/1', 'web', 'x.com'],
+    ['https://www.threads.net/@ana/post/1', 'threads', 'threads.com'],
+    ['https://www.instagram.com/p/1/', 'web', 'instagram.com'],
+    ['https://bsky.app/profile/ana/post/1', 'bluesky', 'bsky.app'],
+    ['https://news.ycombinator.com/item?id=1', 'hackernews', 'news.ycombinator.com'],
+    ['https://travel.quora.com/a-question', 'forums', 'quora.com'],
+    ['https://www.indiehackers.com/post/1', 'forums', 'indiehackers.com'],
+    ['https://mastodon.example/@ana/1', 'mastodon', 'mastodon.example'],
+    ['https://www.facebook.com/groups/Pool.Owners/posts/4', 'facebookGroups', 'facebook.com/groups/pool.owners'],
+    // A pitch is expected here.
+    ['https://www.linkedin.com/jobs/view/123', 'web', null],
+    ['https://news.ycombinator.com/jobs', 'web', null],
+    ['https://x.com/jobs/123', 'web', null],
+    // Of users and questions whose names start like that, not job ads.
+    ['https://x.com/jobsana/status/1', 'x', 'x.com'],
+    ['https://x.com/jobs/status/1', 'x', 'x.com'],
+    ['https://www.quora.com/jobs-for-pool-builders', 'forums', 'quora.com'],
+    ['https://www.upwork.com/jobs/1', 'upwork', null],
+    ['https://weworkremotely.com/remote-jobs/1', 'jobBoards', null],
+    ['https://mastodon.example/@ana/1', 'web', null],
+    ['https://www.reddit.com/user/ana/comments/1', 'reddit', null],
+    ['https://www.reddit.com/r/', 'reddit', null],
+    // A user's own page, and what no group is called.
+    ['https://www.reddit.com/r/u_ana/comments/1', 'reddit', null],
+    ['https://www.reddit.com/r/U_Ana/comments/1', 'reddit', null],
+    [`https://www.reddit.com/r/${'a'.repeat(101)}`, 'reddit', null],
+    ['https://www.reddit.com/r/%00/comments/1', 'reddit', null],
+    ['https://www.facebook.com/ana/posts/r/groups/1', 'web', null],
+    ['https://notreddit.com/r/pools', 'web', null]
+  ])('of %s found on %s is %s', (url, site, key) => {
+    expect(communityKey({ url, site })).toBe(key);
+  });
+});
+
+describe('communityOf', () => {
+  it.each([
+    ['reddit.com/r/pools', { name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9 }],
+    ['facebook.com/groups/123', { name: 'Facebook group 123', url: 'https://www.facebook.com/groups/123/', rulesUrl: 'https://www.facebook.com/groups/123/about/', ratio: 5 }],
+    ['linkedin.com/groups/9', { name: 'LinkedIn group 9', url: 'https://www.linkedin.com/groups/9/', rulesUrl: 'https://www.linkedin.com/groups/9/', ratio: 5 }],
+    ['x.com', { name: 'X', url: 'https://x.com/', rulesUrl: 'https://help.x.com/en/rules-and-policies/x-rules', ratio: 5 }],
+    ['indiehackers.com', { name: 'Indie Hackers', url: 'https://indiehackers.com/', rulesUrl: null, ratio: 5 }],
+    ['mastodon.example', { name: 'mastodon.example', url: 'https://mastodon.example/', rulesUrl: 'https://mastodon.example/about', ratio: 5 }]
+  ])('%s is described with its rules and the part of the web it is on', (key, community) => {
+    expect(communityOf(key)).toEqual(community);
+  });
+
+  it('refuses a key that names none', () => {
+    expect(() => communityOf('x.com/r/pools')).toThrow('No community has the key x.com/r/pools');
+  });
+
+  it('has an address that is in the same community, for every subreddit', async () => {
+    const names = fc.string({ unit: fc.constantFrom(...'abcXYZ019_'), minLength: 1, maxLength: 21 });
+    await fc.assert(fc.property(names, name => {
+      const key = communityKey({ url: `https://www.reddit.com/r/${name}/comments/1`, site: 'reddit' })!;
+      expect(communityKey({ url: communityOf(key).url, site: 'web' })).toBe(key);
+    }));
+  });
+});

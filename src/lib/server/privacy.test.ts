@@ -10,7 +10,8 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { single } from './db/rows.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -74,6 +75,19 @@ async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: s
   return { billing, bought, toppedUp };
 }
 
+/** Gives another workspace the same finds, whose scores, ideas and ratings there are not the account's, and returns its id. */
+async function scoredElsewhere(findIds: string[], score: Pick<typeof findScores.$inferInsert, 'type' | 'intent' | 'scoredAt'>, now: Date) {
+  const { id: workspaceId } = await newWorkspace(db);
+  const { id: searchId } = single(await db.insert(searches).values({ workspaceId, name: 'Theirs', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: now }).returning({ id: searches.id }));
+  for (const findId of findIds) {
+    await db.insert(workspaceFinds).values({ workspaceId, findId });
+    await db.insert(findScores).values({ workspaceId, findId, ...score, summary: 'Theirs.' });
+    await db.insert(replyIdeas).values({ workspaceId, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
+    await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId, relevant: false }, now);
+  }
+  return workspaceId;
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -102,15 +116,8 @@ describe('accountExport', () => {
     await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
     await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
-    // Another workspace's scores and ratings of the same finds are not this account's.
-    const { id: elsewhere } = await newWorkspace(db);
-    const [theirSearch] = await db.insert(searches).values({ workspaceId: elsewhere, name: 'Theirs', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: now }).returning({ id: searches.id });
-    for (const findId of [find.id, unscored.id]) {
-      await db.insert(workspaceFinds).values({ workspaceId: elsewhere, findId });
-      await db.insert(findScores).values({ workspaceId: elsewhere, findId, ...score, summary: 'Theirs.' });
-      await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
-      await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
-    }
+    const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
+    await db.insert(communities).values([{ workspaceId, key: 'x.com', ratio: 5, createdAt: now }, { workspaceId, key: 'reddit.com/r/pools', ratio: 12, createdAt: now }, { workspaceId: elsewhere, key: 'quora.com', ratio: 5 }]);
     const emailed = new Date(now.getTime() - 1_000);
     const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
       const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
@@ -163,6 +170,7 @@ describe('accountExport', () => {
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
           clients: [], clientDays: [], clientReports: [],
+          communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, createdAt: now }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, isNotNull, lt, not, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { communityKey, communityOf } from '../search/communities.js';
 import type { ActionType } from './actions.js';
 import { dayAt } from './alerts/schedule.js';
 import type { Database, Queryable } from './db/client.js';
@@ -109,14 +110,10 @@ export interface Report {
   actions: ReportedAction[];
 }
 
-/** The group a post's address names, such as r/pools on Reddit. */
-export function communityOf(url: string): string | null {
-  const { hostname, pathname } = new URL(url);
-  const [, kind, name] = pathname.split('/');
-  const isOn = (site: string) => hostname === site || hostname.endsWith(`.${site}`);
-  if (!name) return null;
-  if (isOn('reddit.com') && kind === 'r') return `r/${name}`;
-  return (isOn('facebook.com') || isOn('linkedin.com')) && kind === 'groups' ? `groups/${name}` : null;
+/** The group a post's address names, such as r/pools on Reddit; null for one in none, also on a site that is one community itself. */
+export function groupOf(url: string): string | null {
+  const key = communityKey({ url, site: '' });
+  return key?.includes('/') ? communityOf(key).name : null;
 }
 
 async function actionsIn(db: Queryable, clientId: string, month: string): Promise<ReportedAction[]> {
@@ -127,7 +124,7 @@ async function actionsIn(db: Queryable, clientId: string, month: string): Promis
     .innerJoin(findScores, and(eq(findScores.workspaceId, actions.workspaceId), eq(findScores.findId, actions.findId)))
     .where(and(eq(actions.clientId, clientId), eq(monthStart, firstOf(month))))
     .orderBy(asc(actions.doneAt), asc(actions.id));
-  return rows.map(({ title, summary, ...row }) => ({ ...row, title: title ?? summary, community: communityOf(row.url) }));
+  return rows.map(({ title, summary, ...row }) => ({ ...row, title: title ?? summary, community: groupOf(row.url) }));
 }
 
 /** A month of a workspace's client. */

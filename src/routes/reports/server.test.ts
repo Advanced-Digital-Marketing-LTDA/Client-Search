@@ -13,7 +13,7 @@ import { jobHandlers } from '#lib/server/jobs/kinds.js';
 import { actionFacts } from '#lib/reports.js';
 import { monthText } from '#lib/text.js';
 import { reportCsv, reportPdf } from '#lib/server/report-files.js';
-import { communityOf, makeReports, type Report } from '#lib/server/reports.js';
+import { groupOf, makeReports, type Report } from '#lib/server/reports.js';
 import { ORIGIN, uniqueEmail } from '#lib/server/testing/auth.js';
 import { appConnection } from '#lib/server/testing/database.js';
 import { newWorkspaceFind } from '#lib/server/testing/finds.js';
@@ -448,27 +448,30 @@ describe('reportCsv', () => {
   });
 });
 
-describe('communityOf', () => {
+describe('groupOf', () => {
   it.each([
     ['https://www.reddit.com/r/pools/comments/1/x', 'r/pools'],
     ['https://reddit.com/r/pools', 'r/pools'],
-    ['https://www.facebook.com/groups/123/posts/4', 'groups/123'],
-    ['https://www.linkedin.com/groups/9/', 'groups/9'],
+    ['https://www.facebook.com/groups/123/posts/4', 'Facebook group 123'],
+    ['https://www.linkedin.com/groups/9/', 'LinkedIn group 9'],
     ['https://www.reddit.com/user/pools', null],
     ['https://www.reddit.com/r/', null],
     ['https://notreddit.com/r/pools', null],
     ['https://www.facebook.com/r/pools', null],
     ['https://news.ycombinator.com/item?id=1', null]
-  ])('of %s is %s', (url, community) => {
-    expect(communityOf(url)).toBe(community);
+  ])('of %s is %s', (url, group) => {
+    expect(groupOf(url)).toBe(group);
   });
 
   const name = fc.stringMatching(/^\w{1,30}$/);
   it('is the group a post is in on its site, whatever comes after it, and never one on a site that only ends like it', async () => {
-    const groups = fc.constantFrom({ site: 'reddit.com', path: 'r', shown: 'r' }, { site: 'facebook.com', path: 'groups', shown: 'groups' }, { site: 'linkedin.com', path: 'groups', shown: 'groups' });
-    await fc.assert(fc.property(groups, name, fc.constantFrom('', 'www.', 'old.'), fc.webPath(), name, ({ site, path, shown }, group, prefix, rest, other) => {
-      expect(communityOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(`${shown}/${group}`);
-      expect(communityOf(`https://${other.replaceAll('_', '')}x${site}/${path}/${group}${rest}`)).toBeNull();
+    const groups = fc.constantFrom({ site: 'reddit.com', path: 'r', shown: 'r/' }, { site: 'facebook.com', path: 'groups', shown: 'Facebook group ' }, { site: 'linkedin.com', path: 'groups', shown: 'LinkedIn group ' });
+    await fc.assert(fc.property(groups, fc.constantFrom('', '', 'u_', 'U_'), name, fc.constantFrom('', 'www.', 'old.'), fc.webPath(), name, ({ site, path, shown }, start, end, prefix, rest, other) => {
+      const group = `${start}${end}`;
+      const lower = group.toLowerCase();
+      // One that starts with u_ is a user's own page on Reddit.
+      expect(groupOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(lower.startsWith('u_') ? null : `${shown}${lower}`);
+      expect(groupOf(`https://${other.replaceAll('_', '')}x${site}/${path}/${group}${rest}`)).toBeNull();
     }));
   });
 });
