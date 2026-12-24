@@ -2,6 +2,7 @@ import { appServices } from '#lib/server/app.js';
 import { REPLY_CREDITS } from '#lib/server/assistant.js';
 import { businessOf } from '#lib/server/business.js';
 import { clientsOf } from '#lib/server/clients.js';
+import { lockOf } from '#lib/server/communities.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { changeFind, doneAction, FIND_BUTTONS, rateAction, replyAction, undoAction } from '#lib/server/find-actions.js';
 import { findForm, markFind, openFind } from '#lib/server/finds.js';
@@ -18,9 +19,10 @@ export const load: PageServerLoad = async event => {
   const { db } = webDatabase();
   const find = await openFind(db, event.locals.log, workspace.id, pathId(event), now);
   if (!find) httpError(event.locals, 404, 'Not Found');
+  const lock = await lockOf(db, event.locals.log, workspace.id, find.id);
   const clients = (await clientsOf(db, event.locals.log, workspace.id)).map(({ id, name }) => ({ id, name }));
   const business = await businessOf(db, event.locals.log, workspace.id);
-  return { find, clients, now, pastWork: business?.portfolio ?? null, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
+  return { find: lock ? { ...find, reply: null } : find, lock, clients, now, pastWork: business?.portfolio ?? null, replyCredits: takesCredits(appServices().keys, workspace) ? REPLY_CREDITS : 0 };
 };
 
 export const actions: Actions = {

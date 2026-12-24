@@ -11,6 +11,7 @@ import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
+import { joinCommunities, setStealth } from '#lib/server/communities.js';
 import { deleteClient } from '#lib/server/clients.js';
 import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
@@ -443,7 +444,7 @@ describe('marking a find done', () => {
     const theirs = await addClient(stranger);
     const logs = captureLogs();
     expect(await done(owner, id, { client: theirs, link: OWN }, logs)).toEqual({ failure: { status: 409, data: { errors: { client: 'That client is not there any more. Reload the page and pick another.' }, values: { type: 'comment', link: OWN } } } });
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find not marked done', findId: id, clientId: theirs, why: 'no-client' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Not marked done', findId: id, clientId: theirs, why: 'no-client' }));
     expect(await done(stranger, id)).toEqual(GONE);
     expect(await done(owner, randomUUID())).toEqual(GONE);
     expect(await done(owner, 'first')).toEqual(NOT_FOUND);
@@ -582,6 +583,26 @@ describe('a find’s reply idea', () => {
     expect(claude.received()).toHaveLength(before + 1);
     expect(await balanceOf(user)).toBe(2);
     expect(await pageOf(other, id)).toMatchObject({ find: { reply: null }, pastWork: null });
+  });
+
+  it('is held back, also one written before, while stealth mode locks the find', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    const id = await addFind(user);
+    const place = { url: 'https://www.reddit.com/r/pools/comments/1', site: 'reddit' };
+    await db().update(workspaceFinds).set({ communityId: (await joinCommunities(db(), quiet(), [{ ...place, workspaceIds: [workspaceId] }]))(workspaceId, place) }).where(eq(workspaceFinds.findId, id));
+    await grant(user, 2);
+    claude.answer(MESSAGES_PATH, claudeAnswer({ reply: REPLY }));
+    expect(await reply(user, id)).toEqual({ data: { reply: REPLY } });
+    expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
+    await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
+    const before = claude.received().length;
+    expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null } });
+    expect(await reply(user, id)).toEqual(refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.'));
+    expect(claude.received()).toHaveLength(before);
+    // Done all the same, it is not held back any more.
+    expect(await ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } })).toEqual({ data: { did: 'done' } });
+    expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
   });
 
   it('takes no credits on the user’s own Claude key', async () => {

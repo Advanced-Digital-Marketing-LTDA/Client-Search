@@ -216,7 +216,7 @@ describe('making reports', () => {
     const [reported, late] = [await addFind(owner), await addFind(owner)];
     await mark(owner, reported, client, '1961-01-10T12:00:00Z');
     const making = (tx: Queryable) => makeReports(tx, quiet(), new Date('1961-02-01T12:00:00Z'), new AbortController().signal);
-    expect(await whileHeld(db(), { first: making, waiter: WAITER, table: workspaces, later: () => undoDone(waiting.db, quiet(), owner.workspaceId, reported) })).toBe('final');
+    expect(await whileHeld(db(), { first: making, waiter: WAITER, table: workspaces, later: () => undoDone(waiting.db, quiet(), { workspaceId: owner.workspaceId, findId: reported }) })).toBe('final');
     await db().delete(clientReports).where(eq(clientReports.clientId, client));
     expect(await whileHeld(db(), { first: making, waiter: WAITER, table: workspaces, later: () => markDone({ db: waiting.db, logger: quiet(), now: new Date('1961-01-31T23:59:00Z') }, { workspaceId: owner.workspaceId, findId: late }, { type: 'bid', clientId: client, ownUrl: null }) })).toBe('client-final');
     expect((await shownTo(owner.user, client, '1961-01')).report.actions).toHaveLength(1);
@@ -226,7 +226,7 @@ describe('making reports', () => {
     const owner = await newOwner();
     const find = await addFind(owner);
     await db().delete(findScores).where(eq(findScores.findId, find));
-    expect(await mark(owner, find, await newClient(owner), '1960-05-10T12:00:00Z')).toBe('no-find');
+    expect(await mark(owner, find, await newClient(owner), '1960-05-10T12:00:00Z')).toBe('missing');
     expect(await db().$count(actions, eq(actions.findId, find))).toBe(0);
   });
 
@@ -247,7 +247,7 @@ describe('making reports', () => {
     const [undone, kept] = [await addFind(owner), await addFind(owner)];
     await mark(owner, undone, client, '1966-01-10T12:00:00Z');
     const making = () => makeReports(waiting.db, quiet(), new Date('1966-02-01T12:00:00Z'), new AbortController().signal);
-    await whileHeld(db(), { first: tx => undoDone(tx, quiet(), owner.workspaceId, undone), waiter: WAITER, table: workspaces, later: making });
+    await whileHeld(db(), { first: tx => undoDone(tx, quiet(), { workspaceId: owner.workspaceId, findId: undone }), waiter: WAITER, table: workspaces, later: making });
     expect(await reportsOf(client)).toEqual([]);
     await mark(owner, kept, client, '1966-01-11T12:00:00Z');
     // A client deleted meanwhile gets none, and stops nobody else's.

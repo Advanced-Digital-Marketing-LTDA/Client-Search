@@ -1,10 +1,10 @@
-import { and, eq, sql, type AnyColumn } from 'drizzle-orm';
+import { and, eq, isNull, sql, type AnyColumn } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
-import { actions, actionType, clients, findScores, findStatus, workspaceFinds, workspaces } from './db/schema.js';
+import { actions, actionType, clients, communityPosts, findScores, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 import { isFinal } from './reports.js';
 
 export type ActionType = (typeof actionType.enumValues)[number];
@@ -32,7 +32,7 @@ export const actionForm = z.object({
 /** Where a find stands once it is marked done: one that was new, or marked as contacted before finds could be marked done, is opened. */
 const doneFrom = (status: AnyColumn) => sql`case when ${status} in ('new', 'contacted') then 'opened'::${sql.identifier(findStatus.enumName)} else ${status} end`;
 
-/** What a user did about a find. */
+/** What a user did about a find or an ordinary post. */
 export interface DoneFields {
   type: ActionType;
   clientId: string | null;
@@ -40,12 +40,24 @@ export interface DoneFields {
 }
 
 /** A workspace's find. */
-export interface OwnFind {
+interface OwnFind {
   workspaceId: string;
   findId: string;
 }
 
-const isOf = ({ workspaceId, findId }: OwnFind) => and(eq(actions.workspaceId, workspaceId), eq(actions.findId, findId));
+/** A workspace's ordinary post of a community. */
+export interface OwnPost {
+  workspaceId: string;
+  postId: string;
+}
+
+/** What something was done about: a find, which makes it a sales action, or an ordinary post. */
+export type Target = OwnFind | OwnPost;
+const isOf = (target: Target) => and(eq(actions.workspaceId, target.workspaceId), 'findId' in target ? eq(actions.findId, target.findId) : eq(actions.postId, target.postId));
+
+/** Holds a workspace's ordinary post, so two changes at once follow each other. One its user took off the list counts as none. */
+export const holdPost = async (tx: Queryable, { workspaceId, postId }: OwnPost): Promise<boolean> =>
+  (await tx.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), isNull(communityPosts.dismissedAt))).for('update')).length > 0;
 
 /** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
 const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
@@ -68,6 +80,16 @@ async function holdFind(tx: Queryable, { workspaceId, findId }: OwnFind): Promis
   return held.length > 0;
 }
 
+/** Holds what something is done about. False when the workspace has none. */
+const holdTarget = (tx: Queryable, target: Target) => ('findId' in target ? holdFind(tx, target) : holdPost(tx, target));
+
+/** Opens a find that is done, so it is no sales task later, also once it is unhidden. */
+const openDone = (tx: Queryable, { workspaceId, findId }: OwnFind, now: Date) =>
+  tx
+    .update(workspaceFinds)
+    .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
+
 /** When something was done, by the clock and by the date where its client is, which is null when it was for none. What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since. */
 function doneOn(before: typeof actions.$inferSelect | undefined, { clientId, zone, now }: { clientId: string | null; zone: string | null; now: Date }): { doneAt: Date; day: string | null } {
   if (before?.clientId === clientId) return { doneAt: before.doneAt, day: before.day };
@@ -76,43 +98,39 @@ function doneOn(before: typeof actions.$inferSelect | undefined, { clientId, zon
 }
 
 /**
- * Marks a workspace's find done now, or changes what was said of it and keeps when it was done. Refused as 'no-find' or
- * 'no-client' when the workspace has no such find or client, as 'final' when it is in a client's report, and as
- * 'client-final' when that month's report of the client it would move to is made. The logs never hold the link.
+ * Marks a workspace's find or ordinary post done now, or changes what was said of it and keeps when it was done. Refused
+ * as 'missing' or 'no-client' when the workspace has no such find, post or client, as 'final' when it is in a client's
+ * report, and as 'client-final' when that month's report of the client it would move to is made. The logs never hold the link.
  */
-export async function markDone({ db, logger, now }: Books, find: OwnFind, { type, clientId, ownUrl }: DoneFields): Promise<'done' | 'no-find' | 'no-client' | 'final' | 'client-final'> {
-  const { workspaceId, findId } = find;
+export async function markDone({ db, logger, now }: Books, target: Target, { type, clientId, ownUrl }: DoneFields): Promise<'done' | 'missing' | 'no-client' | 'final' | 'client-final'> {
+  const { workspaceId } = target;
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
     const zone = await zoneOf(tx, workspaceId, clientId);
     if (zone === undefined) return 'no-client';
-    if (!(await holdFind(tx, find))) return 'no-find';
-    const [before] = await tx.select().from(actions).where(isOf(find));
+    if (!(await holdTarget(tx, target))) return 'missing';
+    const [before] = await tx.select().from(actions).where(isOf(target));
     if (await isFinal(tx, before)) return 'final';
     const fields = { type, clientId, ownUrl, ...doneOn(before, { clientId, zone, now }) };
     if (await isFinal(tx, fields)) return 'client-final';
-    // It is no sales task later, also once it is unhidden.
-    await tx
-      .update(workspaceFinds)
-      .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
-      .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
-    await tx.insert(actions).values({ ...find, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, actions.findId], set: fields });
+    if ('findId' in target) await openDone(tx, target, now);
+    await tx.insert(actions).values({ ...target, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, 'findId' in target ? actions.findId : actions.postId], set: fields });
     return 'done';
   });
-  logger.debug({ workspaceId, findId, clientId, type, linked: ownUrl !== null, result }, 'Tried to mark a find done');
+  logger.debug({ ...target, clientId, type, linked: ownUrl !== null, result }, 'Tried to mark done');
   return result;
 }
 
-/** Forgets what a user did about a workspace's find. Refused as 'missing' when it was not marked done, and as 'final' when it is in a client's report. */
-export async function undoDone(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<'undone' | 'missing' | 'final'> {
+/** Forgets what a user did about a workspace's find or ordinary post. Refused as 'missing' when it was not marked done, and as 'final' when it is in a client's report. */
+export async function undoDone(db: Queryable, logger: Logger, target: Target): Promise<'undone' | 'missing' | 'final'> {
   const result = await db.transaction(async tx => {
-    await holdWorkspace(tx, workspaceId);
-    const [action] = await tx.select().from(actions).where(isOf({ workspaceId, findId })).for('update');
+    await holdWorkspace(tx, target.workspaceId);
+    const [action] = await tx.select().from(actions).where(isOf(target)).for('update');
     if (!action) return 'missing';
     if (await isFinal(tx, action)) return 'final';
     await tx.delete(actions).where(eq(actions.id, action.id));
     return 'undone';
   });
-  logger.debug({ workspaceId, findId, result }, 'Find not done any more');
+  logger.debug({ ...target, result }, 'Not done any more');
   return result;
 }

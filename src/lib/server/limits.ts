@@ -27,6 +27,8 @@ export const LIMITS = {
   previews: { name: 'previews', max: 10, windowMs: 60 * MINUTE },
   /** Reply ideas one user asks for. */
   replies: { name: 'replies', max: 30, windowMs: 60 * MINUTE },
+  /** Searches for ordinary posts one user asks for. */
+  ordinaryPosts: { name: 'ordinary_posts', max: 20, windowMs: 60 * MINUTE },
   /** Clicks from one address on what the links in emails of finds do. */
   emailAlerts: { name: 'email_alerts', max: 30, windowMs: 15 * MINUTE },
   /** Links that connect a Telegram chat, and looks for the chat, that one user asks for. */

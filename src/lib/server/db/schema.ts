@@ -22,7 +22,9 @@ export const workspaces = pgTable('workspaces', {
   /** When the workspace bought the lifetime plan, which runs on its own provider keys. Billing sets it. */
   lifetimeAt: timestamp('lifetime_at', { withTimezone: true }),
   /** When the workspace got its free preview of a search on the app's keys. */
-  previewedAt: timestamp('previewed_at', { withTimezone: true })
+  previewedAt: timestamp('previewed_at', { withTimezone: true }),
+  /** When its owner turned stealth mode on, which holds sales replies in a community back until they took part in it; null while it is off. */
+  stealthSince: timestamp('stealth_since', { withTimezone: true })
 });
 
 /** The most ordinary interactions a user can ask of themselves before each sales reply in a community. */
@@ -40,9 +42,44 @@ export const communities = pgTable(
     key: text('key').notNull(),
     /** How many ordinary interactions go before each sales reply. */
     ratio: integer('ratio').notNull(),
+    /** What its user can talk about there from experience, which ordinary posts are looked for by; null until they say. */
+    topic: text('topic'),
+    /** When the search for ordinary posts that runs now started; null while none does. */
+    refreshingAt: timestamp('refreshing_at', { withTimezone: true }),
+    /** When the last search for ordinary posts finished. */
+    refreshedAt: timestamp('refreshed_at', { withTimezone: true }),
     createdAt: createdAt()
   },
-  table => [unique('communities_workspace_key_unique').on(table.workspaceId, table.key), check('communities_ratio', sql`${table.ratio} between 1 and ${sql.raw(String(MOST_ORDINARY))}`)]
+  table => [
+    unique('communities_workspace_key_unique').on(table.workspaceId, table.key),
+    unique('communities_workspace_id_unique').on(table.workspaceId, table.id),
+    check('communities_ratio', sql`${table.ratio} between 1 and ${sql.raw(String(MOST_ORDINARY))}`)
+  ]
+);
+
+/** The ordinary posts of a community, which have nothing to sell to: its user answers them to take part there. Its text is never stored. */
+export const communityPosts = pgTable(
+  'community_posts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    communityId: uuid('community_id').notNull(),
+    url: text('url').notNull(),
+    urlHash: text('url_hash').notNull(),
+    title: text('title'),
+    /** What Claude says the post is about. */
+    summary: text('summary').notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    /** When its user said it is not one for them. */
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+    createdAt: createdAt()
+  },
+  table => [
+    unique('community_posts_community_url_unique').on(table.communityId, table.urlHash),
+    unique('community_posts_workspace_id_unique').on(table.workspaceId, table.id),
+    index('community_posts_created_at_idx').on(table.createdAt),
+    foreignKey({ name: 'community_posts_community_fk', columns: [table.workspaceId, table.communityId], foreignColumns: [communities.workspaceId, communities.id] }).onDelete('cascade')
+  ]
 );
 
 /** A public post, job or gig, stored once by its normalised URL and shared by every workspace that finds it. */
@@ -395,7 +432,7 @@ export const accessLogs = pgTable(
   table => [index('access_logs_created_at_idx').on(table.createdAt), index('access_logs_user_id_created_at_idx').on(table.userId, table.createdAt)]
 );
 
-/** URL hashes of unsaved finds the retention sweep deleted, kept so the same post is never shown or emailed again. */
+/** URL hashes of unsaved finds and unanswered ordinary posts the retention sweep deleted, kept so the same post is never shown or emailed again. */
 export const expiredFinds = pgTable(
   'expired_finds',
   {
@@ -606,7 +643,10 @@ export const actions = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     workspaceId: uuid('workspace_id').notNull(),
-    findId: uuid('find_id').notNull(),
+    /** The find it was a sales action on; null for an ordinary one. */
+    findId: uuid('find_id'),
+    /** The ordinary post it was done on; null for a sales action. */
+    postId: uuid('post_id'),
     /** The client it was done for; null for none, and once that client is deleted. */
     clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
     type: actionType('type').notNull(),
@@ -618,8 +658,11 @@ export const actions = pgTable(
   },
   table => [
     unique('actions_workspace_find_unique').on(table.workspaceId, table.findId),
+    unique('actions_workspace_post_unique').on(table.workspaceId, table.postId),
+    check('actions_find_or_post', sql`num_nonnulls(${table.findId}, ${table.postId}) = 1`),
     index('actions_client_day_idx').on(table.clientId, table.day),
-    foreignKey({ name: 'actions_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade')
+    foreignKey({ name: 'actions_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
+    foreignKey({ name: 'actions_workspace_post_fk', columns: [table.workspaceId, table.postId], foreignColumns: [communityPosts.workspaceId, communityPosts.id] }).onDelete('cascade')
   ]
 );
 

@@ -11,7 +11,7 @@ import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
 import { keySourceFor, type ProviderId } from '../providers/registry.js';
-import type { SearchEndpoints } from '../search/adapter.js';
+import type { SearchEndpoints, SearchProviderId } from '../search/adapter.js';
 import { siteGroups } from '../../search/sites.js';
 import { ADAPTERS, searchProvider } from '../search/run.js';
 import { isoDay } from '../search/window.js';
@@ -582,23 +582,27 @@ function checkLeftOut({ turnedDown, limited }: Scored, recipients: number, last:
   if (nobody || !last) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
 }
 
+/** Adds what a workspace searched to its usage of the day. */
+export async function countUsage(tx: Queryable, workspaceId: string, provider: SearchProviderId, { calls, postsFetched, credits }: { calls: number; postsFetched: number; credits: number }, now: Date): Promise<void> {
+  await tx
+    .insert(usageDays)
+    .values({ workspaceId, day: isoDay(now), provider, calls, postsFetched, credits })
+    .onConflictDoUpdate({
+      target: [usageDays.workspaceId, usageDays.day, usageDays.provider],
+      set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${credits}` }
+    });
+}
+
 /** Takes a run's credits from each of the workspaces and counts its usage. Free sources take no credits and make no paid calls, so they count none. */
 async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored, calls, postsFetched }: Results, staying: readonly Recipient[]): Promise<number> {
   if (isFreeSource(provider)) return 0;
   // A run whose every new find went unscored, in this attempt and those before it, brought nothing, so it takes no credits.
   const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
   const credits = nothing ? 0 : creditsFor(provider, { calls, postsFetched });
-  const day = isoDay(now);
   for (const recipient of staying) {
     const charge = recipient.charged ? credits : 0;
     if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
-    await tx
-      .insert(usageDays)
-      .values({ workspaceId: recipient.workspaceId, day, provider, calls, postsFetched, credits: charge })
-      .onConflictDoUpdate({
-        target: [usageDays.workspaceId, usageDays.day, usageDays.provider],
-        set: { calls: sql`${usageDays.calls} + ${calls}`, postsFetched: sql`${usageDays.postsFetched} + ${postsFetched}`, credits: sql`${usageDays.credits} + ${charge}` }
-      });
+    await countUsage(tx, recipient.workspaceId, provider, { calls, postsFetched, credits: charge }, now);
   }
   return credits;
 }

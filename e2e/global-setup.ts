@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { answerScores } from '../src/lib/server/testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../src/lib/server/testing/claude-stand-in.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
@@ -16,7 +16,7 @@ function portIn(name: string, use: string): number {
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Claude, which scores them, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * Claude, which scores them and picks ordinary posts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
  * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -24,7 +24,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
   const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
   outside.respond('/perplexity/search', () => ({ body: { results } }));
-  answerScores(outside);
+  // Claude scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
+  outside.respond(MESSAGES_PATH, request => {
+    const { posts } = claudeRequest(request).input as { posts?: { number: number }[] };
+    return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
+  });
   const telegram = answerAsTelegram(outside, '/telegram');
   outside.respond('/telegram/start', ({ body }) => {
     telegram.press(body, 1);

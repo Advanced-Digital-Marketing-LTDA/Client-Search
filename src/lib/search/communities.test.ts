@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { communityKey, communityOf } from './communities.js';
+import { communityKey, communityOf, isIn } from './communities.js';
 
 describe('communityKey', () => {
   it.each([
@@ -44,14 +44,27 @@ describe('communityKey', () => {
   });
 });
 
+describe('isIn', () => {
+  it.each([
+    ['reddit.com/r/pools', 'https://old.reddit.com/r/Pools/comments/1', true],
+    ['reddit.com/r/pools', 'https://www.reddit.com/r/poolside/comments/1', false],
+    ['linkedin.com', 'https://www.linkedin.com/groups/9/', false],
+    ['x.com', 'https://twitter.com/ana/status/1', true],
+    ['mastodon.example', 'https://mastodon.example/@ana/1', true],
+    ['mastodon.example', 'https://other.example/@ana/1', false]
+  ])('of %s and %s is %s', (key, url, inside) => {
+    expect(isIn(key, url)).toBe(inside);
+  });
+});
+
 describe('communityOf', () => {
   it.each([
-    ['reddit.com/r/pools', { name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9 }],
-    ['facebook.com/groups/123', { name: 'Facebook group 123', url: 'https://www.facebook.com/groups/123/', rulesUrl: 'https://www.facebook.com/groups/123/about/', ratio: 5 }],
-    ['linkedin.com/groups/9', { name: 'LinkedIn group 9', url: 'https://www.linkedin.com/groups/9/', rulesUrl: 'https://www.linkedin.com/groups/9/', ratio: 5 }],
-    ['x.com', { name: 'X', url: 'https://x.com/', rulesUrl: 'https://help.x.com/en/rules-and-policies/x-rules', ratio: 5 }],
-    ['indiehackers.com', { name: 'Indie Hackers', url: 'https://indiehackers.com/', rulesUrl: null, ratio: 5 }],
-    ['mastodon.example', { name: 'mastodon.example', url: 'https://mastodon.example/', rulesUrl: 'https://mastodon.example/about', ratio: 5 }]
+    ['reddit.com/r/pools', { name: 'r/pools', url: 'https://www.reddit.com/r/pools/', rulesUrl: 'https://www.reddit.com/r/pools/about/rules/', ratio: 9, filter: { domain: 'reddit.com', path: '/r/pools/' }, group: 'pools' }],
+    ['facebook.com/groups/123', { name: 'Facebook group 123', url: 'https://www.facebook.com/groups/123/', rulesUrl: 'https://www.facebook.com/groups/123/about/', ratio: 5, filter: { domain: 'facebook.com', path: '/groups/123/' }, group: '123' }],
+    ['linkedin.com/groups/9', { name: 'LinkedIn group 9', url: 'https://www.linkedin.com/groups/9/', rulesUrl: 'https://www.linkedin.com/groups/9/', ratio: 5, filter: { domain: 'linkedin.com', path: '/groups/9/' }, group: '9' }],
+    ['x.com', { name: 'X', url: 'https://x.com/', rulesUrl: 'https://help.x.com/en/rules-and-policies/x-rules', ratio: 5, filter: { domain: 'x.com', path: null }, group: null }],
+    ['indiehackers.com', { name: 'Indie Hackers', url: 'https://indiehackers.com/', rulesUrl: null, ratio: 5, filter: { domain: 'indiehackers.com', path: null }, group: null }],
+    ['mastodon.example', { name: 'mastodon.example', url: 'https://mastodon.example/', rulesUrl: 'https://mastodon.example/about', ratio: 5, filter: { domain: 'mastodon.example', path: null }, group: null }]
   ])('%s is described with its rules and the part of the web it is on', (key, community) => {
     expect(communityOf(key)).toEqual(community);
   });

@@ -3,6 +3,7 @@ import { EMAIL_JOB, sendAlert } from '../alerts/email.js';
 import { PUSH_JOB, sendPush } from '../alerts/push.js';
 import { sendTelegram, TELEGRAM_JOB } from '../alerts/telegram.js';
 import { dropLostReplies } from '../assistant.js';
+import { dropLostRefreshes } from '../ordinary.js';
 import { expirePlanCredits } from '../billing/credits.js';
 import { CUSTOMERS_JOB, settleStrayCustomers } from '../billing/accounts.js';
 import { settleOldCheckouts } from '../billing/checkouts.js';
@@ -22,8 +23,9 @@ const DAY_SECONDS = 86_400;
 /** The job that queues the search runs that are due. */
 export const DISPATCH_JOB = 'search-dispatch';
 
-/** The job that gives back the credits of reply ideas whose server stopped while it wrote them. */
+/** The job that gives back the credits of reply ideas and searches for ordinary posts whose server stopped meanwhile. */
 const LOST_REPLIES_JOB = 'lost-replies';
+const LOST_POSTS_JOB = 'lost-post-searches';
 
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
@@ -77,6 +79,9 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [LOST_REPLIES_JOB]: async (_payload, { logger, now }) => {
       await dropLostReplies(db, logger, now);
     },
+    [LOST_POSTS_JOB]: async (_payload, { logger, now }) => {
+      await dropLostRefreshes(db, logger, now);
+    },
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
       await dispatchAlerts(db, logger, now);
@@ -97,6 +102,7 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: ALERTS_JOB, kind: ALERTS_JOB, payload: {}, everySeconds: 60 },
   { key: REPORTS_JOB, kind: REPORTS_JOB, payload: {}, everySeconds: 600 },
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
+  { key: LOST_POSTS_JOB, kind: LOST_POSTS_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
   { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },
   { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 },

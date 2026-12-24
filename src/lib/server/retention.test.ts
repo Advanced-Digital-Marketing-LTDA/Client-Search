@@ -7,7 +7,7 @@ import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import type { Queryable } from './db/client.js';
-import { accessLogs, actions, clientDays, clients, clientTasks, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -20,6 +20,7 @@ import { newFind, newWorkspace, newWorkspaceFind, randomHash } from './testing/f
 import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
+import { findLink } from './runner/plan.js';
 import { CLAUDE_ENDPOINT } from './ai/claude.js';
 import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
@@ -129,7 +130,7 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, notifications: 1, clientDays: 0, finishedJobs: 2, workerHeartbeats: 1 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, notifications: 1, clientDays: 0, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
@@ -167,7 +168,7 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, finishedJobs: 0, workerHeartbeats: 0 });
   });
 
   it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
@@ -177,7 +178,7 @@ describe('sweepRetention', () => {
     await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
     expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
-    expect(await undoDone(db, quiet(), marker.id, findId)).toBe('undone');
+    expect(await undoDone(db, quiet(), { workspaceId: marker.id, findId })).toBe('undone');
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
   });
 
@@ -189,6 +190,30 @@ describe('sweepRetention', () => {
       const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
       expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: workspaceFinds, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ unsavedFinds: 0, finds: 0 });
       expect(await db.select({ findId: actions.findId }).from(actions).where(eq(actions.workspaceId, workspaceId))).toEqual([{ findId }]);
+    } finally {
+      await sweeper.pool.end();
+    }
+  });
+
+  it('deletes the ordinary posts nobody answered once they are as old as such finds, and keeps one being marked done while it runs', async () => {
+    const sweeper = appConnection('clientsearch-retention-waiter');
+    try {
+      const { id: workspaceId } = await newWorkspace(db);
+      const [community] = await db.insert(communities).values({ workspaceId, key: 'x.com', ratio: 5 }).returning({ id: communities.id });
+      const hashOf = (name: string) => findLink(`https://x.com/${workspaceId}/status/${name}`).urlHash;
+      const add = async (name: string, daysOld: number, seconds = 0) => {
+        const [post] = await db.insert(communityPosts).values({ workspaceId, communityId: community!.id, url: `https://x.com/ana/status/${name}`, urlHash: hashOf(name), title: name, summary: 'Asks.', createdAt: daysBefore(daysOld, seconds) }).returning({ id: communityPosts.id });
+        return post!.id;
+      };
+      await add('old', UNSAVED_FIND_DAYS + 1);
+      await add('at the cutoff', UNSAVED_FIND_DAYS);
+      const answered = await add('answered', UNSAVED_FIND_DAYS + 1);
+      const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, postId: answered }, { type: 'comment', clientId: null, ownUrl: null });
+      expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: communityPosts, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ ordinaryPosts: 1 });
+      expect((await db.select({ title: communityPosts.title }).from(communityPosts).where(eq(communityPosts.workspaceId, workspaceId))).map(({ title }) => title).sort()).toEqual(['answered', 'at the cutoff']);
+      // So a search that brings it once more, without a date, does not list it again.
+      const hashes = ['old', 'at the cutoff', 'answered'].map(hashOf);
+      expect(await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, hashes))).toEqual([{ urlHash: hashOf('old'), expiredAt: NOW }]);
     } finally {
       await sweeper.pool.end();
     }
@@ -246,8 +271,8 @@ describe('sweepRetention', () => {
     // The schedule is checked on its own, then the sweep runs outside that transaction, which holds the queue tables.
     await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
       for (const schedule of builtInSchedules) await saveSchedule(tx, quiet(), schedule, NOW);
-      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(9);
-      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'client-reports', 'late-months', 'lost-replies', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
+      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(10);
+      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'client-reports', 'late-months', 'lost-post-searches', 'lost-replies', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'search-dispatch')))[0]).toMatchObject({ kind: 'search-dispatch', nextRunAt: new Date(NOW.getTime() + 60_000) });
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
       job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;

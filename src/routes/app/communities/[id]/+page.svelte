@@ -1,0 +1,104 @@
+<script lang="ts">
+  import BrokenForm from '#lib/components/BrokenForm.svelte';
+  import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
+  import { submitting } from '#lib/forms.js';
+
+  let { data, form } = $props();
+  let busy = $state(false);
+  let looking = $state(false);
+  let broken = $state<App.Error | null>(null);
+  const community = $derived(data.community);
+  /** The post whose form was refused. */
+  const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
+  const DID = { done: 'Marked done. It counts towards your next sales reply here.', undo: 'Not done any more.', dismiss: 'Taken off your list.' };
+  const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try other words, or look again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
+  const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
+  const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
+  const submitted = submitting(on => (busy = on), error => (broken = error));
+</script>
+
+<svelte:head><title>{community.name} · ClientSearch</title></svelte:head>
+
+<main class="medium">
+  <p><a href="/app/communities">Back to your communities</a></p>
+  <h1>Take part in {community.name}</h1>
+  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply here' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell here now.' : ''}</p>
+  {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
+
+  <section class="card stack" aria-labelledby="look-title">
+    <h2 id="look-title">Find posts to answer</h2>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}</p>
+    <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
+      <label>
+        What you can talk about here
+        <input name="topic" maxlength="100" required value={form?.values?.topic ?? data.topic} aria-invalid={form?.errors?.topic ? 'true' : undefined} aria-describedby={form?.errors?.topic ? 'topic-error' : undefined} />
+      </label>
+      {#if form?.errors?.topic}<p class="error" id="topic-error" role="alert">{form.errors.topic}</p>{/if}
+      <button class="primary" disabled={busy}>{looking ? 'Looking for posts…' : 'Look for posts'}</button>
+    </form>
+    {#if community.refreshedAt}<p class="muted">Last looked {ago(community.refreshedAt, data.now)}.</p>{/if}
+  </section>
+
+  {#if form?.errors?.form ?? form?.errors?.post}<p class="error" role="alert">{form?.errors?.form ?? form?.errors?.post}</p>{/if}
+  <BrokenForm error={broken} />
+  {#if said}<p class="success" role="status">{said}</p>{/if}
+
+  <h2>To answer{data.waiting > 0 ? ` (${data.waiting.toLocaleString('en')})` : ''}</h2>
+  {#each data.toAnswer as post (post.id)}
+    <article class="card stack" aria-labelledby="post-{post.id}">
+      <h3 id="post-{post.id}">{nameOf(post)}</h3>
+      {#if post.title !== null}<p>{post.summary}</p>{/if}
+      <p class="muted">{post.publishedAt ? `Posted ${ago(post.publishedAt, data.now)}` : `Found ${ago(post.foundAt, data.now)}`}</p>
+      <div class="actions">
+        <a class="button primary" href={post.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post {nameOf(post)}">Open post</a>
+        <form method="POST" action="?/dismiss" {@attach submitted}>
+          <input type="hidden" name="post" value={post.id} />
+          <button disabled={busy} aria-label="Not for me: {nameOf(post)}">Not for me</button>
+        </form>
+      </div>
+      <form method="POST" action="?/done" class="actions" {@attach submitted}>
+        <input type="hidden" name="post" value={post.id} />
+        <label>
+          What you did
+          <select name="type" value={refused === post.id ? form?.values?.type : 'comment'} aria-invalid={refused === post.id && form?.errors?.type ? 'true' : undefined} aria-describedby={refused === post.id && form?.errors?.type ? 'type-error' : undefined}>
+            {#each ORDINARY_TYPES as type (type)}<option value={type}>{ACTION_NAMES[type]}</option>{/each}
+          </select>
+        </label>
+        <label>
+          Link to yours (optional)
+          <input name="link" type="url" maxlength="2000" value={refused === post.id ? form?.values?.link : ''} aria-invalid={refused === post.id && form?.errors?.link ? 'true' : undefined} aria-describedby={refused === post.id && form?.errors?.link ? 'link-error' : undefined} />
+        </label>
+        <button disabled={busy} aria-label="Mark done: {nameOf(post)}">Mark done</button>
+      </form>
+      {#if refused === post.id}
+        {#if form?.errors?.type}<p class="error" id="type-error" role="alert">{form.errors.type}</p>{/if}
+        {#if form?.errors?.link}<p class="error" id="link-error" role="alert">{form.errors.link}</p>{/if}
+      {/if}
+    </article>
+  {:else}
+    <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>
+  {/each}
+
+  {#if data.answered.length > 0}
+    <h2>Done here</h2>
+    <ul class="stack">
+      {#each data.answered as post (post.id)}
+        <li class="actions">
+          <span>{ACTION_NAMES[post.type]} on <a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
+          <form method="POST" action="?/undo" {@attach submitted}>
+            <input type="hidden" name="post" value={post.id} />
+            <button disabled={busy} aria-label="Undo {nameOf(post)}">Undo</button>
+          </form>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</main>
+
+<style>
+  h1, h3, span, .button { overflow-wrap: anywhere; }
+  h3 { font-size: 1.05rem; margin: 0; }
+  .card p { margin: 0; }
+  ul { padding: 0; list-style: none; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+</style>

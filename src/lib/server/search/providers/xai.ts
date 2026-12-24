@@ -39,6 +39,7 @@ export const xai: SearchAdapter = {
   sitesPerCall: null,
   paths: false,
   sites: ['x'],
+  buyersOnly: true,
   window: { recency: [], range: 'day' },
   request(call, credentials, endpoints) {
     if (call.window.kind !== 'range') throw new Error('xAI takes only a date range');

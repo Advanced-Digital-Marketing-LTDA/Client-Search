@@ -6,6 +6,7 @@ import { ASSISTANT_TIMEOUT_MS, type AssistantContext } from './assistant.js';
 import { webDatabase } from './db/web.js';
 import { UnreadableKey } from './providers/keys.js';
 import { takesCredits } from './search-builder.js';
+import type { SearchStopped } from './search/run.js';
 import type { OwnedWorkspace } from './workspaces.js';
 
 /** What Claude is asked with for someone who waits for the answer; it stops when they leave. */
@@ -19,6 +20,13 @@ export function missingKeys(workspace: OwnedWorkspace, names: readonly string[])
   const named = names.join(' and ');
   const [be, key] = names.length === 1 ? ['is', 'key'] : ['are', 'keys'];
   return takesCredits(appServices().keys, workspace) ? `${named} ${be} not available yet.` : `Save your ${named} ${key} in Provider keys first.`;
+}
+
+/** What the user can do about a search service that failed; `unspent` says what the failure did not use up on the app's keys. */
+export function stoppedMessage(err: SearchStopped, workspace: OwnedWorkspace, unspent: string): string {
+  const stopped = `${err.provider} could not run the search.`;
+  if (takesCredits(appServices().keys, workspace)) return `${stopped} Try again in a minute. ${unspent}`;
+  return err.keyRefused ? `${stopped} Check your ${err.provider} key in Provider keys, or try again in a minute.` : `${stopped} Try again in a minute.`;
 }
 
 /** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */

@@ -7,3 +7,19 @@ A community is a place where people expect others to take part before they sell:
 - **Replies.** Finds of the community the user marked done.
 - **Rules.** Each links to the rules of the subreddit, the group's page or the site's rules. Indie Hackers has no public page of rules, so it has no link. ClientSearch never opens these links itself.
 - **How long.** Communities stay until the account is deleted.
+
+## Stealth mode
+
+A switch on `/app/communities`, off until its user turns it on (`workspaces.stealth_since`). While it is on, a find from a community is locked until its user did the community's number of ordinary interactions since their last sales reply there, so the first reply comes after a full set. `lockOf()` tells. A locked find shows how many are done and no reply idea, and none can be written; its post can still be opened, and the find marked done. Marking it done is the sales reply that starts the next count.
+
+## Ordinary posts
+
+`/app/communities/<id>` looks for posts to answer there (`src/lib/server/ordinary.ts`, table `community_posts`):
+
+1. The user says what they can talk about there (`communities.topic`); the field starts with the industry of their business profile.
+2. `refreshPosts()` makes one search over the last 7 days, limited to the community's address, on the first service with a key of those listed in `SERVICES`. A service that takes only whole sites searches the site with the group's name in front of the subject; either way only posts of that community are kept. xAI and Gemini are never used, since they are asked for people who want to hire.
+3. Claude (Haiku) picks the posts the user can answer without selling and writes one sentence on each. No reply ideas are written for them. A post the workspace has already, there or as a find, or that a retention sweep deleted, is left out before Claude is asked. Contact details a sentence still holds are replaced by marks such as `[username]`.
+
+A search takes the credits of one call to that service, as in [SEARCH.md](SEARCH.md). They are held, and `communities.refreshing_at` set, before anything is called; charged with the posts, also when none fits; and given back when the search or Claude fails. A search counts as lost after 3 minutes: another one may start, which first gives back the credits of the lost one, the worker's `lost-post-searches` job, every 5 minutes, gives its credits back, and if it still ends, its posts are not kept, its calls are counted in the usage, and the user is told. One search runs at a time for a community, and a user gets 20 an hour.
+
+"Mark done" records an ordinary action (`actions.post_id`, where a sales action has `find_id`). "Not for me" takes a post off the list. A post not marked done is deleted 90 days after it was found; its URL hash goes to `expired_finds`, so no search brings it again.

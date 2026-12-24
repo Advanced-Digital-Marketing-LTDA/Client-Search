@@ -8,7 +8,7 @@ import { appConnection } from '../testing/database.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { SearchAdapter, SearchProviderId } from './adapter.js';
-import { ADAPTERS, planCalls, searchProvider, SearchStopped, type SearchContext, type SearchQuery } from './run.js';
+import { ADAPTERS, planCalls, searchCommunity, searchProvider, SearchStopped, type SearchContext, type SearchQuery } from './run.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from './window.js';
 
@@ -38,6 +38,38 @@ const withKey = async (provider: SearchProviderId, values: Record<string, string
   return workspaceId;
 };
 const result = (url: string, extra: object = {}) => ({ title: 'Need a pool builder', url, snippet: 'Who can build one?', date: null, ...extra });
+
+describe('searchCommunity', () => {
+  it('looks for a week of posts in one group, by its address where the service takes one', async () => {
+    const workspaceId = await withKey('exa', { apiKey: randomUUID() });
+    const exa = (url: string, publishedDate: string) => ({ title: 'Green water', url, publishedDate, text: 'Why?', highlights: ['Why?'] });
+    standIn.answer(pathOf('exa'), { body: { results: [exa('https://www.reddit.com/r/Pools/comments/a/', ago(6 * DAY_MS).toISOString()), exa('https://www.reddit.com/r/pools/comments/old/', ago(8 * DAY_MS).toISOString()), exa('https://www.reddit.com/r/spas/comments/b/', now.toISOString())] } });
+    const before = standIn.received().length;
+    const outcome = await searchCommunity(contextOf(), workspaceId, 'exa', { key: 'reddit.com/r/pools', topic: 'pool care' });
+    expect(outcome).toMatchObject({ finds: [{ url: 'https://www.reddit.com/r/Pools/comments/a/', site: 'reddit.com/r/pools' }], calls: 1, postsFetched: 0 });
+    expect(JSON.parse(requestsTo('exa', before)[0]!.body)).toMatchObject({ query: 'pool care', includeDomains: ['reddit.com/r/pools'], startPublishedDate: ago(7 * DAY_MS).toISOString() });
+  });
+
+  it.each([
+    ['reddit.com/r/pools', 'pools pool care', 'reddit.com', 'https://www.reddit.com/r/pools/comments/a/'],
+    ['x.com', 'pool care', 'x.com', 'https://x.com/ana/status/1'],
+    ['mastodon.example', 'pool care', 'mastodon.example', 'https://mastodon.example/@ana/1']
+  ])('looks for posts in %s on a service that takes only whole sites, and keeps those in it', async (key, text, domain, url) => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    standIn.answer(pathOf('perplexity'), { body: { results: [result(url), result('https://www.reddit.com/r/spas/comments/a/'), result('https://other.example/@ana/1')] } });
+    const before = standIn.received().length;
+    const { finds } = await searchCommunity(contextOf(), workspaceId, 'perplexity', { key, topic: 'pool care' });
+    expect(finds.map(find => find.url)).toEqual([url]);
+    expect(JSON.parse(requestsTo('perplexity', before)[0]!.body)).toMatchObject({ query: text, search_domain_filter: [domain], search_recency_filter: 'week' });
+  });
+
+  it('refuses the service that only looks for people who want to hire', async () => {
+    const workspaceId = await withKey('xai', { apiKey: randomUUID() });
+    const before = standIn.received().length;
+    await expect(searchCommunity(contextOf(), workspaceId, 'xai', { key: 'x.com', topic: 'pool care' })).rejects.toThrow('it does not look for ordinary posts');
+    expect(standIn.received()).toHaveLength(before);
+  });
+});
 
 describe('searchProvider', () => {
   it('searches on the workspace’s own key and keeps each find once, on a picked site, inside the span and free of left-out phrases', async () => {

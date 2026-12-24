@@ -11,7 +11,7 @@ import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -88,6 +88,30 @@ async function scoredElsewhere(findIds: string[], score: Pick<typeof findScores.
   return workspaceId;
 }
 
+/** Turns on stealth mode for a workspace that has two communities and marked an ordinary post done, and gives `elsewhere` a community and a post of its own. */
+async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: string; elsewhere: string; used: Date; now: Date }) {
+  const join = async (of: string, key: string, set: Partial<typeof communities.$inferInsert>) => single(await db.insert(communities).values({ workspaceId: of, key, ratio: 5, createdAt: now, ...set }).returning({ id: communities.id })).id;
+  await join(workspaceId, 'x.com', {});
+  const pools = await join(workspaceId, 'reddit.com/r/pools', { ratio: 12, topic: 'pool care', refreshedAt: used });
+  const theirs = await join(elsewhere, 'quora.com', {});
+  const ordinary = { url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, createdAt: now, urlHash: 'a' };
+  const answered = single(await db.insert(communityPosts).values({ ...ordinary, workspaceId, communityId: pools }).returning({ id: communityPosts.id }));
+  await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
+  await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
+  await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
+}
+
+/** Records messages that told both workspaces of the find on every channel, and returns when the first one's email and Telegram message were sent; its notification was at `used`. */
+async function told({ workspaceId, elsewhere, findId, used, now }: { workspaceId: string; elsewhere: string; findId: string; used: Date; now: Date }) {
+  const [emailed, telegrammed] = [new Date(now.getTime() - 1_000), new Date(now.getTime() - 2_000)];
+  const theirs = (['email', 'push', 'telegram'] as const).map(channel => ({ to: elsewhere, channel, sentAt: now }));
+  for (const { to, channel, sentAt } of [{ to: workspaceId, channel: 'email', sentAt: emailed }, { to: workspaceId, channel: 'push', sentAt: used }, { to: workspaceId, channel: 'telegram', sentAt: telegrammed }, ...theirs] as const) {
+    const { id: notificationId } = single(await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id }));
+    await db.insert(notificationFinds).values({ workspaceId: to, findId, channel, notificationId });
+  }
+  return { emailed, telegrammed };
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -117,20 +141,9 @@ describe('accountExport', () => {
     await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
     const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
-    await db.insert(communities).values([{ workspaceId, key: 'x.com', ratio: 5, createdAt: now }, { workspaceId, key: 'reddit.com/r/pools', ratio: 12, createdAt: now }, { workspaceId: elsewhere, key: 'quora.com', ratio: 5 }]);
-    const emailed = new Date(now.getTime() - 1_000);
-    const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
-      const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
-      await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel, notificationId: notification!.id });
-    };
-    await tell(workspaceId, 'email', emailed);
-    await tell(workspaceId, 'push', used);
-    const telegrammed = new Date(now.getTime() - 2_000);
-    await tell(workspaceId, 'telegram', telegrammed);
+    await answeredIn({ workspaceId, elsewhere, used, now });
+    const { emailed, telegrammed } = await told({ workspaceId, elsewhere, findId: find.id, used, now });
     await db.insert(telegramChats).values([{ userId: user.id, chatId: 77, createdAt: now, failedAt: used }, { userId: (await newOwner(db)).userId, chatId: 78 }]);
-    await tell(elsewhere, 'email', now);
-    await tell(elsewhere, 'push', now);
-    await tell(elsewhere, 'telegram', now);
     const { subscription } = newPushBrowser('https://fcm.googleapis.com');
     await saveDevice(db, captureLogs().logger, session.session, 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', subscription, now);
     const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };
@@ -166,11 +179,13 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           previewedAt: null,
+          stealthSince: used,
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
           clients: [], clientDays: [], clientReports: [],
-          communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, createdAt: now }],
+          communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, topic: 'pool care', postsLookedForAt: used, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, topic: null, postsLookedForAt: null, createdAt: now }],
+          ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],
           finds: [{ url: find.url, site: find.site, title: find.title, snippet: find.snippet, publishedAt: null, firstSeenAt: find.firstSeenAt, status: 'won', statusBeforeHidden: null, notes: 'Called them', valueWonCents: 120_000, savedAt: now, ...score, replyIdea: 'Ask about permits.', replyIdeaWrittenAt: now, emailedAt: emailed, notifiedAt: used, sentToTelegramAt: telegrammed, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null }, expect.objectContaining({ url: unscored.url, status: 'hidden', statusBeforeHidden: 'contacted', emailedAt: null, notifiedAt: null, sentToTelegramAt: null, taskFor: null, taskDay: null, doneAt: null, doneAs: null, doneFor: null, ownUrl: null, type: null, intent: null, summary: null, scoredAt: null, replyIdea: null })],
           ratings: [{ search: 'Pools', url: find.url, relevant: true, ratedAt: now }],
           credits: [
