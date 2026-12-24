@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { urlFor } from './global-setup.js';
 
 export const TEST_TOKEN = '1|abcDEF123';
 const DESTINATION = { uuid: 'destination-1', server: { uuid: 'server-1' } };
@@ -11,6 +12,7 @@ interface Variable {
   value: string | null;
   is_preview: boolean;
   is_buildtime: boolean;
+  is_runtime: boolean;
 }
 interface StoredFile {
   mount_path: string;
@@ -60,15 +62,17 @@ export interface CoolifyStandIn {
   deploymentsEnd: string;
   /** What a resource's status becomes once it is started: `running:healthy` unless set. */
   startsAs: string;
-  /** Fails the request `METHOD /path` that matches with a 500, once. */
-  failOnce: RegExp | null;
+  /** Every request that only read something, as `GET /path`. */
+  looks: string[];
+  /** Answers the change with this number, counted from 0, with a 500, once. */
+  failChange: number | null;
   addApplication: (settings?: Partial<TestApplication>, variables?: Record<string, string | null>) => TestApplication;
   addDatabase: (settings?: Partial<TestDatabase>) => TestDatabase;
   close: () => Promise<void>;
 }
 
 const without = <Key extends string>(source: object, ...keys: Key[]) => Object.fromEntries(Object.entries(source).filter(([key]) => !keys.includes(key as Key)));
-const newVariable = (key: string, value: string | null, preview: boolean, buildtime = true): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, is_buildtime: buildtime });
+const newVariable = (key: string, value: string | null, preview: boolean, flags = { is_buildtime: true, is_runtime: true }): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, ...flags });
 
 /**
  * A real HTTP server on this machine that keeps applications and databases the way Coolify 4.7 does, for the calls the
@@ -96,17 +100,18 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     waking.set(resource, 1);
   };
 
-  function setVariables(app: TestApplication, data: { key: string; value: string; is_buildtime: boolean }[]): void {
-    for (const { key, value, is_buildtime: buildtime } of data) {
+  function setVariables(app: TestApplication, data: { key: string; value: string; is_buildtime: boolean; is_runtime: boolean }[]): void {
+    for (const { key, value, is_buildtime, is_runtime } of data) {
+      const flags = { is_buildtime, is_runtime };
       const known = app.envs.find(entry => entry.key === key && !entry.is_preview);
-      if (known) Object.assign(known, { value, is_buildtime: buildtime });
-      else app.envs.push(newVariable(key, value, false, buildtime), newVariable(key, value, true, buildtime));
+      if (known) Object.assign(known, { value, ...flags });
+      else app.envs.push(newVariable(key, value, false, flags), newVariable(key, value, true, flags));
     }
   }
 
   function start(app: TestApplication): Reply {
     const uuid = randomUUID();
-    app.deployed.push({ options: app.custom_docker_run_options, variables: Object.fromEntries(app.envs.filter(entry => !entry.is_preview).map(({ key, value }) => [key, value])) });
+    app.deployed.push({ options: app.custom_docker_run_options, variables: Object.fromEntries(app.envs.filter(entry => entry.is_runtime && !entry.is_preview).map(({ key, value }) => [key, value])) });
     deployments.set(uuid, { app, looks: 2, end: standIn.deploymentsEnd });
     return { body: { message: 'Deployment request queued.', deployment_uuid: uuid } };
   }
@@ -150,6 +155,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     [/^GET \/(applications|databases)\/([^/]+)$/, (_call, kind, uuid) => ({ body: shown(kind === 'applications' ? appAt(uuid!) : databaseAt(uuid!)) })],
     [/^GET \/(applications|databases)\/([^/]+)\/storages$/, (_call, kind, uuid) => ({ body: { persistent_storages: [], file_storages: filesOf(kind!, uuid!) } })],
     [/^POST \/(applications|databases)\/([^/]+)\/storages$/, ({ body }, kind, uuid) => {
+      if (body.type !== 'file') return { status: 422, body: { message: 'Validation failed.' } };
       filesOf(kind!, uuid!).push(without(body, 'type') as unknown as StoredFile);
       return { status: 201, body };
     }],
@@ -168,6 +174,10 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
       return { body: { uuid } };
     }],
     [/^POST \/applications\/([^/]+)\/clone$/, ({ body }, uuid) => clone(appAt(uuid!), body)],
+    [/^POST \/applications\/([^/]+)\/stop$/, (_call, uuid) => {
+      appAt(uuid!).status = 'exited:unhealthy';
+      return { body: { message: 'Application stopping request queued.' } };
+    }],
     [/^POST \/applications\/([^/]+)\/start$/, (_call, uuid) => start(appAt(uuid!))],
     [/^GET \/deployments\/([^/]+)$/, (_call, uuid) => look(uuid!)]
   ];
@@ -175,14 +185,14 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
   function replyTo(request: IncomingMessage, body: string): Reply {
     if (request.headers.authorization !== `Bearer ${TEST_TOKEN}`) return { status: 401, body: { message: 'Unauthenticated.' } };
     const name = `${request.method} ${request.url?.replace(/^\/api\/v1/, '')}`;
-    if (standIn.failOnce?.test(name)) {
-      standIn.failOnce = null;
-      return { status: 500, body: { message: 'Server Error' } };
-    }
     for (const [pattern, handle] of routes) {
       const match = pattern.exec(name);
       if (!match) continue;
-      if (request.method !== 'GET') standIn.changes.push(name);
+      if (request.method !== 'GET' && standIn.failChange === standIn.changes.length) {
+        standIn.failChange = null;
+        return { status: 500, body: { message: 'Server Error' } };
+      }
+      (request.method === 'GET' ? standIn.looks : standIn.changes).push(name);
       return handle({ method: request.method!, path: request.url!, body: body === '' ? {} : (JSON.parse(body) as Record<string, unknown>) }, ...match.slice(1));
     }
     return { status: 404, body: { message: `Not found: ${name}` } };
@@ -208,7 +218,8 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     changes: [],
     deploymentsEnd: 'finished',
     startsAs: 'running:healthy',
-    failOnce: null,
+    looks: [],
+    failChange: null,
     addApplication(settings = {}, variables = {}) {
       const app: TestApplication = {
         uuid: randomUUID(),
@@ -231,7 +242,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     },
     addDatabase(settings = {}) {
       const uuid = randomUUID();
-      const made: TestDatabase = { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: `postgres://postgres:superuserPassword1@${uuid}:5432/postgres`, files: [], starts: 0, created: {}, ...settings };
+      const made: TestDatabase = { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', 'superuserPassword1', 'postgres'), files: [], starts: 0, created: {}, ...settings };
       standIn.databases.push(made);
       return made;
     },

@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { databaseUrl } from '../env.js';
@@ -78,27 +82,75 @@ describe('provision', () => {
     expect(logs.lines().filter(line => line.level === 30).map(line => line.msg)).toEqual(['Running and healthy', 'Already connected to the database', 'Already running']);
   });
 
-  it('finishes what a run that failed at any step left undone, with one database and one worker', async () => {
-    const web = coolify.addApplication({}, { DATABASE_URL: LOCAL });
+  it('finishes what a run that failed at any step left undone, with one database, one worker and the passwords it first made', async () => {
+    coolify.addApplication({}, { DATABASE_URL: LOCAL });
     await run();
-    const steps = coolify.changes.map(change => new RegExp(`^${change.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '[^/]+')}$`));
+    const steps = [...coolify.changes];
     expect(steps.length).toBeGreaterThan(10);
-    for (const [index, step] of steps.entries()) {
-      coolify.applications.splice(0, coolify.applications.length);
-      coolify.databases.splice(0, coolify.databases.length);
-      const fresh = coolify.addApplication({ ...web, envs: [], files: [], deployed: [], status: 'exited:unhealthy', custom_docker_run_options: null });
-      coolify.failOnce = step;
-      await expect(run(), `step ${index}`).rejects.toThrow(/answered 500$/);
+    for (const [index, change] of steps.entries()) {
+      const step = `${index}: ${change}`;
+      for (const list of [coolify.applications, coolify.databases, coolify.changes]) list.length = 0;
+      const web = coolify.addApplication({}, { DATABASE_URL: LOCAL });
+      coolify.failChange = index;
+      await expect(run(), step).rejects.toThrow(/answered 500$/);
+      const made = valueOn(web, 'DATABASE_URL');
       await run();
-      expect(coolify.databases, `step ${index}`).toHaveLength(1);
-      expect(coolify.databases[0]!.starts, `step ${index}`).toBe(1);
-      expect(coolify.applications, `step ${index}`).toHaveLength(2);
-      expect(fresh, `step ${index}`).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WEB_START });
-      expect(fresh.envs.some(entry => entry.key === 'DATABASE_SETUP_URL'), `step ${index}`).toBe(false);
-      expect(worker(), `step ${index}`).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WORKER_START });
-      for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL']) expect(valueOn(worker(), key), `step ${index}`).toBe(valueOn(fresh, key));
-      expect(worker().deployed.at(-1)!.variables.DATABASE_URL, `step ${index}`).toBe(valueOn(fresh, 'DATABASE_URL'));
+      if (made !== LOCAL) expect(valueOn(web, 'DATABASE_URL'), step).toBe(made);
+      expect(coolify.databases, step).toMatchObject([{ starts: 1, status: 'running:healthy' }]);
+      expect(coolify.applications, step).toHaveLength(2);
+      expect(web, step).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WEB_START });
+      expect(worker(), step).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WORKER_START });
+      for (const app of [web, worker()]) {
+        expect(app.envs.some(entry => entry.key === 'DATABASE_SETUP_URL'), step).toBe(false);
+        for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL']) {
+          expect(valueOn(app, key), step).toBe(valueOn(web, key));
+          expect(app.deployed.at(-1)!.variables[key], step).toBe(valueOn(web, key));
+        }
+      }
     }
+  });
+
+  it('keeps the connection of the live app out of previews, which would migrate its database', async () => {
+    const web = coolify.addApplication({}, { DATABASE_URL: LOCAL, SMTP_URL: 'smtps://mail.example' });
+    await run();
+    for (const app of [web, worker()]) expect(app.envs.filter(entry => entry.is_preview).map(entry => entry.key)).toEqual(['SMTP_URL']);
+  });
+
+  it('deploys a stopped web server again, with the passwords it had', async () => {
+    const web = coolify.addApplication();
+    await run();
+    const [url, migrationUrl] = [valueOn(web, 'DATABASE_URL'), valueOn(web, 'MIGRATION_DATABASE_URL')];
+    web.status = 'exited:unhealthy';
+    await run();
+    expect(web).toMatchObject({ status: 'running:healthy', custom_docker_run_options: WEB_START });
+    expect(web.deployed).toHaveLength(2);
+    expect([valueOn(web, 'DATABASE_URL'), valueOn(web, 'MIGRATION_DATABASE_URL')]).toEqual([url, migrationUrl]);
+  });
+
+  it('deploys an app again when its certificate had to be put back', async () => {
+    const web = coolify.addApplication();
+    await run();
+    web.files.length = 0;
+    worker().files.length = 0;
+    await run();
+    for (const app of [web, worker()]) {
+      expect(app.files).toHaveLength(1);
+      expect(app.deployed).toHaveLength(2);
+    }
+  });
+
+  it('tries a worker again whose deployment failed while its old version kept running', async () => {
+    coolify.addApplication();
+    await run();
+    const own = worker();
+    own.envs.find(entry => entry.key === 'DATABASE_URL' && !entry.is_preview)!.value = LOCAL;
+    coolify.deploymentsEnd = 'failed';
+    await expect(run()).rejects.toThrow('The deployment of clientsearch-worker ended as failed');
+    coolify.deploymentsEnd = 'finished';
+    await run();
+    expect(own.deployed).toHaveLength(3);
+    expect(own.deployed[2]!.variables.DATABASE_URL).toBe(valueOn(coolify.applications[0]!, 'DATABASE_URL'));
+    expect(own.status).toBe('running:healthy');
   });
 
   it('uses the worker that is there, whatever its name, and gives it the connection', async () => {
@@ -147,10 +199,18 @@ describe('provision', () => {
       ['when the web server has another build pack', () => coolify.addApplication({ build_pack: 'nixpacks' }), /^client-search uses the nixpacks build pack/],
       ['when the web server has Docker options of its own', () => coolify.addApplication({ custom_docker_run_options: '--entrypoint "sh" --cap-add NET_ADMIN' }), /would overwrite: --entrypoint "sh" --cap-add NET_ADMIN$/],
       ['when options come before the start command', () => coolify.addApplication({ custom_docker_run_options: '--init --entrypoint "sh"' }), /would overwrite: --init --entrypoint "sh"$/],
-      ['when the app already uses a database elsewhere', () => coolify.addApplication({}, { DATABASE_URL: 'postgres://app:hunter2@db.example/clientsearch' }), /^DATABASE_URL of the web server already points to db\.example\. Delete the variable/],
-      ['when migrations go to a database elsewhere', () => coolify.addApplication({}, { MIGRATION_DATABASE_URL: 'postgres://app:hunter2@db.example/clientsearch' }), /^MIGRATION_DATABASE_URL of the web server already points to db\.example\./],
-      ['when the connection is not a URL', () => coolify.addApplication({}, { DATABASE_URL: 'hunter2' }), /^DATABASE_URL of the web server already points to something that is not a URL\./],
-      ['when Coolify hides the connection', () => coolify.addApplication({}, { DATABASE_URL: null }), /^Coolify does not show the value of DATABASE_URL\. Give the token the read:sensitive permission/],
+      ['when the app already uses a database elsewhere', () => coolify.addApplication({}, { DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' }), /^DATABASE_URL of client-search already points to db\. Delete the variable/],
+      ['when migrations go to a database elsewhere', () => coolify.addApplication({}, { MIGRATION_DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' }), /^MIGRATION_DATABASE_URL of client-search already points to db\./],
+      [
+        'when the worker uses a database elsewhere',
+        () => {
+          coolify.addApplication();
+          coolify.addApplication({ name: 'clientsearch-worker' }, { DATABASE_URL: 'postgres://app:hunter2hunter2@db:5432/clientsearch' });
+        },
+        /^DATABASE_URL of clientsearch-worker already points to db\./
+      ],
+      ['when the connection is not a URL', () => coolify.addApplication({}, { DATABASE_URL: 'hunter2' }), /^DATABASE_URL of client-search already points to something that is not a URL\./],
+      ['when Coolify hides the connection', () => coolify.addApplication({}, { DATABASE_URL: null }), /^Coolify does not show the value of DATABASE_URL of client-search\. Give the token the read:sensitive permission/],
       ['when no project of the team holds the app', () => coolify.addApplication({ environment_id: 99 }), /^No project of this Coolify team holds client-search$/],
       [
         'when a running database of that name is someone else’s',
@@ -190,21 +250,37 @@ describe('provision', () => {
     coolify.addApplication();
     coolify.startsAs = 'running:unhealthy';
     await expect(run(4)).rejects.toThrow('Gave up waiting for clientsearch-db to be healthy. Look at its log in Coolify, then run this again');
+    expect(coolify.looks.filter(look => look === `GET /databases/${coolify.databases[0]!.uuid}`)).toHaveLength(4);
   });
 
   it('refuses a certificate file that is not the database’s', async () => {
     coolify.addApplication({ files: [{ mount_path: '/etc/ssl/certs/clientsearch-db.crt', content: 'another' }] });
-    await expect(run()).rejects.toThrow(/^The file at \/etc\/ssl\/certs\/clientsearch-db\.crt of application .+ is not the certificate of clientsearch-db\./);
+    await expect(run()).rejects.toThrow(/^The file at \/etc\/ssl\/certs\/clientsearch-db\.crt of client-search is not the certificate of clientsearch-db\./);
   });
 });
 
 describe('the start commands', () => {
-  it('make the roles first, migrate before the server starts, and keep the owner and superuser away from it', () => {
-    const inside = (steps: string) => `--entrypoint "sh -c '${steps}'"`;
-    const forget = 'unset MIGRATION_DATABASE_URL DATABASE_SETUP_URL';
-    expect(FIRST_START).toBe(inside(`node build/cli/setup-database.js && node build/cli/migrate.js && ${forget} && exec node build/cli/serve.js`));
-    expect(WEB_START).toBe(inside(`node build/cli/migrate.js && ${forget} && exec node build/cli/serve.js`));
-    expect(WORKER_START).toBe(inside(`node build/cli/migrate.js && ${forget} && exec node build/cli/worker.js`));
+  /** Runs the shell command of Docker options with a `node` that writes down each tool it is given and the connections it sees, and fails on `failing`. */
+  function start(options: string, failing = ''): string[] {
+    const folder = mkdtempSync(join(tmpdir(), 'cs-start-'));
+    writeFileSync(join(folder, 'node'), '#!/bin/sh\necho "$1 ${DATABASE_SETUP_URL-} ${MIGRATION_DATABASE_URL-} ${DATABASE_URL-}" >> "$CALLS"\n[ "$1" != "$FAILING" ]\n', { mode: 0o755 });
+    const calls = join(folder, 'calls');
+    const command = /^--entrypoint "sh -c '([^'"]+)'"$/.exec(options)![1]!;
+    spawnSync('sh', ['-c', command], { env: { ...process.env, PATH: `${folder}${delimiter}${process.env.PATH}`, CALLS: calls, FAILING: failing, DATABASE_SETUP_URL: 'setup', MIGRATION_DATABASE_URL: 'owner', DATABASE_URL: 'app' } });
+    return readFileSync(calls, 'utf8').trim().split('\n');
+  }
+  const SETUP = 'build/cli/setup-database.js setup owner app';
+  const MIGRATE = 'build/cli/migrate.js setup owner app';
+
+  it('make the roles first, then migrate, and keep the owner and superuser away from what runs last', () => {
+    expect(start(FIRST_START)).toEqual([SETUP, MIGRATE, 'build/cli/serve.js   app']);
+    expect(start(WEB_START)).toEqual([MIGRATE, 'build/cli/serve.js   app']);
+    expect(start(WORKER_START)).toEqual([MIGRATE, 'build/cli/worker.js   app']);
+  });
+
+  it('start nothing on a database that could not be set up or migrated', () => {
+    expect(start(FIRST_START, 'build/cli/setup-database.js')).toEqual([SETUP]);
+    for (const options of [WEB_START, WORKER_START]) expect(start(options, 'build/cli/migrate.js')).toEqual([MIGRATE]);
   });
 });
 

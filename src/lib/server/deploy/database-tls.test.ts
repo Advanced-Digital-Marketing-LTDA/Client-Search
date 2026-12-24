@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,6 +43,11 @@ describe('tlsScript', () => {
     expect(await handshake(folder, certificateIn(script), 'db1')).toBe('trusted');
     expect(await handshake(folder, certificateIn(script), 'db2')).toBe('ERR_TLS_CERT_ALTNAME_INVALID');
     expect(await handshake(folder, certificateIn(await tlsScript('db1')), 'db1')).not.toBe('trusted');
+  });
+
+  // Windows keeps no such permissions, and Postgres runs in a Linux container.
+  it.skipIf(process.platform === 'win32')('keeps the key readable to Postgres alone, which refuses to start otherwise', async () => {
+    expect(statSync(join(runScript(await tlsScript('db1')), 'server.key')).mode & 0o777).toBe(0o600);
   });
 
   it('makes a certificate that lasts ten years', async () => {

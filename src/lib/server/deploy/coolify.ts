@@ -20,7 +20,7 @@ export function coolifyAt(access: CoolifyAccess, logger: Logger, signal: AbortSi
   return async (method, path, answer, body) => {
     const request = { url: new URL(`/api/v1${path}`, access.url), method, headers, body: body === undefined ? null : JSON.stringify(body) };
     const name = `Coolify (${method} ${path})`;
-    const answered = answer.safeParse(await callProvider(logger, request, { name, signal, timeoutMs: REQUEST_TIMEOUT_MS, kind: 'Coolify' }));
+    const answered = answer.safeParse(await callProvider(logger, request, { name, signal, timeoutMs: REQUEST_TIMEOUT_MS, kind: 'Coolify', secretAnswers: true }));
     if (answered.success) return answered.data;
     throw new Error(`${name} answered with what does not fit: ${answered.error.issues.map(({ path: field, code }) => `${field.join('.')}: ${code}`).join('; ')}`);
   };

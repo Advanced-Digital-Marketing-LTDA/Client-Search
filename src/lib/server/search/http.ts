@@ -8,6 +8,8 @@ export interface CallOptions {
   timeoutMs: number;
   /** What the logs call the request; a search unless given. */
   kind?: string;
+  /** Whether answers hold secrets, so that not even one that cannot be read is logged. */
+  secretAnswers?: boolean;
 }
 
 /** A provider answered a call with a status that is not OK. The message names only the status. */
@@ -41,7 +43,7 @@ export async function logRefusal(logger: Logger, response: Response, fields: Rec
  * log, so the error names only the status and a provider's own words never reach a page.
  */
 export async function callProvider(logger: Logger, request: ProviderRequest, options: CallOptions): Promise<unknown> {
-  const { name, kind = 'Search' } = options;
+  const { name, kind = 'Search', secretAnswers = false } = options;
   const endpoint = endpointOf(request.url);
   logger.debug({ provider: name, endpoint }, `${kind} call sent`);
   let response: Response;
@@ -67,8 +69,9 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     logger.debug({ provider: name, endpoint, status: response.status }, `${kind} call answered`);
     return body;
   } catch (err) {
-    logger.warn({ provider: name, endpoint, body: text }, `${kind} call answered with a body that is not JSON`);
-    throw new Error(`${name} answered with a body that is not JSON`, { cause: err });
+    logger.warn({ provider: name, endpoint, ...(secretAnswers ? { length: text.length } : { body: text }) }, `${kind} call answered with a body that is not JSON`);
+    // The parser's error quotes the text.
+    throw new Error(`${name} answered with a body that is not JSON`, secretAnswers ? {} : { cause: err });
   }
 }
 

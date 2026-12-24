@@ -34,9 +34,20 @@ describe('coolifyAt', () => {
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Coolify call refused', status: 403, body: '{"message":"Missing required permissions: read"}' });
   });
 
+  it('never logs or repeats an answer that is not JSON, since it may hold every variable of the app', async () => {
+    const logs = captureLogs('provision');
+    const ask = coolifyAt({ url: standIn.origin, token: '1|t' }, logs.logger, signal);
+    standIn.answer('/api/v1/applications/a1/envs', { body: 'sk_live_1 Warning: [{"key":"STRIPE_SECRET_KEY","value":"sk_live_1"}]' });
+    const failure = await ask('GET', '/applications/a1/envs', z.unknown()).catch((err: unknown) => err as Error);
+    expect(failure).toMatchObject({ message: 'Coolify (GET /applications/a1/envs) answered with a body that is not JSON' });
+    logs.logger.fatal({ err: failure }, 'Command failed');
+    expect(logs.lines().at(-2)).toMatchObject({ level: 40, msg: 'Coolify call answered with a body that is not JSON', length: 68 });
+    expect(logs.raw()).not.toContain('sk_live_1');
+  });
+
   it('names the fields of an answer that does not fit, and none of its values', async () => {
     const ask = coolifyAt({ url: standIn.origin, token: '1|t' }, captureLogs('provision').logger, signal);
-    standIn.answer('/api/v1/databases', { body: [{ uuid: 5, url: 'postgres://postgres:hunter2@db' }] });
+    standIn.answer('/api/v1/databases', { body: [{ uuid: 5, url: 'postgres://app:hunter2hunter2@db/x' }] });
     await expect(ask('GET', '/databases', z.array(z.object({ uuid: z.string(), name: z.string() })))).rejects.toThrow(/^Coolify \(GET \/databases\) answered with what does not fit: 0\.uuid: invalid_type; 0\.name: invalid_type$/);
   });
 });
