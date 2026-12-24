@@ -31,7 +31,9 @@ Coolify makes the passwords of the two roles itself, `SERVICE_PASSWORD_64_OWNER`
 
 ## 3. Each push
 
-A push to `main` deploys the web server and the worker. Coolify builds the new version, stops the old one and then starts the new one, so the site is down for some seconds. When a migration fails, neither starts: the log of `setup` says why, and the site stays down until a version whose migrations work is deployed.
+A push to `main` deploys the web server and the worker. Coolify builds the new version, stops the old one and then starts the new one, so the site is down for some seconds. When a migration fails, neither starts: the log of `setup` says why, and the site stays down until a version whose migrations work is deployed. The same goes for a variable that is missing or wrong: the log of `web` names it. Go through [the checks](#4-check-each-deploy) after each deploy.
+
+Leave **Preview Deployments** off: a preview would run on this same database.
 
 ## 4. Check each deploy
 
