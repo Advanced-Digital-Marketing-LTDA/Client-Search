@@ -27,11 +27,11 @@ The **Set up Coolify** workflow makes both through Coolify's API and connects th
 4. Under **Actions**, open **Set up Coolify** and press **Run workflow** on `main`.
 5. When it is green, delete the token in Coolify and the secret in GitHub. Nothing uses them afterwards.
 
-It creates the database `clientsearch-db` beside the web server, with no public port and TLS only. It gives the web server its connection, deploys it so that its first start makes the roles and the tables, and then deletes the superuser's connection from it. Last, it adds the worker, `clientsearch-worker`, as a copy of the web server with its own start command. Each is healthy before the next begins.
+It creates the database `clientsearch-db` beside the web server, with no public port and TLS only. It gives the web server its connection, deploys it so that its first start makes the roles and the tables, and then deletes the superuser's connection from its variables. The container of that first start keeps it in its Docker settings until the next deploy. Last, it adds the worker, `clientsearch-worker`, as a copy of the web server with its own start command. Each is healthy before the next begins.
 
 Running it again leaves what already runs as it is, and finishes what an earlier run did not. It stops before changing anything when the web server or a worker already points to a database elsewhere.
 
-When the web server's log says `The server does not support SSL connections`, the database was cut off during its very first start, before it had its certificate. It holds no data yet: delete `clientsearch-db` in Coolify and run the workflow again.
+When the web server's log says `The server does not support SSL connections`, the database was cut off during its very first start, before it had its certificate. It holds no data yet: delete `clientsearch-db` in Coolify and run the workflow again. It makes a new database and replaces the old one's connection and certificate.
 
 ## 3. Each push
 

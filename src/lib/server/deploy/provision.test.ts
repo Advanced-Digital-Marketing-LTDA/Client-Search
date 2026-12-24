@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -9,7 +9,7 @@ import { startCoolifyStandIn, TEST_TOKEN, type CoolifyStandIn, type TestApplicat
 import { urlFor } from '../testing/global-setup.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { coolifyAt } from './coolify.js';
-import { certificateIn } from './database-tls.js';
+import { certificateIn, tlsScript } from './database-tls.js';
 import { buildsFrom, FIRST_START, provision, WEB_START, WORKER_START } from './provision.js';
 
 let coolify: CoolifyStandIn;
@@ -232,6 +232,14 @@ describe('provision', () => {
           coolify.addDatabase({ status: 'running:healthy' });
         },
         /^The database clientsearch-db was not made by this setup/
+      ],
+      [
+        'when a stopped database of that name is someone else’s, which may hold data',
+        () => {
+          coolify.addApplication();
+          coolify.addDatabase();
+        },
+        /^The database clientsearch-db was not made by this setup/
       ]
     ];
     it.each(refusals)('%s', async (_when, prepare, message) => {
@@ -266,9 +274,59 @@ describe('provision', () => {
     expect(coolify.looks.filter(look => look === `GET /databases/${coolify.databases[0]!.uuid}`)).toHaveLength(4);
   });
 
-  it('refuses a certificate file that is not the database’s', async () => {
-    coolify.addApplication({ files: [{ mount_path: '/etc/ssl/certs/clientsearch-db.crt', content: 'another' }] });
+  it.each([
+    ['that is no certificate', 'another'],
+    ['of another server', execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', '-', '-subj', '/CN=other', '-addext', 'subjectAltName=DNS:db9'], { encoding: 'utf8', stdio: 'pipe' }).replace(/^[^]*(?=-----BEGIN CERT)/, '')]
+  ])('refuses a file %s in the place of the certificate, before it changes anything', async (_what, content) => {
+    coolify.addApplication({ files: [{ uuid: 'f1', mount_path: '/etc/ssl/certs/clientsearch-db.crt', content }] });
     await expect(run()).rejects.toThrow(/^The file at \/etc\/ssl\/certs\/clientsearch-db\.crt of client-search is not the certificate of clientsearch-db\./);
+    expect(coolify.changes).toEqual([]);
+  });
+
+  it('refuses a certificate that is not the one of the database there is', async () => {
+    const web = coolify.addApplication();
+    await run();
+    web.files[0]!.content = certificateIn(await tlsScript('db1', captureLogs('provision').logger));
+    await expect(run()).rejects.toThrow(/^The file at \/etc\/ssl\/certs\/clientsearch-db\.crt of client-search is not the certificate/);
+  });
+
+  it('starts over with a new database, certificate and passwords after the one it made was deleted, also when a step of that fails', async () => {
+    const web = coolify.addApplication();
+    await run();
+    const [first] = coolify.databases;
+    const old = valueOn(web, 'DATABASE_URL');
+    for (const failing of [null, 0, 1, 2, 3, 4, 5, 6, 7]) {
+      coolify.databases.length = 0;
+      coolify.changes.length = 0;
+      coolify.failChange = failing;
+      if (failing !== null) await expect(run(), `${failing}`).rejects.toThrow(/answered 500$/);
+      const logs = await run();
+      if (failing === null) expect(logs.lines().map(line => line.msg)).toContain('Its database was deleted, so its connection goes too');
+      const [made] = coolify.databases;
+      expect(coolify.databases).toHaveLength(1);
+      expect(coolify.applications).toHaveLength(2);
+      for (const app of [web, worker()]) {
+        expect(partsOf(app.deployed.at(-1)!.variables.DATABASE_URL).hostname, `${failing}`).toBe(made!.uuid);
+        expect(app.files, `${failing}`).toMatchObject([{ content: certificateIn(made!.files[0]!.content!) }]);
+        expect(app.status).toBe('running:healthy');
+      }
+    }
+    expect(coolify.databases[0]!.uuid).not.toBe(first!.uuid);
+    expect(partsOf(valueOn(web, 'DATABASE_URL')).password).not.toBe(partsOf(old).password);
+  }, 30_000);
+
+  it('does not start over when its database was only renamed, since that holds the data', async () => {
+    coolify.addApplication();
+    await run();
+    coolify.databases[0]!.name = 'renamed';
+    coolify.changes.length = 0;
+    await expect(run()).rejects.toThrow(/^DATABASE_URL of client-search already points to /);
+    expect(coolify.changes).toEqual([]);
+  });
+
+  it('refuses an id that would reach another address of the API', async () => {
+    coolify.addApplication({ uuid: 'a/../b' });
+    await expect(run()).rejects.toThrow('Coolify (GET /applications) answered with what does not fit: 0.uuid: invalid_format');
   });
 });
 

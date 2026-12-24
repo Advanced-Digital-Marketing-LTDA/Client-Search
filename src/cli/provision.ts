@@ -7,6 +7,8 @@ import { createLogger, installProcessHandlers } from '#lib/server/log.js';
 const logger = createLogger('provision');
 installProcessHandlers({ logger });
 const stop = new AbortController();
+// A cancelled workflow ends the call it is in, and the log says so.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => stop.abort(new Error(`Stopped by ${signal}`)));
 await runCommand(logger, 'provision', () => {
   const { COOLIFY_URL: url, COOLIFY_TOKEN: token, GITHUB_REPOSITORY: repository } = loadProvisionEnv();
   // A build and its health check take minutes: up to 15 for each step.

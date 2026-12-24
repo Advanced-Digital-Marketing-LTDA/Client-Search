@@ -35,6 +35,15 @@ describe('coolifyAt', () => {
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Coolify call refused', status: 403, body: '{"message":"Missing required permissions: read"}' });
   });
 
+  it('hides the password of a connection that a refusal repeats', async () => {
+    const logs = captureLogs('provision');
+    const ask = coolifyAt({ url: standIn.origin, token: '1|t' }, logs.logger, signal);
+    standIn.answer('/api/v1/applications/a2/envs/bulk', { status: 422, body: { message: 'Validation failed.', errors: { value: [urlFor('postgres://db', 'app', 'hunter2hunter2', 'x')] } } });
+    await expect(ask('PATCH', '/applications/a2/envs/bulk', z.unknown(), {})).rejects.toThrow('answered 422');
+    expect(logs.raw()).toContain('Validation failed.');
+    expect(logs.raw()).not.toContain('hunter2');
+  });
+
   it('never logs or repeats an answer that is not JSON, since it may hold every variable of the app', async () => {
     const logs = captureLogs('provision');
     const ask = coolifyAt({ url: standIn.origin, token: '1|t' }, logs.logger, signal);

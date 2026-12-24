@@ -3,11 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { AskCoolify } from './coolify.js';
-import { certificateIn, tlsScript } from './database-tls.js';
+import { certificateIn, hostOf, tlsScript } from './database-tls.js';
 
 export const DATABASE_NAME = 'clientsearch-db';
 export const WORKER_NAME = 'clientsearch-worker';
 const DATABASE_IMAGE = 'postgres:18-alpine';
+/** Tells a database this setup made from any other of the same name, from before its first start. */
+const DATABASE_DESCRIPTION = 'Made by the Set up Coolify workflow';
 /** Where the web server and the worker find the database's certificate. */
 const CERTIFICATE_PATH = '/etc/ssl/certs/clientsearch-db.crt';
 const TLS_SCRIPT_PATH = '/docker-entrypoint-initdb.d/clientsearch-tls.sh';
@@ -34,7 +36,9 @@ interface Named {
   name: string;
 }
 
-const id = z.object({ uuid: z.string().min(1) });
+/** An id goes into the paths of later calls, so it holds nothing that could change where they go. */
+const uuid = z.string().regex(/^[\w-]+$/);
+const id = z.object({ uuid });
 const HEALTHY = 'running:healthy';
 const nothing = z.unknown();
 /** The variables that connect the web server and the worker alike. */
@@ -50,13 +54,13 @@ const application = id.extend({
   destination: id.extend({ server: id })
 });
 type Application = z.infer<typeof application>;
-const database = id.extend({ name: z.string(), status: z.string(), environment_id: z.number(), internal_db_url: z.string() });
+const database = id.extend({ name: z.string(), status: z.string(), environment_id: z.number(), internal_db_url: z.string(), description: z.string().nullish() });
 type Database = z.infer<typeof database>;
 const project = id.extend({ environments: z.array(id.extend({ id: z.number() })) });
 const variable = id.extend({ key: z.string(), value: z.string().nullish(), is_preview: z.boolean() });
 type Variable = z.infer<typeof variable>;
-const storages = z.object({ file_storages: z.array(z.object({ mount_path: z.string(), content: z.string().nullish() })) });
-const deploymentQueued = z.object({ deployment_uuid: z.string().min(1) });
+const storages = z.object({ file_storages: z.array(id.extend({ mount_path: z.string(), content: z.string().nullish() })) });
+const deploymentQueued = z.object({ deployment_uuid: uuid });
 const deployment = z.object({ status: z.string() });
 
 export interface Provisioning {
@@ -122,18 +126,19 @@ async function placeOf({ ask }: Provisioning, web: Application) {
   throw new Error(`No project of this Coolify team holds ${web.name}`);
 }
 
-const fileAt = async ({ ask }: Provisioning, resource: string, path: string) => (await ask('GET', `${resource}/storages`, storages)).file_storages.find(file => file.mount_path === path)?.content ?? null;
+const fileAt = async ({ ask }: Provisioning, resource: string, path: string) => (await ask('GET', `${resource}/storages`, storages)).file_storages.find(file => file.mount_path === path) ?? null;
+
+const databasesOf = ({ ask }: Provisioning) => ask('GET', '/databases', z.array(database));
 
 /** The database this setup made next to the web server, or null when there is none yet. */
-async function findDatabase({ ask }: Provisioning, web: Application): Promise<Database | null> {
-  const all = await ask('GET', '/databases', z.array(database));
+function findDatabase(all: Database[], web: Application): Database | null {
   return onlyOne(all.filter(({ name, environment_id: environment }) => name === DATABASE_NAME && environment === web.environment_id), `databases named ${DATABASE_NAME}`);
 }
 
 async function createDatabase(provisioning: Provisioning, web: Application): Promise<Database> {
   const { ask, logger } = provisioning;
-  await ask('POST', '/databases/postgresql', id, { ...(await placeOf(provisioning, web)), name: DATABASE_NAME, image: DATABASE_IMAGE, is_public: false, instant_deploy: false });
-  const created = await findDatabase(provisioning, web);
+  await ask('POST', '/databases/postgresql', id, { ...(await placeOf(provisioning, web)), name: DATABASE_NAME, description: DATABASE_DESCRIPTION, image: DATABASE_IMAGE, is_public: false, instant_deploy: false });
+  const created = findDatabase(await databasesOf(provisioning), web);
   if (created === null) throw new Error('Coolify created the database but does not list it');
   logger.info({ database: created.uuid }, 'Database created');
   return created;
@@ -144,10 +149,10 @@ async function startDatabase(provisioning: Provisioning, found: Database): Promi
   const { ask, logger } = provisioning;
   const path = `/databases/${found.uuid}`;
   const running = found.status.startsWith('running');
-  let script = await fileAt(provisioning, path, TLS_SCRIPT_PATH);
+  let script = (await fileAt(provisioning, path, TLS_SCRIPT_PATH))?.content ?? null;
   if (script === null) {
-    if (running) throw new Error(`The database ${DATABASE_NAME} was not made by this setup. Rename it in Coolify and run this again`);
-    script = await tlsScript(found.uuid);
+    if (running || found.description !== DATABASE_DESCRIPTION) throw new Error(`The database ${DATABASE_NAME} was not made by this setup. Rename it in Coolify and run this again`);
+    script = await tlsScript(found.uuid, logger);
     // Coolify empties its own folder for initialisation scripts at each start, so the file is kept beside it.
     await ask('POST', `${path}/storages`, nothing, { type: 'file', fs_path: 'clientsearch-tls.sh', mount_path: TLS_SCRIPT_PATH, content: script });
     logger.info({ database: found.uuid }, 'Database given its certificate');
@@ -175,11 +180,13 @@ async function setVariables(provisioning: Provisioning, app: Named, values: Reco
   await deleteVariables(provisioning, app, copies);
 }
 
+const foreignCertificate = (app: string, cause?: unknown) => new Error(`The file at ${CERTIFICATE_PATH} of ${app} is not the certificate of ${DATABASE_NAME}. Delete it under Persistent Storage and run this again`, { cause });
+
 /** Whether an application has the certificate to check the database against. Another file in its place fails. */
 async function hasCertificate(provisioning: Provisioning, { uuid, name }: Named, certificate: string): Promise<boolean> {
   const given = await fileAt(provisioning, `/applications/${uuid}`, CERTIFICATE_PATH);
   if (given === null) return false;
-  if (given.trim() !== certificate.trim()) throw new Error(`The file at ${CERTIFICATE_PATH} of ${name} is not the certificate of ${DATABASE_NAME}. Delete it under Persistent Storage and run this again`);
+  if (given.content?.trim() !== certificate.trim()) throw foreignCertificate(name);
   return true;
 }
 
@@ -206,6 +213,32 @@ function roleUrl(server: URL, login: { role: string; password: string; database:
   url.pathname = `/${login.database}`;
   url.search = new URLSearchParams({ sslmode: 'verify-full', sslrootcert: CERTIFICATE_PATH }).toString();
   return url.href;
+}
+
+/** The database that an application's certificate names and Coolify no longer has. Null when it has no certificate, or when the database is still there under another name. */
+async function deletedHost(provisioning: Provisioning, { uuid, name }: Application, databases: Database[]): Promise<string | null> {
+  const file = await fileAt(provisioning, `/applications/${uuid}`, CERTIFICATE_PATH);
+  if (file === null) return null;
+  let host: string | null;
+  try {
+    host = hostOf(file.content ?? '');
+  } catch (err) {
+    provisioning.logger.error({ name, err }, 'The certificate could not be read');
+    throw foreignCertificate(name, err);
+  }
+  if (host === null) throw foreignCertificate(name);
+  return databases.some(database => database.uuid === host) ? null : host;
+}
+
+/** Takes away what connected an application to a database that was deleted. The certificate goes last, since it tells the next run what this one left. */
+async function disconnect(provisioning: Provisioning, app: Application): Promise<void> {
+  const { ask, logger } = provisioning;
+  const path = `/applications/${app.uuid}`;
+  const spent = (await variablesOf(provisioning, app)).filter(({ key }) => [...URL_VARIABLES, 'DATABASE_SETUP_URL'].includes(key));
+  await deleteVariables(provisioning, app, spent);
+  const file = await fileAt(provisioning, path, CERTIFICATE_PATH);
+  if (file !== null) await ask('DELETE', `${path}/storages/${file.uuid}`, nothing);
+  logger.info({ name: app.name }, 'Its database was deleted, so its connection goes too');
 }
 
 /** Refuses to point an application away from a database elsewhere, which may hold data. `host` is this setup's own database. */
@@ -285,6 +318,17 @@ async function ensureWorker(provisioning: Provisioning, web: Application, worker
   await deploy(provisioning, worker);
 }
 
+/** Checks, before anything changes, that no application uses another database, and returns those left connected to one that this setup made and someone deleted. */
+async function checkConnections(provisioning: Provisioning, apps: Application[], { databases, found }: { databases: Database[]; found: Database | null }): Promise<Application[]> {
+  const left: Application[] = [];
+  for (const app of apps) {
+    const deleted = found === null ? await deletedHost(provisioning, app, databases) : null;
+    await checkNotElsewhere(provisioning, app, found === null ? deleted : new URL(found.internal_db_url).hostname);
+    if (deleted !== null) left.push(app);
+  }
+  return left;
+}
+
 /**
  * Gives the web server that Coolify builds from this repository what it needs to run: a Postgres database of its own
  * and the worker. The database is a resource apart from the two applications, so a push to the repository deploys those
@@ -292,8 +336,10 @@ async function ensureWorker(provisioning: Provisioning, web: Application, worker
  */
 export async function provision(provisioning: Provisioning): Promise<void> {
   const { web, worker } = await findApplications(provisioning);
-  const found = await findDatabase(provisioning, web);
-  for (const app of worker === null ? [web] : [web, worker]) await checkNotElsewhere(provisioning, app, found && new URL(found.internal_db_url).hostname);
+  const databases = await databasesOf(provisioning);
+  const found = findDatabase(databases, web);
+  const left = await checkConnections(provisioning, worker === null ? [web] : [web, worker], { databases, found });
+  for (const app of left) await disconnect(provisioning, app);
   const connection = await startDatabase(provisioning, found ?? (await createDatabase(provisioning, web)));
   await connectWeb(provisioning, web, connection);
   await ensureWorker(provisioning, web, worker ?? (await createWorker(provisioning, web)), connection.certificate);

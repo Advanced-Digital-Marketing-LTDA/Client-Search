@@ -15,6 +15,7 @@ interface Variable {
   is_runtime: boolean;
 }
 interface StoredFile {
+  uuid: string;
   mount_path: string;
   content: string | null;
   fs_path?: string;
@@ -41,6 +42,7 @@ export interface TestDatabase {
   status: string;
   environment_id: number;
   internal_db_url: string;
+  description: string | null;
   files: StoredFile[];
   starts: number;
   created: Record<string, unknown>;
@@ -74,7 +76,7 @@ export interface CoolifyStandIn {
 const without = <Key extends string>(source: object, ...keys: Key[]) => Object.fromEntries(Object.entries(source).filter(([key]) => !keys.includes(key as Key)));
 const newVariable = (key: string, value: string | null, preview: boolean, flags: Pick<Variable, 'is_buildtime' | 'is_runtime'>): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, ...flags });
 
-const isFile = (file: Record<string, unknown>): file is Record<string, unknown> & StoredFile => [file.mount_path, file.content, file.fs_path ?? ''].every(value => typeof value === 'string');
+const isFile = (file: Record<string, unknown>): file is Record<string, unknown> & Omit<StoredFile, 'uuid'> => [file.mount_path, file.content, file.fs_path ?? ''].every(value => typeof value === 'string');
 
 function newApplication(settings: Partial<TestApplication>, variables: Record<string, string | null>): TestApplication {
   const flags = { is_buildtime: true, is_runtime: true };
@@ -98,7 +100,7 @@ function newApplication(settings: Partial<TestApplication>, variables: Record<st
 
 function newDatabase(settings: Partial<TestDatabase>): TestDatabase {
   const uuid = randomUUID();
-  return { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', randomUUID(), 'postgres'), files: [], starts: 0, created: {}, ...settings };
+  return { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', randomUUID(), 'postgres'), description: null, files: [], starts: 0, created: {}, ...settings };
 }
 
 /** Resources take a few looks to start, and then have the status that `startsAs` gives. */
@@ -187,7 +189,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
   function createDatabase(body: Record<string, unknown>): Reply {
     const place = { project_uuid: 'project-2', environment_uuid: 'environment-7', server_uuid: DESTINATION.server.uuid, destination_uuid: DESTINATION.uuid };
     if (Object.entries(place).some(([key, value]) => body[key] !== value)) return { status: 404, body: { message: 'Not found.' } };
-    const made = standIn.addDatabase({ name: String(body.name), created: body });
+    const made = standIn.addDatabase({ name: String(body.name), description: String(body.description), created: body });
     return { status: 201, body: { uuid: made.uuid, internal_db_url: made.internal_db_url } };
   }
 
@@ -210,8 +212,13 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     [/^POST \/(applications|databases)\/([^/]+)\/storages$/, ({ body }, kind, uuid) => {
       const { type, ...file } = body;
       if (type !== 'file' || !isFile(file)) return { status: 422, body: { message: 'Validation failed.' } };
-      filesOf(kind!, uuid!).push(file);
+      filesOf(kind!, uuid!).push({ uuid: randomUUID(), ...file });
       return { status: 201, body };
+    }],
+    [/^DELETE \/applications\/([^/]+)\/storages\/([^/]+)$/, (_call, uuid, file) => {
+      const app = appAt(uuid!);
+      app.files = app.files.filter(entry => entry.uuid !== file);
+      return { body: { message: 'Storage deleted.' } };
     }],
     [/^GET \/applications\/([^/]+)\/envs$/, (_call, uuid) => ({ body: appAt(uuid!).envs })],
     [/^PATCH \/applications\/([^/]+)\/envs\/bulk$/, ({ body }, uuid) => {
