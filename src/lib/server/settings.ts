@@ -45,6 +45,9 @@ const groupReport = z.strictObject({
 /** How a group's settings are: which are set, missing or wrong and why, but never a value. */
 export type GroupReport = z.infer<typeof groupReport>;
 
+/** Whether a group's settings turn it on: its first one is set, and none is wrong. */
+const worksWith = (settings: GroupReport['settings']) => settings[0]?.state === 'set' && settings.every(({ problem }) => problem === null);
+
 /** How each group is, given the settings that have a value and what is wrong by setting. A self-hosted server's report leaves out what only the hosted service takes, unless it is set. */
 export function reportOn(groups: readonly SettingGroup[], mode: unknown, filled: ReadonlySet<string>, problems: ReadonlyMap<string, string>): GroupReport[] {
   const takes = (group: SettingGroup) => mode === 'hosted' || group.hostedOnly === null;
@@ -56,7 +59,7 @@ export function reportOn(groups: readonly SettingGroup[], mode: unknown, filled:
         if (!filled.has(variable)) return { name: variable, state: 'missing' as const, problem };
         return { name: variable, state: problem === null ? ('set' as const) : ('wrong' as const), problem };
       });
-      return { name, turnsOn, on: settings[0]?.state === 'set' && settings.every(setting => setting.problem === null), settings };
+      return { name, turnsOn, on: worksWith(settings), settings };
     });
 }
 
@@ -118,17 +121,19 @@ function serviceBehind(provider: string, error: string): string | null {
   return error.startsWith(name) ? name : null;
 }
 
-/** The services that ended a provider's last run on the app's own keys with an error, with when and what they answered. */
-export async function failingServices(db: Queryable, logger: Logger): Promise<{ name: string; error: string; at: Date }[]> {
-  // A query with no workspace is one the app's own keys run.
-  const last = await db
+/** How the last finished run of each provider on the app's own keys went: of the queries that belong to no workspace. */
+const lastRuns = (db: Queryable) =>
+  db
     .selectDistinctOn([queries.provider], { provider: queries.provider, status: queryRuns.status, error: queryRuns.error, at: queryRuns.finishedAt })
     .from(queryRuns)
     .innerJoin(queries, eq(queries.id, queryRuns.queryId))
     .where(and(isNull(queries.workspaceId), inArray(queryRuns.status, ['done', 'failed'])))
     .orderBy(queries.provider, desc(queryRuns.finishedAt));
+
+/** The services that ended a provider's last run on the app's own keys with an error, with when and what they answered. */
+export async function failingServices(db: Queryable, logger: Logger): Promise<{ name: string; error: string; at: Date }[]> {
   const failing = new Map<string, { name: string; error: string; at: Date }>();
-  for (const { provider, status, error, at } of last) {
+  for (const { provider, status, error, at } of await lastRuns(db)) {
     const name = status === 'failed' ? serviceBehind(provider, error ?? '') : null;
     if (name === null || at === null) continue;
     const known = failing.get(name);

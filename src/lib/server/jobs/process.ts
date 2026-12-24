@@ -52,6 +52,14 @@ export interface WorkerProcessEnv {
   PORT: number;
 }
 
+/** Throws what the parts of the worker failed with: the one failure as it is, or all of them together. */
+function throwFailures(settled: readonly PromiseSettledResult<void>[]): void {
+  const failures = settled.flatMap(result => (result.status === 'rejected' ? [result.reason as unknown] : []));
+  const [only] = failures;
+  if (failures.length === 1) throw only;
+  if (failures.length > 1) throw new AggregateError(failures, `${failures.length} parts of the worker failed`);
+}
+
 /**
  * The worker command: answers its health check, runs jobs and listeners as the app role until `stop` aborts, then
  * closes everything. When the job loop or a listener fails, the rest are stopped and the process fails with it.
@@ -82,10 +90,7 @@ export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, st
       halting('job loop', () => runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop: signal, clock, onHeartbeat: at => (lastHeartbeat = at) })),
       ...work.listeners.map((listen, index) => halting(`listener ${index + 1}`, () => listen(db, signal)))
     ]);
-    const failures = settled.flatMap(result => (result.status === 'rejected' ? [result.reason as unknown] : []));
-    const [only] = failures;
-    if (failures.length === 1) throw only;
-    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} parts of the worker failed`);
+    throwFailures(settled);
   };
   await closingAfter(
     env.DATABASE_URL,
