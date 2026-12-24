@@ -54,6 +54,8 @@ export async function startMailCatcher({ port = 0, host = '127.0.0.1', refuse = 
   const server = new SMTPServer({
     authOptional: true,
     disabledCommands: ['STARTTLS'],
+    // Looking up the name of this machine took 1.5 seconds a message on a Windows machine whose DNS did not answer.
+    disableReverseLookup: true,
     onAuth: (_auth, _session, done) => done(null, { user: 'test' }),
     onRcptTo: (address, _session, done) => (refuse(address.address) ? done(Object.assign(new Error('Mailbox unavailable'), { responseCode: 550 })) : done()),
     onData: (stream, session, done) => {
