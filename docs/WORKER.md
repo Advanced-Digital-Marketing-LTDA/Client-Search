@@ -14,7 +14,7 @@ The worker is a second process from the same Docker image as the web server. It 
 
 ## Setting it up in Coolify
 
-The **Set up Coolify** workflow adds it ([DEPLOYMENT.md](DEPLOYMENT.md#2-database-and-worker)): an application named `clientsearch-worker`, built from the same repository and branch as the web server, with the same variables and no domain. Its start command applies the migrations and then runs `node build/cli/worker.js`. A push to `main` deploys it together with the web server.
+The `worker` service of [`compose.yaml`](../compose.yaml) runs it beside the web server, from the same image and with the same variables ([DEPLOYMENT.md](DEPLOYMENT.md#2-app)). A push to `main` deploys both.
 
 Keep the image's health check. The worker answers `GET /healthz` on `PORT` with `ok` while its heartbeat is recent and 503 once it is not, so Coolify sees a stuck worker as unhealthy. Its log shows `Worker started` with the job kinds and schedules it runs.
 

@@ -5,23 +5,19 @@ ClientSearch uses one Postgres database in Coolify, reachable only on Coolify's 
 - **Owner** (`MIGRATION_DATABASE_URL`) owns the schema and runs migrations.
 - **App** (`DATABASE_URL`) is what the web server and worker use. It can read, insert, update and delete rows, and nothing else: it can't create, alter, drop or empty tables, and it can't read the migration history.
 
-Every connection uses TLS with the server's certificate checked (`sslmode=verify-full`).
+Every connection uses TLS with the server's certificate checked against Coolify's CA (`sslmode=verify-full`).
 
 ## Setup in Coolify
 
-The **Set up Coolify** workflow makes the database, both roles and the tables: [DEPLOYMENT.md](DEPLOYMENT.md#2-database-and-worker) says how to run it. The database gets a certificate of its own, which only the web server and the worker trust. It lasts ten years and is kept in the database's data folder, as `server.crt` and `server.key`.
+[DEPLOYMENT.md](DEPLOYMENT.md#1-database) says how to add the database and connect the app. The `setup` service of [`compose.yaml`](../compose.yaml) runs `db:setup` and `db:migrate` before each version starts.
 
-### A database made by hand
+## Connection URLs
 
-A [restore](DEPLOYMENT.md#6-restore) needs a new database:
+`compose.yaml` builds the three URLs itself. What connects without it, such as a [restore](DEPLOYMENT.md#6-restore), needs them written out, each ending in `?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt`, and the server's `/data/coolify/ssl/coolify-ca.crt` mounted read-only at that path:
 
-1. Create a PostgreSQL database, version 15 or later, in the same project as the app. Leave **Make it publicly available** off.
-2. Stop it, open **General**, set **SSL** to **Enabled** with mode `verify-full`, save and start it again ([Coolify: Database SSL](https://coolify.io/docs/databases/ssl)).
-3. What connects to it needs `/data/coolify/ssl/coolify-ca.crt` from the server at `/etc/ssl/certs/coolify-ca.crt`, read-only. In an application, mount it under **Persistent Storage**.
-4. Copy the database's **Internal URL**. Build three URLs from it, each ending in `?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt`:
-   - `DATABASE_SETUP_URL`: the Internal URL as it is (the superuser), with database `postgres`.
-   - `MIGRATION_DATABASE_URL`: role `clientsearch_owner`, a new random password of at least 24 letters and digits (for example `openssl rand -hex 32`), database `clientsearch`.
-   - `DATABASE_URL`: role `clientsearch_app`, another such password, database `clientsearch`.
+- `DATABASE_SETUP_URL`: the database's Internal URL as it is (the superuser), with database `postgres`.
+- `MIGRATION_DATABASE_URL`: role `clientsearch_owner`, a random password of at least 24 letters and digits (for example `openssl rand -hex 32`), database `clientsearch`.
+- `DATABASE_URL`: role `clientsearch_app`, another such password, database `clientsearch`.
 
 `npm run db:setup` creates both roles and the database and sets every privilege. It sends role passwords to Postgres only as SCRAM-SHA-256 verifiers, so they never appear in Postgres's own logs; it is safe to run again, and a rerun also sets the roles' passwords to the ones in the URLs.
 
@@ -29,7 +25,7 @@ The web server refuses to start if `DATABASE_URL` is missing, uses another TLS m
 
 ## Migrations
 
-The web server and the worker each apply them before they start. A lock lets one process migrate at a time; another waits up to a minute for it, and then fails.
+In Coolify the `setup` service applies them before the web server and the worker start. A lock lets one process migrate at a time; another waits up to a minute for it, and then fails.
 
 Migrations live in `drizzle/` and are generated from `src/lib/server/db/schema.ts` with `npm run db:generate -- --name <what_it_does>`. A migration is never edited, renamed or deleted once it exists; a correction is a new migration. `npm run db:migrate` fails and names any migration in the folder that the database has not applied as it is written now, such as one edited later or dated before the newest one applied.
 

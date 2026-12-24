@@ -20,8 +20,7 @@
     "db:setup": "node --env-file-if-exists=.env build/cli/setup-database.js",
     "db:migrate": "node --env-file-if-exists=.env build/cli/migrate.js",
     "retention": "node --env-file-if-exists=.env build/cli/retention.js",
-    "worker": "node --env-file-if-exists=.env build/cli/worker.js",
-    "provision": "node --env-file-if-exists=.env build/cli/provision.js"
+    "worker": "node --env-file-if-exists=.env build/cli/worker.js"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

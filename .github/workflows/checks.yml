@@ -240,6 +240,12 @@ jobs:
           docker logs clientsearch 2>&1 | grep -q '"msg":"Worker health check failed: no worker is running"' || { echo 'The stale heartbeat was not logged'; exit 1; }
           curl --fail --max-time 5 http://127.0.0.1:4330/healthz
           [ "$(docker inspect --format '{{.State.Health.Status}}' clientsearch)" = healthy ] || { echo 'The web container went unhealthy without a worker'; exit 1; }
+      - name: Stop a web server at once when no request is running, so a deploy keeps the site down for as short as it can
+        run: |
+          docker stop -t 10 clientsearch-hosted
+          status=$(docker inspect --format '{{.State.ExitCode}}' clientsearch-hosted)
+          [ "$status" = 0 ] || { echo "The web server exited with status $status"; exit 1; }
+          docker logs clientsearch-hosted 2>&1 | grep -q '"msg":"Database connections closed"' || { echo 'The web server did not close its database connections'; exit 1; }
       - name: Keep the Android build's libraries from one run to the next
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:

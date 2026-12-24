@@ -1,6 +1,6 @@
 # Deployment
 
-How to put ClientSearch online on a server with [Coolify](https://coolify.io/docs), and keep its data safe. It takes four parts in one Coolify project: the web server, a Postgres database, the worker, and a storage bucket outside the server for backups. You add the web server, and a workflow makes the database and the worker. The web server and the worker are the same Docker image, started differently.
+How to put ClientSearch online on a server with [Coolify](https://coolify.io/docs), and keep its data safe. It takes a Postgres database and the app in one Coolify project, and a storage bucket outside the server for backups. The app is one Compose file, which runs the web server and the worker from the same Docker image.
 
 ## Before you start
 
@@ -9,35 +9,29 @@ How to put ClientSearch online on a server with [Coolify](https://coolify.io/doc
 - The details of the company that runs this server, in `src/lib/server/company.ts`: replace them with your own when you host a copy yourself. The privacy policy and terms name them, and the server refuses to start with one missing.
 - On the hosted service, Stripe set up as [BILLING.md](BILLING.md#set-up-stripe) says: the prices with their lookup keys, the customer portal, and the webhook with its events. A server with `DEPLOYMENT_MODE=self-hosted` needs no Stripe.
 
-## 1. Web server
+## 1. Database
 
-1. Add an application from this repository's `main` branch with the **Dockerfile** build pack. Set **Ports Exposes** to `3000` and the domain to the `https://` address in `ORIGIN`.
-2. Under **Advanced**, **Build**, set **Source commit availability** to **Available during build**. The image is not built without its commit ([Coolify: Dockerfile](https://coolify.io/docs/applications/build-packs/dockerfile)).
-3. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md), without the three database URLs: the next part sets those. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
+1. In the project, add a **PostgreSQL** resource. Leave **Make it publicly available** off.
+2. Under **General**, set **SSL** to **Enabled** with mode `verify-full`, save and start it ([Coolify: Database SSL](https://coolify.io/docs/databases/ssl)).
 
-There is no need to deploy it yet.
+It is a resource of its own, so a push to the repository never stops, changes or replaces it.
 
-## 2. Database and worker
+## 2. App
 
-The **Set up Coolify** workflow makes both through Coolify's API and connects them:
+[`compose.yaml`](../compose.yaml) runs the web server and the worker. Before them it runs `setup`, which makes the database's roles, applies new migrations and ends.
 
-1. In Coolify, open **Settings**, **Advanced** and turn on **API access**. The dashboard needs an `https://` address, since the token must not travel in the clear.
-2. Under **API Tokens**, make a token with the permissions `read`, `read:sensitive`, `write`, `deploy` and `delete`, for the team that owns the web server.
-3. In this repository on GitHub, under **Settings**, **Secrets and variables**, **Actions**, add the variable `COOLIFY_URL`, the dashboard's address with no path, and the secret `COOLIFY_TOKEN`.
-4. Under **Actions**, open **Set up Coolify** and press **Run workflow** on `main`.
-5. When it is green, delete the token in Coolify and the secret in GitHub. Nothing uses them afterwards.
+1. Add an application from this repository's `main` branch with the **Docker Compose** build pack, and set **Docker Compose Location** to `/compose.yaml`. In an application that has another build pack, change it: the variables stay.
+2. Set the domain of `web` to the `https://` address in `ORIGIN`, with the port after it, such as `https://app.clientsearch.example:3000`. The port tells Coolify where the web server listens; visitors never type it. The other two services get no domain.
+3. Under **Advanced**, **Build**, set **Source commit availability** to **Available during build**. The image is not built without its commit.
+4. Set two variables from the database's page: `DATABASE_HOST`, the part of its **Internal URL** between `@` and `:5432`, and `DATABASE_PASSWORD`, its password.
+5. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md). The worker gets them too. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
+6. Deploy.
 
-It creates the database `clientsearch-db` beside the web server, with no public port and TLS only. It gives the web server its connection, deploys it so that its first start makes the roles and the tables, and then deletes the superuser's connection from its variables. The container of that first start keeps it in its Docker settings until the next deploy. Last, it adds the worker, `clientsearch-worker`, as a copy of the web server with its own start command. Each is healthy before the next begins.
-
-Running it again leaves what already runs as it is, and finishes what an earlier run did not. It stops before changing anything when the web server or a worker already points to a database elsewhere.
-
-When the web server's log says `The server does not support SSL connections`, the database was cut off during its very first start, before it had its certificate. It holds no data yet: delete `clientsearch-db` in Coolify and run the workflow again. It makes a new database and replaces the old one's connection and certificate.
+Coolify makes the passwords of the two roles itself, `SERVICE_PASSWORD_64_OWNER` and `SERVICE_PASSWORD_64_APP`. The web server and the worker connect as the app role alone.
 
 ## 3. Each push
 
-A push to `main` deploys the web server and the worker. The database is a resource of its own, so its container and its data stay as they are. Each of the two applies the new migrations before it starts, one at a time: whichever comes second waits for the first. When a migration fails the new container never gets healthy, so Coolify removes it and the version before goes on serving ([Coolify: Rolling updates](https://coolify.io/docs/applications/deployments/rolling-updates)). Leave Coolify's **Pre-deployment command** empty: it runs in the old container, which does not have the new migrations, and is skipped on the first deploy.
-
-A variable that both read, such as a provider's key, has to be changed on both: **Server settings** in the app shows where they differ.
+A push to `main` deploys the web server and the worker. Coolify builds the new version, stops the old one and then starts the new one, so the site is down for some seconds. When a migration fails, neither starts: the log of `setup` says why, and the site stays down until a version whose migrations work is deployed.
 
 ## 4. Check each deploy
 
@@ -87,7 +81,7 @@ A restore must delete again the accounts deleted since the backup, also when the
 
 Coolify's **Import backup** button makes the superuser the owner of every table. ClientSearch then cannot read its data or apply migrations. Restore as the owner role instead, which gives both roles their privileges again.
 
-Setup and migrations run in a container of their own, so they work while the web server is stopped and never touch its database. On the server, write the new database's three URLs to a file `restore.env`, one `NAME=value` a line with no quotes: `DATABASE_SETUP_URL` from its Internal URL, `MIGRATION_DATABASE_URL` and `DATABASE_URL`, built as [DATABASE.md](DATABASE.md#a-database-made-by-hand), step 4, says. Then, with the web server's image (`docker images`) and the network of the new database (`docker inspect`), define:
+Setup and migrations run in a container of their own, so they work while the web server is stopped and never touch its database. On the server, write the new database's three URLs to a file `restore.env`, one `NAME=value` a line with no quotes: `DATABASE_SETUP_URL` from its Internal URL, `MIGRATION_DATABASE_URL` and `DATABASE_URL`, built as [DATABASE.md](DATABASE.md#connection-urls) says. Then, with the web server's image (`docker images`) and the network of the new database (`docker inspect`), define:
 
 ```sh
 chmod 600 restore.env
@@ -99,7 +93,7 @@ clientsearch() {
 
 ### Restore into a new database
 
-1. In Coolify, make a new database as in [DATABASE.md](DATABASE.md#a-database-made-by-hand), steps 1 to 3, of the same Postgres version, and write `restore.env` for it.
+1. In Coolify, make a new database as in [step 1](#1-database), of the same Postgres version, and write `restore.env` for it.
 2. Run `clientsearch setup-database`, which makes its roles.
 3. Download the backup from the bucket to the server, and load it with the new database's container name:
 
@@ -169,7 +163,7 @@ A backup that was never restored is not known to work. Before launch and every t
    ```
 
    Tell those users that they can share the reports again with a new link.
-7. Mount Coolify's CA file in the web server and the worker ([DATABASE.md](DATABASE.md#a-database-made-by-hand), step 3), point their URLs at the new database, deploy the web server and then the worker, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
+7. Set the app's `DATABASE_HOST` and `DATABASE_PASSWORD` to those of the new database, deploy, and go through [the checks](#4-check-each-deploy). Delete `restore.env` and the downloaded file.
 8. Give the new database its own [backup schedule](#5-backups), and put its container's name in the script that lists deleted accounts. Until you do, it has neither.
 9. On the hosted service, go through Stripe from the backup's time on:
    - Under Developers, Webhooks, send these events again: `invoice.paid`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded` and `charge.dispute.closed`. Customers the backup knows get their months back, and what was refunded is taken back again.

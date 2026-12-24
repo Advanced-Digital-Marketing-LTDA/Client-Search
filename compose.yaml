@@ -1,0 +1,52 @@
+# Runs ClientSearch in Coolify beside a PostgreSQL database that Coolify runs as a resource of its own, so a push deploys
+# these containers and never the database. docs/DEPLOYMENT.md says how to add both.
+x-app: &app
+  build:
+    context: .
+    args:
+      # Named only: Coolify would keep a ${...} here as a variable of its own, which hides the real commit.
+      - SOURCE_COMMIT
+  init: true
+  networks: [default, coolify]
+  volumes:
+    - /data/coolify/ssl/coolify-ca.crt:/etc/ssl/certs/coolify-ca.crt:ro
+
+# Coolify gives every variable to every service, and fills in one left empty here. What runs all the time gets the app
+# role's connection, and a word in place of what would let it change the tables.
+x-server: &server
+  <<: *app
+  restart: unless-stopped
+  stop_grace_period: 30s
+  depends_on:
+    setup:
+      condition: service_completed_successfully
+  environment:
+    DATABASE_URL: &app-url postgres://clientsearch_app:${SERVICE_PASSWORD_64_APP}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
+    DATABASE_PASSWORD: withheld
+    DATABASE_SETUP_URL: withheld
+    MIGRATION_DATABASE_URL: withheld
+    SERVICE_PASSWORD_64_OWNER: withheld
+
+services:
+  # Makes the roles, the database and the tables, applies new migrations, and ends.
+  setup:
+    <<: *app
+    command: sh -c 'node build/cli/setup-database.js && node build/cli/migrate.js'
+    restart: 'no'
+    healthcheck:
+      disable: true
+    environment:
+      DATABASE_URL: *app-url
+      DATABASE_SETUP_URL: postgres://postgres:${DATABASE_PASSWORD:?}@${DATABASE_HOST:?}:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
+      MIGRATION_DATABASE_URL: postgres://clientsearch_owner:${SERVICE_PASSWORD_64_OWNER}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
+  web:
+    <<: *server
+    expose: ['3000']
+  worker:
+    <<: *server
+    command: node build/cli/worker.js
+
+networks:
+  # Where Coolify's databases and its proxy are.
+  coolify:
+    external: true

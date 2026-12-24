@@ -32,3 +32,9 @@ export function webDatabase(): Connection {
   if (!current) throw new Error('The web database was used before the server connected it');
   return current;
 }
+
+/** Closes the pool once running queries are done. An open connection, even an idle one, keeps the process from ending. */
+export async function closeWebDatabase(logger: Logger): Promise<void> {
+  await webDatabase().pool.end();
+  logger.info('Database connections closed');
+}
