@@ -26,7 +26,9 @@ test('the communities finds come from show their rules, the replies made there a
   await page.reload();
   const spas = page.getByRole('region', { name: 'r/spas' });
   const other = spas.getByLabel('Ordinary interactions before each sales reply in r/spas');
-  await other.evaluate(input => input.removeAttribute('max'));
+  await other.evaluate(input => {
+    input.removeAttribute('max');
+  });
   await other.fill('51');
   await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
   await expect(page.getByRole('alert')).toHaveText('Use a whole number from 1 to 50.');
@@ -44,7 +46,9 @@ test('the communities finds come from show their rules, the replies made there a
   await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => {
     input.value = 'spas';
   });
-  await other.evaluate(input => input.removeAttribute('max'));
+  await other.evaluate(input => {
+    input.removeAttribute('max');
+  });
   await other.fill('51');
   await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
   await expect(page.getByRole('alert')).toHaveText('Pick a community from the list. Use a whole number from 1 to 50.');
