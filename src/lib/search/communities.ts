@@ -53,9 +53,8 @@ export function communityKey({ url: link, site }: { url: string; site: string })
   const url = new URL(link);
   for (const { domain, start } of GROUPED) {
     if (!isOn(url, domain) || !url.pathname.startsWith(start)) continue;
-    const [group] = url.pathname.slice(start.length).split('/');
     // The sites take a group's name in any case.
-    const name = group!.toLowerCase();
+    const name = url.pathname.slice(start.length).replace(/\/.*/, '').toLowerCase();
     return GROUP_NAME.test(name) ? `${domain}${start}${name}` : null;
   }
   const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));

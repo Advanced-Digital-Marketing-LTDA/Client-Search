@@ -5,7 +5,7 @@
   import type { DoneFields } from '#lib/server/actions.js';
 
   interface Props {
-    find: { action: (DoneFields & { doneAt: Date }) | null; final: boolean; forClient: string | null };
+    find: { action: (DoneFields & { doneAt: Date }) | null; reportedAs: string | null; forClient: string | null };
     clients: { id: string; name: string }[];
     now: Date;
     /** What a refused save typed, when the page itself was loaded with the refusal. */
@@ -35,8 +35,8 @@
   {:else}
     <p class="muted">Once you commented, bid or wrote to them, record it here.</p>
   {/if}
-  {#if find.final}
-    <p class="muted">It is in the final report of {clientName}, so it stays as it is.</p>
+  {#if find.reportedAs !== null}
+    <p class="muted">It is in the final report of {find.reportedAs}, so it stays as it is.</p>
   {:else}
     <form method="POST" action="?/done" class="stack" {@attach submitted}>
       <label>

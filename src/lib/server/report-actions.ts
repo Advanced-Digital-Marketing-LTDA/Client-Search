@@ -11,16 +11,19 @@ type Event = Pick<RequestEvent, 'locals' | 'params'>;
 /** The month in the path. One that is not a month can have no report, so it is a 404. */
 function pathMonth(event: Event): string {
   const month = reportMonth.safeParse(event.params.month);
-  if (!month.success) httpError(event.locals, 404, 'Not Found');
-  return month.data;
+  if (month.success) return month.data;
+  event.locals.log.warn({ month: event.params.month, why: 'the address names no month' }, 'Report not shown');
+  httpError(event.locals, 404, 'Not Found');
 }
 
 /** The report the path names, of a client of the signed-in user's own workspace; a 404 when there is none. */
 export async function ownReport(event: Event) {
   const workspace = await clientWorkspace(event);
-  const report = await reportOf(webDatabase().db, event.locals.log, { workspaceId: workspace.id, clientId: pathId(event), month: pathMonth(event) });
-  if (!report) httpError(event.locals, 404, 'Not Found');
-  return report;
+  const asked = { workspaceId: workspace.id, clientId: pathId(event), month: pathMonth(event) };
+  const report = await reportOf(webDatabase().db, event.locals.log, asked);
+  if (report) return report;
+  event.locals.log.warn({ ...asked, why: 'the client is not there, or nothing was done for it that month' }, 'Report not shown');
+  httpError(event.locals, 404, 'Not Found');
 }
 
 /** Turns the link that shares the path's report on or off. */

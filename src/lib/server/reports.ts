@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, count, desc, eq, isNotNull, lt, min, not, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNotNull, lt, not, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { communityKey, communityOf } from '../search/communities.js';
@@ -18,29 +18,33 @@ const firstOf = (month: string) => `${month}-01`;
 const monthOf = (day: string) => day.slice(0, 7);
 
 /** The first day of the month an action was done in. */
-const monthStart = sql<string>`date_trunc('month', ${actions.day})::date::text`;
+const monthStart = sql<string>`date_trunc('month', ${actions.day})::date`;
 
-/** Whether an action is in a client's report. Its table must be `actions`. */
-export const inReport = sql<boolean>`exists (select 1 from ${clientReports} where ${clientReports.clientId} = ${actions.clientId} and ${clientReports.month} = date_trunc('month', ${actions.day})::date)`;
+/** Joins an action to the client's report it is in. */
+export const ofReport = and(eq(clientReports.clientId, actions.clientId), eq(clientReports.month, monthStart));
 
-/** Whether the report that holds what was done for this client on this day is made. */
-export async function isFinal(db: Queryable, { clientId, day }: { clientId: string | null; day: string | null }): Promise<boolean> {
-  if (clientId === null || day === null) return false;
+/** Whether an action is in a client's report. */
+export const inReport = sql<boolean>`exists (select 1 from ${clientReports} where ${ofReport})`;
+
+/** Whether the report that holds what was done is made; never for nothing, or for no client. */
+export async function isFinal(db: Queryable, action: { clientId: string | null; day: string | null } | undefined): Promise<boolean> {
+  if (!action?.clientId || !action.day) return false;
+  const { clientId, day } = action;
   return (await db.$count(clientReports, and(eq(clientReports.clientId, clientId), eq(clientReports.month, firstOf(monthOf(day)))))) > 0;
 }
 
 /** Makes a client's reports that are due, and returns their months. */
-async function makeReportsOf(db: Queryable, { workspaceId, clientId }: { workspaceId: string; clientId: string }, now: Date): Promise<string[]> {
+function makeReportsOf(db: Queryable, { workspaceId, clientId }: { workspaceId: string; clientId: string }, now: Date): Promise<string[]> {
   return db.transaction(async tx => {
     // Waits for the changes being made to what was done, which hold their workspace, and for the client being deleted, and keeps later ones waiting.
     await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
     const [client] = await tx.select({ name: clients.name, timeZone: clients.timeZone }).from(clients).where(eq(clients.id, clientId)).for('key share');
     if (!client) return [];
     const months = await tx
-      .selectDistinct({ month: monthStart })
+      .selectDistinct({ month: sql<string>`${monthStart}::text` })
       .from(actions)
       .where(and(eq(actions.clientId, clientId), lt(actions.day, firstOf(monthOf(dayAt(now, client.timeZone)))), not(inReport)))
-      .orderBy(monthStart);
+      .orderBy(sql`${monthStart}::text`);
     if (months.length === 0) return [];
     const ratios = Object.fromEntries((await tx.select({ id: communities.id, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId))).map(({ id, ratio }) => [id, ratio]));
     await tx.insert(clientReports).values(months.map(({ month }) => ({ clientId, month, clientName: client.name, ratios })));
@@ -55,16 +59,16 @@ async function makeReportsOf(db: Queryable, { workspaceId, clientId }: { workspa
  */
 export async function makeReports(db: Queryable, logger: Logger, now: Date, signal: AbortSignal): Promise<number> {
   const open = await db
-    .select({ workspaceId: clients.workspaceId, clientId: clients.id, timeZone: clients.timeZone, oldest: min(actions.day) })
+    .select({ workspaceId: clients.workspaceId, clientId: clients.id, timeZone: clients.timeZone, oldest: sql<string>`min(${actions.day})::text` })
     .from(actions)
     .innerJoin(clients, eq(clients.id, actions.clientId))
-    .where(not(inReport))
+    .where(and(isNotNull(actions.day), not(inReport)))
     .groupBy(clients.id)
     .orderBy(asc(clients.id));
   let made = 0;
   await eachAlone(logger, 'make the reports of a client', open, signal, async ({ oldest, ...client }) => {
     // The app works out where a client's month ends, as it does the day of what was done: the database does not know every zone by the name the app does.
-    if (oldest! >= firstOf(monthOf(dayAt(now, client.timeZone)))) return;
+    if (oldest >= firstOf(monthOf(dayAt(now, client.timeZone)))) return;
     const months = await makeReportsOf(db, client, now);
     for (const month of months) logger.debug({ clientId: client.clientId, month }, 'Client report made');
     made += months.length;
@@ -86,7 +90,7 @@ export async function monthsOf(db: Queryable, logger: Logger, clientId: string):
   const rows = await db
     .select({ month, ...counted, final: sql<boolean>`bool_or(${isNotNull(clientReports.month)})` })
     .from(actions)
-    .leftJoin(clientReports, and(eq(clientReports.clientId, actions.clientId), sql`${clientReports.month} = date_trunc('month', ${actions.day})::date`))
+    .leftJoin(clientReports, ofReport)
     .where(and(eq(actions.clientId, clientId), isNotNull(actions.day)))
     .groupBy(month)
     .orderBy(desc(month));
@@ -143,7 +147,7 @@ function siteName(link: string): string {
 
 /** What was done for a client in a month, in order, and in which communities; `ratios` are those kept with a final report, and undefined takes the ones set now. */
 async function doneIn(db: Queryable, clientId: string, month: string, ratios: Record<string, number> | null | undefined): Promise<Pick<Report, 'actions' | 'communities'>> {
-  const inMonth = and(eq(actions.clientId, clientId), sql`date_trunc('month', ${actions.day})::date = ${firstOf(month)}`);
+  const inMonth = and(eq(actions.clientId, clientId), eq(monthStart, firstOf(month)));
   // Drizzle takes a joined row whose first field is null for one that is not there, so a field that never is comes first.
   const rows = await db
     .select({ id: actions.id, day: sql<string>`${actions.day}`, type: actions.type, ownUrl: actions.ownUrl, find: { url: finds.url, site: finds.site, title: finds.title }, scored: findScores.summary, post: { url: communityPosts.url, title: communityPosts.title, summary: communityPosts.summary } })
