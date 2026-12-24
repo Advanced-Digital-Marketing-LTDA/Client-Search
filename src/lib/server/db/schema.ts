@@ -124,13 +124,15 @@ export const workspaceFinds = pgTable(
     /** The search that brought the find to this workspace first; null once that search is deleted. */
     searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
     /** The community the post is in; null for one in none. */
-    communityId: uuid('community_id').references(() => communities.id, { onDelete: 'set null' }),
+    communityId: uuid('community_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     index('workspace_finds_find_id_idx').on(table.findId),
+    // Its migration lets go of the community alone, which this cannot say: the workspace stays.
+    foreignKey({ name: 'workspace_finds_community_fk', columns: [table.workspaceId, table.communityId], foreignColumns: [communities.workspaceId, communities.id] }).onDelete('set null'),
     index('workspace_finds_community_id_idx').on(table.communityId),
     index('workspace_finds_search_id_idx').on(table.searchId, table.createdAt),
     index('workspace_finds_saved_idx').on(table.workspaceId, table.savedAt).where(sql`${table.savedAt} is not null`),

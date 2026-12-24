@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { deleteClient, saveClient, type OwnClient } from './clients.js';
 import { single } from './db/rows.js';
-import { actions, clientDays, clients, clientTasks, MOST_TASKS, notifications, searches, workspaceFinds, workspaces } from './db/schema.js';
+import { actions, clientDays, clients, clientTasks, communities, MOST_TASKS, notifications, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { newOwner } from './testing/alerts.js';
 import { appConnection } from './testing/database.js';
 import { newFind } from './testing/finds.js';
@@ -112,5 +112,18 @@ describe('the database', () => {
     await db.delete(clients).where(eq(clients.id, own));
     for (const table of [searches, notifications, actions]) expect(await db.select({ workspaceId: table.workspaceId, clientId: table.clientId }).from(table).where(eq(table.workspaceId, workspaceId))).toEqual([{ workspaceId, clientId: null }]);
     expect(await db.$count(clientTasks, eq(clientTasks.workspaceId, workspaceId))).toBe(0);
+  });
+
+  it('refuses another workspace’s community for a find, and lets go of a deleted one without losing the find', async () => {
+    const [mine, theirs] = [await newOwner(db), await newOwner(db)];
+    const { workspaceId } = mine;
+    const join = async (of: string) => single(await db.insert(communities).values({ workspaceId: of, key: 'x.com', ratio: 5 }).returning({ id: communities.id })).id;
+    const own = await join(workspaceId);
+    const { id: findId } = await newFind(db);
+    const add = (communityId: string) => db.insert(workspaceFinds).values({ workspaceId, findId, communityId });
+    await expect(add(await join(theirs.workspaceId))).rejects.toMatchObject(refusal('workspace_finds_community_fk'));
+    await add(own);
+    await db.delete(communities).where(eq(communities.id, own));
+    expect(await db.select({ findId: workspaceFinds.findId, communityId: workspaceFinds.communityId }).from(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId))).toEqual([{ findId, communityId: null }]);
   });
 });

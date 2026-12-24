@@ -267,6 +267,13 @@
       "when": 1798058704738,
       "tag": "0037_client_workspace",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798074700680,
+      "tag": "0038_community_workspace",
+      "breakpoints": true
     }
   ]
 }
