@@ -74,6 +74,8 @@ export interface CoolifyStandIn {
 const without = <Key extends string>(source: object, ...keys: Key[]) => Object.fromEntries(Object.entries(source).filter(([key]) => !keys.includes(key as Key)));
 const newVariable = (key: string, value: string | null, preview: boolean, flags: Pick<Variable, 'is_buildtime' | 'is_runtime'>): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, ...flags });
 
+const isFile = (file: Record<string, unknown>): file is Record<string, unknown> & StoredFile => [file.mount_path, file.content, file.fs_path ?? ''].every(value => typeof value === 'string');
+
 function newApplication(settings: Partial<TestApplication>, variables: Record<string, string | null>): TestApplication {
   const flags = { is_buildtime: true, is_runtime: true };
   return {
@@ -99,13 +101,8 @@ function newDatabase(settings: Partial<TestDatabase>): TestDatabase {
   return { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: urlFor(`postgres://${uuid}:5432`, 'postgres', randomUUID(), 'postgres'), files: [], starts: 0, created: {}, ...settings };
 }
 
-/**
- * A real HTTP server on this machine that keeps applications and databases the way Coolify 4.7 does, for the calls the
- * setup makes: a new variable gets a copy for previews, a clone takes over variables, files and start options, and a
- * resource takes a few looks to start.
- */
-export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
-  const deployments = new Map<string, { app: TestApplication; looks: number; end: string }>();
+/** Resources take a few looks to start, and then have the status that `startsAs` gives. */
+function trackStarts(startsAs: () => string) {
   const waking = new Map<TestApplication | TestDatabase, number>();
 
   /** The status of a resource: `starting` for the first look after it was started. */
@@ -115,7 +112,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     if (looks > 0) waking.set(resource, looks - 1);
     else {
       waking.delete(resource);
-      resource.status = standIn.startsAs;
+      resource.status = startsAs();
     }
     return resource.status;
   };
@@ -124,6 +121,37 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     resource.status = 'running:starting';
     waking.set(resource, 1);
   };
+  return { shown, wake };
+}
+
+/** Answers requests on a free port of this machine with what `replyTo` makes of them and their JSON body. */
+async function listen(replyTo: (request: IncomingMessage, body: Call['body']) => Reply): Promise<Pick<CoolifyStandIn, 'origin' | 'close'>> {
+  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const { status = 200, body } = replyTo(request, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Call['body']);
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => new Promise((resolve, reject) => server.close(err => (err ? reject(err) : resolve())))
+  };
+}
+
+/**
+ * A real HTTP server on this machine that keeps applications and databases the way Coolify 4.7 does, for the calls the
+ * setup makes: a new variable gets a copy for previews, a clone takes over variables, files and start options, and a
+ * resource takes a few looks to start.
+ */
+export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
+  const deployments = new Map<string, { app: TestApplication; looks: number; end: string }>();
+  const { shown, wake } = trackStarts(() => standIn.startsAs);
 
   function setVariables(app: TestApplication, data: { key: string; value: string; is_buildtime: boolean; is_runtime: boolean }[]): void {
     for (const { key, value, is_buildtime, is_runtime } of data) {
@@ -180,8 +208,9 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     [/^GET \/(applications|databases)\/([^/]+)$/, (_call, kind, uuid) => ({ body: shown(kind === 'applications' ? appAt(uuid!) : databaseAt(uuid!)) })],
     [/^GET \/(applications|databases)\/([^/]+)\/storages$/, (_call, kind, uuid) => ({ body: { persistent_storages: [], file_storages: filesOf(kind!, uuid!) } })],
     [/^POST \/(applications|databases)\/([^/]+)\/storages$/, ({ body }, kind, uuid) => {
-      if (body.type !== 'file') return { status: 422, body: { message: 'Validation failed.' } };
-      filesOf(kind!, uuid!).push({ mount_path: String(body.mount_path), content: String(body.content), ...(body.fs_path === undefined ? {} : { fs_path: String(body.fs_path) }) });
+      const { type, ...file } = body;
+      if (type !== 'file' || !isFile(file)) return { status: 422, body: { message: 'Validation failed.' } };
+      filesOf(kind!, uuid!).push(file);
       return { status: 201, body };
     }],
     [/^GET \/applications\/([^/]+)\/envs$/, (_call, uuid) => ({ body: appAt(uuid!).envs })],
@@ -224,21 +253,9 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
     return handle({ method: request.method!, path: request.url!, body }, ...pattern.exec(name)!.slice(1));
   }
 
-  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
-    const chunks: Buffer[] = [];
-    request.on('data', (chunk: Buffer) => chunks.push(chunk));
-    request.on('end', () => {
-      const { status = 200, body } = replyTo(request, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Call['body']);
-      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-    });
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-
+  const { origin, close } = await listen(replyTo);
   const standIn: CoolifyStandIn = {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    origin,
     applications: [],
     databases: [],
     changes: [],
@@ -256,7 +273,7 @@ export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
       standIn.databases.push(made);
       return made;
     },
-    close: () => new Promise((resolve, reject) => server.close(err => (err ? reject(err) : resolve())))
+    close
   };
   return standIn;
 }

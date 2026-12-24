@@ -120,7 +120,8 @@ describe('provision', () => {
       expectConnected(web, web, step);
       expectConnected(worker(), web, step);
     }
-  });
+    // Two runs for each step take over 5 s on Windows.
+  }, 30_000);
 
   it('keeps the connection of the live app out of previews, which would migrate its database', async () => {
     const web = coolify.addApplication({}, { DATABASE_URL: LOCAL, SMTP_URL: 'smtps://mail.example' });
