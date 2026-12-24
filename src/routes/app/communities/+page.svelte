@@ -5,8 +5,10 @@
   let { data, form } = $props();
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
-  /** The community whose ratio the last save was refused for. */
-  const refused = $derived(form?.errors?.ratio ? form.values?.community : undefined);
+  /** The listed community whose ratio the last save was refused for. */
+  const refused = $derived(form?.errors?.ratio ? data.communities.find(({ id }) => id === form.values?.community)?.id : undefined);
+  /** What was wrong with the last save, unless it shows at its community. */
+  const problems = $derived(form?.errors && !refused ? Object.values(form.errors).join(' ') : '');
   const repliesText = (replies: number) => `${replies.toLocaleString('en')} sales ${replies === 1 ? 'reply' : 'replies'}`;
 </script>
 
@@ -16,7 +18,7 @@
   <p><a href="/app">Back to your finds</a></p>
   <h1>Your communities</h1>
   <p>The subreddits, groups and social sites your finds come from. People there welcome those who take part, so read each one’s rules and join its ordinary talk before you reply to sell.</p>
-  {#if form?.errors && !form.errors.ratio}<p class="error" role="alert">{form.errors.form ?? form.errors.community}</p>{/if}
+  {#if problems}<p class="error" role="alert">{problems}</p>{/if}
   <BrokenForm error={broken} />
   <section class="card stack" aria-labelledby="stealth-title">
     <h2 id="stealth-title">Stealth mode is {data.stealth ? 'on' : 'off'}</h2>
@@ -38,8 +40,8 @@
       <form method="POST" action="?/ratio" class="actions" {@attach submitting(on => (busy = on), error => (broken = error))}>
         <input type="hidden" name="community" value={community.id} />
         <label>
-          Ordinary interactions before each sales reply in {community.name}
-          <input name="ratio" type="number" min="1" max={data.mostOrdinary} required value={refused === community.id ? form?.values?.ratio : community.ratio} aria-invalid={refused === community.id ? 'true' : undefined} aria-describedby={refused === community.id ? 'ratio-error' : undefined} />
+          Ordinary interactions before each sales reply in {community.name}, 1 to {data.mostOrdinary}
+          <input name="ratio" type="number" inputmode="numeric" min="1" max={data.mostOrdinary} step="1" required value={refused === community.id ? form?.values?.ratio : community.ratio} aria-invalid={refused === community.id ? 'true' : undefined} aria-describedby={refused === community.id ? 'ratio-error' : undefined} />
         </label>
         <button disabled={busy} aria-label="Save the number for {community.name}">Save</button>
       </form>
