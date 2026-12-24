@@ -109,6 +109,16 @@ describe('findLink', () => {
     expect(new Set([post.urlHash, ...others]).size).toBe(7);
   });
 
+  it('stores two Instagram posts as one only when their codes are the same', async () => {
+    const code = fc.stringMatching(/^[A-Za-z0-9_-]{1,11}$/);
+    // Codes that start alike, as those of posts made close together do.
+    const codes = fc.tuple(code, code, code).map(([start, one, other]) => [`${start}-${one}`, `${start}-${other}`] as const);
+    const form = fc.constantFrom('p/', 'reel/', 'ana.pools/p/', 'ana.pools/reel/');
+    const linkTo = (kind: string, post: string) => findLink(`https://www.instagram.com/${kind}${post}/`).urlHash;
+    await fc.assert(fc.property(codes, form, form, ([one, other], first, second) => expect(linkTo(first, one) === linkTo(second, other)).toBe(one === other)));
+    await fc.assert(fc.property(code, form, form, (post, first, second) => expect(linkTo(first, post)).toBe(linkTo(second, post))));
+  });
+
   it('keeps apart posts on other paths, sites and query values', () => {
     const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
     expect(new Set(hashes).size).toBe(hashes.length);

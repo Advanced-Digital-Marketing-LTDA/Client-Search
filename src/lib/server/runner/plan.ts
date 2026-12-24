@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { normalPhrase, sortedUnique } from '../../search/phrases.js';
-import { onFilter, type SiteId } from '../../search/sites.js';
+import { siteOf, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 
 const MINUTE_MS = 60_000;
@@ -102,7 +102,6 @@ const TRACKING = /^(?:utm_.*|fbclid|gclid|igsh|igshid|mc_cid|mc_eid)$/i;
 
 /** An Instagram post or reel by its code, which its link may give after its user's name and as either kind. */
 const INSTAGRAM_POST = /^\/(?:[^/]+\/)?(?:p|reel)\/([^/]+)/;
-const INSTAGRAM = { domain: 'instagram.com', path: null };
 
 /**
  * A link as finds keep it: without its fragment or tracking parameters, the rest sorted. Its hash also ignores a
@@ -118,7 +117,7 @@ export function findLink(link: string): { url: string; urlHash: string } {
 }
 
 function linkKey(url: URL): string {
-  const code = onFilter(url, INSTAGRAM) ? INSTAGRAM_POST.exec(url.pathname)?.[1] : undefined;
+  const code = siteOf(url, ['instagram']) ? INSTAGRAM_POST.exec(url.pathname)?.[1] : undefined;
   if (code !== undefined) return `instagram.com/p/${code}`;
   const host = url.hostname.replace(/^www\./, '');
   const port = url.port ? `:${url.port}` : '';
