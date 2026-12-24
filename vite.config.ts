@@ -34,7 +34,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globalSetup: ['src/lib/server/testing/global-setup.ts'],
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/.stryker-tmp/**']
   }
 });

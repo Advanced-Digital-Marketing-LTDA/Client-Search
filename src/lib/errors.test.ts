@@ -22,12 +22,12 @@ describe('levelForStatus', () => {
 });
 
 describe('statusOf', () => {
-  it('reads the status SvelteKit attaches to framework and validation errors', () => {
+  it('reads the status SvelteKit attaches to app, framework and validation errors', () => {
+    expect(statusOf('app', { status: 503, message: 'x' })).toBe(503);
     expect(statusOf('framework', { status: 404, message: 'Not Found' })).toBe(404);
     expect(statusOf('validation', { status: 400, message: 'Bad Request' })).toBe(400);
   });
-  it('has no status for app error bodies or unknown errors', () => {
-    expect(statusOf('app', { status: 403, message: 'x' })).toBeUndefined();
+  it('has no status for unknown errors, whatever they carry', () => {
     expect(statusOf('unknown', { status: 404 })).toBeUndefined();
   });
   it('has no status when the error carries no numeric status', () => {
