@@ -616,7 +616,7 @@ function creditsOfRun(provider: SearchProviderId, { run, scored, calls, postsFet
 
 /** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */
 async function chargeRun(tx: Queryable, results: Results, { staying, searches: existing }: Awaited<ReturnType<typeof stillOurs>>): Promise<number> {
-  const { now, run, query: { provider }, calls, postsFetched } = results;
+  const { logger, now, run, query: { provider }, calls, postsFetched } = results;
   if (isFreeSource(provider)) return 0;
   const credits = creditsOfRun(provider, results);
   for (const recipient of staying) {
@@ -625,6 +625,7 @@ async function chargeRun(tx: Queryable, results: Results, { staying, searches: e
     const used = { calls, postsFetched, credits: charge };
     await countUsage(tx, recipient.workspaceId, provider, used, now);
     if (existing.has(recipient.searchId)) await countSearchUsage(tx, recipient.searchId, used, now);
+    else logger.info({ runId: run.id, workspaceId: recipient.workspaceId, searchId: recipient.searchId }, 'Run counted on its workspace alone: its search was deleted meanwhile');
   }
   return credits;
 }

@@ -4,13 +4,17 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { REPLY_HOLD } from './billing/credits.js';
 import { creditEntries, searches, searchUsageDays, usageDays } from './db/schema.js';
 import { FREQUENCIES, FREQUENCY_MS } from './runner/plan.js';
+import { countUsage } from './runner/runs.js';
 import { appConnection } from './testing/database.js';
 import { newWorkspace } from './testing/finds.js';
+import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 import { usageOf } from './usage.js';
 
 const { db, pool } = appConnection();
-afterAll(() => pool.end());
+const READER = 'clientsearch-usage-read';
+const reading = appConnection(READER);
+afterAll(() => Promise.all([pool.end(), reading.pool.end()]));
 
 const NOW = new Date('2026-05-31T23:59:59.999Z');
 const read = (workspaceId: string, now = NOW) => usageOf(db, captureLogs().logger, workspaceId, now);
@@ -137,21 +141,20 @@ describe('usageOf', () => {
     const { id } = await newWorkspace(db);
     const searchId = await search(id);
     const used = { calls: 1, postsFetched: 0, credits: 1 };
-    let reading = true;
-    const running = (async () => {
-      while (reading) {
-        await db.transaction(async tx => {
-          await tx.insert(usageDays).values({ workspaceId: id, day: '2026-05-02', provider: 'perplexity', ...used }).onConflictDoUpdate({ target: [usageDays.workspaceId, usageDays.day, usageDays.provider], set: { calls: sql`${usageDays.calls} + 1`, credits: sql`${usageDays.credits} + 1` } });
-          await tx.insert(searchUsageDays).values({ searchId, day: '2026-05-02', ...used }).onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: { calls: sql`${searchUsageDays.calls} + 1`, credits: sql`${searchUsageDays.credits} + 1` } });
-        });
+    // The read has its totals and waits for what each search used when the run ends.
+    const during = await whileHeld(db, {
+      first: tx => tx.execute(sql`lock table ${searchUsageDays} in access exclusive mode`),
+      waiter: READER,
+      table: searchUsageDays,
+      later: () => usageOf(reading.db, captureLogs().logger, id, NOW),
+      then: async tx => {
+        await countUsage(tx, id, 'perplexity', used, NOW);
+        await tx.insert(searchUsageDays).values({ searchId, day: '2026-05-31', ...used });
       }
-    })();
-    try {
-      for (let time = 0; time < 100; time += 1) expect((await read(id)).elsewhere).toEqual({ searches: 0, credits: 0 });
-    } finally {
-      reading = false;
-      await running;
-    }
+    });
+    const none = { searches: 0, credits: 0 };
+    expect(during).toMatchObject({ searches: { used: 0 }, bySearch: [none], elsewhere: none });
+    expect(await read(id)).toMatchObject({ searches: { used: 1 }, bySearch: [{ searches: 1, credits: 1 }], elsewhere: none });
   });
 
   it('has totals that are the sums of its engines, whatever was used', async () => {
