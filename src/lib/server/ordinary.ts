@@ -1,3 +1,4 @@
+import type Anthropic from '@anthropic-ai/sdk';
 import { and, asc, count, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
@@ -5,7 +6,8 @@ import { ORDINARY_TYPES } from '../finds.js';
 import { communityOf } from '../search/communities.js';
 import { actionForm, holdPost, type OwnPost } from './actions.js';
 import { ClaudeDeclined } from './ai/claude.js';
-import { pickOrdinary } from './ai/ordinary.js';
+import { pickOrdinary, type TakingPart } from './ai/ordinary.js';
+import type { PostText } from './ai/score.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
@@ -135,6 +137,10 @@ async function giveUp({ db, logger }: RefreshContext, begun: Begun, err: unknown
   }
 }
 
+/** The posts Claude picks. It is not asked when there are none. */
+const pickOf = async <P extends PostText>(context: RefreshContext, client: Anthropic, part: TakingPart, posts: readonly P[]) =>
+  posts.length === 0 ? [] : inTime(context, stopping => pickOrdinary(client, context.logger, stopping, part, posts));
+
 /**
  * Looks for the last week's posts on a subject in a workspace's community and adds the ones Claude says its user can
  * answer without selling. It is one search, which on the app's keys takes that service's credits: they are held in the
@@ -158,7 +164,7 @@ export async function refreshPosts(context: RefreshContext, workspaceId: string,
   try {
     const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, topic });
     const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
-    const picked = posts.length === 0 ? [] : await inTime(context, stopping => pickOrdinary(claude.client, logger, stopping, { community: communityOf(key).name, topic, business }, posts));
+    const picked = await pickOf(context, claude.client, { community: communityOf(key).name, topic, business }, posts);
     const added = await finish(context, begun, { ...service, calls }, picked);
     if (added === null) return 'lost';
     logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');

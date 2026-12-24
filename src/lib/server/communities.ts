@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, isNull, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, isNull, max, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { communityKey, communityOf } from '../search/communities.js';
@@ -97,14 +97,14 @@ export async function communityWith(db: Queryable, logger: Logger, workspaceId: 
 
 /** Why a workspace's find is locked: stealth mode is on, it is not marked done, and its user did fewer ordinary interactions in its community than go before a sales reply there. Null for one that is not. */
 export async function lockOf(db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<{ id: string; name: string; ratio: number; ordinary: number } | null> {
-  const [find] = await db
-    .select({ communityId: workspaceFinds.communityId, stealthSince: workspaces.stealthSince, action: actions.id })
+  const [held] = await db
+    .select({ communityId: communities.id })
     .from(workspaceFinds)
     .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
+    .innerJoin(communities, and(eq(communities.workspaceId, workspaceFinds.workspaceId), eq(communities.id, workspaceFinds.communityId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
-  const held = find !== undefined && find.stealthSince !== null && find.action === null && find.communityId !== null;
-  const community = held ? await communityWith(db, logger, workspaceId, find.communityId!) : null;
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId), isNotNull(workspaces.stealthSince), isNull(actions.id)));
+  const community = held ? await communityWith(db, logger, workspaceId, held.communityId) : null;
   const locked = community !== null && community.ordinary < community.ratio;
   logger.debug({ workspaceId, findId, locked }, 'Lock of a find read');
   return locked ? { id: community.id, name: community.name, ratio: community.ratio, ordinary: community.ordinary } : null;

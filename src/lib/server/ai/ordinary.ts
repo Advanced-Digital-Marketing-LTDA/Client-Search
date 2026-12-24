@@ -7,9 +7,11 @@ import { askClaude, ClaudeDeclined } from './claude.js';
 import type { PostText } from './score.js';
 import { forClaude, withoutContacts } from './strip.js';
 
-const picks = z.object({ posts: z.array(z.object({ post: z.int(), summary: z.string() })) });
 /** The longest summary that is kept, in characters: well past what Claude is asked for. */
 const SUMMARY_LIMIT = 400;
+const picks = z.object({ posts: z.array(z.object({ post: z.int(), summary: z.string() })) });
+/** Whether a summary can be kept. */
+const isUsable = (summary: string) => summary !== '' && summary.length <= SUMMARY_LIMIT;
 
 const INSTRUCTIONS = `You help someone who sells a service take part in an online community as an ordinary member, by picking posts they can answer from their own experience. Their answers there are not to sell anything.
 
@@ -51,7 +53,8 @@ export async function pickOrdinary<P extends PostText>(client: Anthropic, logger
   for (const { post, summary: said } of answer.posts) {
     const named = posts[post - 1];
     const summary = said.trim();
-    if (named && !picked.has(named) && summary !== '' && summary.length <= SUMMARY_LIMIT) picked.set(named, summary);
+    if (!named || picked.has(named)) continue;
+    if (isUsable(summary)) picked.set(named, summary);
   }
   const skipped = answer.posts.length - picked.size;
   if (skipped > 0) logger.warn({ skipped }, 'Picks of ordinary posts skipped: they name no post or one picked before, or their summary is empty or too long');
