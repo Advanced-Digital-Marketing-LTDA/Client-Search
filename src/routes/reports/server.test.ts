@@ -459,12 +459,13 @@ describe('groupOf', () => {
     expect(groupOf(url)).toBe(group);
   });
 
-  const name = fc.stringMatching(/^\w{1,30}$/);
+  // One that starts with u_ is a user's own page on Reddit.
+  const name = fc.stringMatching(/^\w{1,30}$/).map(group => group.toLowerCase()).filter(group => !group.startsWith('u_'));
   it('is the group a post is in on its site, whatever comes after it, and never one on a site that only ends like it', async () => {
-    const groups = fc.constantFrom({ site: 'reddit.com', path: 'r', shown: 'r' }, { site: 'facebook.com', path: 'groups', shown: 'groups' }, { site: 'linkedin.com', path: 'groups', shown: 'groups' });
+    const groups = fc.constantFrom({ site: 'reddit.com', path: 'r', shown: 'r/' }, { site: 'facebook.com', path: 'groups', shown: 'Facebook group ' }, { site: 'linkedin.com', path: 'groups', shown: 'LinkedIn group ' });
     await fc.assert(fc.property(groups, name, fc.constantFrom('', 'www.', 'old.'), fc.webPath(), name, ({ site, path, shown }, group, prefix, rest, other) => {
-      expect(communityOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(`${shown}/${group}`);
-      expect(communityOf(`https://${other.replaceAll('_', '')}x${site}/${path}/${group}${rest}`)).toBeNull();
+      expect(groupOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(`${shown}${group}`);
+      expect(groupOf(`https://${other.replaceAll('_', '')}x${site}/${path}/${group}${rest}`)).toBeNull();
     }));
   });
 });

@@ -5,9 +5,9 @@ import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { joinCommunities } from '#lib/server/communities.js';
 import { single } from '#lib/server/db/rows.js';
-import { communities, memberships, workspaceFinds } from '#lib/server/db/schema.js';
+import { communities, findScores, memberships, workspaceFinds } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
-import { newFind } from '#lib/server/testing/finds.js';
+import { newWorkspaceFind } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
@@ -29,10 +29,10 @@ async function newOwner() {
 }
 /** Gives a workspace a find in the community its link is in, as a run does. */
 async function addFind(workspaceId: string, url: string) {
-  const { id } = await newFind(db());
+  const { id } = await newWorkspaceFind(db(), workspaceId);
   const place = { url, site: 'web' };
   const communityIn = await joinCommunities(db(), quiet(), [{ ...place, workspaceIds: [workspaceId] }]);
-  await db().insert(workspaceFinds).values({ workspaceId, findId: id, communityId: communityIn(workspaceId, place) });
+  await db().update(workspaceFinds).set({ communityId: communityIn(workspaceId, place) }).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, id)));
   return id;
 }
 const reply = (workspaceId: string, findId: string, at: string) => markDone({ db: db(), logger: quiet(), now: new Date(at) }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
@@ -55,8 +55,9 @@ describe('the communities of a workspace', () => {
     // The same subreddit of another workspace has its own replies.
     await reply(other.workspaceId, await addFind(other.workspaceId, 'https://www.reddit.com/r/pools/comments/3'), '2026-12-04T12:00:00Z');
     // So has a post both workspaces found.
-    const community = (await listedTo(other.user))[0]!.id;
+    const community = single(await listedTo(other.user)).id;
     await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first, communityId: community });
+    await db().insert(findScores).values({ workspaceId: other.workspaceId, findId: first, type: 'request', intent: 90, summary: 'Wants a pool.', scoredAt: new Date() });
     await reply(other.workspaceId, first, '2026-12-05T12:00:00Z');
     expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'r/pools' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
     await reply(workspaceId, first, '2026-12-01T12:00:00Z');
@@ -71,17 +72,17 @@ describe('the communities of a workspace', () => {
 
   it('list the newest first where no reply was made, and stay as their user set them once their finds are gone', async () => {
     const { user, workspaceId } = await newOwner();
-    for (const [at, url] of ['https://news.ycombinator.com/item?id=1', 'https://x.com/ana/status/1', 'https://www.quora.com/q'].entries()) {
+    for (const { url, key, day } of [{ url: 'https://news.ycombinator.com/item?id=1', key: 'news.ycombinator.com', day: 2 }, { url: 'https://x.com/ana/status/1', key: 'x.com', day: 3 }, { url: 'https://www.quora.com/q', key: 'quora.com', day: 1 }]) {
       await addFind(workspaceId, url);
-      await db().update(communities).set({ createdAt: new Date(Date.UTC(2026, 11, [2, 3, 1][at])) }).where(and(eq(communities.workspaceId, workspaceId), eq(communities.key, ['news.ycombinator.com', 'x.com', 'quora.com'][at]!)));
+      await db().update(communities).set({ createdAt: new Date(Date.UTC(2026, 11, day)) }).where(and(eq(communities.workspaceId, workspaceId), eq(communities.key, key)));
     }
-    const listed = await listedTo(user);
-    expect(listed.map(({ name }) => name)).toEqual(['X', 'Hacker News', 'Quora']);
-    await ask(actions.ratio, user, { community: listed[0]!.id, ratio: '12' });
+    const [onX, ...rest] = (await listedTo(user)) as [Listed, ...Listed[]];
+    expect([onX, ...rest].map(({ name }) => name)).toEqual(['X', 'Hacker News', 'Quora']);
+    await ask(actions.ratio, user, { community: onX.id, ratio: '12' });
     await db().delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
-    expect(await listedTo(user)).toEqual([{ ...listed[0]!, ratio: 12 }, listed[1], listed[2]]);
+    expect(await listedTo(user)).toEqual([{ ...onX, ratio: 12 }, ...rest]);
     await addFind(workspaceId, 'https://x.com/ana/status/2');
-    expect((await listedTo(user))[0]).toMatchObject({ id: listed[0]!.id, ratio: 12 });
+    expect((await listedTo(user)).at(0)).toMatchObject({ id: onX.id, ratio: 12 });
   });
 
   it('take the number of ordinary interactions their user picks, and keep it when more finds come', async () => {
@@ -91,7 +92,7 @@ describe('the communities of a workspace', () => {
     const save = (as: User | undefined, ratio: string, id = community) => ask(actions.ratio, as, { community: id, ratio });
     for (const ratio of ['1', ' 50 ', '12']) {
       expect(await save(user, ratio)).toEqual({ data: { changed: community } });
-      expect((await listedTo(user))[0]!.ratio).toBe(Number(ratio));
+      expect(single(await listedTo(user)).ratio).toBe(Number(ratio));
     }
     for (const ratio of ['0', '51', '-1', '1.5', '', 'nine']) expect(await save(user, ratio)).toEqual({ failure: { status: 400, data: { errors: { ratio: 'Use a whole number from 1 to 50.' }, values: { community, ratio } } } });
     const gone = { failure: { status: 404, data: { errors: { form: 'That community is not there any more.' }, values: {} } } };
