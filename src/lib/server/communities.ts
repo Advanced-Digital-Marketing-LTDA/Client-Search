@@ -14,18 +14,28 @@ interface Placed {
 }
 const placeOf = ({ workspaceId, key }: Placed) => `${workspaceId} ${key}`;
 
+/** A post with the workspaces that get it. */
+interface Given {
+  url: string;
+  site: string;
+  workspaceIds: readonly string[];
+}
+
+/** Each community of these posts once for each workspace that gets one, in one order everywhere, so two runs that add the same ones wait for each other rather than deadlock. */
+function placesOf(posts: readonly Given[]): Placed[] {
+  const places = posts.flatMap(post => {
+    const key = communityKey(post);
+    return key === null ? [] : post.workspaceIds.map(workspaceId => ({ workspaceId, key }));
+  });
+  return [...new Map(places.map(place => [placeOf(place), place]))].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, place]) => place);
+}
+
 /**
  * Adds the communities of posts to the workspaces that get them, unless they have them, and returns a way to look up the
  * id of a post's community in one of those workspaces: null for a post in none. The workspaces must be locked.
  */
-export async function joinCommunities(tx: Queryable, logger: Logger, posts: readonly { url: string; site: string; workspaceIds: readonly string[] }[]): Promise<(workspaceId: string, post: { url: string; site: string }) => string | null> {
-  const wanted = new Map<string, Placed>();
-  for (const post of posts) {
-    const key = communityKey(post);
-    if (key !== null) for (const workspaceId of post.workspaceIds) wanted.set(placeOf({ workspaceId, key }), { workspaceId, key });
-  }
-  // In one order everywhere, so two runs that add the same ones wait for each other rather than deadlock.
-  const placed = [...wanted].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, place]) => place);
+export async function joinCommunities(tx: Queryable, logger: Logger, posts: readonly Given[]): Promise<(workspaceId: string, post: Pick<Given, 'url' | 'site'>) => string | null> {
+  const placed = placesOf(posts);
   const ids = new Map<string, string>();
   if (placed.length > 0) {
     const joined = await tx.insert(communities).values(placed.map(place => ({ ...place, ratio: communityOf(place.key).ratio }))).onConflictDoNothing().returning({ id: communities.id });
@@ -98,15 +108,18 @@ export interface Place {
 /** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
 async function toReply(db: Queryable, workspaceId: string, findIds: readonly string[]): Promise<{ findId: string; place: Place }[]> {
   const held = await db
-    .select({ findId: workspaceFinds.findId, communityId: sql<string>`${workspaceFinds.communityId}` })
+    .select({ findId: workspaceFinds.findId, communityId: communities.id })
     .from(workspaceFinds)
     .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
+    .innerJoin(communities, and(eq(communities.workspaceId, workspaceFinds.workspaceId), eq(communities.id, workspaceFinds.communityId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id), isNotNull(workspaceFinds.communityId)));
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
-  const places = new Map(rows.map(({ id, key, ratio, ordinary, topic }) => [id, { id, name: communityOf(key).name, ratio, ordinary, topic }]));
-  return held.map(({ findId, communityId }) => ({ findId, place: places.get(communityId)! }));
+  return rows.flatMap(({ id, key, ratio, ordinary, topic }) => {
+    const place = { id, name: communityOf(key).name, ratio, ordinary, topic };
+    return held.filter(({ communityId }) => communityId === id).map(({ findId }) => ({ findId, place }));
+  });
 }
 
 /** The locks of those of a workspace's finds that are locked: stealth mode is on, they are not marked done, and its user did fewer ordinary interactions in their community than go before a sales reply there. */

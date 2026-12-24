@@ -335,14 +335,14 @@ describe('a client’s report', () => {
       // Another workspace has the find too, in a community of its own.
       const other = await newOwner();
       await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: sale, communityId: await joinAt(db(), other.workspaceId) });
-      const mine = [await addPost(db(), { workspaceId, communityId: pools }, 'green', { title: 'Green water' }), await addPost(db(), { workspaceId, communityId: pools }, 'tiles', { title: null, summary: 'Asks about tiles.' }), await addPost(db(), { workspaceId, communityId: onX }, 'x', { title: 'On X', url: 'https://x.com/ana/status/2' })];
+      const [green, tiles, elsewhere] = [await addPost(db(), { workspaceId, communityId: pools }, 'green', { title: 'Green water' }), await addPost(db(), { workspaceId, communityId: pools }, 'tiles', { title: null, summary: 'Asks about tiles.' }), await addPost(db(), { workspaceId, communityId: onX }, 'x', { title: 'On X', url: 'https://x.com/ana/status/2' })];
       const answer = (postId: string, day: number, clientId: string | null = client, ownUrl: string | null = null) => markDone({ db: db(), logger: quiet(), now: new Date(Date.UTC(1967, 4, day, 12)) }, { workspaceId, postId }, { type: 'comment', clientId, ownUrl });
-      await answer(mine[0]!, 1, client, `${REDDIT}green/mine`);
-      await answer(mine[1]!, 3);
-      await answer(mine[2]!, 4);
+      await answer(green, 1, client, `${REDDIT}green/mine`);
+      await answer(tiles, 3);
+      await answer(elsewhere, 4);
       await answer(await addPost(db(), { workspaceId, communityId: pools }, 'own'), 5, null);
       await mark(owner, sale, client, '1967-05-02T12:00:00Z');
-      return { owner, client, pools, onX, posts: mine };
+      return { owner, client, pools, onX, green };
     }
     const MAY = '1967-05';
 
@@ -369,16 +369,17 @@ describe('a client’s report', () => {
       expect(await ratios()).toEqual([4, 5]);
       await ask(reportActions.share, owner.user, { id: client, month: MAY }, {});
       const { report, link } = await shownTo(owner.user, client, MAY);
-      expect((await open(link!)).outcome).toEqual({ data: { report } });
+      const shared = async () => (link === null ? 'not shared' : (await open(link)).outcome);
+      expect(await shared()).toEqual({ data: { report } });
       await db().update(clientReports).set({ ratios: null }).where(eq(clientReports.clientId, client));
       expect(await ratios()).toEqual([null, null]);
-      expect((await open(link!)).outcome).toMatchObject({ data: { report: { communities: [{ ratio: null }, { ratio: null }] } } });
+      expect(await shared()).toMatchObject({ data: { report: { communities: [{ ratio: null }, { ratio: null }] } } });
     });
 
     it('is final for them too', async () => {
-      const { owner, client, posts, pools } = await mixed();
+      const { owner, client, green, pools } = await mixed();
       await make('1967-06-02T12:00:00Z');
-      expect(await undoDone(db(), quiet(), { workspaceId: owner.workspaceId, postId: posts[0]! })).toBe('final');
+      expect(await undoDone(db(), quiet(), { workspaceId: owner.workspaceId, postId: green })).toBe('final');
       expect(await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-31T12:00:00Z') }, { workspaceId: owner.workspaceId, postId: await addPost(db(), { workspaceId: owner.workspaceId, communityId: pools }, 'late') }, { type: 'comment', clientId: client, ownUrl: null })).toBe('client-final');
       expect(await db().$count(communityPosts, eq(communityPosts.workspaceId, owner.workspaceId))).toBe(5);
     });
@@ -579,12 +580,14 @@ describe('groupOf', () => {
     expect(groupOf(url)).toBe(group);
   });
 
-  // One that starts with u_ is a user's own page on Reddit.
-  const name = fc.stringMatching(/^\w{1,30}$/).map(group => group.toLowerCase()).filter(group => !group.startsWith('u_'));
+  const name = fc.stringMatching(/^\w{1,30}$/);
   it('is the group a post is in on its site, whatever comes after it, and never one on a site that only ends like it', async () => {
     const groups = fc.constantFrom({ site: 'reddit.com', path: 'r', shown: 'r/' }, { site: 'facebook.com', path: 'groups', shown: 'Facebook group ' }, { site: 'linkedin.com', path: 'groups', shown: 'LinkedIn group ' });
-    await fc.assert(fc.property(groups, name, fc.constantFrom('', 'www.', 'old.'), fc.webPath(), name, ({ site, path, shown }, group, prefix, rest, other) => {
-      expect(groupOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(`${shown}${group}`);
+    await fc.assert(fc.property(groups, fc.constantFrom('', '', 'u_', 'U_'), name, fc.constantFrom('', 'www.', 'old.'), fc.webPath(), name, ({ site, path, shown }, start, end, prefix, rest, other) => {
+      const group = `${start}${end}`;
+      const lower = group.toLowerCase();
+      // One that starts with u_ is a user's own page on Reddit.
+      expect(groupOf(`https://${prefix}${site}/${path}/${group}${rest}`)).toBe(lower.startsWith('u_') ? null : `${shown}${lower}`);
       expect(groupOf(`https://${other.replaceAll('_', '')}x${site}/${path}/${group}${rest}`)).toBeNull();
     }));
   });

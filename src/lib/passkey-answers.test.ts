@@ -15,6 +15,7 @@ describe('readJsonAnswer', () => {
 
   it('throws for an answer that is not JSON, even a good one', async () => {
     await expect(readJsonAnswer(new Response('<html>', { status: 200, headers: { 'content-type': 'text/html' } }))).rejects.toThrow(new Error('The server answered 200 without JSON. Reload the page and try again.'));
+    await expect(readJsonAnswer(new Response('{}', { status: 200, headers: { 'content-type': 'application/jsonx' } }))).rejects.toThrow(new Error('The server answered 200 without JSON. Reload the page and try again.'));
     await expect(readJsonAnswer(new Response(null, { status: 502 }))).rejects.toThrow(new Error('The server answered 502 without JSON. Reload the page and try again.'));
   });
 });

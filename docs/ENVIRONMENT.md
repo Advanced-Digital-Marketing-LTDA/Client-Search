@@ -9,7 +9,7 @@ Set these in Coolify for the app ([DEPLOYMENT.md](DEPLOYMENT.md)) and the worker
 | `ORIGIN` | Yes | Public HTTPS origin, such as `https://app.clientsearch.example`. |
 | `HOST` | Yes in Coolify | `0.0.0.0` in the container. |
 | `PORT` | Yes in Coolify | `3000`. |
-| `LOG_LEVEL` | No | `fatal`, `error`, `warn`, `info`, `debug` or `trace`. Unset means `debug`, so every request and error is logged. |
+| `LOG_LEVEL` | No | `fatal`, `error`, `warn`, `info`, `debug` or `trace`. Unset means `debug`, so every request and error is logged. `db:setup`, `db:migrate` and `retention` read it too, and refuse an invalid value. |
 | `SOURCE_COMMIT` | Yes | Full Git commit SHA the build came from, or `local` on a developer machine. A build argument of the Docker image, which sets it at runtime too; Coolify supplies it once **Source commit availability** is **Available during build**. Shown at `/build.json` and in the startup log. |
 
 ## Database
