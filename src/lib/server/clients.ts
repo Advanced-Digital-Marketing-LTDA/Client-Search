@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { EMAILS_OFF } from './alerts/settings.js';
 import { nextDayAt, nextTasksAt } from './alerts/tasks.js';
+import { holdWorkspace } from './billing/credits.js';
 import type { Books, Desk } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { clientDays, clients, clientTasks, finds, findScores, searches, workspaceFinds } from './db/schema.js';
@@ -55,12 +56,14 @@ async function attachSearches({ db: tx, logger }: Books, { workspaceId, clientId
 }
 
 /** Locks a workspace's client for a change; none when the workspace has no such client. */
-const lockClient = (tx: Queryable, { workspaceId, clientId }: OwnClient) =>
-  tx
+async function lockClient(tx: Queryable, { workspaceId, clientId }: OwnClient) {
+  await holdWorkspace(tx, workspaceId);
+  return tx
     .select({ id: clients.id, nextAt: clients.nextAt })
     .from(clients)
     .where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId)))
     .for('update');
+}
 
 /**
  * Saves a client with its searches, new or in place of the one `clientId` names, and returns its id, or null when the

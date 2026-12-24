@@ -255,7 +255,7 @@ describe('making reports', () => {
     // A client deleted meanwhile gets none, and stops nobody else's.
     const gone = await newClient(owner, 'Gone');
     await mark(owner, undone, gone, '1966-01-11T12:00:00Z');
-    await whileHeld(db(), { first: tx => deleteClient(tx, quiet(), { workspaceId: owner.workspaceId, clientId: gone }), waiter: WAITER, table: clients, later: making });
+    await whileHeld(db(), { first: tx => deleteClient(tx, quiet(), { workspaceId: owner.workspaceId, clientId: gone }), waiter: WAITER, table: workspaces, later: making });
     expect(await reportsOf(client, gone)).toEqual([[client, '1966-01-01']]);
   });
 });

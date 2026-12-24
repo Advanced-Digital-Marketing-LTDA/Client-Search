@@ -9,7 +9,7 @@ Every connection uses TLS with the server's certificate checked against Coolify'
 
 ## First setup in Coolify
 
-1. Create a PostgreSQL database in the same project as the app. Leave **Make it publicly available** off.
+1. Create a PostgreSQL database, version 15 or later, in the same project as the app. Leave **Make it publicly available** off.
 2. Stop it, open **General**, set **SSL** to **Enabled** with mode `verify-full`, save and start it again ([Coolify: Database SSL](https://coolify.io/docs/databases/ssl)).
 3. In the app's **Persistent Storage**, mount `/data/coolify/ssl/coolify-ca.crt` from the server to `/etc/ssl/certs/coolify-ca.crt`, read-only.
 4. Copy the database's **Internal URL**. Build three URLs from it, each ending in `?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt`:

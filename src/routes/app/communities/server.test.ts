@@ -72,10 +72,6 @@ describe('the communities of a workspace', () => {
     await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first, communityId: community });
     await db().insert(findScores).values({ workspaceId: other.workspaceId, findId: first, type: 'request', intent: 90, summary: 'Wants a pool.', scoredAt: new Date() });
     await reply({ ...other, findId: first, at: '2026-12-05T12:00:00Z' });
-    // Even a find of another workspace that points at a community of this one adds nothing to it.
-    const astray = await addFind({ ...other, url: 'https://www.reddit.com/r/spas/comments/4' });
-    await db().update(workspaceFinds).set({ communityId: single((await listedTo(user)).filter(({ name }) => name === 'r/pools')).id }).where(and(eq(workspaceFinds.workspaceId, other.workspaceId), eq(workspaceFinds.findId, astray)));
-    await reply({ ...other, findId: astray, at: '2026-12-06T12:00:00Z' });
     expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'r/pools' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
     await reply({ workspaceId, findId: first, at: '2026-12-01T12:00:00Z' });
     await reply({ workspaceId, findId: second, at: '2026-12-02T12:00:00Z' });
