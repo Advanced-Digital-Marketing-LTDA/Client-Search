@@ -108,11 +108,12 @@ export interface Place {
 /** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
 async function toReply(db: Queryable, workspaceId: string, findIds: readonly string[]): Promise<{ findId: string; place: Place }[]> {
   const held = await db
-    .select({ findId: workspaceFinds.findId, communityId: sql<string>`${workspaceFinds.communityId}` })
+    .select({ findId: workspaceFinds.findId, communityId: communities.id })
     .from(workspaceFinds)
     .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
+    .innerJoin(communities, and(eq(communities.workspaceId, workspaceFinds.workspaceId), eq(communities.id, workspaceFinds.communityId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id), isNotNull(workspaceFinds.communityId)));
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
   const places = new Map(rows.map(({ id, key, ratio, ordinary, topic }) => [id, { id, name: communityOf(key).name, ratio, ordinary, topic }]));
