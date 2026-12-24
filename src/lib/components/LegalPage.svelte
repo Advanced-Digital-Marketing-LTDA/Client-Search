@@ -14,6 +14,7 @@
 
 <style>
   .legal { max-width: 46rem; }
+  .legal :global(a) { overflow-wrap: anywhere; }
   .legal :global(h2) { margin-top: 2rem; font-size: 1.2rem; }
   .legal :global(table) { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .95rem; }
   .legal :global(th), .legal :global(td) { text-align: left; vertical-align: top; padding: .5rem; border-bottom: 1px solid var(--line); }
