@@ -76,6 +76,15 @@ async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: s
   return { billing, bought, toppedUp };
 }
 
+/** Counts a day of searches on an engine and on the search, and more of them in another workspace, and returns those of the first as its export holds them. */
+async function counted({ workspaceId, searchId, elsewhere }: { workspaceId: string; searchId: string; elsewhere: string }) {
+  const used = { day: '2026-12-21', calls: 1, postsFetched: 0, credits: 1 };
+  const theirs = single(await db.select({ id: searches.id }).from(searches).where(eq(searches.workspaceId, elsewhere)));
+  await db.insert(usageDays).values([{ workspaceId, provider: 'perplexity', ...used }, { workspaceId: elsewhere, provider: 'perplexity', ...used, calls: 7 }]);
+  await db.insert(searchUsageDays).values([{ searchId, ...used }, { searchId: theirs.id, ...used, calls: 7 }]);
+  return { usage: [{ provider: 'perplexity', ...used }], usageBySearch: [{ search: 'Pools', ...used }] };
+}
+
 /** Gives another workspace the same finds, whose scores, ideas and ratings there are not the account's, and returns its id. */
 async function scoredElsewhere(findIds: string[], score: Pick<typeof findScores.$inferInsert, 'type' | 'intent' | 'scoredAt'>, now: Date) {
   const { id: workspaceId } = await newWorkspace(db);
@@ -156,8 +165,7 @@ describe('accountExport', () => {
       { workspaceId, amount: -1, reason: 'search run', createdAt: now }
     ]);
     const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
-    await db.insert(usageDays).values({ workspaceId, day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 });
-    await db.insert(searchUsageDays).values({ searchId: saved!.id, day: '2026-12-21', calls: 1, postsFetched: 0, credits: 1 });
+    const usage = await counted({ workspaceId, searchId: saved!.id, elsewhere });
     const other = await newUser();
     await db.insert(accessLogs).values({ userId: other.id, ip: '203.0.113.10', method: 'GET', route: '/app' });
     // A paused sign-in is recorded by email alone; it is still about this account, unlike one for another address.
@@ -197,8 +205,7 @@ describe('accountExport', () => {
           billing,
           checkouts: [bought],
           automaticTopUps: [toppedUp],
-          usage: [{ day: '2026-12-21', provider: 'perplexity', calls: 1, postsFetched: 0, credits: 1 }],
-          usageBySearch: [{ search: 'Pools', day: '2026-12-21', calls: 1, postsFetched: 0, credits: 1 }]
+          ...usage
         }
       ],
       sessions: [{ stage: 'signed_in', createdAt: now, expiresAt: session.session.expiresAt }],
