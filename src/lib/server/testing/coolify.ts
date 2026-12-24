@@ -1,0 +1,241 @@
+import { randomUUID } from 'node:crypto';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+export const TEST_TOKEN = '1|abcDEF123';
+const DESTINATION = { uuid: 'destination-1', server: { uuid: 'server-1' } };
+
+interface Variable {
+  uuid: string;
+  key: string;
+  value: string | null;
+  is_preview: boolean;
+  is_buildtime: boolean;
+}
+interface StoredFile {
+  mount_path: string;
+  content: string | null;
+  fs_path?: string;
+}
+export interface TestApplication {
+  uuid: string;
+  name: string;
+  status: string;
+  build_pack: string;
+  git_repository: string;
+  custom_docker_run_options: string | null;
+  environment_id: number;
+  destination: typeof DESTINATION;
+  fqdn: string | null;
+  include_source_commit_in_build: boolean;
+  envs: Variable[];
+  files: StoredFile[];
+  /** The start options and variables of each deployment, as they were when it started. */
+  deployed: { options: string | null; variables: Record<string, string | null> }[];
+}
+export interface TestDatabase {
+  uuid: string;
+  name: string;
+  status: string;
+  environment_id: number;
+  internal_db_url: string;
+  files: StoredFile[];
+  starts: number;
+  created: Record<string, unknown>;
+}
+interface Call {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+type Reply = { status?: number; body: unknown };
+
+export interface CoolifyStandIn {
+  origin: string;
+  applications: TestApplication[];
+  databases: TestDatabase[];
+  /** Every request that changed something, oldest first, as `METHOD /path`. */
+  changes: string[];
+  /** How the next deployments end: `finished` unless set. */
+  deploymentsEnd: string;
+  /** What a resource's status becomes once it is started: `running:healthy` unless set. */
+  startsAs: string;
+  /** Fails the request `METHOD /path` that matches with a 500, once. */
+  failOnce: RegExp | null;
+  addApplication: (settings?: Partial<TestApplication>, variables?: Record<string, string | null>) => TestApplication;
+  addDatabase: (settings?: Partial<TestDatabase>) => TestDatabase;
+  close: () => Promise<void>;
+}
+
+const without = <Key extends string>(source: object, ...keys: Key[]) => Object.fromEntries(Object.entries(source).filter(([key]) => !keys.includes(key as Key)));
+const newVariable = (key: string, value: string | null, preview: boolean, buildtime = true): Variable => ({ uuid: randomUUID(), key, value, is_preview: preview, is_buildtime: buildtime });
+
+/**
+ * A real HTTP server on this machine that keeps applications and databases the way Coolify 4.7 does, for the calls the
+ * setup makes: a new variable gets a copy for previews, a clone takes over variables, files and start options, and a
+ * resource takes a few looks to start.
+ */
+export async function startCoolifyStandIn(): Promise<CoolifyStandIn> {
+  const deployments = new Map<string, { app: TestApplication; looks: number; end: string }>();
+  const waking = new Map<TestApplication | TestDatabase, number>();
+
+  /** The status of a resource: `starting` for the first look after it was started. */
+  const statusOf = (resource: TestApplication | TestDatabase) => {
+    const looks = waking.get(resource);
+    if (looks === undefined) return resource.status;
+    if (looks > 0) waking.set(resource, looks - 1);
+    else {
+      waking.delete(resource);
+      resource.status = standIn.startsAs;
+    }
+    return resource.status;
+  };
+  const shown = (resource: TestApplication | TestDatabase) => ({ ...without(resource, 'envs', 'files', 'deployed', 'created', 'starts'), status: statusOf(resource) });
+  const wake = (resource: TestApplication | TestDatabase) => {
+    resource.status = 'running:starting';
+    waking.set(resource, 1);
+  };
+
+  function setVariables(app: TestApplication, data: { key: string; value: string; is_buildtime: boolean }[]): void {
+    for (const { key, value, is_buildtime: buildtime } of data) {
+      const known = app.envs.find(entry => entry.key === key && !entry.is_preview);
+      if (known) Object.assign(known, { value, is_buildtime: buildtime });
+      else app.envs.push(newVariable(key, value, false, buildtime), newVariable(key, value, true, buildtime));
+    }
+  }
+
+  function start(app: TestApplication): Reply {
+    const uuid = randomUUID();
+    app.deployed.push({ options: app.custom_docker_run_options, variables: Object.fromEntries(app.envs.filter(entry => !entry.is_preview).map(({ key, value }) => [key, value])) });
+    deployments.set(uuid, { app, looks: 2, end: standIn.deploymentsEnd });
+    return { body: { message: 'Deployment request queued.', deployment_uuid: uuid } };
+  }
+
+  function look(uuid: string): Reply {
+    const deployment = deployments.get(uuid)!;
+    const status = ['', 'in_progress', 'queued'][deployment.looks] || deployment.end;
+    if (deployment.looks > 0) deployment.looks -= 1;
+    else if (deployment.end === 'finished') wake(deployment.app);
+    return { body: { status } };
+  }
+
+  function clone(app: TestApplication, { name, destination_uuid: destination }: Record<string, unknown>): Reply {
+    if (destination !== DESTINATION.uuid) return { status: 404, body: { message: 'Destination not found.' } };
+    const copy = standIn.addApplication({ ...structuredClone(app), uuid: randomUUID(), name: String(name), status: 'exited:unhealthy', fqdn: 'http://generated.example', deployed: [] });
+    copy.envs.forEach(entry => (entry.uuid = randomUUID()));
+    return { status: 201, body: { uuid: copy.uuid, message: 'Application cloned.' } };
+  }
+
+  function createDatabase(body: Record<string, unknown>): Reply {
+    const place = { project_uuid: 'project-2', environment_uuid: 'environment-7', server_uuid: DESTINATION.server.uuid, destination_uuid: DESTINATION.uuid };
+    if (Object.entries(place).some(([key, value]) => body[key] !== value)) return { status: 404, body: { message: 'Not found.' } };
+    const made = standIn.addDatabase({ name: String(body.name), created: body });
+    return { status: 201, body: { uuid: made.uuid, internal_db_url: made.internal_db_url } };
+  }
+
+  const appAt = (uuid: string) => standIn.applications.find(app => app.uuid === uuid)!;
+  const databaseAt = (uuid: string) => standIn.databases.find(database => database.uuid === uuid)!;
+  const filesOf = (kind: string, uuid: string) => (kind === 'applications' ? appAt(uuid) : databaseAt(uuid)).files;
+  const routes: [RegExp, (call: Call, ...parts: string[]) => Reply][] = [
+    [/^GET \/applications$/, () => ({ body: standIn.applications.map(shown) })],
+    [/^GET \/databases$/, () => ({ body: standIn.databases.map(shown) })],
+    [/^GET \/projects$/, () => ({ body: [{ uuid: 'project-1' }, { uuid: 'project-2' }] })],
+    [/^GET \/projects\/project-(\d)$/, (_call, number) => ({ body: { uuid: `project-${number}`, environments: number === '1' ? [{ id: 1, uuid: 'environment-1' }] : [{ id: 6, uuid: 'environment-6' }, { id: 7, uuid: 'environment-7' }] } })],
+    [/^POST \/databases\/postgresql$/, ({ body }) => createDatabase(body)],
+    [/^POST \/databases\/([^/]+)\/start$/, (_call, uuid) => {
+      databaseAt(uuid!).starts += 1;
+      wake(databaseAt(uuid!));
+      return { body: { message: 'Database starting request queued.' } };
+    }],
+    [/^GET \/(applications|databases)\/([^/]+)$/, (_call, kind, uuid) => ({ body: shown(kind === 'applications' ? appAt(uuid!) : databaseAt(uuid!)) })],
+    [/^GET \/(applications|databases)\/([^/]+)\/storages$/, (_call, kind, uuid) => ({ body: { persistent_storages: [], file_storages: filesOf(kind!, uuid!) } })],
+    [/^POST \/(applications|databases)\/([^/]+)\/storages$/, ({ body }, kind, uuid) => {
+      filesOf(kind!, uuid!).push(without(body, 'type') as unknown as StoredFile);
+      return { status: 201, body };
+    }],
+    [/^GET \/applications\/([^/]+)\/envs$/, (_call, uuid) => ({ body: appAt(uuid!).envs })],
+    [/^PATCH \/applications\/([^/]+)\/envs\/bulk$/, ({ body }, uuid) => {
+      setVariables(appAt(uuid!), body.data as Parameters<typeof setVariables>[1]);
+      return { status: 201, body: [] };
+    }],
+    [/^DELETE \/applications\/([^/]+)\/envs\/([^/]+)$/, (_call, uuid, variable) => {
+      const app = appAt(uuid!);
+      app.envs = app.envs.filter(entry => entry.uuid !== variable);
+      return { body: { message: 'Environment variable deleted.' } };
+    }],
+    [/^PATCH \/applications\/([^/]+)$/, ({ body }, uuid) => {
+      Object.assign(appAt(uuid!), without(body, 'domains'), 'domains' in body ? { fqdn: body.domains || null } : {});
+      return { body: { uuid } };
+    }],
+    [/^POST \/applications\/([^/]+)\/clone$/, ({ body }, uuid) => clone(appAt(uuid!), body)],
+    [/^POST \/applications\/([^/]+)\/start$/, (_call, uuid) => start(appAt(uuid!))],
+    [/^GET \/deployments\/([^/]+)$/, (_call, uuid) => look(uuid!)]
+  ];
+
+  function replyTo(request: IncomingMessage, body: string): Reply {
+    if (request.headers.authorization !== `Bearer ${TEST_TOKEN}`) return { status: 401, body: { message: 'Unauthenticated.' } };
+    const name = `${request.method} ${request.url?.replace(/^\/api\/v1/, '')}`;
+    if (standIn.failOnce?.test(name)) {
+      standIn.failOnce = null;
+      return { status: 500, body: { message: 'Server Error' } };
+    }
+    for (const [pattern, handle] of routes) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      if (request.method !== 'GET') standIn.changes.push(name);
+      return handle({ method: request.method!, path: request.url!, body: body === '' ? {} : (JSON.parse(body) as Record<string, unknown>) }, ...match.slice(1));
+    }
+    return { status: 404, body: { message: `Not found: ${name}` } };
+  }
+
+  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const { status = 200, body } = replyTo(request, Buffer.concat(chunks).toString('utf8'));
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const standIn: CoolifyStandIn = {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    applications: [],
+    databases: [],
+    changes: [],
+    deploymentsEnd: 'finished',
+    startsAs: 'running:healthy',
+    failOnce: null,
+    addApplication(settings = {}, variables = {}) {
+      const app: TestApplication = {
+        uuid: randomUUID(),
+        name: 'client-search',
+        status: 'exited:unhealthy',
+        build_pack: 'dockerfile',
+        git_repository: 'Example/Client-Search',
+        custom_docker_run_options: null,
+        environment_id: 7,
+        destination: DESTINATION,
+        fqdn: 'https://app.clientsearch.example',
+        include_source_commit_in_build: false,
+        envs: Object.entries(variables).flatMap(([key, value]) => [newVariable(key, value, false), newVariable(key, value, true)]),
+        files: [],
+        deployed: [],
+        ...settings
+      };
+      standIn.applications.push(app);
+      return app;
+    },
+    addDatabase(settings = {}) {
+      const uuid = randomUUID();
+      const made: TestDatabase = { uuid, name: 'clientsearch-db', status: 'exited:unhealthy', environment_id: 7, internal_db_url: `postgres://postgres:superuserPassword1@${uuid}:5432/postgres`, files: [], starts: 0, created: {}, ...settings };
+      standIn.databases.push(made);
+      return made;
+    },
+    close: () => new Promise((resolve, reject) => server.close(err => (err ? reject(err) : resolve())))
+  };
+  return standIn;
+}

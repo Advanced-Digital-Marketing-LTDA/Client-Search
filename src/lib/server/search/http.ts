@@ -6,6 +6,8 @@ export interface CallOptions {
   name: string;
   signal: AbortSignal;
   timeoutMs: number;
+  /** What the logs call the request; a search unless given. */
+  kind?: string;
 }
 
 /** A provider answered a call with a status that is not OK. The message names only the status. */
@@ -33,39 +35,39 @@ export async function logRefusal(logger: Logger, response: Response, fields: Rec
 }
 
 /**
- * Sends one request to a provider and returns its JSON body. A redirect is not followed, so the key in the request's
+ * Sends one request to a provider, or another service that answers in JSON, and returns its JSON body. A redirect is not followed, so the key in the request's
  * headers never goes to another host. Throws, after logging, on a network failure, a status that is not OK, a body
  * that stops arriving or one that is not JSON. The status is checked first, and a refusal's body is read only for the
  * log, so the error names only the status and a provider's own words never reach a page.
  */
 export async function callProvider(logger: Logger, request: ProviderRequest, options: CallOptions): Promise<unknown> {
-  const { name } = options;
+  const { name, kind = 'Search' } = options;
   const endpoint = endpointOf(request.url);
-  logger.debug({ provider: name, endpoint }, 'Search call sent');
+  logger.debug({ provider: name, endpoint }, `${kind} call sent`);
   let response: Response;
   try {
     response = await fetch(request.url, { method: request.method, headers: request.headers, body: request.body, redirect: 'manual', signal: signalOf(options) });
   } catch (err) {
-    logger.warn({ provider: name, endpoint, err }, 'Search call failed');
+    logger.warn({ provider: name, endpoint, err }, `${kind} call failed`);
     throw new Error(`${name} could not be reached`, { cause: err });
   }
   if (!response.ok) {
-    await logRefusal(logger, response, { provider: name, endpoint, location: response.headers.get('location') }, 'Search call refused');
+    await logRefusal(logger, response, { provider: name, endpoint, location: response.headers.get('location') }, `${kind} call refused`);
     throw new CallRefused(name, response.status);
   }
   let text: string;
   try {
     text = await response.text();
   } catch (err) {
-    logger.warn({ provider: name, endpoint, status: response.status, err }, 'Search answer could not be read');
+    logger.warn({ provider: name, endpoint, status: response.status, err }, `${kind} answer could not be read`);
     throw new Error(`${name}’s answer could not be read`, { cause: err });
   }
   try {
     const body: unknown = JSON.parse(text);
-    logger.debug({ provider: name, endpoint, status: response.status }, 'Search call answered');
+    logger.debug({ provider: name, endpoint, status: response.status }, `${kind} call answered`);
     return body;
   } catch (err) {
-    logger.warn({ provider: name, endpoint, body: text }, 'Search call answered with a body that is not JSON');
+    logger.warn({ provider: name, endpoint, body: text }, `${kind} call answered with a body that is not JSON`);
     throw new Error(`${name} answered with a body that is not JSON`, { cause: err });
   }
 }
