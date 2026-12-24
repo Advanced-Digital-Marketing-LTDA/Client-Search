@@ -10,7 +10,7 @@ import { httpError } from './http-error.js';
 export interface OwnedWorkspace {
   id: string;
   name: string;
-  /** Whether it bought the lifetime plan. */
+  /** Whether it has the lifetime plan, bought or free. */
   lifetime: boolean;
   /** Whether it had its free preview of a search. */
   previewed: boolean;

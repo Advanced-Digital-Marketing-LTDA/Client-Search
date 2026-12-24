@@ -132,6 +132,14 @@ async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: 
   return true;
 }
 
+/** Who sends a message to its workspace, its search or its client, with what goes before a client's tasks. Null when both are gone. */
+async function senderOf(db: Queryable, logger: Logger, workspaceId: string, { search, client }: { search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, findIds: string[]): Promise<DueMessage['from'] | null> {
+  const from = search ?? client;
+  if (!from) return null;
+  const first = client === null ? [] : await ordinaryFirst(db, logger, workspaceId, findIds);
+  return { id: from.id, name: from.name, emailKey: from.emailKey, client: client !== null, first };
+}
+
 /**
  * Sends one recorded message. One its user no longer wants, since they paused or turned off the search's or client's messages, also
  * when they resumed them since, or hid its finds, is dropped with its record, so a find that was never told of can still
@@ -154,13 +162,12 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
     logger.info({ notificationId }, `${label} not sent: its workspace was deleted or its finds expired`);
     return;
   }
-  const { notification, search, client } = row;
+  const { notification } = row;
   const { workspaceId, searchId, clientId } = notification;
-  const sender = search ?? client;
   if (await isOver(db, channel, notification, context)) return;
   const told = await stillTold(db, notificationId, channel.channel);
-  const first = client === null ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
-  const send = sender && row.wanted && told.length > 0 ? await ready({ ...notification, from: { id: sender.id, name: sender.name, emailKey: sender.emailKey, client: client !== null, first }, told }) : null;
+  const from = await senderOf(db, logger, workspaceId, row, told.map(({ id }) => id));
+  const send = from && row.wanted && told.length > 0 ? await ready({ ...notification, from, told }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);

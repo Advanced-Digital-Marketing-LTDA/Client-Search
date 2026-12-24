@@ -94,8 +94,8 @@ const pushKey = encryptionKey.refine(value => {
   return true;
 }, 'is not a key on the P-256 curve; make another with: openssl rand -base64 32');
 
-/** Comma-separated emails of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
-const adminEmails = z
+/** Comma-separated emails, such as those of the operators, who must use two-factor sign-in. An empty value is refused as an invalid email. */
+const emailList = z
   .string()
   .transform(value => value.split(',').map(part => part.trim()))
   .pipe(z.array(emailAddress));
@@ -136,6 +136,12 @@ const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stri
   }
 };
 
+/** Nobody pays on a self-hosted server, so it takes no list of the accounts that do not. */
+function checkFreeAccounts(value: Record<string, unknown>, context: z.RefinementCtx): void {
+  const listed = Array.isArray(value.FREE_ACCOUNT_EMAILS) ? value.FREE_ACCOUNT_EMAILS.length : 0;
+  if (value.DEPLOYMENT_MODE === 'self-hosted' && listed > 0) context.addIssue({ code: CUSTOM, path: ['FREE_ACCOUNT_EMAILS'], message: 'is read only on the hosted service; on a self-hosted server every account is free' });
+}
+
 /** The Android app this server offers: the certificate it is signed with, and where it is downloaded. */
 const androidSettings = {
   ANDROID_CERT_SHA256: z.string().regex(/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/, 'must be the SHA-256 fingerprint of the signing certificate as keytool shows it: 32 pairs of capital hex digits with colons between').optional(),
@@ -160,7 +166,8 @@ const webSchema = coreSchema
     SMTP_URL: smtpUrl,
     EMAIL_FROM: emailFrom,
     TOTP_ENCRYPTION_KEY: encryptionKey,
-    ADMIN_EMAILS: adminEmails,
+    ADMIN_EMAILS: emailList,
+    FREE_ACCOUNT_EMAILS: emailList.default([]),
     PUSH_PRIVATE_KEY: pushKey,
     ADDRESS_HEADER: addressHeader.optional(),
     XFF_DEPTH: forwardedDepth.optional(),
@@ -172,6 +179,7 @@ const webSchema = coreSchema
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
   .superRefine(checkStripe(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']), { when: () => true })
+  .superRefine(checkFreeAccounts, { when: () => true })
   .superRefine(checkAndroid, { when: () => true })
   // Runs even when either key failed its own check, so it compares them only when both are keys.
   .refine(value => !(Buffer.isBuffer(value.PROVIDER_KEY_ENCRYPTION_KEY) && Buffer.isBuffer(value.TOTP_ENCRYPTION_KEY) && value.PROVIDER_KEY_ENCRYPTION_KEY.equals(value.TOTP_ENCRYPTION_KEY)), {

@@ -186,7 +186,8 @@ export async function reportOf(db: Queryable, logger: Logger, { workspaceId, cli
     .from(clients)
     .leftJoin(clientReports, and(eq(clientReports.clientId, clients.id), eq(clientReports.month, firstOf(month))))
     .where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId)));
-  const done = client ? await doneIn(db, clientId, month, client.madeAs === null ? undefined : client.ratios) : null;
+  const ratios = client?.madeAs === null ? undefined : client?.ratios;
+  const done = client ? await doneIn(db, clientId, month, ratios) : null;
   logger.debug({ workspaceId, clientId, month, found: client !== undefined, actions: done?.actions.length }, 'Report of a client read');
   return client && done && done.actions.length > 0 ? { client: client.madeAs ?? client.name, month, final: client.madeAs !== null, shareKey: client.shareKey, ...done } : null;
 }

@@ -12,7 +12,10 @@ export const ordinaryDoneText = (count: number) => counted(count, 'ordinary inte
 export const doneText = ({ sales, ordinary }: DoneCount) => [...(sales > 0 || ordinary === 0 ? [salesText(sales)] : []), ...(ordinary > 0 ? [ordinaryDoneText(ordinary)] : [])].join(' and ');
 
 /** What was done in a community, against what goes before each sales reply there. */
-export const communityText = ({ name, ratio, ...done }: Report['communities'][number]) => `${name}: ${ordinaryDoneText(done.ordinary)}, ${salesText(done.sales)}${ratio === null ? '' : `. Goal: ${ratio} to 1`}`;
+export function communityText({ name, ratio, ...done }: Report['communities'][number]): string {
+  const goal = ratio === null ? '' : `. Goal: ${ratio} to 1`;
+  return `${name}: ${ordinaryDoneText(done.ordinary)}, ${salesText(done.sales)}${goal}`;
+}
 
 /** The sections of a report that hold something, sales first. */
 export const sectionsOf = (actions: readonly ReportedAction[]) =>

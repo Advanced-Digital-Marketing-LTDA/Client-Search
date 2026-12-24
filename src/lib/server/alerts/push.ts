@@ -194,15 +194,8 @@ async function deliver(db: Database, settings: PushSettings, device: typeof push
   return taken;
 }
 
-/**
- * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
- * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
- * goes too, so its finds are told of once the search runs again. A client's tasks go the same way. A refusal is tried again: a notification that arrives twice
- * shows once, by its tag.
- */
-export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
-  const { logger, now } = context;
-  const { notificationId, deviceId } = pushPayload.parse(payload);
+/** What a notification still tells one device of, and who sends it. Null when there is nothing or nobody left to tell, after logging. */
+async function dueOn(db: Database, logger: Logger, { notificationId, deviceId }: z.infer<typeof pushPayload>) {
   const isThis = eq(notifications.id, notificationId);
   const [row] = await db
     .select({ workspaceId: notifications.workspaceId, device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
@@ -214,16 +207,29 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
   const told = await unseenFinds(db, notificationId);
   const sender = row?.search ?? row?.client;
   if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
-  if (!row?.device || !sender || told.length === 0) {
-    logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
-    return;
-  }
-  const { workspaceId, device, search, client } = row;
+  if (row?.device && sender && told.length > 0) return { ...row, device: row.device, sender, told };
+  logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
+  return null;
+}
+
+/**
+ * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
+ * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
+ * goes too, so its finds are told of once the search runs again. A client's tasks go the same way. A refusal is tried again: a notification that arrives twice
+ * shows once, by its tag.
+ */
+export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
+  const { logger, now } = context;
+  const about = pushPayload.parse(payload);
+  const { notificationId, deviceId } = about;
+  const due = await dueOn(db, logger, about);
+  if (!due) return;
+  const { workspaceId, device, search, client, sender, told } = due;
   const first = search ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
   if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first }, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })
-    .where(and(isThis, isNull(notifications.sentAt)));
+    .where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
   logger.info({ notificationId, deviceId, searchId: search?.id, clientId: client?.id, finds: told.length }, 'Notification sent');
 }

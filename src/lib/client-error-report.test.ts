@@ -1,12 +1,27 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { clientErrorReport, limitReports } from './client-error-report.js';
-import { CLIENT_ERROR_MAX_BYTES } from './client-error-limits.js';
+import { CLIENT_ERROR_MAX_BYTES, clientErrorLimits } from './client-error-limits.js';
 import { clientErrorSchema, type ClientErrorReport } from './client-error.js';
 
 const requestId = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b';
 const base = { requestId, kind: 'unknown' as const, status: undefined, url: 'https://a.example/x', routeId: '/x' };
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+const fits = (text: string, limit: { chars: number; bytes: number }) => text.length <= limit.chars && bytes(text) - 2 <= limit.bytes;
+
+/** Checks that a text was sent whole when it fits, or else as the longest start that fits together with the mark. */
+function expectFitted(whole: string, sent: string | null | undefined, limit: { chars: number; bytes: number }): void {
+  if (fits(whole, limit)) {
+    expect(sent).toBe(whole);
+    return;
+  }
+  const kept = sent?.slice(0, -' [cut]'.length) ?? 'missing';
+  const next = [...whole.slice(kept.length)][0] ?? '';
+  expect(sent).toBe(`${whole.slice(0, kept.length)} [cut]`);
+  expect(fits(`${kept} [cut]`, limit)).toBe(true);
+  expect(fits(`${kept}${next} [cut]`, limit)).toBe(false);
+}
 
 function errorWith(message: string, stack: string): Error {
   const error = new Error(message);
@@ -33,10 +48,13 @@ describe('clientErrorReport', () => {
     expect(clientErrorReport({ ...base, routeId: null, error: 7 })).toMatchObject({ message: '7', routeId: null });
   });
 
-  it('cuts long text at its limit and never through a character', () => {
+  it('cuts long text at its limit, says so at the end, and never cuts through a character', () => {
     const report = clientErrorReport({ ...base, routeId: 'r'.repeat(300), url: `https://a.example/${'u'.repeat(3000)}`, error: errorWith('m'.repeat(2500), 's'.repeat(9000)) });
     expect([report.routeId?.length, report.url.length, report.message.length, report.stack?.length]).toEqual([200, 2000, 2000, 8000]);
-    expect(clientErrorReport({ ...base, error: `${'m'.repeat(1999)}😀` }).message).toBe('m'.repeat(1999));
+    expect([report.routeId, report.message, report.stack]).toEqual([`${'r'.repeat(194)} [cut]`, `${'m'.repeat(1994)} [cut]`, `${'s'.repeat(7994)} [cut]`]);
+    expect(clientErrorReport({ ...base, error: '日'.repeat(2000) }).message).toBe(`${'日'.repeat(1331)} [cut]`);
+    expect(clientErrorReport({ ...base, error: 'm'.repeat(2000) }).message).toBe('m'.repeat(2000));
+    expect(clientErrorReport({ ...base, error: `${'m'.repeat(1993)}😀${'m'.repeat(9)}` }).message).toBe(`${'m'.repeat(1993)} [cut]`);
   });
 
   it('builds a report the server accepts for any text in any language', async () => {
@@ -46,8 +64,10 @@ describe('clientErrorReport', () => {
         const report = clientErrorReport({ ...base, url, routeId, error: errorWith(message, stack) });
         expect(clientErrorSchema.safeParse(report).success).toBe(true);
         expect(bytes(report)).toBeLessThanOrEqual(CLIENT_ERROR_MAX_BYTES);
-        expect(message.startsWith(report.message)).toBe(true);
-        expect(stack.startsWith(report.stack ?? 'missing')).toBe(true);
+        expectFitted(message, report.message, clientErrorLimits.message);
+        expectFitted(stack, report.stack, clientErrorLimits.stack);
+        expectFitted(url, report.url, clientErrorLimits.url);
+        if (routeId !== null) expectFitted(routeId, report.routeId, clientErrorLimits.routeId);
       })
     );
   });

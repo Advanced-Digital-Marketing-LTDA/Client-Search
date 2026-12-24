@@ -34,6 +34,9 @@ const unspent = (workspace: OwnedWorkspace) => (takesCredits(appServices().keys,
 
 const GONE = 'That post is not on your list any more.';
 
+/** What is missing when no search service can look for ordinary posts: the app's key, or the user's own. */
+const noService = (workspace: OwnedWorkspace) => (takesCredits(appServices().keys, workspace) ? 'No search service that finds ordinary posts is available yet.' : 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.');
+
 /** What the user is told when no ordinary posts were looked for, or none were kept. */
 function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, topic: string) {
   const told = (status: number, message: string) => formError(status, message, { topic });
@@ -43,7 +46,7 @@ function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, t
     case 'busy':
       return told(409, 'A search for posts here is still running. Reload the page in a minute.');
     case 'no-search-key':
-      return told(409, takesCredits(appServices().keys, workspace) ? 'No search service that finds ordinary posts is available yet.' : 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.');
+      return told(409, noService(workspace));
     case 'no-claude-key':
       return told(409, missingKeys(workspace, ['Claude']));
     case 'no-credits':

@@ -94,7 +94,7 @@ export async function rateFind(db: Database, logger: Logger, workspaceId: string
   return true;
 }
 
-/** Which of the links, by their hashes, a retention sweep expired: they are never stored again. */
+/** Which of the links, by their hashes, a retention sweep expired, as finds or as ordinary posts: they are never stored again. */
 export async function expiredAmong(db: Queryable, hashes: readonly string[]): Promise<string[]> {
   return (await db.select({ urlHash: expiredFinds.urlHash }).from(expiredFinds).where(inArray(expiredFinds.urlHash, [...hashes]))).map(row => row.urlHash);
 }

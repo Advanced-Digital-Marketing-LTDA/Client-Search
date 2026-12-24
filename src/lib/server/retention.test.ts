@@ -20,6 +20,7 @@ import { newFind, newWorkspace, newWorkspaceFind, randomHash } from './testing/f
 import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
+import { findLink } from './runner/plan.js';
 import { CLAUDE_ENDPOINT } from './ai/claude.js';
 import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
@@ -199,8 +200,9 @@ describe('sweepRetention', () => {
     try {
       const { id: workspaceId } = await newWorkspace(db);
       const [community] = await db.insert(communities).values({ workspaceId, key: 'x.com', ratio: 5 }).returning({ id: communities.id });
+      const hashOf = (name: string) => findLink(`https://x.com/${workspaceId}/status/${name}`).urlHash;
       const add = async (name: string, daysOld: number, seconds = 0) => {
-        const [post] = await db.insert(communityPosts).values({ workspaceId, communityId: community!.id, url: `https://x.com/ana/status/${name}`, urlHash: name, title: name, summary: 'Asks.', createdAt: daysBefore(daysOld, seconds) }).returning({ id: communityPosts.id });
+        const [post] = await db.insert(communityPosts).values({ workspaceId, communityId: community!.id, url: `https://x.com/ana/status/${name}`, urlHash: hashOf(name), title: name, summary: 'Asks.', createdAt: daysBefore(daysOld, seconds) }).returning({ id: communityPosts.id });
         return post!.id;
       };
       await add('old', UNSAVED_FIND_DAYS + 1);
@@ -209,6 +211,9 @@ describe('sweepRetention', () => {
       const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, postId: answered }, { type: 'comment', clientId: null, ownUrl: null });
       expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: communityPosts, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ ordinaryPosts: 1 });
       expect((await db.select({ title: communityPosts.title }).from(communityPosts).where(eq(communityPosts.workspaceId, workspaceId))).map(({ title }) => title).sort()).toEqual(['answered', 'at the cutoff']);
+      // So a search that brings it once more, without a date, does not list it again.
+      const hashes = ['old', 'at the cutoff', 'answered'].map(hashOf);
+      expect(await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, hashes))).toEqual([{ urlHash: hashOf('old'), expiredAt: NOW }]);
     } finally {
       await sweeper.pool.end();
     }

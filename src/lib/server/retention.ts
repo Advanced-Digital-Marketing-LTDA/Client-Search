@@ -1,6 +1,7 @@
-import { and, inArray, lt, sql } from 'drizzle-orm';
+import { and, inArray, lt, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database, type Queryable } from './db/client.js';
+import { single } from './db/rows.js';
 import { accessLogs, actions, clientDays, clientTasks, communityPosts, emailTokens, expiredFinds, finds, jobs, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved or marked done is kept after ClientSearch first found it. */
@@ -15,6 +16,9 @@ export const FINISHED_JOB_DAYS = 30;
 export const HEARTBEAT_DAYS = 1;
 
 const DAY_MS = 86_400_000;
+
+/** How many rows a deletion returned. */
+const rows = async (deleted: PromiseLike<unknown[]>) => (await deleted).length;
 
 /** The same time of day a number of calendar months earlier, in UTC, on the month's last day when it is shorter. */
 export function monthsBefore(now: Date, months: number): Date {
@@ -46,14 +50,13 @@ export interface SweepCounts {
  * Deletes what has outlived its purpose: expired sessions, sign-in links, passkey challenges and links to a Telegram chat, rate-limit counters
  * over a day old, logs older than 6
  * months, finds nobody saved or marked done and ordinary posts nobody answered 90 days after they were found, records of alerts none of whose finds are left, days of clients that old with no task left, jobs that finished over 30 days ago and heartbeats of
- * workers silent for a day. A find saved or marked done is never touched, and a deleted find's URL
- * hash is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
+ * workers silent for a day. A find saved or marked done is never touched, and the URL hash of a deleted find or
+ * ordinary post is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
 export async function sweepRetention(db: Database, logger: Logger, now: Date, signal?: AbortSignal): Promise<SweepCounts> {
   const logCutoff = monthsBefore(now, LOG_MONTHS);
   const findCutoff = new Date(now.getTime() - UNSAVED_FIND_DAYS * DAY_MS);
   logger.debug({ now, logCutoff, findCutoff }, 'Retention sweep starting');
-  const rows = async (deleted: PromiseLike<unknown[]>) => (await deleted).length;
   // Typed by SweepCounts, so a missing step does not compile; the steps run in the order written.
   const steps: Record<keyof SweepCounts, () => Promise<number>> = {
     sessions: () => rows(db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id })),
@@ -65,7 +68,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
     accessLogs: () => rows(db.delete(accessLogs).where(lt(accessLogs.createdAt, logCutoff)).returning({ id: accessLogs.id })),
     unsavedFinds: () => dropUnsaved(db, findCutoff),
     finds: () => expireFinds(db, findCutoff, now),
-    ordinaryPosts: () => dropUnanswered(db, findCutoff),
+    ordinaryPosts: () => dropUnanswered(db, findCutoff, now),
     // Each find takes its record of the messages that told of it along, so one with none left tells of nothing.
     notifications: () =>
       rows(
@@ -112,38 +115,44 @@ function dropUnsaved(db: Database, cutoff: Date): Promise<number> {
   const due = sql`${workspaceFinds.savedAt} is null
     and not exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId})
     and ${workspaceFinds.findId} in (select ${finds.id} from ${finds} where ${finds.firstSeenAt} < ${cutoff})`;
-  return deleteStillDue(db, tx => tx.select({ findId: workspaceFinds.findId }).from(workspaceFinds).where(due).orderBy(workspaceFinds.workspaceId, workspaceFinds.findId).for('update'), tx => tx.delete(workspaceFinds).where(due).returning({ findId: workspaceFinds.findId }));
+  return deleteStillDue(db, tx => tx.select({ findId: workspaceFinds.findId }).from(workspaceFinds).where(due).orderBy(workspaceFinds.workspaceId, workspaceFinds.findId).for('update'), tx => rows(tx.delete(workspaceFinds).where(due).returning({ findId: workspaceFinds.findId })));
 }
 
-/** Deletes the ordinary posts older than the cutoff that nobody marked done, and counts them. A search looks back a week, so it finds none of them again that has a date. */
-async function dropUnanswered(db: Database, cutoff: Date): Promise<number> {
+/** Deletes the ordinary posts older than the cutoff that nobody marked done, keeping each one's URL hash, and counts them. */
+function dropUnanswered(db: Database, cutoff: Date, now: Date): Promise<number> {
   const due = sql`${communityPosts.createdAt} < ${cutoff} and not exists (select 1 from ${actions} where ${actions.workspaceId} = ${communityPosts.workspaceId} and ${actions.postId} = ${communityPosts.id})`;
-  return deleteStillDue(db, tx => tx.select({ id: communityPosts.id }).from(communityPosts).where(due).orderBy(communityPosts.id).for('update'), tx => tx.delete(communityPosts).where(due).returning({ id: communityPosts.id }));
+  return deleteStillDue(db, tx => tx.select({ id: communityPosts.id }).from(communityPosts).where(due).orderBy(communityPosts.id).for('update'), tx => expire(tx, sql`delete from ${communityPosts} where ${due} returning ${communityPosts.urlHash}`, now));
 }
 
 /** Locks the rows that are due, which waits for those being marked done right now, and deletes the ones that still are: only a second statement sees what the wait changed. Returns how many. */
-async function deleteStillDue(db: Database, lock: (tx: Queryable) => PromiseLike<unknown>, remove: (tx: Queryable) => PromiseLike<unknown[]>): Promise<number> {
+function deleteStillDue(db: Database, lock: (tx: Queryable) => PromiseLike<unknown>, remove: (tx: Queryable) => Promise<number>): Promise<number> {
   return db.transaction(async tx => {
     await lock(tx);
-    return (await remove(tx)).length;
+    return remove(tx);
   });
 }
 
 /** Deletes finds older than the cutoff that no workspace still holds, keeping each one's URL hash, and counts them. */
-async function expireFinds(db: Database, cutoff: Date, now: Date): Promise<number> {
-  const result = await db.execute<{ count: number }>(sql`
-    with gone as (
-      delete from ${finds}
+const expireFinds = (db: Database, cutoff: Date, now: Date): Promise<number> =>
+  expire(
+    db,
+    sql`delete from ${finds}
       where ${finds.firstSeenAt} < ${cutoff}
         and not exists (select 1 from ${workspaceFinds} where ${workspaceFinds.findId} = ${finds.id})
-      returning ${finds.urlHash}
-    ), kept as (
+      returning ${finds.urlHash}`,
+    now
+  );
+
+/** Runs a deletion that returns URL hashes and keeps these, so no search brings the same posts again. Returns how many it deleted. */
+async function expire(db: Queryable, deletion: SQL, now: Date): Promise<number> {
+  const result = await db.execute<{ count: number }>(sql`
+    with gone as (${deletion}), kept as (
       insert into ${expiredFinds} (url_hash, expired_at)
       select url_hash, ${now} from gone
       on conflict (url_hash) do nothing
     )
     select count(*)::int as count from gone`);
-  return result.rows[0]!.count;
+  return single(result.rows).count;
 }
 
 /** The scheduled command: connects as the app role, sweeps once and closes the connection. */
