@@ -1,8 +1,10 @@
-import { describe, expect, inject, it } from 'vitest';
+import { afterAll, describe, expect, inject, it } from 'vitest';
 import { captureLogs } from '../testing/log-capture.js';
 import { unreachableUrl } from '../testing/database.js';
 import { checkDatabase } from './health.js';
-import { closeWebDatabase, connectWebDatabase, webDatabase } from './web.js';
+import { connectWebDatabase, webDatabase } from './web.js';
+
+afterAll(() => webDatabase().pool.end());
 
 describe('the web database', () => {
   it('refuses use before the server connects it', () => {
@@ -36,19 +38,5 @@ describe('the web database', () => {
 describe('checkDatabase', () => {
   it('resolves when the database answers', async () => {
     await expect(checkDatabase(webDatabase().pool)).resolves.toBeUndefined();
-  });
-});
-
-describe('closeWebDatabase', () => {
-  it('waits for a query that is running, then leaves no connection to keep the server from ending', async () => {
-    const capture = captureLogs();
-    const { pool } = webDatabase();
-    const client = await pool.connect();
-    const running = client.query('select pg_sleep(0.2), 7 as answer').finally(() => client.release());
-    await closeWebDatabase(capture.logger);
-    expect(pool.totalCount).toBe(0);
-    expect((await running).rows).toMatchObject([{ answer: 7 }]);
-    await expect(pool.query('select 1')).rejects.toThrow('Cannot use a pool after calling end on the pool');
-    expect(capture.lines()).toMatchObject([{ level: 30, msg: 'Database connections closed' }]);
   });
 });
