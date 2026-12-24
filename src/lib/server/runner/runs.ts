@@ -600,6 +600,14 @@ export async function countUsage(tx: Queryable, workspaceId: string, provider: S
     .onConflictDoUpdate({ target: [usageDays.workspaceId, usageDays.day, usageDays.provider], set: addedTo(usageDays, used) });
 }
 
+/** Adds what a run took to its search's usage of the day. */
+async function countSearchUsage(tx: Queryable, searchId: string, used: Used, now: Date): Promise<void> {
+  await tx
+    .insert(searchUsageDays)
+    .values({ searchId, day: isoDay(now), ...used })
+    .onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: addedTo(searchUsageDays, used) });
+}
+
 /** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */
 async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored, calls, postsFetched }: Results, { staying, searches: existing }: Awaited<ReturnType<typeof stillOurs>>): Promise<number> {
   if (isFreeSource(provider)) return 0;
@@ -611,12 +619,7 @@ async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored,
     if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
     const used = { calls, postsFetched, credits: charge };
     await countUsage(tx, recipient.workspaceId, provider, used, now);
-    if (existing.has(recipient.searchId)) {
-      await tx
-        .insert(searchUsageDays)
-        .values({ searchId: recipient.searchId, day: isoDay(now), ...used })
-        .onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: addedTo(searchUsageDays, used) });
-    }
+    if (existing.has(recipient.searchId)) await countSearchUsage(tx, recipient.searchId, used, now);
   }
   return credits;
 }

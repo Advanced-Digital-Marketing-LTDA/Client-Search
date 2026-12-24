@@ -154,6 +154,27 @@ async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
   return { billingRows, checkoutRows, topUpRows };
 }
 
+/** The credits these workspaces got and spent, and what they used each day, on each engine and in each search. */
+async function usageIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
+  const creditRows = await db
+    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
+    .from(creditEntries)
+    .where(inArray(creditEntries.workspaceId, workspaceIds))
+    .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
+  const usageRows = await db
+    .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
+    .from(usageDays)
+    .where(inArray(usageDays.workspaceId, workspaceIds))
+    .orderBy(asc(usageDays.day), asc(usageDays.provider));
+  const searchUsageRows = await db
+    .select({ workspaceId: searches.workspaceId, search: searches.name, day: searchUsageDays.day, calls: searchUsageDays.calls, postsFetched: searchUsageDays.postsFetched, credits: searchUsageDays.credits })
+    .from(searchUsageDays)
+    .innerJoin(searches, eq(searches.id, searchUsageDays.searchId))
+    .where(inArray(searches.workspaceId, workspaceIds))
+    .orderBy(asc(searchUsageDays.day), asc(searches.createdAt));
+  return { creditRows, usageRows, searchUsageRows };
+}
+
 /** The ratios kept with a report by the communities' keys rather than their ids. */
 const byCommunity = (ratios: ReadonlyMap<string, number>, rows: readonly { id: string; community: string }[]) => Object.fromEntries(rows.filter(({ id }) => ratios.has(id)).map(({ id, community }) => [community, ratios.get(id)]));
 
@@ -194,23 +215,8 @@ async function workspacesOf(db: Queryable, user: User) {
     .orderBy(asc(searches.createdAt));
   const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
   const { communityRows, postRows } = await communitiesIn(db, { workspaceIds });
-  const creditRows = await db
-    .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
-    .from(creditEntries)
-    .where(inArray(creditEntries.workspaceId, workspaceIds))
-    .orderBy(asc(creditEntries.createdAt), asc(creditEntries.id));
   const { billingRows, checkoutRows, topUpRows } = await billingIn(db, { ownedIds });
-  const usageRows = await db
-    .select({ workspaceId: usageDays.workspaceId, day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, postsFetched: usageDays.postsFetched, credits: usageDays.credits })
-    .from(usageDays)
-    .where(inArray(usageDays.workspaceId, workspaceIds))
-    .orderBy(asc(usageDays.day), asc(usageDays.provider));
-  const searchUsageRows = await db
-    .select({ workspaceId: searches.workspaceId, search: searches.name, day: searchUsageDays.day, calls: searchUsageDays.calls, postsFetched: searchUsageDays.postsFetched, credits: searchUsageDays.credits })
-    .from(searchUsageDays)
-    .innerJoin(searches, eq(searches.id, searchUsageDays.searchId))
-    .where(inArray(searches.workspaceId, workspaceIds))
-    .orderBy(asc(searchUsageDays.day), asc(searches.createdAt));
+  const { creditRows, usageRows, searchUsageRows } = await usageIn(db, { workspaceIds });
   return workspaceRows.map(workspace => ({
     ...workspace,
     business: rowsOf(businessRows, workspace.id)[0] ?? null,
