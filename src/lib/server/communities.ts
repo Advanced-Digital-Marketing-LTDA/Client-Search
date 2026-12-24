@@ -56,7 +56,7 @@ export async function communitiesOf(db: Queryable, logger: Logger, workspaceId: 
   const rows = await db
     .select({ id: communities.id, key: communities.key, ratio: communities.ratio, replies: count(actions.id), lastReplyAt })
     .from(communities)
-    .leftJoin(workspaceFinds, eq(workspaceFinds.communityId, communities.id))
+    .leftJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, communities.workspaceId), eq(workspaceFinds.communityId, communities.id)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
     .where(eq(communities.workspaceId, workspaceId))
     .groupBy(communities.id)
