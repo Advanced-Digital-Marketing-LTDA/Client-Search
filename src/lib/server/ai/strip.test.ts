@@ -9,6 +9,7 @@ describe('forClaude', () => {
     ['reach me: joe at gmail dot com', 'reach me: [email]'],
     ['ｊｏｅ＠ｇｍａｉｌ．ｃｏｍ', '[email]'],
     ['jo\u200be@gm\u200bail.com', '[email]'],
+    ['joe@www.com, ana@instagram.com/ana9 or https://joe@pools.example/joe', '[email], [email] or [link]'],
     ['DM @deck_guy or u/deck-guy, see https://x.com/deck_guy/status/1 and instagram.com/deckguy', 'DM [username] or [username], see [link] and [link]'],
     ['IG: deckguy99', 'IG: [username]'],
     ['Call (512) 555-0147 now', 'Call [phone] now'],

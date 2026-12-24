@@ -203,6 +203,13 @@ const workerSchema = z
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkGroups(WORKER_GROUPS), { when: () => true });
 const setupSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
+/** Coolify's own address and a token for its API. The token can change every resource of its team, so it never travels without TLS. */
+const provisionSchema = z.object({
+  LOG_LEVEL: coreSchema.shape.LOG_LEVEL,
+  COOLIFY_URL: origin.refine(value => value.startsWith('https:') || LOCAL_HOSTS.has(new URL(value).hostname), 'must start with https://; plain http is allowed only for a Coolify on this machine'),
+  COOLIFY_TOKEN: z.string().regex(/^\d+\|\w+$/, 'must be an API token as Coolify shows it, such as 1|abc...'),
+  GITHUB_REPOSITORY: z.string().regex(/^[\w.-]+\/[\w.-]+$/, 'must be the repository Coolify deploys, as owner/name')
+});
 
 /** What a process can start without: how each of those settings is, for the logs and the admin's settings page. */
 type OptionalSettings = { optional: GroupReport[] };
@@ -267,6 +274,11 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
 /** The one-time setup needs a superuser connection and the two role connections it creates. */
 export function loadSetupEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof setupSchema> {
   return parseEnv(setupSchema, source);
+}
+
+/** The one-time setup in Coolify reaches its API and finds the app by its repository. */
+export function loadProvisionEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof provisionSchema> {
+  return parseEnv(provisionSchema, source);
 }
 
 /** The configured log level, or undefined when LOG_LEVEL is invalid (startup validation then reports it). */

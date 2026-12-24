@@ -14,12 +14,9 @@ The worker is a second process from the same Docker image as the web server. It 
 
 ## Setting it up in Coolify
 
-1. In the project, add a second application from the same repository and branch as the web server, with the **Dockerfile** build pack.
-2. Under **General**, set **Custom Docker Options** to `--entrypoint "node build/cli/worker.js"` ([Coolify: Custom Docker options](https://coolify.io/docs/applications/builds/custom-docker-options)). Leave the domain empty: the worker serves no pages.
-3. Give it the environment variables in [ENVIRONMENT.md](ENVIRONMENT.md#worker), and the same CA file mount as the web server (see [DATABASE.md](DATABASE.md)).
-4. Keep the image's health check. The worker answers `GET /healthz` on `PORT` with `ok` while its heartbeat is recent and 503 once it is not, so Coolify sees a stuck worker as unhealthy.
-5. Set **Source commit availability** to **Available during build** under **Advanced**, **Build**, as the image needs it.
-6. Deploy it, once the web server of the same version is healthy, since that one applies the migrations. Its log shows `Worker started` with the job kinds and schedules it runs.
+The **Set up Coolify** workflow adds it ([DEPLOYMENT.md](DEPLOYMENT.md#2-database-and-worker)): an application named `clientsearch-worker`, built from the same repository and branch as the web server, with the same variables and no domain. Its start command applies the migrations and then runs `node build/cli/worker.js`. A push to `main` deploys it together with the web server.
+
+Keep the image's health check. The worker answers `GET /healthz` on `PORT` with `ok` while its heartbeat is recent and 503 once it is not, so Coolify sees a stuck worker as unhealthy. Its log shows `Worker started` with the job kinds and schedules it runs.
 
 Run one worker. More can run side by side, since each job is leased to one of them.
 

@@ -16,13 +16,13 @@ Provider keys, Stripe's settings and the Android app's never stop the web server
 
 ## Database
 
-All three are Postgres connection URLs. Each must name a role and its password and use `sslmode=verify-full&sslrootcert=<CA file>`. `sslmode=disable` is accepted only when the host is `localhost`, `127.0.0.1` or `[::1]`, for development and tests. Any other TLS mode, a repeated setting, or any other query setting (such as `host` or `user`, which would override the checked URL) is refused at startup. See [DATABASE.md](DATABASE.md) for the Coolify setup.
+All three are Postgres connection URLs. Each must name a role and its password and use `sslmode=verify-full&sslrootcert=<CA file>`. `sslmode=disable` is accepted only when the host is `localhost`, `127.0.0.1` or `[::1]`, for development and tests. Any other TLS mode, a repeated setting, or any other query setting (such as `host` or `user`, which would override the checked URL) is refused at startup. The **Set up Coolify** workflow sets them ([DEPLOYMENT.md](DEPLOYMENT.md#2-database-and-worker)).
 
 | Variable | Read by | What it does |
 | --- | --- | --- |
 | `DATABASE_URL` | Web server, worker, `db:setup`, `retention` | The app role: reads and writes rows, can't change the schema. The web server checks it answers at startup and on every `/healthz`. |
-| `MIGRATION_DATABASE_URL` | `db:migrate`, `db:setup` | The owner role that runs migrations. The web server never reads it. |
-| `DATABASE_SETUP_URL` | `db:setup` only | A superuser connection, used once to create both roles and the database. Remove it after setup. |
+| `MIGRATION_DATABASE_URL` | `db:migrate`, `db:setup` | The owner role that runs migrations. The start commands of the web server and the worker apply them and drop this variable before either runs. |
+| `DATABASE_SETUP_URL` | `db:setup` only | A superuser connection, used once to create both roles and the database. The workflow deletes it afterwards. |
 
 ## Worker
 
@@ -133,6 +133,17 @@ Read by the Node adapter. Without them, the audit log records the proxy's addres
 | --- | --- | --- |
 | `ADDRESS_HEADER` | Yes when `ORIGIN` is `https` | `X-Forwarded-For`, so the visitor's address is read from the header Coolify's proxy sets. Leave it unset when nothing sits in front of the app. |
 | `XFF_DEPTH` | No | The number of proxies in front of the app, a whole number from 1; the adapter uses 1 when it is unset, which is right for Coolify. |
+
+## Setup in Coolify
+
+Read only by `npm run provision`, which the **Set up Coolify** workflow runs ([DEPLOYMENT.md](DEPLOYMENT.md#2-database-and-worker)). The first two are settings of the GitHub repository, not of the app in Coolify.
+
+| Variable | Required | What it does |
+| --- | --- | --- |
+| `COOLIFY_URL` | Yes | The address of the Coolify dashboard, such as `https://coolify.clientsearch.example`, with no path. `http` is accepted only for `localhost`, `127.0.0.1` or `[::1]`. |
+| `COOLIFY_TOKEN` | Yes | An API token of the team that owns the web server, with the permissions `read`, `read:sensitive`, `write`, `deploy` and `delete`. |
+| `GITHUB_REPOSITORY` | Yes | The repository the web server is built from, as `owner/name`. GitHub sets it in the workflow. |
+| `LOG_LEVEL` | No | As for the web server. The workflow uses `info`. |
 
 ## Tests
 

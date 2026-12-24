@@ -11,7 +11,8 @@ export type Stripped = ContactFree & { readonly [nameless]: true };
 const INVISIBLE = /\p{Cf}/gu;
 const PROFILE_HOSTS = 'instagram|facebook|fb|linkedin|tiktok|threads|twitter|x|github|reddit|telegram|t|wa|discord|linktr|calendly';
 const LINK = new RegExp(String.raw`\b(?:https?:\/\/|www\.)\S+|\b(?:${PROFILE_HOSTS})\.(?:com|net|me|gg|ee)\/\S+`, 'gi');
-const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,5}/gu;
+/** Taken out before links, or the host of an address such as joe@www.com would go as one and leave the name before it. */
+const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,5}(?:\/\S*)?/gu;
 /** A word in brackets, as in "ana (at) studio [dot] com". */
 const bracketed = (word: string) => String.raw`\s?[([{]\s?${word}\s?[)\]}]\s?`;
 const SPELLED_EMAIL = new RegExp(String.raw`[\w.%+-]{1,64}(?:${bracketed('at')}[\w-]{1,63}(?:(?:\.|${bracketed('dot')}|\sdot\s)[\w-]{2,63}){1,4}|\sat\s[\w-]{1,63}(?:\sdot\s[\w-]{2,63}){1,4})`, 'gi');
@@ -103,8 +104,8 @@ export function withoutContacts(text: string): ContactFree {
   return text
     .normalize('NFKC')
     .replace(INVISIBLE, '')
-    .replace(LINK, '[link]')
     .replace(EMAIL, '[email]')
+    .replace(LINK, '[link]')
     .replace(SPELLED_EMAIL, '[email]')
     .replace(NAMED_HANDLE, '$1$2[username]')
     .replace(HANDLE, '[username]')
