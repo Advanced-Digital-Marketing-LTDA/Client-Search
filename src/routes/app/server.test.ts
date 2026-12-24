@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ClaudeKeyRefused } from '#lib/server/ai/claude.js';
-import { createUser, type User } from '#lib/server/auth/users.js';
+import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { actionForm, LINK_LIMIT } from '#lib/server/actions.js';
@@ -19,7 +19,7 @@ import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/
 import { newFind } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
-import { outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { ADMIN_EMAIL, outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
 import type { FindType } from '#lib/server/ai/find-types.js';
 import { actions as listActions, load as loadList } from './+page.server.js';
 import { actions as findActions, load as loadFind } from './finds/[id]/+page.server.js';
@@ -106,8 +106,14 @@ const idsOf = async (user: User, query = '') => (await listOf(user, query)).inbo
 const press = (user: User | undefined, button: keyof typeof listActions, find: string, logs = captureLogs()) => ask(listActions[button], user, { form: { find }, logs });
 
 describe('the list of finds', () => {
+  it('links only an admin to the server settings', async () => {
+    const admin = (await findUserByEmail(db(), ADMIN_EMAIL)) ?? (await createUser(db(), quiet(), { email: ADMIN_EMAIL, passwordHash: null, verified: true }, new Date()));
+    expect(await listOf(admin)).toMatchObject({ admin: true });
+    expect(await listOf(await newUser())).toMatchObject({ admin: false });
+  });
+
   it('links its owner to the plan and credits', async () => {
-    expect(await listOf(await newUser())).toMatchObject({ sells: true });
+    expect(await listOf(await newUser())).toMatchObject({ hosted: true });
   });
 
   it('says what its owner has yet to do: the business profile, then a search', async () => {
@@ -203,7 +209,7 @@ describe('the list of finds', () => {
     const owner = await newUser();
     await addFind(owner);
     const member = await memberOf(owner);
-    expect(await listOf(member)).toEqual({ email: member.email, sells: false, inbox: null });
+    expect(await listOf(member)).toEqual({ email: member.email, admin: false, hosted: false, inbox: null });
     await expect(ask(loadList, undefined)).rejects.toThrow(SIGNED_OUT);
   });
 

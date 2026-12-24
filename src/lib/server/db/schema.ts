@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { PROVIDER_IDS, type ProviderId } from '../providers/registry.js';
+import { PROVIDER_IDS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import { FIND_TYPES } from '../ai/find-types.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
@@ -533,6 +533,14 @@ export const jobSchedules = pgTable(
   },
   table => [index('job_schedules_next_run_at_idx').on(table.nextRunAt), check('job_schedules_interval_positive', sql`${table.everySeconds} > 0`)]
 );
+
+/** How the settings the worker can start without were when it last started: which are set, missing or wrong, and never a value. */
+export const settingsReports = pgTable('settings_reports', {
+  process: text('process').primaryKey(),
+  mode: text('mode').$type<DeploymentMode>().notNull(),
+  groups: jsonb('groups').notNull(),
+  recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull()
+});
 
 /** The last time each worker process said it was alive; the health check fails when none has for too long. */
 export const workerHeartbeats = pgTable(

@@ -35,10 +35,12 @@ export function workerHealthServer(logger: Logger, lastHeartbeat: () => Date | u
 }
 
 /**
- * The work a worker process does: its job handlers, made for its database connection, its own schedules, and the
+ * The work a worker process does: what it does first, its job handlers, made for its database connection, its own schedules, and the
  * listeners that run beside the jobs until the worker stops, such as one reading a live stream.
  */
 export interface WorkerWork {
+  /** Done once, before any job or listener starts. */
+  prepare?: (db: Database) => Promise<void>;
   handlers: (db: Database) => Readonly<Record<string, JobHandler>>;
   schedules: readonly Schedule[];
   listeners: readonly ((db: Database, signal: AbortSignal) => Promise<void>)[];
@@ -75,6 +77,7 @@ export async function runWorkerProcess(env: WorkerProcessEnv, logger: Logger, st
       throw err;
     });
   const everything = async () => {
+    await work.prepare?.(db);
     const settled = await Promise.allSettled([
       halting('job loop', () => runWorker({ db, logger, workerId: newWorkerId(), handlers: work.handlers(db), schedules: work.schedules, stop: signal, clock, onHeartbeat: at => (lastHeartbeat = at) })),
       ...work.listeners.map((listen, index) => halting(`listener ${index + 1}`, () => listen(db, signal)))

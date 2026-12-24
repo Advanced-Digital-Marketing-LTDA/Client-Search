@@ -110,6 +110,36 @@ describe('runWorkerProcess', () => {
     expect(logs.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
   });
 
+  it('prepares before any job or listener starts, and starts none when that fails', async () => {
+    const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
+    const steps: string[] = [];
+    const work = (prepare: WorkerWork['prepare']): WorkerWork => ({
+      prepare,
+      handlers: () => {
+        steps.push('jobs');
+        return {};
+      },
+      schedules: [],
+      listeners: [
+        async (_db, signal) => {
+          steps.push('listener');
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }
+      ]
+    });
+    const stop = new AbortController();
+    const prepared = work(async db => {
+      steps.push(`prepared ${(await db.execute<{ one: number }>(sql`select 1 as one`)).rows[0]!.one}`);
+    });
+    const worker = runWorkerProcess(env, captureLogs('worker').logger, stop.signal, prepared, () => PAST);
+    await expect.poll(() => steps).toEqual(['prepared 1', 'jobs', 'listener']);
+    stop.abort();
+    await worker;
+    const refused = work(() => Promise.reject(new Error('not prepared')));
+    await expect(runWorkerProcess(env, captureLogs('worker').logger, new AbortController().signal, refused, () => PAST)).rejects.toThrow('not prepared');
+    expect(steps).toHaveLength(3);
+  });
+
   it('runs its listeners beside the jobs until stopped, and stops everything and fails when one fails', async () => {
     const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
     const logs = captureLogs('worker');

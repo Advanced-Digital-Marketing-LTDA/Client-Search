@@ -49,7 +49,7 @@ const newUser = async (email = uniqueEmail()) => accepted(await newcomer(email))
 
 describe('the auth hook', () => {
   it('sends a signed-out visitor of each protected page to sign in, keeping the path and query', async () => {
-    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/admin', '/admin/incidents/1', '/accept-terms']) {
+    for (const path of ['/app', '/app/finds?page=2', '/settings', '/settings/security', '/admin', '/admin/incidents/1', '/admin/settings', '/accept-terms']) {
       expect(await visit(path, undefined, 'POST')).toMatchObject({ status: 303, location: `/signin?${new URLSearchParams({ next: path })}`, resolved: false });
     }
   });

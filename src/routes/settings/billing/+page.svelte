@@ -38,10 +38,10 @@
 </script>
 
 {#snippet buy(product: { id: string }, label: string, primary: boolean)}
-  <form method="POST" action="?/buy" {@attach submitting(on => (busy = on ? product.id : ''))}>
+  {#if billing?.sells}<form method="POST" action="?/buy" {@attach submitting(on => (busy = on ? product.id : ''))}>
     <input type="hidden" name="product" value={product.id} />
     <button class={{ primary }} disabled={busy !== ''}>{busy === product.id ? 'Opening Stripe…' : label}</button>
-  </form>
+  </form>{/if}
 {/snippet}
 
 {#snippet manage(label: string)}
@@ -60,6 +60,7 @@
   {#if billing === null}
     <p class="card">This is your own server. Your searches run on your own provider keys, with no plan and no credits to buy. <a href="/settings/keys">See your provider keys</a></p>
   {:else}
+    {#if !billing.sells}<p class="card" role="status">Plans, credits and cards can’t be bought or changed right now.</p>{/if}
     {#if billing.checkout}<p class={billing.checkout === 'paid' || billing.checkout === 'card' ? 'success' : 'card'} role="status">{CAME_BACK[billing.checkout]}</p>{/if}
     {#if form?.errors?.form}<p class="error" role="alert">{form.errors.form}</p>{/if}
 
@@ -78,7 +79,7 @@
       {:else}
         <p>{billing.workspace} has the monthly plan: {count(monthly!.credits)} credits each month for {dollars(monthly!.cents)}. It renews on {day(plan.renewsAt!)}.</p>
       {/if}
-      {#if billing.customer}
+      {#if billing.customer && billing.sells}
         <p class="muted">Stripe keeps your card and your invoices, and is where you cancel.</p>
         {@render manage(plan !== null && plan.status !== 'active' ? 'Update your card' : 'Manage billing')}
       {/if}
@@ -102,11 +103,11 @@
         {#if billing.credits.plan > 0 && planCreditsEnd}<p>{count(billing.credits.plan)} of them came with your plan and run out on {day(planCreditsEnd)}. They are used first.</p>{/if}
         {#if billing.wait !== 'none'}<p>{WAITING[billing.wait]}</p>{/if}
         <p><a href="/settings/usage">See what used them this month</a></p>
-        <h3>Add credits</h3>
+        {#if billing.sells}<h3>Add credits</h3>
         <p class="muted">You pay for a pack once, and its credits never run out.</p>
         <ul class="packs">
           {#each packs as pack (pack.id)}<li>{@render buy(pack, `Buy ${count(pack.credits)} credits for ${dollars(pack.cents)}`, false)}</li>{/each}
-        </ul>
+        </ul>{/if}
       </section>
 
       <section class="card stack" aria-labelledby="top-up">
@@ -118,12 +119,14 @@
           <form method="POST" action="?/stopTopUp" {@attach submitting(on => (busy = on ? 'stopTopUp' : ''), error => (broken = error))}>
             <button disabled={busy !== ''}>{busy === 'stopTopUp' ? 'Turning off…' : 'Turn off automatic top-up'}</button>
           </form>
+        {:else if !billing.sells}
+          <p>Off.</p>
         {:else}
           <p>Off. Turn it on, and we buy a pack for you when your credits run low.</p>
           {#if topUp?.refusedAt}<p class="error" role="alert">Your card was not charged on {day(topUp.refusedAt)}, so automatic top-up went off. Turn it on again to save another card.</p>{/if}
         {/if}
         {#if topUp?.buying}<p role="status">A pack is being bought right now. Its credits arrive once your card is charged.</p>{/if}
-        <form class="stack" method="POST" action="?/topUp" {@attach submitting(on => (busy = on ? 'topUp' : ''), error => (broken = error))}>
+        {#if billing.sells}<form class="stack" method="POST" action="?/topUp" {@attach submitting(on => (busy = on ? 'topUp' : ''), error => (broken = error))}>
           <label>Pack to buy
             <select name="pack" value={typed.pack} {...described('pack')}>
               {#each packs as pack (pack.id)}<option value={pack.id}>{count(pack.credits)} credits for {dollars(pack.cents)}</option>{/each}
@@ -137,7 +140,7 @@
           <p class="muted">{topUp?.on ? 'Save' : 'Turn it on'}, and you let ClientSearch charge the card Stripe keeps for you, without asking each time, until you turn this off. Stripe emails you a receipt for each charge.</p>
           <RefusedFields {errors} besides={['form']} refused="Automatic top-up was not saved" />
           <button disabled={busy !== ''}>{busy === 'topUp' ? 'Saving…' : topUp?.on ? 'Save automatic top-up' : 'Turn on automatic top-up'}</button>
-        </form>
+        </form>{/if}
       </section>
 
       <section class="card stack" aria-labelledby="added">

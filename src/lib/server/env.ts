@@ -1,6 +1,7 @@
 import { createECDH } from 'node:crypto';
 import { z } from 'zod';
 import { credentialValue, DEPLOYMENT_MODES, PROVIDER_IDS, PROVIDERS, type ProviderId } from './providers/registry.js';
+import { reportOn, WEB_GROUPS, WORKER_GROUPS, type GroupReport, type SettingGroup } from './settings.js';
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const;
 
@@ -110,31 +111,20 @@ const appKeyFields = Object.fromEntries(PROVIDER_IDS.flatMap(id => PROVIDERS[id]
 // Stryker disable next-line StringLiteral: zod reports an issue the same whatever its code; this is the code its types allow.
 const CUSTOM = 'custom' as const;
 
-/** Every app key is either set with the other value its provider needs (each needs one or two), on the hosted service only, or not at all. */
-function checkAppKeys(value: Record<string, unknown>, context: z.RefinementCtx): void {
-  for (const id of PROVIDER_IDS) {
-    const names = PROVIDERS[id].fields.map(field => field.env);
-    const set = names.filter(name => value[name] !== undefined);
-    if (value.DEPLOYMENT_MODE === 'self-hosted') {
-      for (const name of set) context.addIssue({ code: CUSTOM, path: [name], message: 'is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys' });
-    } else if (set.length > 0) {
-      for (const name of names.filter(name => !set.includes(name))) context.addIssue({ code: CUSTOM, path: [name], message: `must be set with ${set[0]}, or both left unset` });
-    }
+/** Settings that go together are all set or none are, and a self-hosted server takes none of the hosted service's own. */
+const checkGroups = (groups: readonly SettingGroup[]) => (value: Record<string, unknown>, context: z.RefinementCtx) => {
+  const refuse = (names: readonly string[], message: string) => names.forEach(name => context.addIssue({ code: CUSTOM, path: [name], message }));
+  for (const { variables, together, hostedOnly } of groups) {
+    const set = variables.filter(name => value[name] !== undefined);
+    if (hostedOnly !== null && value.DEPLOYMENT_MODE === 'self-hosted') refuse(set, hostedOnly);
+    else if (together && set.length > 0) refuse(variables.filter(name => !set.includes(name)), `must be set with ${set[0]}, or both left unset`);
   }
-}
+};
 
 /** What selling plans and credits needs on the hosted service: Stripe's key, on the web server and the worker alike. */
 const stripeKey = { STRIPE_SECRET_KEY: z.string().regex(/^[rs]k_(?:live|test)_\w+$/, 'must be a secret or restricted key as Stripe shows it, such as sk_live_...').optional() };
 /** What checks that a message comes from Stripe, on the web server only. */
 const stripeWebhook = { STRIPE_WEBHOOK_SECRET: z.string().regex(/^whsec_[\w+/=]+$/, 'must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...').optional() };
-
-/** The hosted service needs each Stripe setting; a self-hosted server sells nothing, so it takes none. */
-const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stripeWebhook)[]) => (value: Record<string, unknown>, context: z.RefinementCtx) => {
-  for (const name of names) {
-    if (value.DEPLOYMENT_MODE === 'hosted' && value[name] === undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is needed on the hosted service, which sells plans and credits through Stripe' });
-    if (value.DEPLOYMENT_MODE === 'self-hosted' && value[name] !== undefined) context.addIssue({ code: CUSTOM, path: [name], message: 'is read only on the hosted service; a self-hosted server sells nothing' });
-  }
-};
 
 /** Nobody pays on a self-hosted server, so it takes no list of the accounts that do not. */
 function checkFreeAccounts(value: Record<string, unknown>, context: z.RefinementCtx): void {
@@ -177,8 +167,7 @@ const webSchema = coreSchema
     ...androidSettings
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
-  .superRefine(checkAppKeys, { when: () => true })
-  .superRefine(checkStripe(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']), { when: () => true })
+  .superRefine(checkGroups(WEB_GROUPS), { when: () => true })
   .superRefine(checkFreeAccounts, { when: () => true })
   .superRefine(checkAndroid, { when: () => true })
   // Runs even when either key failed its own check, so it compares them only when both are keys.
@@ -212,11 +201,12 @@ const workerSchema = z
     ...stripeKey
   })
   // Checked even when other settings are bad, so one error still names every bad variable.
-  .superRefine(checkAppKeys, { when: () => true })
-  .superRefine(checkStripe(['STRIPE_SECRET_KEY']), { when: () => true });
+  .superRefine(checkGroups(WORKER_GROUPS), { when: () => true });
 const setupSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
-export type WebEnv = z.infer<typeof webSchema>;
+/** What a process can start without: how each of those settings is, for the logs and the admin's settings page. */
+type OptionalSettings = { optional: GroupReport[] };
+export type WebEnv = z.infer<typeof webSchema> & OptionalSettings;
 /** The environment variables that hold the hosted service's own provider keys. */
 type AppKeyVariable = (typeof PROVIDERS)[ProviderId]['fields'][number]['env'];
 export type LogLevel = (typeof logLevels)[number];
@@ -238,9 +228,25 @@ export function parseEnv<T extends z.ZodType>(schema: T, source: Record<string, 
   throw new ConfigError(result.error.issues.map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`));
 }
 
-/** Everything the web server needs, validated together so one error names every bad variable. */
+/**
+ * Parses a server's environment. A problem in a group of settings it can start without turns that whole group off and is
+ * reported with it; any other problem stops the start. Hosting panels keep a variable with no value as an empty one, so
+ * an empty setting the server can do without counts as missing.
+ */
+function parseServerEnv<T extends z.ZodType<object>>(schema: T, groups: readonly SettingGroup[], source: Record<string, string | undefined>): z.infer<T> & OptionalSettings {
+  const names = new Set(groups.flatMap(group => group.variables));
+  const without = (left: (name: string) => boolean, from: Record<string, string | undefined>) => Object.fromEntries(Object.entries(from).filter(([name]) => !left(name)));
+  const given = without(name => (names.has(name) || name === 'FREE_ACCOUNT_EMAILS') && !source[name]?.trim(), source);
+  const issues = schema.safeParse(given).error?.issues ?? [];
+  const problems = new Map(issues.map(issue => [String(issue.path[0]), issue.message]));
+  const off = new Set(groups.filter(group => group.variables.some(name => problems.has(name))).flatMap(group => group.variables));
+  const env = parseEnv(schema, without(name => off.has(name), given));
+  return { ...env, optional: reportOn(groups, given.DEPLOYMENT_MODE, new Set(Object.keys(given)), problems) };
+}
+
+/** Everything the web server needs, validated together so one error names every bad variable it cannot start without. */
 export function loadWebEnv(source: Record<string, string | undefined> = process.env): WebEnv {
-  return parseEnv(webSchema, source);
+  return parseServerEnv(webSchema, WEB_GROUPS, source);
 }
 
 /** The owner-role connection that runs migrations; the web server never reads it. */
@@ -254,8 +260,8 @@ export function loadRetentionEnv(source: Record<string, string | undefined> = pr
 }
 
 /** The worker connects as the app role, like the web server, and runs the background jobs. */
-export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof workerSchema> {
-  return parseEnv(workerSchema, source);
+export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof workerSchema> & OptionalSettings {
+  return parseServerEnv(workerSchema, WORKER_GROUPS, source);
 }
 
 /** The one-time setup needs a superuser connection and the two role connections it creates. */

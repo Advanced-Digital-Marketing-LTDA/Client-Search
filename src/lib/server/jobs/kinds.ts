@@ -40,12 +40,8 @@ const TOP_UPS_JOB = 'top-ups';
 /** The job that makes the clients' reports of months that are over. */
 const REPORTS_JOB = 'client-reports';
 
-/** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
+/** The work that needs Stripe. Without its key there is nothing to settle, and the jobs that ask Stripe have no handler: they wait, logged as unhandled, until the worker has the key, rather than use up their tries. */
 function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
-  const ask = () => {
-    if (stripe === null) throw new Error('A job needs Stripe, which only the hosted service has: DEPLOYMENT_MODE differs between the web server and the worker');
-    return stripe;
-  };
   return {
     [CHECKOUTS_JOB]: async (_payload, { logger, now, signal }) => {
       if (stripe === null) logger.debug('No checkouts to settle: this server sells nothing');
@@ -59,9 +55,11 @@ function billingHandlers(db: Database, stripe: AskStripe | null): Record<string,
       if (stripe === null) logger.debug('No credits to top up: this server sells nothing');
       else await topUpCredits({ db, ask: stripe, logger, now }, signal);
     },
-    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent({ db, ask: ask(), logger, now }, payload),
-    [CUSTOMERS_JOB]: async (payload, { logger, now, signal }) => settleStrayCustomers(db, ask(), logger, payload, now, signal),
-    [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
+    ...(stripe !== null && {
+      [STRIPE_EVENT_JOB]: (payload, { logger, now }) => actOnEvent({ db, ask: stripe, logger, now }, payload),
+      [CUSTOMERS_JOB]: (payload, { logger, now, signal }) => settleStrayCustomers(db, stripe, logger, payload, now, signal),
+      [END_BILLING_JOB]: (payload, { logger, signal }) => endBilling(stripe, logger, payload, signal)
+    })
   };
 }
 

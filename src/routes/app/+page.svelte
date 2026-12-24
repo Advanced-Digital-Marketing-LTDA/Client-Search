@@ -48,7 +48,8 @@
       <a href="/settings/privacy">Privacy settings</a>
       <a href="/settings/keys">Provider keys</a>
       <a href="/settings/usage">Usage</a>
-      {#if data.sells}<a href="/settings/billing">Plan and credits</a>{/if}
+      {#if data.hosted}<a href="/settings/billing">Plan and credits</a>{/if}
+      {#if data.admin}<a href="/admin/settings">Server settings</a>{/if}
       <a href="/install">Get the app</a>
       <form method="POST" action="/signout"><button>Sign out of {data.email}</button></form>
     </nav>

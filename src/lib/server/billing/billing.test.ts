@@ -12,6 +12,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import type { SearchStandIn } from '../testing/search-stand-in.js';
 import { signedEvent, TEST_WEBHOOK_SECRET, type TestStripe } from '../testing/stripe.js';
 import { accountOf, CUSTOMERS_JOB, syncSubscription, waitForCredits } from './accounts.js';
+import { jobHandlers } from '../jobs/kinds.js';
 import { checkoutOf, startCheckout } from './checkouts.js';
 import { creditBalance, creditsLeft, grantPack, grantsOf } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
@@ -307,11 +308,12 @@ describe('the worker', () => {
     await settle(broken.checkout);
   });
 
-  it('has no checkouts to settle on a self-hosted server, and says so when it is sent work for Stripe there', async () => {
+  it('has no checkouts to settle without Stripe’s key, and leaves queued work for Stripe waiting there', async () => {
     const logs = captureLogs();
     for (const kind of ['open-checkouts', 'late-months']) await work(kind, {}, new Date(), logs, null);
     expect(errorsIn(logs)).toEqual([]);
-    for (const kind of [STRIPE_EVENT_JOB, END_BILLING_JOB]) await expect(work(kind, {}, new Date(), logs, null)).rejects.toThrow('DEPLOYMENT_MODE differs');
+    const kinds = Object.keys(jobHandlers(db, {} as never, {} as never, null));
+    for (const kind of [STRIPE_EVENT_JOB, END_BILLING_JOB, CUSTOMERS_JOB]) expect(kinds).not.toContain(kind);
   });
 
   it('takes back plan credits that ran out', async () => {
