@@ -32,7 +32,9 @@ test('the communities finds come from show their rules, the replies made there a
   await expect(spas.getByRole('alert')).toBeVisible();
   await expect(other).toHaveValue('51');
   await expect(ratio).toHaveValue('4');
-  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => (input.value = crypto.randomUUID()));
+  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => {
+    input.value = crypto.randomUUID();
+  });
   await other.fill('6');
   await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
   await expect(page.getByRole('alert')).toHaveText('That community is not there any more.');
