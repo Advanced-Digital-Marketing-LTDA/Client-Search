@@ -106,6 +106,10 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await expect(page.getByText('69 credits left.')).toBeVisible();
   await expect(page.getByRole('row', { name: `Exa 10 ${days} 30` })).toBeVisible();
   await expect(page.getByRole('row', { name: 'Reply ideas 1' })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Deleted searches and posts to answer 1 3' })).toBeVisible();
+  await page.getByRole('row', { name: `Pools 9 ${days} 27` }).getByRole('link', { name: 'Pools' }).click();
+  await expect(page.getByLabel('Search name')).toHaveValue('Pools');
+  await page.goBack();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

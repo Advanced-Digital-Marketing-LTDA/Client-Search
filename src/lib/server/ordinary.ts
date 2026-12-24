@@ -23,7 +23,7 @@ import { creditsFor, findLink } from './runner/plan.js';
 import { CALL_TIMEOUT_MS, countUsage } from './runner/runs.js';
 import { expiredAmong } from './runner/scoring.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
-import { searchCommunity, SearchStopped, type Find } from './search/run.js';
+import { searchCommunity, type Find } from './search/run.js';
 import { HOUR_MS } from './search/window.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */

@@ -1039,6 +1039,27 @@ export const usageDays = pgTable(
   ]
 );
 
+/**
+ * The part of `usage_days` that each search took, per UTC day. A query that several searches of a workspace share counts
+ * on the one of them it was run for. What a search took goes with it when it is deleted, and stays in `usage_days`.
+ */
+export const searchUsageDays = pgTable(
+  'search_usage_days',
+  {
+    searchId: uuid('search_id')
+      .notNull()
+      .references(() => searches.id, { onDelete: 'cascade' }),
+    day: date('day', { mode: 'string' }).notNull(),
+    calls: integer('calls').notNull(),
+    postsFetched: integer('posts_fetched').notNull(),
+    credits: integer('credits').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.searchId, table.day] }),
+    check('search_usage_days_not_negative', sql`${table.calls} >= 0 and ${table.postsFetched} >= 0 and ${table.credits} >= 0`)
+  ]
+);
+
 /** Where a live stream the worker reads left off, so a restarted worker picks up from there. */
 export const streamCursors = pgTable(
   'stream_cursors',

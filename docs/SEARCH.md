@@ -87,7 +87,7 @@ Saved searches run on the worker (`src/lib/server/runner`). `saveSearch()` saves
 
 ## Credits
 
-Credits come from the monthly plan and credit packs ([BILLING.md](BILLING.md)). Searches on the app's keys, on the hosted service, take them once their run finishes; the lifetime plan, self-hosted servers and the free sources take none. Each workspace a shared run is for is charged the run's full credits, the same as running it alone. Each charge is a row in `credit_entries`, and a workspace's balance is the sum of its rows. `usage_days` adds up each workspace's calls, X posts read and credits per UTC day and provider, on every plan.
+Credits come from the monthly plan and credit packs ([BILLING.md](BILLING.md)). Searches on the app's keys, on the hosted service, take them once their run finishes; the lifetime plan, self-hosted servers and the free sources take none. Each workspace a shared run is for is charged the run's full credits, the same as running it alone. Each charge is a row in `credit_entries`, and a workspace's balance is the sum of its rows. `usage_days` adds up each workspace's calls, X posts read and credits per UTC day and provider, on every plan. `search_usage_days` holds the part each search took, which goes when the search is deleted; the first run of a search counts on it, and after that a query that several searches of a workspace share counts on the oldest of them that is running.
 
 | Provider | Credits |
 | --- | --- |
