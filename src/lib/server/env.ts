@@ -14,6 +14,9 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 /** The only query settings a database URL may carry; any other would let the driver override the checked host, role or TLS. */
 const DATABASE_QUERY_KEYS = new Set(['sslmode', 'sslrootcert']);
 
+/** Settings of the driver and libpq that an error may name. Any other key may be part of a password, so it is never repeated. */
+const REFUSED_QUERY_KEYS = new Set(['host', 'hostaddr', 'port', 'user', 'password', 'dbname', 'options', 'uselibpqcompat', 'ssl', 'sslcert', 'sslkey', 'sslnegotiation']);
+
 /** Whether the driver can decode a URL part: a bare % or an escape that is not UTF-8, such as %FF, cannot be. */
 function decodes(part: string): boolean {
   try {
@@ -26,8 +29,10 @@ function decodes(part: string): boolean {
 
 export const databaseUrl = z.url({ protocol: /^postgres(?:ql)?$/, abort: true }).superRefine((value, context) => {
   const url = new URL(value);
+  // An unescaped ? in the password pushes the rest of the URL into the query, so an unknown key may hold the password.
   for (const key of new Set(url.searchParams.keys())) {
-    if (!DATABASE_QUERY_KEYS.has(key)) context.addIssue(`must not set ${key}; only sslmode and sslrootcert are allowed`);
+    if (REFUSED_QUERY_KEYS.has(key)) context.addIssue(`must not set ${key}; only sslmode and sslrootcert are allowed`);
+    else if (!DATABASE_QUERY_KEYS.has(key)) context.addIssue('must percent-encode ? in the role and password as %3F, and set only sslmode and sslrootcert');
     else if (url.searchParams.getAll(key).length > 1) context.addIssue(`must set ${key} only once`);
   }
   const mode = url.searchParams.get('sslmode');
@@ -181,8 +186,8 @@ const webSchema = coreSchema
     // Checked even when other settings are bad, so one error still names every bad variable.
     when: () => true
   });
-const migrationSchema = z.object({ MIGRATION_DATABASE_URL: databaseUrl });
-const retentionSchema = z.object({ DATABASE_URL: databaseUrl });
+const migrationSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, MIGRATION_DATABASE_URL: databaseUrl });
+const retentionSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, DATABASE_URL: databaseUrl });
 const workerSchema = z
   .object({
     DATABASE_URL: databaseUrl,
@@ -201,7 +206,7 @@ const workerSchema = z
   // Checked even when other settings are bad, so one error still names every bad variable.
   .superRefine(checkAppKeys, { when: () => true })
   .superRefine(checkStripe(['STRIPE_SECRET_KEY']), { when: () => true });
-const setupSchema = z.object({ DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
+const setupSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, DATABASE_SETUP_URL: databaseUrl, MIGRATION_DATABASE_URL: databaseUrl, DATABASE_URL: databaseUrl });
 
 export type WebEnv = z.infer<typeof webSchema>;
 /** The environment variables that hold the hosted service's own provider keys. */

@@ -23,7 +23,7 @@ The web server refuses to start if `DATABASE_URL` is missing, uses another TLS m
 
 ## Migrations
 
-Migrations live in `drizzle/` and are generated from `src/lib/server/db/schema.ts` with `npm run db:generate -- --name <what_it_does>`. A migration is never edited, renamed or deleted once it exists; a correction is a new migration.
+Migrations live in `drizzle/` and are generated from `src/lib/server/db/schema.ts` with `npm run db:generate -- --name <what_it_does>`. A migration is never edited, renamed or deleted once it exists; a correction is a new migration. `npm run db:migrate` fails and names any migration in the folder that the database has not applied as it is written now, such as one edited later or dated before the newest one applied.
 
 Backups, their encryption and the restore drill are in [DEPLOYMENT.md](DEPLOYMENT.md#5-backups).
 
