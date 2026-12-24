@@ -6,7 +6,7 @@ How to put ClientSearch online on a server with [Coolify](https://coolify.io/doc
 
 - A domain for the app, such as `app.clientsearch.example`, whose DNS points to the server. Keep the host name for good: passkeys and links in sent emails stop working under another.
 - The settings in [ENVIRONMENT.md](ENVIRONMENT.md). Make each random key with the command given there, and save them all in a password manager before the first deploy. A backup holds data these keys encrypt, so a restore needs the same `TOTP_ENCRYPTION_KEY`, `PROVIDER_KEY_ENCRYPTION_KEY` and `PUSH_PRIVATE_KEY`.
-- On the hosted service, the company's details in `src/lib/server/company.ts`. The privacy policy and terms show those that are missing.
+- The details of the company that runs this server, in `src/lib/server/company.ts`: replace them with your own when you host a copy yourself. The privacy policy and terms name them, and the server refuses to start with one missing.
 - On the hosted service, Stripe set up as [BILLING.md](BILLING.md#set-up-stripe) says: the prices with their lookup keys, the customer portal, and the webhook with its events. A server with `DEPLOYMENT_MODE=self-hosted` needs no Stripe.
 
 ## 1. Database

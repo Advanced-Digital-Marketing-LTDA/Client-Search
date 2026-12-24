@@ -1,6 +1,5 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
-  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   import { LIFETIME_CENTS, LIFETIME_PLACES, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
   const planCredits = PLAN_CREDITS.toLocaleString('pt-BR');
   const price = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'USD' });
@@ -50,5 +49,5 @@
   <p>Quando mudamos estes termos, a versão muda, e você vê e aceita a nova versão antes de continuar usando o ClientSearch. Se não aceitar, você pode excluir sua conta.</p>
 
   <h2>9. Lei aplicável</h2>
-  <p>Estes termos seguem as leis do Brasil. Dúvidas podem ser enviadas para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
+  <p>Estes termos seguem as leis do Brasil. Dúvidas podem ser enviadas para <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
 </LegalPage>

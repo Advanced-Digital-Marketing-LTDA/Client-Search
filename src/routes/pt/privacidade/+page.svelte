@@ -1,6 +1,5 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
-  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   let { data } = $props();
   const legal = $derived(data.legal);
 </script>
@@ -10,7 +9,7 @@
 
   <h2>Quem é o responsável</h2>
   <p>{legal.name} ({legal.id}), {legal.address}, opera o ClientSearch e é a controladora dos seus dados pessoais.</p>
-  <p>Nosso encarregado pelo tratamento de dados pessoais é {legal.dpoName}. Escreva para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> sobre qualquer ponto desta política.</p>
+  <p>Nosso encarregado pelo tratamento de dados pessoais é {legal.dpoName}. Escreva para <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a> sobre qualquer ponto desta política.</p>
 
   <h2>O que tratamos, por que e por quanto tempo</h2>
   <div class="table">
@@ -80,7 +79,7 @@
     <li>parar o tratamento baseado em legítimo interesse, quando você se opuser a ele;</li>
     <li>excluir sua conta e os dados nela.</li>
   </ul>
-  <p>Nas <a href="/settings/privacy">configurações de privacidade</a> você pode baixar uma cópia dos seus dados, corrigir seu e-mail e o nome do workspace e excluir sua conta. Para qualquer outro pedido, envie um e-mail para <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} /> a partir do endereço da sua conta. Confirmamos o recebimento e respondemos por completo em até 15 dias (art. 19).</p>
+  <p>Nas <a href="/settings/privacy">configurações de privacidade</a> você pode baixar uma cópia dos seus dados, corrigir seu e-mail e o nome do workspace e excluir sua conta. Para qualquer outro pedido, envie um e-mail para <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a> a partir do endereço da sua conta. Confirmamos o recebimento e respondemos por completo em até 15 dias (art. 19).</p>
   <p>Ao excluir sua conta, o workspace que é seu, os resultados dele e seus dados de login são excluídos na hora. Em seguida, o ClientSearch faz o Stripe cancelar seu plano mensal e excluir você, com seu cartão, dos clientes dele; o Stripe mantém os registros do que você pagou. Os registros de acesso e de segurança mantêm suas entradas sobre você até completarem 6 meses, porque a lei exige o registro de acesso e o registro de segurança protege as outras contas. No serviço hospedado, backups criptografados mantêm seus dados por até mais 30 dias e servem só para restaurar o serviço.</p>
   <p>Você também pode reclamar à ANPD.</p>
 

@@ -1,6 +1,5 @@
 <script lang="ts">
   import LegalPage from '#lib/components/LegalPage.svelte';
-  import PrivacyEmail from '#lib/components/PrivacyEmail.svelte';
   import { dollars } from '#lib/finds.js';
   import { LIFETIME_CENTS, LIFETIME_PLACES, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
   const planCredits = PLAN_CREDITS.toLocaleString('en');
@@ -50,5 +49,5 @@
   <p>When we change these terms, their version changes, and you see and accept the new version before you go on using ClientSearch. If you do not accept, you can delete your account.</p>
 
   <h2>9. Law</h2>
-  <p>These terms are governed by the laws of Brazil. Questions go to <PrivacyEmail address={data.privacyEmail} text={legal.privacyEmail} />.</p>
+  <p>These terms are governed by the laws of Brazil. Questions go to <a href="mailto:{legal.privacyEmail}">{legal.privacyEmail}</a>.</p>
 </LegalPage>
