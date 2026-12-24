@@ -608,12 +608,17 @@ async function countSearchUsage(tx: Queryable, searchId: string, used: Used, now
     .onConflictDoUpdate({ target: [searchUsageDays.searchId, searchUsageDays.day], set: addedTo(searchUsageDays, used) });
 }
 
-/** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */
-async function chargeRun(tx: Queryable, { now, run, query: { provider }, scored, calls, postsFetched }: Results, { staying, searches: existing }: Awaited<ReturnType<typeof stillOurs>>): Promise<number> {
-  if (isFreeSource(provider)) return 0;
-  // A run whose every new find went unscored, in this attempt and those before it, brought nothing, so it takes no credits.
+/** The credits a run takes from each workspace: none when every new find went unscored, in this attempt and those before it, as it brought nothing. */
+function creditsOfRun(provider: SearchProviderId, { run, scored, calls, postsFetched }: Results): number {
   const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
-  const credits = nothing ? 0 : creditsFor(provider, { calls, postsFetched });
+  return nothing ? 0 : creditsFor(provider, { calls, postsFetched });
+}
+
+/** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */
+async function chargeRun(tx: Queryable, results: Results, { staying, searches: existing }: Awaited<ReturnType<typeof stillOurs>>): Promise<number> {
+  const { now, run, query: { provider }, calls, postsFetched } = results;
+  if (isFreeSource(provider)) return 0;
+  const credits = creditsOfRun(provider, results);
   for (const recipient of staying) {
     const charge = recipient.charged ? credits : 0;
     if (charge > 0) await tx.insert(creditEntries).values({ workspaceId: recipient.workspaceId, amount: -charge, reason: 'search run', runId: run.id, createdAt: now });
