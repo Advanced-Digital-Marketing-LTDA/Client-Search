@@ -38,14 +38,21 @@ export interface TakingPart<P extends PostText> {
   posts: readonly P[];
 }
 
-/** The posts Claude picked, each once, with what is kept of its summary: without contact details, should it repeat any. The rest is counted in the logs. Throws a ClaudeDeclined when none can be used. */
-function usable<P extends PostText>(logger: Logger, answered: z.infer<typeof picks>['posts'], posts: readonly P[]): { post: P; summary: string }[] {
+/** The posts Claude picked, each once, with what is kept of its summary: without contact details, should it repeat any. */
+function fitting<P extends PostText>(answered: z.infer<typeof picks>['posts'], posts: readonly P[]): Map<P, string> {
   const picked = new Map<P, string>();
   for (const { post, summary: said } of answered) {
     const named = posts[post - 1];
+    if (!named || picked.has(named)) continue;
     const summary = withoutContacts(said.trim());
-    if (named && !picked.has(named) && isUsable(summary)) picked.set(named, summary);
+    if (isUsable(summary)) picked.set(named, summary);
   }
+  return picked;
+}
+
+/** The posts Claude picked that can be used, each with its summary. The rest is counted in the logs. Throws a ClaudeDeclined when none can be used. */
+function usable<P extends PostText>(logger: Logger, answered: z.infer<typeof picks>['posts'], posts: readonly P[]): { post: P; summary: string }[] {
+  const picked = fitting(answered, posts);
   const skipped = answered.length - picked.size;
   if (skipped > 0) logger.warn({ skipped }, 'Picks of ordinary posts skipped: they name no post or one picked before, or their summary is empty or too long');
   if (skipped > 0 && picked.size === 0) throw new ClaudeDeclined('None of the ordinary posts Claude picked can be used');

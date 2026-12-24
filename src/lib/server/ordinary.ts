@@ -123,6 +123,13 @@ async function newPosts(db: Queryable, { workspaceId, communityId }: Begun, foun
   return [...posts.values()];
 }
 
+/** Stores the picked posts and returns how many were new. */
+async function store(tx: Queryable, { workspaceId, communityId }: Begun, picked: readonly Picked[], now: Date): Promise<number> {
+  if (picked.length === 0) return 0;
+  const rows = picked.map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
+  return (await tx.insert(communityPosts).values(rows).onConflictDoNothing().returning({ id: communityPosts.id })).length;
+}
+
 /** Stores the picked posts, charges the credits held for the search and counts its usage. Tells, after logging, why it kept none: the community was deleted meanwhile, or it no longer runs, which takes no credits but still counts its calls. */
 function finish({ db, logger, clock }: RefreshContext, begun: Begun, { provider, credits, calls }: { provider: SearchProviderId; credits: number; calls: number }, picked: readonly Picked[]): Promise<number | 'missing' | 'lost'> {
   const { workspaceId, communityId, startedAt, chargeId } = begun;
@@ -142,9 +149,7 @@ function finish({ db, logger, clock }: RefreshContext, begun: Begun, { provider,
     }
     await tx.update(communities).set({ refreshingAt: null, refreshedAt: now }).where(isOf(workspaceId, communityId));
     if (chargeId !== null) await tx.update(creditEntries).set({ reason: POSTS_REASON }).where(eq(creditEntries.id, chargeId));
-    if (picked.length === 0) return 0;
-    const rows = picked.map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
-    return (await tx.insert(communityPosts).values(rows).onConflictDoNothing().returning({ id: communityPosts.id })).length;
+    return store(tx, begun, picked, now);
   });
 }
 
