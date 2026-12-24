@@ -26,17 +26,32 @@ test('the communities finds come from show their rules, the replies made there a
   await page.reload();
   const spas = page.getByRole('region', { name: 'r/spas' });
   const other = spas.getByLabel('Ordinary interactions before each sales reply in r/spas');
-  await other.evaluate(input => input.removeAttribute('max'));
+  await other.evaluate(input => {
+    input.removeAttribute('max');
+  });
   await other.fill('51');
   await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
   await expect(page.getByRole('alert')).toHaveText('Use a whole number from 1 to 50.');
   await expect(spas.getByRole('alert')).toBeVisible();
   await expect(other).toHaveValue('51');
   await expect(ratio).toHaveValue('4');
-  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => (input.value = crypto.randomUUID()));
+  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => {
+    input.value = crypto.randomUUID();
+  });
   await other.fill('6');
   await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
   await expect(page.getByRole('alert')).toHaveText('That community is not there any more.');
+  // One that names no community at all shows both of its problems above the list.
+  await page.reload();
+  await spas.locator('input[name=community]').evaluate((input: HTMLInputElement) => {
+    input.value = 'spas';
+  });
+  await other.evaluate(input => {
+    input.removeAttribute('max');
+  });
+  await other.fill('51');
+  await spas.getByRole('button', { name: 'Save the number for r/spas' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Pick a community from the list. Use a whole number from 1 to 50.');
   await page.reload();
   await expect(ratio).toHaveValue('4');
 

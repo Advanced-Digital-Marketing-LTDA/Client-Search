@@ -10,6 +10,7 @@ import { hashToken } from './auth/tokens.js';
 import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
+import { single } from './db/rows.js';
 import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
@@ -75,6 +76,32 @@ async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: s
   return { billing, bought, toppedUp };
 }
 
+/** Gives another workspace the same finds, whose scores, ideas and ratings there are not the account's, and returns its id. */
+async function scoredElsewhere(findIds: string[], score: Pick<typeof findScores.$inferInsert, 'type' | 'intent' | 'scoredAt'>, now: Date) {
+  const { id: workspaceId } = await newWorkspace(db);
+  const { id: searchId } = single(await db.insert(searches).values({ workspaceId, name: 'Theirs', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: now }).returning({ id: searches.id }));
+  for (const findId of findIds) {
+    await db.insert(workspaceFinds).values({ workspaceId, findId });
+    await db.insert(findScores).values({ workspaceId, findId, ...score, summary: 'Theirs.' });
+    await db.insert(replyIdeas).values({ workspaceId, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
+    await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId, relevant: false }, now);
+  }
+  return workspaceId;
+}
+
+/** Turns on stealth mode for a workspace that has two communities and marked an ordinary post done, and gives `elsewhere` a community and a post of its own. */
+async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: string; elsewhere: string; used: Date; now: Date }) {
+  const join = async (of: string, key: string, set: Partial<typeof communities.$inferInsert>) => single(await db.insert(communities).values({ workspaceId: of, key, ratio: 5, createdAt: now, ...set }).returning({ id: communities.id })).id;
+  await join(workspaceId, 'x.com', {});
+  const pools = await join(workspaceId, 'reddit.com/r/pools', { ratio: 12, topic: 'pool care', refreshedAt: used });
+  const theirs = await join(elsewhere, 'quora.com', {});
+  const ordinary = { url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, createdAt: now, urlHash: 'a' };
+  const answered = single(await db.insert(communityPosts).values({ ...ordinary, workspaceId, communityId: pools }).returning({ id: communityPosts.id }));
+  await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
+  await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
+  await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -103,21 +130,8 @@ describe('accountExport', () => {
     await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
     await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
-    // Another workspace's scores and ratings of the same finds are not this account's.
-    const { id: elsewhere } = await newWorkspace(db);
-    const [theirSearch] = await db.insert(searches).values({ workspaceId: elsewhere, name: 'Theirs', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: now }).returning({ id: searches.id });
-    for (const findId of [find.id, unscored.id]) {
-      await db.insert(workspaceFinds).values({ workspaceId: elsewhere, findId });
-      await db.insert(findScores).values({ workspaceId: elsewhere, findId, ...score, summary: 'Theirs.' });
-      await db.insert(replyIdeas).values({ workspaceId: elsewhere, findId, text: 'Theirs.', startedAt: now, writtenAt: now });
-      await rateFind(db, captureLogs().logger, elsewhere, { searchId: theirSearch!.id, findId, relevant: false }, now);
-    }
-    await db.insert(communities).values([{ workspaceId, key: 'x.com', ratio: 5, createdAt: now }, { workspaceId, key: 'reddit.com/r/pools', ratio: 12, topic: 'pool care', refreshedAt: used, createdAt: now }, { workspaceId: elsewhere, key: 'quora.com', ratio: 5 }]);
-    const inCommunity = async (of: string, key: string) => (await db.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, of), eq(communities.key, key))))[0]!.id;
-    const ordinary = { url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, createdAt: now };
-    const [answered] = await db.insert(communityPosts).values([{ ...ordinary, workspaceId, communityId: await inCommunity(workspaceId, 'reddit.com/r/pools'), urlHash: 'a' }, { ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: await inCommunity(elsewhere, 'quora.com'), urlHash: 'a' }]).returning({ id: communityPosts.id });
-    await db.insert(actions).values({ workspaceId, postId: answered!.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
-    await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
+    const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
+    await answeredIn({ workspaceId, elsewhere, used, now });
     const emailed = new Date(now.getTime() - 1_000);
     const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
       const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });

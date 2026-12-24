@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
@@ -72,6 +72,10 @@ describe('the communities of a workspace', () => {
     await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first, communityId: community });
     await db().insert(findScores).values({ workspaceId: other.workspaceId, findId: first, type: 'request', intent: 90, summary: 'Wants a pool.', scoredAt: new Date() });
     await reply(other.workspaceId, first, '2026-12-05T12:00:00Z');
+    // Even a find of another workspace that points at a community of this one adds nothing to it.
+    const astray = await addFind(other.workspaceId, 'https://www.reddit.com/r/spas/comments/4');
+    await db().update(workspaceFinds).set({ communityId: single((await listedTo(user)).filter(({ name }) => name === 'r/pools')).id }).where(and(eq(workspaceFinds.workspaceId, other.workspaceId), eq(workspaceFinds.findId, astray)));
+    await reply(other.workspaceId, astray, '2026-12-06T12:00:00Z');
     expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'r/pools' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
     await reply(workspaceId, first, '2026-12-01T12:00:00Z');
     await reply(workspaceId, second, '2026-12-02T12:00:00Z');
@@ -213,8 +217,8 @@ describe('the ordinary posts of a community', () => {
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: null, final: false }]);
     expect(await done(acme)).toEqual({ data: { did: 'done' } });
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: 'Acme', final: false }]);
-    const [action] = await db().select({ day: marks.day }).from(marks).where(eq(marks.postId, post));
-    await db().insert(clientReports).values({ clientId: acme, clientName: 'Acme', month: `${action!.day!.slice(0, 7)}-01` });
+    const { month } = single(await db().select({ month: sql<string>`date_trunc('month', ${marks.day})::date` }).from(marks).where(eq(marks.postId, post)));
+    await db().insert(clientReports).values({ clientId: acme, clientName: 'Acme', month });
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: 'Acme', final: true }]);
     expect(await ask(postActions.undo, user, { post }, id)).toEqual(refused(409, 'This is in a report that is final, so it stays as it is.'));
   });

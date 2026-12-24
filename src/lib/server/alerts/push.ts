@@ -212,14 +212,15 @@ export async function sendPush(db: Database, settings: PushSettings, payload: un
     .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
     .where(isThis);
   const told = await unseenFinds(db, notificationId);
-  const { device, search, client } = row ?? {};
-  const sender = search ?? client;
+  const sender = row?.search ?? row?.client;
   if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
-  if (!device || !sender || told.length === 0) {
+  if (!row?.device || !sender || told.length === 0) {
     logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
     return;
   }
-  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first: search ? [] : await ordinaryFirst(db, logger, row!.workspaceId, told.map(({ id }) => id)) }, told), context))) return;
+  const { workspaceId, device, search, client } = row;
+  const first = search ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
+  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first }, told), context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })

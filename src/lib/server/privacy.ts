@@ -137,6 +137,9 @@ async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
 }
 
 /** The user's workspaces with what each holds. */
+/** The ratios kept with a report by the communities' keys rather than their ids. */
+const byCommunity = (ratios: ReadonlyMap<string, number>, rows: readonly { id: string; community: string }[]) => Object.fromEntries(rows.filter(({ id }) => ratios.has(id)).map(({ id, community }) => [community, ratios.get(id)]));
+
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
     .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince })
@@ -209,7 +212,7 @@ async function workspacesOf(db: Queryable, user: User) {
     searches: rowsOf(searchRows, workspace.id),
     clients: rowsOf(clientRows, workspace.id),
     clientDays: rowsOf(clientDayRows, workspace.id),
-    clientReports: rowsOf(reportRows, workspace.id).map(({ ratios, ...report }) => ({ ...report, ordinaryBeforeEachReply: ratios && Object.fromEntries(communityRows.filter(({ id }) => id in ratios).map(({ id, community }) => [community, ratios[id]!])) })),
+    clientReports: rowsOf(reportRows, workspace.id).map(({ ratios, ...report }) => ({ ...report, ordinaryBeforeEachReply: ratios && byCommunity(new Map(Object.entries(ratios)), communityRows) })),
     communities: rowsOf(communityRows, workspace.id).map(({ id: _id, ...community }) => community),
     ordinaryPosts: rowsOf(postRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
