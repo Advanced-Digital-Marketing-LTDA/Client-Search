@@ -18,6 +18,7 @@ describe('app services', () => {
       TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
       PUSH_PRIVATE_KEY: TEST_PUSH_PRIVATE_KEY.toString('base64'),
       ADMIN_EMAILS: 'one@clientsearch.example,two@clientsearch.example',
+      FREE_ACCOUNT_EMAILS: 'free@clientsearch.example',
       ADDRESS_HEADER: 'X-Forwarded-For',
       DEPLOYMENT_MODE: 'hosted',
       PROVIDER_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
@@ -29,14 +30,14 @@ describe('app services', () => {
     });
     const logs = captureLogs();
     const services = configureApp(env, logs.logger, { ...TEST_COMPANY, dpoName: null, hosting: null });
-    expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], totpKey: Buffer.alloc(32, 7), pushKey: TEST_PUSH.publicKey, rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' }, legal: { details: { ...CHECKED_TEST_COMPANY, dpoName: null, hosting: null }, missing: ['dpoName', 'hosting'] } });
+    expect(services).toMatchObject({ origin: 'https://app.clientsearch.example', adminEmails: ['one@clientsearch.example', 'two@clientsearch.example'], freeEmails: ['free@clientsearch.example'], totpKey: Buffer.alloc(32, 7), pushKey: TEST_PUSH.publicKey, rp: { id: 'app.clientsearch.example', origin: 'https://app.clientsearch.example' }, legal: { details: { ...CHECKED_TEST_COMPANY, dpoName: null, hosting: null }, missing: ['dpoName', 'hosting'] } });
     expect(services.keys).toEqual({ mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, brightdata: { apiKey: 'bd-app', zone: 'serp' } }, sealKey: Buffer.alloc(32, 9) });
     expect(services.billing).toEqual({ ask: expect.any(Function), webhookSecret: TEST_WEBHOOK_SECRET });
     expect(appServices()).toBe(services);
     expect(logs.lines()).toMatchObject([
       { level: 50, msg: 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts', missing: ['dpoName', 'hosting'] },
       { level: 40, msg: 'Hosted providers with no app key stay off for every workspace not on the lifetime plan', providers: ['xai', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa', 'anthropic', 'telegram'] },
-      { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2, mode: 'hosted', appKeys: ['perplexity', 'brightdata'] }
+      { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', admins: 2, freeAccounts: 1, mode: 'hosted', appKeys: ['perplexity', 'brightdata'] }
     ]);
     expect(() => configureApp(env, logs.logger)).toThrow('The app is already configured');
   });

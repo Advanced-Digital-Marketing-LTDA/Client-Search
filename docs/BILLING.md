@@ -17,6 +17,7 @@ The hosted service sells a monthly plan, a lifetime plan and credit packs throug
 - **Automatic top-up** is off until the user turns it on. It buys the pack the user picked when fewer credits are left than the user set, at most as many times a calendar month (UTC) as the user set. It works with and without the monthly plan.
 - **The lifetime plan** moves the workspace's searches to its own provider keys, and each waits until the keys it needs are saved. It uses no credits, and those left stay unused. The monthly plan ends at once.
 - **1,000 lifetime places** (`lifetime_places`). A checkout for the plan holds one while it is open, so no one pays for a place that is not there. The place is free again when the checkout runs out, the payment is refunded or the account is deleted.
+- **Free accounts.** The accounts in `FREE_ACCOUNT_EMAILS` get the lifetime plan without paying and without taking a place, once they sign in with their confirmed email (`src/lib/server/billing/free.ts`). A monthly plan or automatic top-up they had ends, as when someone buys the lifetime plan.
 - **With no credits left**, a workspace's searches on paid providers wait. Those on the free sources go on while its plan is paid, and wait too when it has neither a paid plan nor credits.
 
 ## Set up Stripe

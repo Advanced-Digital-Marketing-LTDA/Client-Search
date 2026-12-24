@@ -97,7 +97,7 @@ describe('the lifetime plan', () => {
     const name = `lifetime-${randomUUID()}`;
     const [own, observer] = [appConnection(name), appConnection()];
     try {
-      let starting!: Promise<void>;
+      let starting!: Promise<boolean>;
       await db.transaction(async tx => {
         await tx.update(billingAccounts).set({ subscriptionStatus: 'active' }).where(eq(billingAccounts.workspaceId, workspaceId));
         starting = own.db.transaction(on => startLifetime(on, quiet(), workspaceId, new Date()));
@@ -227,7 +227,8 @@ describe('the lifetime plan', () => {
             const place = has.get(id);
             if (place !== undefined) {
               // A place that is paid for stays taken until the payment is refunded.
-              await tx.update(workspaces).set({ lifetimeAt: refunded ? null : LATER }).where(eq(workspaces.id, id));
+              await tx.insert(checkouts).values({ workspaceId: id, product: 'lifetime', startedAt: LATER, closedAt: LATER, outcome: 'paid' });
+              if (refunded) await tx.update(checkouts).set({ outcome: 'refunded' }).where(eq(checkouts.workspaceId, id));
               await freePlace(tx, quiet(), id);
               if (refunded) has.delete(id);
               if (refunded) taken.delete(place);

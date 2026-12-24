@@ -2,6 +2,7 @@ import { email, signInByLink } from './accounts.js';
 import { overdraw, useExa } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { hosted } from './hosted.js';
+import { saveKey } from './keys.js';
 
 // Only the hosted service sells anything, so this runs against a second app, in that mode.
 test.use({ baseURL: hosted });
@@ -78,7 +79,7 @@ test('buy a credit pack, the monthly plan and then the lifetime plan at Stripe, 
   await page.getByRole('button', { name: 'Pay', exact: true }).click();
   await expect(page.getByText(/ has the lifetime plan\. Its searches run on your own provider keys/)).toBeVisible();
   await expect(page.getByRole('button', { name: /^(Get|Buy) / })).toHaveCount(0);
-  await page.getByRole('link', { name: 'See your provider keys' }).click();
+  await page.getByRole('link', { name: 'Add your provider keys' }).click();
   await expect(page.getByText('Your lifetime plan runs searches and AI on the keys you save here.')).toBeVisible();
 });
 
@@ -118,4 +119,20 @@ test('credits used beyond what a workspace had come off the next ones it gets', 
   await page.getByRole('button', { name: 'Buy 1,500 credits for $9.99' }).click();
   await page.getByRole('button', { name: 'Pay', exact: true }).click();
   await expect(page.getByText('1,488 credits left')).toBeVisible();
+});
+
+test('a free account saves its own keys and is sold nothing', async ({ page }, testInfo) => {
+  // The hosted app has one in its FREE_ACCOUNT_EMAILS for each kind of device.
+  await signInByLink(page, `free-${testInfo.project.name}@e2e.clientsearch.example`, 'if asked');
+  await page.goto('/settings/billing');
+  await expect(page.getByText(/ has the lifetime plan\. Its searches run on your own provider keys and use no credits\./)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Buy|Get) / })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Add your provider keys' }).click();
+  try {
+    await saveKey(page, 'Perplexity');
+  } finally {
+    // The account outlives one run of the suite, so the next one can save a key again.
+    await page.getByRole('button', { name: 'Remove Perplexity key' }).click();
+    await expect(page.getByRole('button', { name: 'Save Perplexity key' })).toBeVisible();
+  }
 });
