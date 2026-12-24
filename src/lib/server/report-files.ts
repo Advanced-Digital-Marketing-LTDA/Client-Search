@@ -10,12 +10,13 @@ import type { Report } from './reports.js';
 const COLUMNS = ['Date', 'Action', 'Platform', 'Community', 'Post', 'Post link', 'Own link'];
 
 /** A cell as spreadsheets read it: quoted, and never run as a formula, which full-width signs can start too. */
-const cell = (text: string) => `"${(/^[=+\-@\t\r\n＝＋－＠]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
+const cell = (text: string) => `"${text.replace(/^(?=[=+\-@\t\r\n＝＋－＠])/, "'").replaceAll('"', '""')}"`;
 
 /** A report as a spreadsheet file. It starts with a byte order mark, without which Excel misreads accents. */
 export function reportCsv({ actions }: Report): string {
   const rows = actions.map(({ day, type, site, community, title, url, ownUrl }) => [day, ACTION_NAMES[type], site, community ?? '', title, url, ownUrl ?? '']);
-  return `\uFEFF${[COLUMNS, ...rows].map(row => `${row.map(cell).join(',')}\r\n`).join('')}`;
+  const lines = [COLUMNS, ...rows].map(row => row.map(cell).join(',') + '\r\n');
+  return '\uFEFF' + lines.join('');
 }
 
 const { resolve } = createRequire(import.meta.url);
@@ -28,13 +29,13 @@ export async function reportPdf(logger: Logger, { client, month, final, actions 
   const doc = new PDFDocument({ size: 'A4', margin: 48, font: FONTS.regular, lang: 'en', displayTitle: true, info: { Title: title } });
   const file = buffer(doc);
   // A link in a PDF is plain ASCII, so accents in it are written as browsers send them.
-  const linked = (text: string, link: string) => doc.fillColor('#1d4ed8').text(text, { link: new URL(link).href, underline: true }).fillColor('black');
+  const linked = (text: string, link: string) => doc.fillColor('#1d5bd8').text(text, { link: new URL(link).href, underline: true }).fillColor('black');
   doc.font(FONTS.bold).fontSize(20).text(title);
   doc.font(FONTS.regular).fontSize(11).text(`${actionsText(actions.length)}${final ? '' : ' so far'}`);
   for (const action of actions) {
     doc.moveDown();
     linked(action.title, action.url);
-    doc.fillColor('#4b5563').text(actionFacts(action)).fillColor('black');
+    doc.fillColor('#5c6066').text(actionFacts(action)).fillColor('black');
     if (action.ownUrl) linked(`See the ${ACTION_NAMES[action.type].toLowerCase()}`, action.ownUrl);
   }
   doc.end();

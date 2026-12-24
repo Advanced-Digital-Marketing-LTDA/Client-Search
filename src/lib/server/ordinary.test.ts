@@ -18,7 +18,7 @@ import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { NO_EMAILS } from './testing/alerts.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
 import { appConnection } from './testing/database.js';
-import { newFind, newWorkspace } from './testing/finds.js';
+import { newFind, newWorkspace, newWorkspaceFind } from './testing/finds.js';
 import { unseen } from './testing/jobs.js';
 import { sessionsWaitingForLock, whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
@@ -331,8 +331,8 @@ describe('the lock of a find in stealth mode', () => {
     return post!.id;
   }
   async function addFind(workspaceId: string, communityId: string | null) {
-    const { id } = await newFind(db);
-    await db.insert(workspaceFinds).values({ workspaceId, findId: id, communityId });
+    const { id } = await newWorkspaceFind(db, workspaceId);
+    await db.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.findId, id));
     return id;
   }
 
