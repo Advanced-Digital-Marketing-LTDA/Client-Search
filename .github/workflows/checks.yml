@@ -114,7 +114,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx --no-install svelte-kit sync
       - name: Fail new and changed tests that detect nothing
-        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@4fc7d33477acfd26dacb8598e6ecd48d67ba27c8
+        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b76bdd1dc5e39f159e51fdca3b75d7aabf674b86
         with:
           base: origin/${{ github.base_ref }}
           tests: src/**/*.test.ts
