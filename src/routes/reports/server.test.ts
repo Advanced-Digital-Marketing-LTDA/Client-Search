@@ -418,12 +418,16 @@ describe('days and months', () => {
 describe('reportCsv', () => {
   /** Reads a file of quoted cells back, as spreadsheets do. */
   const read = (csv: string) => {
-    const rows: string[][] = [[]];
-    // Each cell is its text between quotes, and then what parts it from the next: a comma, or the end of its row.
-    for (const [, text = '', end] of csv.slice(1).matchAll(/"([^"]*(?:""[^"]*)*)"(,|\r\n)/g)) {
-      rows.at(-1)?.push(text.replaceAll('""', '"'));
-      if (end !== ',') rows.push([]);
-    }
+    const [rows, cell]: [string[][], string[]] = [[[]], []];
+    // Split at its quotes, it is in turn what is between cells and what is in one. Nothing between two parts is a quote in a cell.
+    csv.slice(1).split('"').slice(1).forEach((part, at) => {
+      if (at % 2 === 0) cell.push(part);
+      else if (part === '') cell.push('"');
+      else {
+        rows.at(-1)?.push(cell.splice(0).join(''));
+        if (part !== ',') rows.push([]);
+      }
+    });
     return rows.slice(0, -1);
   };
 
