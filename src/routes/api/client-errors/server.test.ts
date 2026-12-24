@@ -2,7 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { isHttpError } from '@sveltejs/kit';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error.js';
+import { CLIENT_ERROR_MAX_BYTES } from '#lib/client-error-limits.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { localsFor, requestEvent } from '#lib/server/testing/request-event.js';
 import { startWebApp, testAddress, type WebApp } from '#lib/server/testing/web.js';
@@ -58,11 +58,11 @@ describe('POST /api/client-errors', () => {
   });
 
   it('accepts JSON with a charset', async () => {
-    expect((await post(JSON.stringify(report), 'application/json; charset=utf-8')).status).toBe(204);
+    for (const contentType of ['application/json; charset=utf-8', 'application/json;charset=utf-8', 'application/json ; charset=utf-8', 'Application/JSON']) expect((await post(JSON.stringify(report), contentType)).status).toBe(204);
   });
 
   it('refuses other or missing content types with 415', async () => {
-    for (const contentType of ['text/plain', 'text/plain; application/json', null]) {
+    for (const contentType of ['text/plain', 'text/plain; application/json', 'application/jsonx', 'application/json-seq', null]) {
       expect(await post(JSON.stringify(report), contentType)).toMatchObject({ status: 415, message: 'Send the report as application/json' });
     }
   });

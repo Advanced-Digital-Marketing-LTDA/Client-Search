@@ -103,3 +103,25 @@ test('the footer leads to the privacy policy and terms, and each page links to i
     await expect(page).toHaveURL(otherPath);
   }
 });
+
+test.describe('uncaught browser errors', () => {
+  test.use({ causedError: 'caused by the test' });
+
+  test('a thrown error and a rejected promise each reach the server once, in full', async ({ page }) => {
+    const reports: { message: string; status: number }[] = [];
+    page.on('response', response => {
+      if (response.url().endsWith('/api/client-errors')) reports.push({ message: response.request().postDataJSON().message, status: response.status() });
+    });
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.evaluate(() => {
+      setTimeout(() => { throw new Error('thrown, caused by the test 日本語'); });
+      setTimeout(() => void Promise.reject(new Error('rejected, caused by the test')));
+    });
+    await expect.poll(() => reports.length).toBe(2);
+    await page.waitForLoadState('networkidle');
+    expect(reports.sort((a, b) => a.message.localeCompare(b.message))).toEqual([
+      { message: 'rejected, caused by the test', status: 204 },
+      { message: 'thrown, caused by the test 日本語', status: 204 }
+    ]);
+  });
+});

@@ -27,9 +27,9 @@ export function reportFor(kind: CaughtKind, status: number | undefined): ErrorRe
   return { level: levelForStatus(status) };
 }
 
-/** The status SvelteKit attached to a framework or validation error. App error bodies and unknown errors carry none. */
+/** The status SvelteKit attached to an app, framework or validation error. Unknown errors have none: whatever they carry is not the response's. */
 export function statusOf(kind: CaughtKind, error: unknown): number | undefined {
-  if (kind === 'app' || kind === 'unknown') return undefined;
+  if (kind === 'unknown') return undefined;
   if (typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number') return error.status;
   return undefined;
 }

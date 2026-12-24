@@ -275,6 +275,19 @@ describe('database URLs', () => {
     expect(web('postgres://app:secret@127.0.0.1/x?sslmode=disable&host=remote.example')).toThrow('DATABASE_URL: must not set host; only sslmode and sslrootcert are allowed');
   });
 
+  it('never repeats part of a password that an unescaped ? pushed into the query', () => {
+    for (const rest of ['hunter2@db.example/cs', 'hunter=2@db.example/cs', 'hunter&x@db.example/cs']) {
+      let message = '';
+      try {
+        web(`postgres://app:50?${rest}`)();
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain('DATABASE_URL: must percent-encode ? in the role and password as %3F');
+      expect(message).not.toContain('hunter');
+    }
+  });
+
   it('refuses a URL without a database name', () => {
     expect(web('postgres://app:secret@127.0.0.1:5432?sslmode=disable')).toThrow('DATABASE_URL: must name the database');
     expect(web('postgres://app:secret@127.0.0.1:5432/?sslmode=disable')).toThrow('DATABASE_URL: must name the database');
@@ -304,11 +317,13 @@ describe('database URLs', () => {
   });
 
   it('validates the migration, retention and setup connections the same way', () => {
-    expect(loadRetentionEnv({ DATABASE_URL: verified, MIGRATION_DATABASE_URL: verified })).toEqual({ DATABASE_URL: verified });
+    expect(loadRetentionEnv({ DATABASE_URL: verified, MIGRATION_DATABASE_URL: verified })).toEqual({ DATABASE_URL: verified, LOG_LEVEL: 'debug' });
     expect(() => loadRetentionEnv({ DATABASE_URL: 'postgres://a:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: DATABASE_URL: /);
-    expect(loadMigrationEnv({ MIGRATION_DATABASE_URL: verified })).toEqual({ MIGRATION_DATABASE_URL: verified });
+    expect(loadMigrationEnv({ MIGRATION_DATABASE_URL: verified })).toEqual({ MIGRATION_DATABASE_URL: verified, LOG_LEVEL: 'debug' });
     expect(() => loadMigrationEnv({ MIGRATION_DATABASE_URL: 'postgres://o:p@db/x?sslmode=require' })).toThrow(/^Invalid environment: MIGRATION_DATABASE_URL: /);
-    expect(loadSetupEnv({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB })).toEqual({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB });
+    expect(loadSetupEnv({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB })).toEqual({ DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug' });
+    const loud = { DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: verified, LOG_LEVEL: 'loud' };
+    for (const load of [loadRetentionEnv, loadMigrationEnv, loadSetupEnv]) expect(() => load(loud)).toThrow(/^Invalid environment: LOG_LEVEL: /);
     expect(() => loadSetupEnv({})).toThrow(/DATABASE_SETUP_URL.*MIGRATION_DATABASE_URL.*DATABASE_URL/);
   });
 });
