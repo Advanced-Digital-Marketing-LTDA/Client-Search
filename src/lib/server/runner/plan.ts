@@ -121,6 +121,7 @@ function linkKey(url: URL): string {
   const code = onFilter(url, INSTAGRAM) ? INSTAGRAM_POST.exec(url.pathname)?.[1] : undefined;
   if (code !== undefined) return `instagram.com/p/${code}`;
   const host = url.hostname.replace(/^www\./, '');
+  const port = url.port ? `:${url.port}` : '';
   const path = url.pathname.replace(/\/+$/, '');
-  return `${host}${url.port ? `:${url.port}` : ''}${path}${url.search}`;
+  return `${host}${port}${path}${url.search}`;
 }
