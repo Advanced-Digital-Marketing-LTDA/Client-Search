@@ -177,7 +177,7 @@ jobs:
         env:
           ORIGIN: http://localhost:4333
           DEPLOYMENT_MODE: hosted
-          FREE_ACCOUNT_EMAILS: free@e2e.clientsearch.example
+          FREE_ACCOUNT_EMAILS: free-desktop@e2e.clientsearch.example,free-mobile@e2e.clientsearch.example
           STRIPE_SECRET_KEY: sk_test_clientsearch
           STRIPE_WEBHOOK_SECRET: whsec_clientsearch
           ANDROID_CERT_SHA256: 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F
@@ -209,7 +209,6 @@ jobs:
           HOSTED_APP_URL: http://localhost:4333
           EXPECTED_COMMIT: ${{ github.sha }}
           E2E_ADMIN_EMAIL: admin@e2e.clientsearch.example
-          E2E_FREE_EMAIL: free@e2e.clientsearch.example
           E2E_DATABASE_URL: ${{ env.DATABASE_URL }}
         run: |
           npx --no-install playwright install --with-deps chromium

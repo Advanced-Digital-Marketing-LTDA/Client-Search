@@ -1,5 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { and, eq, sql } from 'drizzle-orm';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { SessionStage } from '../auth/sessions.js';
 import { createUser, type User } from '../auth/users.js';
@@ -11,7 +12,7 @@ import { uniqueEmail } from '../testing/auth.js';
 import { billingBench, errorsIn, quiet } from '../testing/billing.js';
 import { appConnection } from '../testing/database.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
-import { captureLogs } from '../testing/log-capture.js';
+import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { localsFor } from '../testing/request-event.js';
 import { ownedWorkspaceOf, type OwnedWorkspace } from '../workspaces.js';
 import { END_BILLING_JOB } from './end.js';
@@ -28,8 +29,7 @@ const workspaceOf = async (user: User) => (await ownedWorkspaceOf(db, quiet(), u
 const endsOf = (id: string) => db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.kind, END_BILLING_JOB), sql`${jobs.payload}::text like ${`%${id}%`}`));
 
 /** Opens a page as a user, with `free` the emails of the free accounts, and returns what was logged and whether the page was reached. */
-async function visit({ user, free, stage = 'signed_in', on = db }: { user: User | null; free: readonly string[]; stage?: SessionStage; on?: Database }) {
-  const logs = captureLogs();
+async function visit({ user, free, stage = 'signed_in', on = db, logs = captureLogs() }: { user: User | null; free: readonly string[]; stage?: SessionStage; on?: Database; logs?: CapturedLogs }) {
   const locals = Object.assign(localsFor(logs.logger), user && { user, session: { stage } });
   let reached = false;
   await createFreeHandle(() => on, () => free)({ event: { locals } as unknown as RequestEvent, resolve: async () => ((reached = true), new Response('page')) });
@@ -51,6 +51,28 @@ describe('a free account', () => {
     expect((await placesFor(db, id)).holdsPlace).toBe(false);
     await visit({ user: other, free });
     expect((await workspaceOf(other)).lifetime).toBe(false);
+  });
+
+  it('is only who is listed, confirmed and signed in to the end, whatever pages open and how often', async () => {
+    const visitor = fc.record({ verified: fc.boolean(), listed: fc.boolean(), stage: fc.constantFrom<SessionStage>('signed_in', 'second_factor'), visits: fc.integer({ min: 1, max: 3 }), others: fc.array(fc.emailAddress(), { maxLength: 3 }) });
+    await fc.assert(
+      fc.asyncProperty(visitor, async ({ verified, listed, stage, visits, others }) => {
+        const user = await newUser({ verified });
+        const free = listed ? [...others, user.email] : others;
+        for (let time = 0; time < visits; time += 1) expect((await visit({ user, free, stage })).reached).toBe(true);
+        expect((await workspaceOf(user)).lifetime).toBe(verified && listed && stage === 'signed_in');
+      }),
+      { numRuns: 25 }
+    );
+  });
+
+  it('whose workspace cannot be read fails its page, and the logs say whose', async () => {
+    const user = await newUser();
+    const [extra] = await db.insert(workspaces).values({ name: 'Second' }).returning({ id: workspaces.id });
+    await db.insert(memberships).values({ userId: user.id, workspaceId: extra!.id, role: 'owner' });
+    const logs = captureLogs();
+    await expect(visit({ user, free: [user.email], logs })).rejects.toThrow();
+    expect(errorsIn(logs)).toContainEqual(expect.objectContaining({ userId: user.id, msg: 'Free account not set up' }));
   });
 
   it('is given once, also when pages open at once, and again when a refund took it back', async () => {

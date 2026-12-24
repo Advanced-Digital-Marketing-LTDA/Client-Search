@@ -138,7 +138,8 @@ const checkStripe = (names: readonly (keyof typeof stripeKey | keyof typeof stri
 
 /** Nobody pays on a self-hosted server, so it takes no list of the accounts that do not. */
 function checkFreeAccounts(value: Record<string, unknown>, context: z.RefinementCtx): void {
-  if (value.DEPLOYMENT_MODE === 'self-hosted' && Array.isArray(value.FREE_ACCOUNT_EMAILS) && value.FREE_ACCOUNT_EMAILS.length > 0) context.addIssue({ code: CUSTOM, path: ['FREE_ACCOUNT_EMAILS'], message: 'is read only on the hosted service; on a self-hosted server every account is free' });
+  const listed = Array.isArray(value.FREE_ACCOUNT_EMAILS) ? value.FREE_ACCOUNT_EMAILS.length : 0;
+  if (value.DEPLOYMENT_MODE === 'self-hosted' && listed > 0) context.addIssue({ code: CUSTOM, path: ['FREE_ACCOUNT_EMAILS'], message: 'is read only on the hosted service; on a self-hosted server every account is free' });
 }
 
 /** The Android app this server offers: the certificate it is signed with, and where it is downloaded. */

@@ -122,16 +122,17 @@ test('credits used beyond what a workspace had come off the next ones it gets', 
 });
 
 test('a free account saves its own keys and is sold nothing', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop', 'the suite has one shared free account');
-  const free = process.env.E2E_FREE_EMAIL;
-  if (!free) throw new Error('Set E2E_FREE_EMAIL to the address in the hosted app’s FREE_ACCOUNT_EMAILS');
-  await signInByLink(page, free, 'if asked');
+  // The hosted app has one in its FREE_ACCOUNT_EMAILS for each kind of device.
+  await signInByLink(page, `free-${testInfo.project.name}@e2e.clientsearch.example`, 'if asked');
   await page.goto('/settings/billing');
   await expect(page.getByText(/ has the lifetime plan\. Its searches run on your own provider keys and use no credits\./)).toBeVisible();
   await expect(page.getByRole('button', { name: /^(Buy|Get) / })).toHaveCount(0);
   await page.getByRole('link', { name: 'Add your provider keys' }).click();
-  await saveKey(page, 'Perplexity');
-  // The account outlives one run of the suite, so the next one can save a key again.
-  await page.getByRole('button', { name: 'Remove Perplexity key' }).click();
-  await expect(page.getByRole('button', { name: 'Save Perplexity key' })).toBeVisible();
+  try {
+    await saveKey(page, 'Perplexity');
+  } finally {
+    // The account outlives one run of the suite, so the next one can save a key again.
+    await page.getByRole('button', { name: 'Remove Perplexity key' }).click();
+    await expect(page.getByRole('button', { name: 'Save Perplexity key' })).toBeVisible();
+  }
 });
