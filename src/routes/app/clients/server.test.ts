@@ -263,11 +263,11 @@ describe('the tasks of a client in stealth mode', () => {
     const page = async () => ((await ask(loadTasks, user, { id })) as { data: Page }).data;
     const open = await page();
     expect(open.first).toEqual([]);
-    expect(open.days[0]!.tasks.every(({ lockedIn }) => lockedIn === null)).toBe(true);
+    expect(single(open.days).tasks.every(({ lockedIn }) => lockedIn === null)).toBe(true);
     await setStealth({ db: db(), logger: captureLogs().logger, now: START }, workspaceId, true);
     const locked = await page();
     expect(locked.first).toMatchObject([{ id: pools, name: 'r/pools', ratio: 2, ordinary: 0, posts: [{ title: 'green' }] }]);
-    expect(Object.fromEntries(locked.days[0]!.tasks.map(({ title, lockedIn }) => [title, lockedIn]))).toMatchObject({ 'Pool 95': 'r/pools', 'Pool 94': 'r/pools', 'Pool 93': null, 'Pool 92': null });
+    expect(Object.fromEntries(single(locked.days).tasks.map(({ title, lockedIn }) => [title, lockedIn]))).toMatchObject({ 'Pool 95': 'r/pools', 'Pool 94': 'r/pools', 'Pool 93': null, 'Pool 92': null });
   });
 });
 

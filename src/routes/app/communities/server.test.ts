@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { markDone } from '#lib/server/actions.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
@@ -217,8 +217,8 @@ describe('the ordinary posts of a community', () => {
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: null, final: false }]);
     expect(await done(acme)).toEqual({ data: { did: 'done' } });
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: 'Acme', final: false }]);
-    const [action] = await db().select({ day: marks.day }).from(marks).where(eq(marks.postId, post));
-    await db().insert(clientReports).values({ clientId: acme, clientName: 'Acme', month: `${action!.day!.slice(0, 7)}-01` });
+    const { month } = single(await db().select({ month: sql<string>`date_trunc('month', ${marks.day})::date` }).from(marks).where(eq(marks.postId, post)));
+    await db().insert(clientReports).values({ clientId: acme, clientName: 'Acme', month });
     expect((await pageOf(user, id)).answered).toMatchObject([{ client: 'Acme', final: true }]);
     expect(await ask(postActions.undo, user, { post }, id)).toEqual(refused(409, 'This is in a report that is final, so it stays as it is.'));
   });

@@ -116,8 +116,10 @@ async function toReply(db: Queryable, workspaceId: string, findIds: readonly str
     .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
-  const places = new Map(rows.map(({ id, key, ratio, ordinary, topic }) => [id, { id, name: communityOf(key).name, ratio, ordinary, topic }]));
-  return held.map(({ findId, communityId }) => ({ findId, place: places.get(communityId)! }));
+  return rows.flatMap(({ id, key, ratio, ordinary, topic }) => {
+    const place = { id, name: communityOf(key).name, ratio, ordinary, topic };
+    return held.filter(({ communityId }) => communityId === id).map(({ findId }) => ({ findId, place }));
+  });
 }
 
 /** The locks of those of a workspace's finds that are locked: stealth mode is on, they are not marked done, and its user did fewer ordinary interactions in their community than go before a sales reply there. */

@@ -148,19 +148,17 @@ function siteName(link: string): string {
 /** What was done for a client in a month, in order, and in which communities; `ratios` are those kept with a final report, and undefined takes the ones set now. */
 async function doneIn(db: Queryable, clientId: string, month: string, ratios: Record<string, number> | null | undefined): Promise<Pick<Report, 'actions' | 'communities'>> {
   const inMonth = and(eq(actions.clientId, clientId), eq(monthStart, firstOf(month)));
-  // Drizzle takes a joined row whose first field is null for one that is not there, so a field that never is comes first.
+  // An action is about a find, which has a score, or about an ordinary post.
+  const about = { url: sql<string>`coalesce(${finds.url}, ${communityPosts.url})`, title: sql<string>`coalesce(${finds.title}, ${findScores.summary}, ${communityPosts.title}, ${communityPosts.summary})`, sales: isNotNull(actions.findId).mapWith(Boolean) };
   const rows = await db
-    .select({ id: actions.id, day: sql<string>`${actions.day}`, type: actions.type, ownUrl: actions.ownUrl, find: { url: finds.url, site: finds.site, title: finds.title }, scored: findScores.summary, post: { url: communityPosts.url, title: communityPosts.title, summary: communityPosts.summary } })
+    .select({ id: actions.id, day: sql<string>`${actions.day}`, type: actions.type, ownUrl: actions.ownUrl, foundOn: finds.site, ...about })
     .from(actions)
     .leftJoin(finds, eq(finds.id, actions.findId))
     .leftJoin(findScores, and(eq(findScores.workspaceId, actions.workspaceId), eq(findScores.findId, actions.findId)))
     .leftJoin(communityPosts, and(eq(communityPosts.workspaceId, actions.workspaceId), eq(communityPosts.id, actions.postId)))
     .where(inMonth)
     .orderBy(asc(actions.doneAt), asc(actions.id));
-  const done = rows.map(({ find, scored, post, ...row }) => {
-    const { title, summary, url, site } = find ? { ...find, summary: scored! } : { ...post!, site: siteName(post!.url) };
-    return { ...row, sales: find !== null, site, title: title ?? summary, url, community: groupOf(url) };
-  });
+  const done = rows.map(({ foundOn, ...row }) => ({ ...row, site: foundOn ?? siteName(row.url), community: groupOf(row.url) }));
   if (done.every(({ sales }) => sales)) return { actions: done, communities: [] };
   const places = await db
     .select({ id: communities.id, key: communities.key, ratio: communities.ratio, ...counted })
