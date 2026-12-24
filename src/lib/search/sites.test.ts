@@ -22,6 +22,8 @@ describe('siteOf', () => {
       ['https://www.facebook.com/groups/123456/posts/789/', 'facebookGroups'],
       ['https://www.linkedin.com/posts/someone_hiring-activity-123', 'linkedin'],
       ['https://www.linkedin.com/feed/update/urn:li:activity:123/', 'linkedin'],
+      ['https://www.instagram.com/p/abc/', 'instagram'],
+      ['https://www.instagram.com/someone/reel/def/', 'instagram'],
       ['https://www.threads.com/@someone/post/abc', 'threads'],
       ['https://www.threads.net/@someone/post/abc', 'threads'],
       ['https://example.com/blog/need-help', 'web']

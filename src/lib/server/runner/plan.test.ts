@@ -101,6 +101,14 @@ describe('findLink', () => {
     );
   });
 
+  it('stores an Instagram post once, however its link is written, and drops who shared it', () => {
+    const post = findLink('https://www.instagram.com/p/Cx1_a-B/');
+    for (const link of ['https://instagram.com/reel/Cx1_a-B', 'https://www.instagram.com/ana.pools/p/Cx1_a-B/', 'https://www.instagram.com/ana.pools/reel/Cx1_a-B/?hl=en', 'https://m.instagram.com/p/Cx1_a-B/?img_index=2']) expect([link, findLink(link).urlHash]).toEqual([link, post.urlHash]);
+    expect(findLink('https://www.instagram.com/p/Cx1_a-B/?igsh=abc')).toEqual(post);
+    const others = ['https://www.instagram.com/p/cx1_a-b/', 'https://www.instagram.com/ana.pools/', 'https://www.instagram.com/p/', 'https://www.instagram.com/explore/tags/reel/Cx1_a-B/', 'https://notinstagram.com/p/Cx1_a-B/', 'https://www.threads.com/p/Cx1_a-B/'].map(link => findLink(link).urlHash);
+    expect(new Set([post.urlHash, ...others]).size).toBe(7);
+  });
+
   it('keeps apart posts on other paths, sites and query values', () => {
     const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
     expect(new Set(hashes).size).toBe(hashes.length);

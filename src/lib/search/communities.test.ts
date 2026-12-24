@@ -12,7 +12,7 @@ describe('communityKey', () => {
     ['https://x.com/ana/status/1', 'x', 'x.com'],
     ['https://twitter.com/ana/status/1', 'web', 'x.com'],
     ['https://www.threads.net/@ana/post/1', 'threads', 'threads.com'],
-    ['https://www.instagram.com/p/1/', 'web', 'instagram.com'],
+    ['https://www.instagram.com/p/1/', 'instagram', 'instagram.com'],
     ['https://bsky.app/profile/ana/post/1', 'bluesky', 'bsky.app'],
     ['https://news.ycombinator.com/item?id=1', 'hackernews', 'news.ycombinator.com'],
     ['https://travel.quora.com/a-question', 'forums', 'quora.com'],

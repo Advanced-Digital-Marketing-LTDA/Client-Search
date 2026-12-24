@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { normalPhrase, sortedUnique } from '../../search/phrases.js';
-import type { SiteId } from '../../search/sites.js';
+import { onFilter, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 
 const MINUTE_MS = 60_000;
@@ -98,19 +98,29 @@ export function queryHash(plan: QueryPlan, owner: string | null): string {
 }
 
 /** Query parameters that only say where a click came from, dropped so one post is stored once. */
-const TRACKING = /^(?:utm_.*|fbclid|gclid|igshid|mc_cid|mc_eid)$/i;
+const TRACKING = /^(?:utm_.*|fbclid|gclid|igsh|igshid|mc_cid|mc_eid)$/i;
+
+/** An Instagram post or reel by its code, which its link may give after its user's name and as either kind. */
+const INSTAGRAM_POST = /^\/(?:[^/]+\/)?(?:p|reel)\/([^/]+)/;
+const INSTAGRAM = { domain: 'instagram.com', path: null };
 
 /**
  * A link as finds keep it: without its fragment or tracking parameters, the rest sorted. Its hash also ignores a
  * leading `www.`, `http` or `https` and a trailing slash, so the same post found through two links is stored once.
+ * An Instagram post goes by its code alone.
  */
 export function findLink(link: string): { url: string; urlHash: string } {
   const url = new URL(link);
   url.hash = '';
   for (const name of [...url.searchParams.keys()]) if (TRACKING.test(name)) url.searchParams.delete(name);
   url.searchParams.sort();
+  return { url: url.href, urlHash: createHash('sha256').update(linkKey(url)).digest('hex') };
+}
+
+function linkKey(url: URL): string {
+  const code = onFilter(url, INSTAGRAM) ? INSTAGRAM_POST.exec(url.pathname)?.[1] : undefined;
+  if (code !== undefined) return `instagram.com/p/${code}`;
   const host = url.hostname.replace(/^www\./, '');
   const path = url.pathname.replace(/\/+$/, '');
-  const key = `${host}${url.port ? `:${url.port}` : ''}${path}${url.search}`;
-  return { url: url.href, urlHash: createHash('sha256').update(key).digest('hex') };
+  return `${host}${url.port ? `:${url.port}` : ''}${path}${url.search}`;
 }

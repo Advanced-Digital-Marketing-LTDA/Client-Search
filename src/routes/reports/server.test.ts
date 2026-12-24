@@ -398,8 +398,8 @@ describe('a client’s report', () => {
       ['https://bsky.app/profile/ana/post/2', 'bluesky', 'bluesky'],
       ['https://news.ycombinator.com/item?id=2', 'hackernews', 'hackernews'],
       ['https://www.quora.com/a-question', 'web', 'forums'],
-      // Finds have no name for these.
-      ['https://www.instagram.com/p/2/', 'web', 'instagram.com'],
+      ['https://www.instagram.com/p/2/', 'web', 'instagram'],
+      // Finds have no name for this one.
       ['https://www.linkedin.com/groups/9/2', 'web', 'linkedin.com']
     ])('calls the site of an ordinary post as finds from there do: %s found as %s is on %s', async (url, foundAs, site) => {
       const owner = await newOwner();
