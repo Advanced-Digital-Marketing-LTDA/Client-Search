@@ -21,7 +21,7 @@ x-server: &server
     setup:
       condition: service_completed_successfully
   environment:
-    DATABASE_URL: &app-url postgres://clientsearch_app:${SERVICE_PASSWORD_64_APP}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
+    DATABASE_URL: &app-url postgres://clientsearch_app:${SERVICE_PASSWORD_64_APP:?}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
     DATABASE_PASSWORD: withheld
     DATABASE_SETUP_URL: withheld
     MIGRATION_DATABASE_URL: withheld
@@ -38,7 +38,7 @@ services:
     environment:
       DATABASE_URL: *app-url
       DATABASE_SETUP_URL: postgres://postgres:${DATABASE_PASSWORD:?}@${DATABASE_HOST:?}:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
-      MIGRATION_DATABASE_URL: postgres://clientsearch_owner:${SERVICE_PASSWORD_64_OWNER}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
+      MIGRATION_DATABASE_URL: postgres://clientsearch_owner:${SERVICE_PASSWORD_64_OWNER:?}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
   web:
     <<: *server
     expose: ['3000']

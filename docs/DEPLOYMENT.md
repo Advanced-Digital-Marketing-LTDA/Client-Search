@@ -27,11 +27,11 @@ It is a resource of its own, so a push to the repository never stops, changes or
 5. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md). The worker gets them too. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
 6. Deploy.
 
-Coolify makes the passwords of the two roles itself, `SERVICE_PASSWORD_64_OWNER` and `SERVICE_PASSWORD_64_APP`. The web server and the worker connect as the app role alone.
+Coolify makes the passwords of the two roles itself, `SERVICE_PASSWORD_64_OWNER` and `SERVICE_PASSWORD_64_APP`. The web server and the worker connect as the app role alone. `DATABASE_PASSWORD` is the superuser's, and stays set because `setup` runs on every deploy; `web` and `worker` get the word `withheld` in its place.
 
 ## 3. Each push
 
-A push to `main` deploys the web server and the worker. Coolify builds the new version, stops the old one and then starts the new one, so the site is down for some seconds. When a migration fails, neither starts: the log of `setup` says why, and the site stays down until a version whose migrations work is deployed. The same goes for a variable that is missing or wrong: the log of `web` names it. Go through [the checks](#4-check-each-deploy) after each deploy.
+A push to `main` deploys the web server and the worker. Coolify builds the new version, stops the old one and then starts the new one, so the site is down for some seconds. When a migration fails, neither starts: the log of `setup` says why, and the site stays down until a version whose migrations work is deployed. The same goes for a variable that is wrong or missing: the log of `setup` says when the database refuses its values, and the log of `web` names any other. Only a missing `DATABASE_HOST` or `DATABASE_PASSWORD` stops the deploy before the old version stops, and the deploy's log names it. Go through [the checks](#4-check-each-deploy) after each deploy.
 
 Leave **Preview Deployments** off: a preview would run on this same database.
 

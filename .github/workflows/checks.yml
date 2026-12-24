@@ -268,11 +268,13 @@ jobs:
             for path in /healthz /healthz/worker; do composed exec -T web node -e "fetch('http://127.0.0.1:3000$path').then((answer) => process.exit(answer.ok ? 0 : 1))" || { echo "$path failed in the $round round"; exit 1; }; done
           done
           for service in web worker; do
-            if composed exec -T "$service" env | grep -qE "$DATABASE_PASSWORD|$SERVICE_PASSWORD_64_OWNER"; then echo "$service got a password that can change the tables"; exit 1; fi
+            variables=$(composed exec -T "$service" env)
+            if grep -qE "$DATABASE_PASSWORD|$SERVICE_PASSWORD_64_OWNER" <<< "$variables"; then echo "$service got a password that can change the tables"; exit 1; fi
           done
           composed down
           if DATABASE_PASSWORD=wrong composed up -d web worker; then echo 'The app started although its setup failed'; exit 1; fi
-          [ -z "$(composed ps --quiet --status running web worker)" ] || { echo 'The app runs although its setup failed'; exit 1; }
+          running=$(composed ps --quiet --status running web worker)
+          [ -z "$running" ] || { echo 'The app runs although its setup failed'; exit 1; }
           composed down
           docker rm -f composed-db
       - name: Stop a web server at once when no request is running, so a deploy keeps the site down for as short as it can

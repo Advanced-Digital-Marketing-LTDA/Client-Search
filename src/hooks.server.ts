@@ -15,7 +15,7 @@ export const init: ServerInit = async () => {
   log.info({ origin: env.ORIGIN, commit: env.SOURCE_COMMIT, logLevel: env.LOG_LEVEL }, 'Web server starting');
   await connectWebDatabase(env.DATABASE_URL, log);
   configureApp(env, log);
-  // The Node adapter emits this after SIGTERM, once the last request is answered. A failure to close is logged by the handler above.
+  // The Node adapter emits this after SIGTERM, once the last request is answered. A failure to close ends the process with an error, through the handlers above.
   process.once('sveltekit:shutdown', () => void closeWebDatabase(log));
 };
 
