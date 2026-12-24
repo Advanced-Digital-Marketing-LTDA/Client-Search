@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { email, signInByLink } from './accounts.js';
 import { expect, test } from './fixtures.js';

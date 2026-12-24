@@ -60,17 +60,20 @@
         <input type="hidden" name="post" value={post.id} />
         <label>
           What you did
-          <select name="type" value={refused === post.id ? form?.values?.type : 'comment'}>
+          <select name="type" value={refused === post.id ? form?.values?.type : 'comment'} aria-invalid={refused === post.id && form?.errors?.type ? 'true' : undefined} aria-describedby={refused === post.id && form?.errors?.type ? 'type-error' : undefined}>
             {#each ORDINARY_TYPES as type (type)}<option value={type}>{ACTION_NAMES[type]}</option>{/each}
           </select>
         </label>
         <label>
           Link to yours (optional)
-          <input name="link" type="url" maxlength="2000" value={refused === post.id ? form?.values?.link : ''} aria-invalid={refused === post.id ? 'true' : undefined} aria-describedby={refused === post.id ? 'done-error' : undefined} />
+          <input name="link" type="url" maxlength="2000" value={refused === post.id ? form?.values?.link : ''} aria-invalid={refused === post.id && form?.errors?.link ? 'true' : undefined} aria-describedby={refused === post.id && form?.errors?.link ? 'link-error' : undefined} />
         </label>
         <button disabled={busy} aria-label="Mark done: {nameOf(post)}">Mark done</button>
       </form>
-      {#if refused === post.id}<p class="error" id="done-error" role="alert">{form?.errors?.link ?? form?.errors?.type}</p>{/if}
+      {#if refused === post.id}
+        {#if form?.errors?.type}<p class="error" id="type-error" role="alert">{form.errors.type}</p>{/if}
+        {#if form?.errors?.link}<p class="error" id="link-error" role="alert">{form.errors.link}</p>{/if}
+      {/if}
     </article>
   {:else}
     <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>

@@ -101,6 +101,17 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
 }
 
+/** Records messages that told both workspaces of the find on every channel, and returns when the first one's email and Telegram message were sent; its notification was at `used`. */
+async function told({ workspaceId, elsewhere, findId, used, now }: { workspaceId: string; elsewhere: string; findId: string; used: Date; now: Date }) {
+  const [emailed, telegrammed] = [new Date(now.getTime() - 1_000), new Date(now.getTime() - 2_000)];
+  const theirs = (['email', 'push', 'telegram'] as const).map(channel => ({ to: elsewhere, channel, sentAt: now }));
+  for (const { to, channel, sentAt } of [{ to: workspaceId, channel: 'email', sentAt: emailed }, { to: workspaceId, channel: 'push', sentAt: used }, { to: workspaceId, channel: 'telegram', sentAt: telegrammed }, ...theirs] as const) {
+    const { id: notificationId } = single(await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id }));
+    await db.insert(notificationFinds).values({ workspaceId: to, findId, channel, notificationId });
+  }
+  return { emailed, telegrammed };
+}
+
 describe('accountExport', () => {
   it('holds the account, its workspaces with their finds, sessions, second factors and logs, and none of the secrets', async () => {
     const user = await newUser();
@@ -131,19 +142,8 @@ describe('accountExport', () => {
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
     const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
     await answeredIn({ workspaceId, elsewhere, used, now });
-    const emailed = new Date(now.getTime() - 1_000);
-    const tell = async (to: string, channel: 'email' | 'push' | 'telegram', sentAt: Date) => {
-      const [notification] = await db.insert(notifications).values({ workspaceId: to, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id });
-      await db.insert(notificationFinds).values({ workspaceId: to, findId: find.id, channel, notificationId: notification!.id });
-    };
-    await tell(workspaceId, 'email', emailed);
-    await tell(workspaceId, 'push', used);
-    const telegrammed = new Date(now.getTime() - 2_000);
-    await tell(workspaceId, 'telegram', telegrammed);
+    const { emailed, telegrammed } = await told({ workspaceId, elsewhere, findId: find.id, used, now });
     await db.insert(telegramChats).values([{ userId: user.id, chatId: 77, createdAt: now, failedAt: used }, { userId: (await newOwner(db)).userId, chatId: 78 }]);
-    await tell(elsewhere, 'email', now);
-    await tell(elsewhere, 'push', now);
-    await tell(elsewhere, 'telegram', now);
     const { subscription } = newPushBrowser('https://fcm.googleapis.com');
     await saveDevice(db, captureLogs().logger, session.session, 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', subscription, now);
     const business = { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: null, portfolio: ['https://pools.example/work'] };

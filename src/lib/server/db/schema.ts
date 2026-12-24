@@ -432,7 +432,7 @@ export const accessLogs = pgTable(
   table => [index('access_logs_created_at_idx').on(table.createdAt), index('access_logs_user_id_created_at_idx').on(table.userId, table.createdAt)]
 );
 
-/** URL hashes of unsaved finds the retention sweep deleted, kept so the same post is never shown or emailed again. */
+/** URL hashes of unsaved finds and unanswered ordinary posts the retention sweep deleted, kept so the same post is never shown or emailed again. */
 export const expiredFinds = pgTable(
   'expired_finds',
   {
