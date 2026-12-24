@@ -265,7 +265,8 @@ jobs:
           composed() { docker compose -f compose.yaml -f "$RUNNER_TEMP/coolify.yaml" "$@"; }
           for round in first second; do
             composed up -d --build --force-recreate --wait web worker || { composed logs; exit 1; }
-            composed exec -T web node -e "for (const path of ['', '/worker']) { const { status } = await fetch('http://127.0.0.1:3000/healthz' + path); if (status !== 200) throw new Error(path + ' answered ' + status) }" --input-type=module || { echo "Not healthy in the $round round"; exit 1; }
+            web=$(docker inspect --format '{{.NetworkSettings.Networks.coolify.IPAddress}}' "$(composed ps --quiet web)")
+            for path in /healthz /healthz/worker; do curl --fail --max-time 5 "http://$web:3000$path" || { echo "$path failed in the $round round"; exit 1; }; done
           done
           for service in web worker; do
             if composed exec -T "$service" env | grep -qE "$DATABASE_PASSWORD|$SERVICE_PASSWORD_64_OWNER"; then echo "$service got a password that can change the tables"; exit 1; fi
