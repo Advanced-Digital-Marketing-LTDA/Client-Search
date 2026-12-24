@@ -12,8 +12,10 @@ interface Caught {
 
 const encoder = new TextEncoder();
 
+const CUT = ' [cut]';
+
 /** The start of a text that fits both limits once it is written as JSON, never cut through a character. */
-function fit(text: string, { chars, bytes }: { chars: number; bytes: number }): string {
+function startOf(text: string, chars: number, bytes: number): string {
   let end = 0;
   let used = 0;
   for (const character of text) {
@@ -22,6 +24,11 @@ function fit(text: string, { chars, bytes }: { chars: number; bytes: number }): 
     end += character.length;
   }
   return text.slice(0, end);
+}
+
+/** The text itself when it fits, or else as much of its start as fits with a mark that the rest was cut. */
+function fit(text: string, { chars, bytes }: { chars: number; bytes: number }): string {
+  return startOf(text, chars, bytes) === text ? text : startOf(text, chars - CUT.length, bytes - CUT.length) + CUT;
 }
 
 function messageOf(error: unknown): string {

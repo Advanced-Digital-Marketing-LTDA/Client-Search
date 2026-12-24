@@ -253,7 +253,7 @@ describe('sendAlert', () => {
     expect(mailsTo(member)).toEqual([]);
   });
 
-  it('says nothing of stealth mode, whose count goes before the tasks of a client', async () => {
+  it('says nothing of stealth mode in the email of a search', async () => {
     const { owner, now, id } = await queued(['Best']);
     const communityId = await joinAt(db, owner.workspaceId);
     await db.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, owner.workspaceId));

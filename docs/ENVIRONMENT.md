@@ -50,6 +50,7 @@ The web server reads these. Sign-in links, email confirmations and password rese
 | `EMAIL_FROM` | Yes | The sender, as `signin@example.com` or `ClientSearch <signin@example.com>`. The SMTP provider must allow this address. |
 | `TOTP_ENCRYPTION_KEY` | Yes | 32 random bytes in base64 that encrypt authenticator-app secrets in the database. Make one with `openssl rand -base64 32`. Changing it turns off every authenticator app already set up, so keep it with the database backups. |
 | `ADMIN_EMAILS` | Yes | Comma-separated emails of the operators, such as `owner@example.com,ops@example.com`. These accounts must turn on an authenticator app or a passkey before they can use the app. |
+| `FREE_ACCOUNT_EMAILS` | No, `hosted` only | Comma-separated emails of accounts that get everything without paying, such as `owner@example.com`. From its first page on, such an account has what the lifetime plan gives: it saves its own keys under Settings, Provider keys, and uses no credits. It takes none of the lifetime places. It keeps this once its email is off the list. Refused when `DEPLOYMENT_MODE` is `self-hosted`, where every account is free. |
 
 Passkeys are tied to the host name in `ORIGIN`, so keep it stable: passkeys made under one host don't work under another.
 

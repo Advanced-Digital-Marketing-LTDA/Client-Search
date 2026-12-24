@@ -6,7 +6,9 @@ import { captureLogs } from './log-capture.js';
 /** Adds the community a link is in to a workspace, unless it has it, and returns its id. */
 export async function joinAt(db: Queryable, workspaceId: string, url = 'https://www.reddit.com/r/pools/comments/0', site = 'web'): Promise<string> {
   const place = { url, site };
-  return (await joinCommunities(db, captureLogs().logger, [{ ...place, workspaceIds: [workspaceId] }]))(workspaceId, place)!;
+  const id = (await joinCommunities(db, captureLogs().logger, [{ ...place, workspaceIds: [workspaceId] }]))(workspaceId, place);
+  if (!id) throw new Error(`${url} is in no community`);
+  return id;
 }
 
 /** Adds an ordinary post to a community, as a search for them does. */

@@ -2,6 +2,7 @@ import { sequence, type ServerInit } from '@sveltejs/kit/hooks';
 import { building } from '$app/env';
 import { appServices, configureApp } from '#lib/server/app.js';
 import { createAuthHandle } from '#lib/server/auth/guard.js';
+import { createFreeHandle } from '#lib/server/billing/free.js';
 import { connectWebDatabase, webDatabase } from '#lib/server/db/web.js';
 import { loadWebEnv } from '#lib/server/env.js';
 import { installProcessHandlers, log } from '#lib/server/log.js';
@@ -18,6 +19,7 @@ export const init: ServerInit = async () => {
 
 export const handle = sequence(
   createHandle(log),
-  createAuthHandle(() => webDatabase().db, () => appServices().adminEmails)
+  createAuthHandle(() => webDatabase().db, () => appServices().adminEmails),
+  createFreeHandle(() => webDatabase().db, () => appServices().freeEmails)
 );
 export const handleError = createHandleError(log);

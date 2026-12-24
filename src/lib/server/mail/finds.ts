@@ -87,11 +87,12 @@ export function findsMessage({ to, origin, from }: Envelope, finds: readonly Ema
     return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(titleOf(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`;
   });
   const paragraphs = [lead, ...before, ...texts, `${rest}: ${list}`, `${pauseLabel}: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
+  const opening = [lead, ...before].map(text => `<p>${escapeHtml(text)}</p>`).join('');
   return {
     to,
     subject,
     text: paragraphs.join('\n\n') + '\n',
-    html: `${[lead, ...before].map(text => `<p>${escapeHtml(text)}</p>`).join('')}${items.join('')}<p><a href="${escapeHtml(list)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">${escapeHtml(pauseLabel)}</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
+    html: `${opening}${items.join('')}<p><a href="${escapeHtml(list)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">${escapeHtml(pauseLabel)}</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
     unsubscribe: stop
   };
 }

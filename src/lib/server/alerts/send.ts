@@ -86,9 +86,15 @@ export interface DueMessage extends Recorded {
 
 type SendContext = Pick<JobContext, 'job' | 'logger' | 'now'>;
 type Send = () => Promise<void>;
+/** What sending a message takes: the database, the channel it goes out on, and the job that sends it. */
+interface Sending {
+  db: Queryable;
+  channel: SendOnce;
+  context: SendContext;
+}
 
 /** Whether a recorded message is over: sent, failed, or given up now since a worker stopped while sending it. */
-async function isOver(db: Queryable, { label, gaveUp }: SendOnce, notification: typeof notifications.$inferSelect, { logger, now }: SendContext): Promise<boolean> {
+async function isOver({ db, channel: { label, gaveUp }, context: { logger, now } }: Sending, notification: typeof notifications.$inferSelect): Promise<boolean> {
   const { id: notificationId, workspaceId, sentAt, failedAt, attemptedAt } = notification;
   if (sentAt !== null || failedAt !== null) {
     logger.debug({ notificationId, sentAt, failedAt }, `${label} not sent again: it is over`);
@@ -102,7 +108,7 @@ async function isOver(db: Queryable, { label, gaveUp }: SendOnce, notification: 
 }
 
 /** Sends a message unless another worker does, and returns whether it went out. Throws, after logging, when it was refused, so it is tried again. */
-async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: notificationId, workspaceId }: Recorded, send: Send, { job, logger, now }: SendContext): Promise<boolean> {
+async function sendIt({ db, channel: { label, taker, notSent }, context: { job, logger, now } }: Sending, { id: notificationId, workspaceId }: Recorded, send: Send): Promise<boolean> {
   const isThis = eq(notifications.id, notificationId);
   // Only one worker sends it, also when one stalled past its lease and another took its job over.
   const claimed = await db.update(notifications).set({ attemptedAt: now }).where(and(isThis, isNull(notifications.attemptedAt))).returning({ id: notifications.id });
@@ -132,6 +138,14 @@ async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: 
   return true;
 }
 
+/** Who sends a message to its workspace, its search or its client, with what goes before a client's tasks. Null when both are gone. */
+async function senderOf({ db, context: { logger } }: Sending, { notification, search, client }: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, told: DueMessage['told']): Promise<DueMessage['from'] | null> {
+  const from = search ?? client;
+  if (!from) return null;
+  const first = client === null ? [] : await ordinaryFirst(db, logger, notification.workspaceId, told.map(({ id }) => id));
+  return { id: from.id, name: from.name, emailKey: from.emailKey, client: client !== null, first };
+}
+
 /**
  * Sends one recorded message. One its user no longer wants, since they paused or turned off the search's or client's messages, also
  * when they resumed them since, or hid its finds, is dropped with its record, so a find that was never told of can still
@@ -140,6 +154,7 @@ async function sendIt(db: Queryable, { label, taker, notSent }: SendOnce, { id: 
  * returns what sends it, or null when there is nobody to send it to any more, which drops it too.
  */
 export async function sendMessage(db: Queryable, channel: SendOnce, payload: unknown, context: SendContext, ready: (message: DueMessage) => Promise<Send | null>): Promise<void> {
+  const sending = { db, channel, context };
   const { label, dropped, wanted } = channel;
   const { logger } = context;
   const { notificationId } = payloadOf.parse(payload);
@@ -154,17 +169,16 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
     logger.info({ notificationId }, `${label} not sent: its workspace was deleted or its finds expired`);
     return;
   }
-  const { notification, search, client } = row;
+  const { notification } = row;
   const { workspaceId, searchId, clientId } = notification;
-  const sender = search ?? client;
-  if (await isOver(db, channel, notification, context)) return;
+  if (await isOver(sending, notification)) return;
   const told = await stillTold(db, notificationId, channel.channel);
-  const first = client === null ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
-  const send = sender && row.wanted && told.length > 0 ? await ready({ ...notification, from: { id: sender.id, name: sender.name, emailKey: sender.emailKey, client: client !== null, first }, told }) : null;
+  const from = await senderOf(sending, row, told);
+  const send = from && row.wanted && told.length > 0 ? await ready({ ...notification, from, told }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);
     return;
   }
-  if (await sendIt(db, channel, notification, send, context)) logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} sent`);
+  if (await sendIt(sending, notification, send)) logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} sent`);
 }

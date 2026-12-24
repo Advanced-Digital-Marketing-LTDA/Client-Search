@@ -6,7 +6,7 @@ import { endSession } from '#lib/server/auth/sessions.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = () => redirect(303, '/');
+export const load: PageServerLoad = () => redirect(308, '/');
 
 export const actions: Actions = {
   default: async event => {

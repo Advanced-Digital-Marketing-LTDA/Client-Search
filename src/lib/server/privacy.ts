@@ -120,6 +120,24 @@ async function clientsIn(db: Queryable, { workspaceIds }: { workspaceIds: string
   return { clientRows, clientDayRows, reportRows };
 }
 
+/** The communities of these workspaces and their ordinary posts, with what was done about each. */
+async function communitiesIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
+  const communityRows = await db
+    .select({ id: communities.id, workspaceId: communities.workspaceId, community: communities.key, ordinaryBeforeEachReply: communities.ratio, topic: communities.topic, postsLookedForAt: communities.refreshedAt, createdAt: communities.createdAt })
+    .from(communities)
+    .where(inArray(communities.workspaceId, workspaceIds))
+    .orderBy(asc(communities.key));
+  const postRows = await db
+    .select({ workspaceId: communityPosts.workspaceId, community: communities.key, url: communityPosts.url, title: communityPosts.title, summary: communityPosts.summary, publishedAt: communityPosts.publishedAt, foundAt: communityPosts.createdAt, dismissedAt: communityPosts.dismissedAt, doneAt: actions.doneAt, doneAs: actions.type, doneFor: clients.name, ownUrl: actions.ownUrl })
+    .from(communityPosts)
+    .innerJoin(communities, eq(communities.id, communityPosts.communityId))
+    .leftJoin(actions, and(eq(actions.workspaceId, communityPosts.workspaceId), eq(actions.postId, communityPosts.id)))
+    .leftJoin(clients, eq(clients.id, actions.clientId))
+    .where(inArray(communityPosts.workspaceId, workspaceIds))
+    .orderBy(asc(communityPosts.createdAt), asc(communityPosts.id));
+  return { communityRows, postRows };
+}
+
 /** The billing accounts and purchases of these workspaces. */
 async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
   const billingRows = await db.select().from(billingAccounts).where(inArray(billingAccounts.workspaceId, ownedIds));
@@ -136,10 +154,10 @@ async function billingIn(db: Queryable, { ownedIds }: { ownedIds: string[] }) {
   return { billingRows, checkoutRows, topUpRows };
 }
 
-/** The user's workspaces with what each holds. */
 /** The ratios kept with a report by the communities' keys rather than their ids. */
 const byCommunity = (ratios: ReadonlyMap<string, number>, rows: readonly { id: string; community: string }[]) => Object.fromEntries(rows.filter(({ id }) => ratios.has(id)).map(({ id, community }) => [community, ratios.get(id)]));
 
+/** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
     .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince })
@@ -175,19 +193,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
   const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
-  const communityRows = await db
-    .select({ id: communities.id, workspaceId: communities.workspaceId, community: communities.key, ordinaryBeforeEachReply: communities.ratio, topic: communities.topic, postsLookedForAt: communities.refreshedAt, createdAt: communities.createdAt })
-    .from(communities)
-    .where(inArray(communities.workspaceId, workspaceIds))
-    .orderBy(asc(communities.key));
-  const postRows = await db
-    .select({ workspaceId: communityPosts.workspaceId, community: communities.key, url: communityPosts.url, title: communityPosts.title, summary: communityPosts.summary, publishedAt: communityPosts.publishedAt, foundAt: communityPosts.createdAt, dismissedAt: communityPosts.dismissedAt, doneAt: actions.doneAt, doneAs: actions.type, doneFor: clients.name, ownUrl: actions.ownUrl })
-    .from(communityPosts)
-    .innerJoin(communities, eq(communities.id, communityPosts.communityId))
-    .leftJoin(actions, and(eq(actions.workspaceId, communityPosts.workspaceId), eq(actions.postId, communityPosts.id)))
-    .leftJoin(clients, eq(clients.id, actions.clientId))
-    .where(inArray(communityPosts.workspaceId, workspaceIds))
-    .orderBy(asc(communityPosts.createdAt), asc(communityPosts.id));
+  const { communityRows, postRows } = await communitiesIn(db, { workspaceIds });
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
