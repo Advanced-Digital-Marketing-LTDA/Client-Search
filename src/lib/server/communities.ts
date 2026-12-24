@@ -14,18 +14,28 @@ interface Placed {
 }
 const placeOf = ({ workspaceId, key }: Placed) => `${workspaceId} ${key}`;
 
+/** A post with the workspaces that get it. */
+interface Given {
+  url: string;
+  site: string;
+  workspaceIds: readonly string[];
+}
+
+/** Each community of these posts once for each workspace that gets one, in one order everywhere, so two runs that add the same ones wait for each other rather than deadlock. */
+function placesOf(posts: readonly Given[]): Placed[] {
+  const places = posts.flatMap(post => {
+    const key = communityKey(post);
+    return key === null ? [] : post.workspaceIds.map(workspaceId => ({ workspaceId, key }));
+  });
+  return [...new Map(places.map(place => [placeOf(place), place]))].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, place]) => place);
+}
+
 /**
  * Adds the communities of posts to the workspaces that get them, unless they have them, and returns a way to look up the
  * id of a post's community in one of those workspaces: null for a post in none. The workspaces must be locked.
  */
-export async function joinCommunities(tx: Queryable, logger: Logger, posts: readonly { url: string; site: string; workspaceIds: readonly string[] }[]): Promise<(workspaceId: string, post: { url: string; site: string }) => string | null> {
-  const wanted = new Map<string, Placed>();
-  for (const post of posts) {
-    const key = communityKey(post);
-    if (key !== null) for (const workspaceId of post.workspaceIds) wanted.set(placeOf({ workspaceId, key }), { workspaceId, key });
-  }
-  // In one order everywhere, so two runs that add the same ones wait for each other rather than deadlock.
-  const placed = [...wanted].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, place]) => place);
+export async function joinCommunities(tx: Queryable, logger: Logger, posts: readonly Given[]): Promise<(workspaceId: string, post: Pick<Given, 'url' | 'site'>) => string | null> {
+  const placed = placesOf(posts);
   const ids = new Map<string, string>();
   if (placed.length > 0) {
     const joined = await tx.insert(communities).values(placed.map(place => ({ ...place, ratio: communityOf(place.key).ratio }))).onConflictDoNothing().returning({ id: communities.id });
