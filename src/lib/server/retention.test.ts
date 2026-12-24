@@ -16,7 +16,7 @@ import { uniqueEmail } from './testing/auth.js';
 import { appConnection, unreachableUrl } from './testing/database.js';
 import { NO_EMAILS } from './testing/alerts.js';
 import { withOnlyOwnRows } from './testing/jobs.js';
-import { newFind, newWorkspace, randomHash } from './testing/finds.js';
+import { newFind, newWorkspace, newWorkspaceFind, randomHash } from './testing/finds.js';
 import { whileHeld } from './testing/locks.js';
 import { captureLogs } from './testing/log-capture.js';
 import { LIMITS } from './limits.js';
@@ -177,7 +177,7 @@ describe('sweepRetention', () => {
     await db.insert(actions).values({ workspaceId: marker.id, findId, type: 'bid', doneAt: daysBefore(100) });
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 0 });
     expect(await db.select({ workspaceId: workspaceFinds.workspaceId }).from(workspaceFinds).where(eq(workspaceFinds.findId, findId))).toEqual([{ workspaceId: marker.id }]);
-    expect(await undoDone(db, quiet(), marker.id, findId)).toBe(true);
+    expect(await undoDone(db, quiet(), marker.id, findId)).toBe('undone');
     expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ unsavedFinds: 1, finds: 1 });
   });
 
@@ -185,8 +185,7 @@ describe('sweepRetention', () => {
     const sweeper = appConnection('clientsearch-retention-waiter');
     try {
       const { id: workspaceId } = await newWorkspace(db);
-      const { id: findId } = await newFind(db, { firstSeenAt: daysBefore(UNSAVED_FIND_DAYS + 1) });
-      await db.insert(workspaceFinds).values({ workspaceId, findId });
+      const { id: findId } = await newWorkspaceFind(db, workspaceId, daysBefore(UNSAVED_FIND_DAYS + 1));
       const done = (tx: Queryable) => markDone({ db: tx, logger: quiet(), now: NOW }, { workspaceId, findId }, { type: 'comment', clientId: null, ownUrl: null });
       expect(await whileHeld(db, { first: done, waiter: 'clientsearch-retention-waiter', table: workspaceFinds, later: () => sweepRetention(sweeper.db, quiet(), NOW) })).toMatchObject({ unsavedFinds: 0, finds: 0 });
       expect(await db.select({ findId: actions.findId }).from(actions).where(eq(actions.workspaceId, workspaceId))).toEqual([{ findId }]);
@@ -247,8 +246,8 @@ describe('sweepRetention', () => {
     // The schedule is checked on its own, then the sweep runs outside that transaction, which holds the queue tables.
     await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
       for (const schedule of builtInSchedules) await saveSchedule(tx, quiet(), schedule, NOW);
-      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(8);
-      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'late-months', 'lost-replies', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
+      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(9);
+      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'client-reports', 'late-months', 'lost-replies', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'search-dispatch')))[0]).toMatchObject({ kind: 'search-dispatch', nextRunAt: new Date(NOW.getTime() + 60_000) });
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
       job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;

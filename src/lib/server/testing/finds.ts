@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Database } from '../db/client.js';
-import { billingAccounts, finds, workspaces } from '../db/schema.js';
+import { billingAccounts, finds, findScores, workspaceFinds, workspaces } from '../db/schema.js';
 
 /** A random value in the form of a URL hash. */
 export function randomHash(): string {
@@ -20,6 +20,14 @@ export async function newFind(db: Database, { urlHash = randomHash(), firstSeenA
     .returning();
   if (!row) throw new Error('insert returned no find');
   return row;
+}
+
+/** A new find that a workspace has, with its score, as a run of a search leaves it. */
+export async function newWorkspaceFind(db: Database, workspaceId: string, firstSeenAt?: Date) {
+  const find = await newFind(db, { firstSeenAt });
+  await db.insert(workspaceFinds).values({ workspaceId, findId: find.id });
+  await db.insert(findScores).values({ workspaceId, findId: find.id, type: 'request', intent: 90, summary: 'Wants a pool.', scoredAt: new Date() });
+  return find;
 }
 
 export async function newWorkspace(db: Database) {

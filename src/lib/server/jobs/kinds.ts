@@ -12,6 +12,7 @@ import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
+import { makeReports } from '../reports.js';
 import { sweepRetention } from '../retention.js';
 import { dispatchRuns, RUN_JOB, runQuery, type RunnerSettings } from '../runner/runs.js';
 import type { Schedule } from './schedules.js';
@@ -33,6 +34,9 @@ const CHECKOUTS_JOB = 'open-checkouts';
 const RENEWALS_JOB = 'late-months';
 /** The job that buys packs for the workspaces that turned automatic top-up on. */
 const TOP_UPS_JOB = 'top-ups';
+
+/** The job that makes the clients' reports of months that are over. */
+const REPORTS_JOB = 'client-reports';
 
 /** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
 function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
@@ -77,6 +81,9 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
       await dispatchAlerts(db, logger, now);
     },
+    [REPORTS_JOB]: async (_payload, { logger, now, signal }) => {
+      await makeReports(db, logger, now, signal);
+    },
     [EMAIL_JOB]: (payload, context) => sendAlert(db, alerts, payload, context),
     [PUSH_JOB]: (payload, context) => sendPush(db, alerts.push, payload, context),
     [TELEGRAM_JOB]: (payload, context) => sendTelegram(db, alerts.telegram, alerts.origin, payload, context)
@@ -88,6 +95,7 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: 'retention', kind: 'retention', payload: {}, everySeconds: DAY_SECONDS },
   { key: DISPATCH_JOB, kind: DISPATCH_JOB, payload: {}, everySeconds: 60 },
   { key: ALERTS_JOB, kind: ALERTS_JOB, payload: {}, everySeconds: 60 },
+  { key: REPORTS_JOB, kind: REPORTS_JOB, payload: {}, everySeconds: 600 },
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
   { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },

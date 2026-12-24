@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { recordEvent } from './auth/audit.js';
@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, creditEntries, emailTokens, findRatings, finds, findScores, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -98,7 +98,7 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
     .where(inArray(workspaceFinds.workspaceId, workspaceIds))
     .orderBy(asc(finds.firstSeenAt));
 
-/** The clients of these workspaces and the days they had tasks. */
+/** The clients of these workspaces, the days they had tasks and their reports. */
 async function clientsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
   const clientRows = await db
     .select({ workspaceId: clients.workspaceId, name: clients.name, tasksPerDay: clients.tasksPerDay, hour: clients.hour, timeZone: clients.timeZone, notify: clients.notify, email: clients.email, createdAt: clients.createdAt })
@@ -111,7 +111,13 @@ async function clientsIn(db: Queryable, { workspaceIds }: { workspaceIds: string
     .innerJoin(clients, eq(clients.id, clientDays.clientId))
     .where(inArray(clients.workspaceId, workspaceIds))
     .orderBy(asc(clientDays.day), asc(clients.name));
-  return { clientRows, clientDayRows };
+  const reportRows = await db
+    .select({ workspaceId: clients.workspaceId, client: clientReports.clientName, month: clientReports.month, createdAt: clientReports.createdAt, shared: isNotNull(clientReports.shareKey).mapWith(Boolean) })
+    .from(clientReports)
+    .innerJoin(clients, eq(clients.id, clientReports.clientId))
+    .where(inArray(clients.workspaceId, workspaceIds))
+    .orderBy(asc(clientReports.month), asc(clientReports.clientName));
+  return { clientRows, clientDayRows, reportRows };
 }
 
 /** The billing accounts and purchases of these workspaces. */
@@ -165,7 +171,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))
     .orderBy(asc(searches.createdAt));
-  const { clientRows, clientDayRows } = await clientsIn(db, { workspaceIds });
+  const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
   const creditRows = await db
     .select({ workspaceId: creditEntries.workspaceId, amount: creditEntries.amount, reason: creditEntries.reason, expiresAt: creditEntries.expiresAt, createdAt: creditEntries.createdAt })
     .from(creditEntries)
@@ -184,6 +190,7 @@ async function workspacesOf(db: Queryable, user: User) {
     searches: rowsOf(searchRows, workspace.id),
     clients: rowsOf(clientRows, workspace.id),
     clientDays: rowsOf(clientDayRows, workspace.id),
+    clientReports: rowsOf(reportRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),
     billing: rowsOf(billingRows, workspace.id)[0] ?? null,

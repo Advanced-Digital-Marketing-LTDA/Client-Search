@@ -406,7 +406,7 @@ export async function deliver(tx: Queryable, scored: readonly ScoredFind[], now:
     if (expired.has(urlHash)) continue;
     await tx
       .insert(finds)
-      .values({ url, urlHash, site, title, publishedAt: published?.at ?? null, firstSeenAt: now })
+      .values({ url, urlHash, site, title: title?.trim() ? title : null, publishedAt: published?.at ?? null, firstSeenAt: now })
       .onConflictDoNothing({ target: finds.urlHash });
     const [stored] = await tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, urlHash));
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);

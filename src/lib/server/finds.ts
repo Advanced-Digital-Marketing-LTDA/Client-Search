@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { FIND_TYPES } from './ai/find-types.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { actions, clientTasks, DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
+import { actions, clientReports, clientTasks, DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
+import { ofReport } from './reports.js';
 
 export type FindStatus = (typeof findStatus.enumValues)[number];
 
@@ -94,11 +95,11 @@ function changed(logger: Logger, workspaceId: string, findId: string, change: st
   return rows.length > 0;
 }
 
-/** A workspace's find with its user's notes, what they did about it, the client it is for, their mark for the search that brought it and its reply idea, marked as opened when it was new, or null when the workspace has no such find. */
+/** A workspace's find with its user's notes, what they did about it, the client's name in the final report that is in, the client it is for, their mark for the search that brought it and its reply idea, marked as opened when it was new, or null when the workspace has no such find. */
 export async function openFind(db: Database, logger: Logger, workspaceId: string, findId: string, now: Date) {
   const opened = await db.update(workspaceFinds).set({ status: 'opened', updatedAt: now }).where(and(isOf(workspaceId, findId), eq(workspaceFinds.status, 'new'))).returning({ findId: workspaceFinds.findId });
   const [find] = await db
-    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents, relevant: findRatings.relevant, reply: replyIdeas.text, action: { type: actions.type, clientId: actions.clientId, ownUrl: actions.ownUrl, doneAt: actions.doneAt }, forClient: sql<string | null>`coalesce(${clientTasks.clientId}, ${searches.clientId})` })
+    .select({ ...shown, notes: workspaceFinds.notes, valueWonCents: workspaceFinds.valueWonCents, relevant: findRatings.relevant, reply: replyIdeas.text, action: { type: actions.type, clientId: actions.clientId, ownUrl: actions.ownUrl, doneAt: actions.doneAt }, reportedAs: clientReports.clientName, forClient: sql<string | null>`coalesce(${clientTasks.clientId}, ${searches.clientId})` })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
@@ -106,6 +107,7 @@ export async function openFind(db: Database, logger: Logger, workspaceId: string
     .leftJoin(findRatings, and(eq(findRatings.searchId, workspaceFinds.searchId), eq(findRatings.findId, workspaceFinds.findId)))
     .leftJoin(replyIdeas, and(eq(replyIdeas.workspaceId, workspaceFinds.workspaceId), eq(replyIdeas.findId, workspaceFinds.findId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
+    .leftJoin(clientReports, ofReport)
     .leftJoin(clientTasks, and(eq(clientTasks.workspaceId, workspaceFinds.workspaceId), eq(clientTasks.findId, workspaceFinds.findId)))
     .where(isOf(workspaceId, findId));
   logger.debug({ workspaceId, findId, found: find !== undefined, wasNew: opened.length > 0 }, 'Find opened');

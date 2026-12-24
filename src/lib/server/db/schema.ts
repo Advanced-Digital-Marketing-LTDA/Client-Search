@@ -600,6 +600,24 @@ export const actions = pgTable(
   ]
 );
 
+/** A client's report of a month that is over, which makes what was done for it that month final. */
+export const clientReports = pgTable(
+  'client_reports',
+  {
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    /** The first day of the month. */
+    month: date('month', { mode: 'string' }).notNull(),
+    /** What the client was called when it was made, so renaming the client changes no report already sent. */
+    clientName: text('client_name').notNull(),
+    /** What the link that shows it without signing in carries; null while it is not shared. */
+    shareKey: uuid('share_key').unique(),
+    createdAt: createdAt()
+  },
+  table => [primaryKey({ columns: [table.clientId, table.month] }), check('client_reports_month', sql`extract(day from ${table.month}) = 1`)]
+);
+
 /**
  * A workspace's saved search: the offer it is for, the buyer phrases it looks for, the phrases that leave a result out, and where it looks,
  * as one route per paid provider with the sites it searches there. Its first run looks back `look_back`; later runs

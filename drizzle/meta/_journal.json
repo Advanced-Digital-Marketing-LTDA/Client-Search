@@ -225,6 +225,13 @@
       "when": 1798042196087,
       "tag": "0031_actions",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798044350705,
+      "tag": "0032_client_reports",
+      "breakpoints": true
     }
   ]
 }

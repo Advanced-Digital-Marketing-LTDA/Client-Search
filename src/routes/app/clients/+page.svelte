@@ -41,7 +41,7 @@
         <a class="button" href={resolve('/app/clients/[id]', { id: client.id })}>See tasks of {client.name}</a>
         <a class="button" href={resolve('/app/clients/[id]/edit', { id: client.id })}>Edit {client.name}</a>
         {#if deleting === client.id}
-          <p tabindex="-1" {@attach focused}>Delete it with its list of tasks? Its searches and finds stay.</p>
+          <p tabindex="-1" {@attach focused}>Delete it with its tasks and reports? Links you shared to them stop working. Its searches and finds stay.</p>
           <form method="POST" action="?/delete" {@attach submitting(on => (busy = on), error => (broken = error))}>
             <input type="hidden" name="client" value={client.id} />
             <button class="danger" disabled={busy}>Yes, delete {client.name}</button>

@@ -5,11 +5,12 @@ import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
 import { single } from '../src/lib/server/db/rows.js';
-import { clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { actions, clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import type { FindStatus } from '../src/lib/server/finds.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
+import { makeReports } from '../src/lib/server/reports.js';
 import { TEST_PUSH } from '../src/lib/server/testing/alerts.js';
 import { newFind } from '../src/lib/server/testing/finds.js';
 import { captureLogs } from '../src/lib/server/testing/log-capture.js';
@@ -65,6 +66,16 @@ const sessionsOf = (db: Database, email: string) => db.select({ id: sessions.id 
 export async function endDevices(email: string): Promise<void> {
   await inWorkspaceOf(email, async db => {
     await db.update(pushDevices).set({ endedAt: new Date() }).where(inArray(pushDevices.sessionId, sessionsOf(db, email)));
+  });
+}
+
+/** Moves what a user did to the month before last, which is over wherever a client is, and makes the reports, as the worker does. */
+export async function endMonth(email: string): Promise<void> {
+  await inWorkspaceOf(email, async (db, owned) => {
+    const now = new Date();
+    const past = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15));
+    await db.update(actions).set({ doneAt: past, day: past.toISOString().slice(0, 10) }).where(eq(actions.workspaceId, owned.workspaceId));
+    await makeReports(db, captureLogs().logger, now, new AbortController().signal);
   });
 }
 
