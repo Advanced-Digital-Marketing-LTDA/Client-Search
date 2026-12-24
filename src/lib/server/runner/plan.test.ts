@@ -115,8 +115,8 @@ describe('findLink', () => {
     const codes = fc.tuple(code, code, code).map(([start, one, other]) => [`${start}-${one}`, `${start}-${other}`] as const);
     const form = fc.constantFrom('p/', 'reel/', 'ana.pools/p/', 'ana.pools/reel/');
     const linkTo = (kind: string, post: string) => findLink(`https://www.instagram.com/${kind}${post}/`).urlHash;
-    await fc.assert(fc.property(codes, form, form, ([one, other], first, second) => linkTo(first, one) === linkTo(second, other) === (one === other)));
-    await fc.assert(fc.property(code, form, form, (post, first, second) => linkTo(first, post) === linkTo(second, post)));
+    await fc.assert(fc.property(codes, form, form, ([one, other], first, second) => { expect(linkTo(first, one) === linkTo(second, other)).toBe(one === other); }));
+    await fc.assert(fc.property(code, form, form, (post, first, second) => { expect(linkTo(first, post)).toBe(linkTo(second, post)); }));
   });
 
   it('keeps apart posts on other paths, sites and query values', () => {
