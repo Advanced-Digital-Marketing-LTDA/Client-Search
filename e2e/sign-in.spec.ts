@@ -74,6 +74,21 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await expect(page).toHaveURL(/\/signin\?next=%2Fapp$/);
 });
 
+test('opening the sign-out page leads home for good and signs nobody out, and the button still signs out after it', async ({ page }) => {
+  const opened = async () => {
+    const response = await page.request.get('/signout', { maxRedirects: 0 });
+    return { status: response.status(), location: response.headers().location };
+  };
+  expect(await opened()).toEqual({ status: 308, location: '/' });
+  await signInByLink(page, email('signout'), 'new account');
+  expect(await opened()).toEqual({ status: 308, location: '/' });
+  await page.goto('/signout');
+  await expect(page).toHaveURL(url => url.pathname === '/');
+  await signOut(page);
+  await page.goto('/app');
+  await expect(page).toHaveURL(/\/signin\?next=%2Fapp$/);
+});
+
 test.describe('wrong password', () => {
   test.use({ allowedStatuses: [400] });
 
