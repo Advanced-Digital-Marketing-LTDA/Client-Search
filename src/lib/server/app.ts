@@ -13,7 +13,7 @@ import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import type { WebEnv } from './env.js';
 import { COMPANY, type CompanyDetails } from './company.js';
-import { legalDetailsOf, type LegalDetails } from './legal.js';
+import { legalDetailsOf } from './legal.js';
 import { createMailer, type Mailer } from './mail/mailer.js';
 import { keySettingsOf, type KeySettings } from './providers/keys.js';
 import { SEARCH_ENDPOINTS, type SearchEndpoints } from './search/adapter.js';
@@ -44,7 +44,8 @@ export interface AppServices extends Outside {
   totpKey: Buffer;
   mailer: Mailer;
   rp: RelyingParty;
-  legal: LegalDetails;
+  /** Who runs this copy of ClientSearch and who processes data for them, as the legal pages name them. */
+  legal: CompanyDetails;
   keys: KeySettings;
   /** What selling plans and credits needs; null on a self-hosted server, which sells nothing. */
   billing: { ask: AskStripe; webhookSecret: string } | null;
@@ -60,12 +61,11 @@ let current: AppServices | undefined;
 export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetails = COMPANY, outside = OUTSIDE): AppServices {
   if (current) throw new Error('The app is already configured');
   const legal = legalDetailsOf(company);
-  if (legal.missing.length > 0) logger.error({ missing: legal.missing }, 'Company details not filled in: the privacy policy and terms show them as missing. Set them in src/lib/server/company.ts');
   const keys = keySettingsOf(env, logger);
   const { STRIPE_SECRET_KEY: stripeKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
   const billing = stripeKey === undefined || webhookSecret === undefined ? null : { ask: stripeAt(outside.stripe, stripeKey), webhookSecret };
   current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, freeEmails: env.FREE_ACCOUNT_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), ...outside };
-  logger.debug({ origin: env.ORIGIN, admins: env.ADMIN_EMAILS.length, freeAccounts: env.FREE_ACCOUNT_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
+  logger.debug({ origin: env.ORIGIN, company: legal.name, admins: env.ADMIN_EMAILS.length, freeAccounts: env.FREE_ACCOUNT_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
   return current;
 }
 

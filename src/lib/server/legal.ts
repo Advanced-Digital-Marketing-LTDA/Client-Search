@@ -18,34 +18,25 @@ export const LEGAL_VERSION = '2026-12-24.4';
 const line = z
   .string()
   .trim()
-  .regex(/^[^\r\n<>]{1,200}$/u, 'must be one line of plain text, up to 200 characters, without < or >')
-  .nullable();
+  .regex(/^[^\r\n<>]{1,200}$/u, 'must be one line of plain text, up to 200 characters, without < or >');
 const detailsSchema = z.object({
   name: line,
   id: line,
   address: line,
-  privacyEmail: z.email('must be an email address').transform(value => value.toLowerCase()).nullable(),
+  privacyEmail: z.email('must be an email address').transform(value => value.toLowerCase()),
   dpoName: line,
   hosting: line,
   emailProvider: line
 });
 
-/** Who runs this copy of ClientSearch and who processes data for them, as the legal pages name them. */
-export interface LegalDetails {
-  details: CompanyDetails;
-  /** The details still not filled in. */
-  missing: (keyof CompanyDetails)[];
-}
-
-/** Checks the company details, naming every bad one in one error, and lists those still not filled in. */
-export function legalDetailsOf(company: CompanyDetails): LegalDetails {
+/** Checks the company details, naming every missing or bad one in one error. */
+export function legalDetailsOf(company: CompanyDetails): CompanyDetails {
   const parsed = detailsSchema.safeParse(company);
   if (!parsed.success) {
     const problems = parsed.error.issues.map(issue => String(issue.path[0]) + ': ' + issue.message).join('; ');
     throw new Error(`Invalid company details in src/lib/server/company.ts: ${problems}`);
   }
-  const details = parsed.data;
-  return { details, missing: (Object.keys(details) as (keyof CompanyDetails)[]).filter(key => details[key] === null) };
+  return parsed.data;
 }
 
 export function hasAcceptedCurrentTerms(user: Pick<User, 'legalVersion'>): boolean {

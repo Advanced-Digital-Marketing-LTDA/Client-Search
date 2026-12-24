@@ -20,20 +20,14 @@ describe('legalDetailsOf', () => {
   const LINES = ['name', 'id', 'address', 'dpoName', 'hosting', 'emailProvider'] as const;
   const refused = (field: string, message: string) => new RegExp(`^Invalid company details in src/lib/server/company\\.ts: ${field}: ${message}`);
 
-  it('keeps each detail trimmed, the privacy email lower-cased, and nothing missing once all are filled in', () => {
-    expect(legalDetailsOf(TEST_COMPANY)).toEqual({ details: CHECKED_TEST_COMPANY, missing: [] });
-  });
-
-  it('lists every detail still not filled in, in the order the file gives them', () => {
-    const empty = { name: null, id: null, address: null, privacyEmail: null, dpoName: null, hosting: null, emailProvider: null };
-    expect(legalDetailsOf(empty)).toEqual({ details: empty, missing: ['name', 'id', 'address', 'privacyEmail', 'dpoName', 'hosting', 'emailProvider'] });
-    expect(legalDetailsOf({ ...TEST_COMPANY, address: null })).toMatchObject({ missing: ['address'] });
+  it('keeps each detail trimmed and the privacy email lower-cased', () => {
+    expect(legalDetailsOf(TEST_COMPANY)).toEqual(CHECKED_TEST_COMPANY);
   });
 
   it('accepts any one line of plain text up to 200 characters, trimmed', async () => {
     await fc.assert(
       fc.property(fc.constantFrom(...LINES), fc.string({ minLength: 1, maxLength: 200 }).filter(value => value.trim() !== '' && !/[\r\n<>]/.test(value)), (field, value) => {
-        expect(legalDetailsOf({ ...TEST_COMPANY, [field]: ` ${value} ` }).details[field]).toBe(value.trim());
+        expect(legalDetailsOf({ ...TEST_COMPANY, [field]: ` ${value} ` })[field]).toBe(value.trim());
       })
     );
   });
@@ -41,17 +35,17 @@ describe('legalDetailsOf', () => {
   it('refuses a detail that is blank, more than one line, longer than 200 characters or holds markup, naming it', () => {
     for (const field of LINES) {
       for (const value of ['', '   ', 'A\nB', 'A\rB', '<b>A</b>', 'x'.repeat(201)]) expect(() => legalDetailsOf({ ...TEST_COMPANY, [field]: value })).toThrow(refused(field, 'must be one line of plain text, up to 200 characters, without < or >'));
-      expect(legalDetailsOf({ ...TEST_COMPANY, [field]: 'x'.repeat(200) }).details[field]).toBe('x'.repeat(200));
+      expect(legalDetailsOf({ ...TEST_COMPANY, [field]: 'x'.repeat(200) })[field]).toBe('x'.repeat(200));
     }
   });
 
   it('counts the 200-character limit in characters, not in UTF-16 code units', async () => {
     const emoji = '\u{1F3CA}';
-    expect(legalDetailsOf({ ...TEST_COMPANY, name: emoji.repeat(200) }).details.name).toBe(emoji.repeat(200));
+    expect(legalDetailsOf({ ...TEST_COMPANY, name: emoji.repeat(200) }).name).toBe(emoji.repeat(200));
     expect(() => legalDetailsOf({ ...TEST_COMPANY, name: emoji.repeat(201) })).toThrow(refused('name', 'must be one line of plain text, up to 200 characters, without < or >'));
     await fc.assert(
       fc.property(fc.string({ unit: 'binary', minLength: 1, maxLength: 200 }).filter(value => value.trim() !== '' && !/[\r\n<>]/.test(value)), value => {
-        expect(legalDetailsOf({ ...TEST_COMPANY, name: value }).details.name).toBe(value.trim());
+        expect(legalDetailsOf({ ...TEST_COMPANY, name: value }).name).toBe(value.trim());
       })
     );
   });
