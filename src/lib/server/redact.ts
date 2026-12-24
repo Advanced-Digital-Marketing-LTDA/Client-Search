@@ -10,8 +10,8 @@ const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g;
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]*@/gi;
 /** A name given a value inside a string, such as password= in a connection string, token= in an address or "token": in JSON. */
 const NAMED = /(?<![\w-])([\w-]+)(?:\s*=|\\?"\s*:)\s*/g;
-/** The value that follows: in quotes, up to the closing one or the end of a text cut off inside them, or up to a space or the & between query parameters. */
-const VALUE = /\\"[^]*?(?:\\"|$)|"(?:[^"\\]|\\[^])*(?:"|\\?$)|'(?:[^'\\]|\\[^])*(?:'|\\?$)|[^\s&]+/y;
+/** The forms the value that follows can take: in quotes, up to the closing one or the end of a text cut off inside them, or up to a space or the & between query parameters. */
+const VALUES = [/\\"[^]*?(?:\\"|$)/y, /"(?:[^"\\]|\\[^])*(?:"|\\?$)/y, /'(?:[^'\\]|\\[^])*(?:'|\\?$)/y, /[^\s&]+/y];
 const MAX_DEPTH = 8;
 /** Objects written for one log line. Objects that link to each other are written once per path, which grows without this limit. */
 const MAX_OBJECTS = 10_000;
@@ -22,19 +22,28 @@ export function isSecretKey(key: string): boolean {
   return SECRET_KEY.test(key);
 }
 
+/** Where the value that starts at a position ends: the position itself when there is none. */
+function valueEnd(text: string, from: number): number {
+  for (const form of VALUES) {
+    form.lastIndex = from;
+    if (form.test(text)) return form.lastIndex;
+  }
+  return from;
+}
+
 /** Replaces the values that follow secret names inside a string. */
 function maskNamed(text: string): string {
   let masked = '';
-  let end = 0;
+  let done = 0;
   for (const match of text.matchAll(NAMED)) {
-    if (match.index < end || !isSecretKey(match[1] ?? '')) continue;
-    const start = match.index + match[0].length;
-    VALUE.lastIndex = start;
-    if (!VALUE.test(text)) continue;
-    masked += text.slice(end, start) + REDACTED;
-    end = VALUE.lastIndex;
+    if (match.index < done || !isSecretKey(match[1] ?? '')) continue;
+    const from = match.index + match[0].length;
+    const to = valueEnd(text, from);
+    if (to === from) continue;
+    masked += text.slice(done, from) + REDACTED;
+    done = to;
   }
-  return masked + text.slice(end);
+  return masked + text.slice(done);
 }
 
 function scrubText(text: string): string {
