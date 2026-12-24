@@ -186,6 +186,9 @@ describe('sign out', () => {
     expect((await app.connection.db.select().from(securityEvents).where(eq(securityEvents.userId, user.id)).orderBy(securityEvents.id)).at(-1)).toMatchObject({ event: 'sign_out', succeeded: true });
     const anonymous = await webEvent(app.connection, '/signout', { method: 'POST' });
     expect(await run(signout.default!, anonymous)).toEqual({ redirect: { status: 303, location: '/signin?notice=signed_out' } });
-    expect(await outcomeOf(() => signoutLoad({} as never))).toEqual({ redirect: { status: 303, location: '/' } });
+  });
+
+  it('sends anyone who opens the sign-out page to the home page for good', async () => {
+    expect(await outcomeOf(() => signoutLoad({} as never))).toEqual({ redirect: { status: 308, location: '/' } });
   });
 });
