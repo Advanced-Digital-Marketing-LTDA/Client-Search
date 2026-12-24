@@ -33,10 +33,12 @@ describe('clientErrorReport', () => {
     expect(clientErrorReport({ ...base, routeId: null, error: 7 })).toMatchObject({ message: '7', routeId: null });
   });
 
-  it('cuts long text at its limit and never through a character', () => {
+  it('cuts long text at its limit, says so at the end, and never cuts through a character', () => {
     const report = clientErrorReport({ ...base, routeId: 'r'.repeat(300), url: `https://a.example/${'u'.repeat(3000)}`, error: errorWith('m'.repeat(2500), 's'.repeat(9000)) });
     expect([report.routeId?.length, report.url.length, report.message.length, report.stack?.length]).toEqual([200, 2000, 2000, 8000]);
-    expect(clientErrorReport({ ...base, error: `${'m'.repeat(1999)}😀` }).message).toBe('m'.repeat(1999));
+    expect([report.routeId, report.message, report.stack]).toEqual([`${'r'.repeat(194)} [cut]`, `${'m'.repeat(1994)} [cut]`, `${'s'.repeat(7994)} [cut]`]);
+    expect(clientErrorReport({ ...base, error: 'm'.repeat(2000) }).message).toBe('m'.repeat(2000));
+    expect(clientErrorReport({ ...base, error: `${'m'.repeat(1993)}😀${'m'.repeat(9)}` }).message).toBe(`${'m'.repeat(1993)} [cut]`);
   });
 
   it('builds a report the server accepts for any text in any language', async () => {
@@ -46,8 +48,9 @@ describe('clientErrorReport', () => {
         const report = clientErrorReport({ ...base, url, routeId, error: errorWith(message, stack) });
         expect(clientErrorSchema.safeParse(report).success).toBe(true);
         expect(bytes(report)).toBeLessThanOrEqual(CLIENT_ERROR_MAX_BYTES);
-        expect(message.startsWith(report.message)).toBe(true);
-        expect(stack.startsWith(report.stack ?? 'missing')).toBe(true);
+        for (const [whole, sent] of [[message, report.message], [stack, report.stack ?? 'missing']] as const) {
+          expect(sent === whole || (sent.endsWith(' [cut]') && whole.startsWith(sent.slice(0, -6)))).toBe(true);
+        }
       })
     );
   });
