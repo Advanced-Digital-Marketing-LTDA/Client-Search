@@ -11,6 +11,7 @@ import { createMailer } from '#lib/server/mail/mailer.js';
 import { keySettingsOf } from '#lib/server/providers/keys.js';
 import { listenToBluesky, LIVE_SETTINGS } from '#lib/server/runner/live.js';
 import { SEARCH_ENDPOINTS } from '#lib/server/search/adapter.js';
+import { logProblems, saveWorkerSettings } from '#lib/server/settings.js';
 import { SOURCE_ENDPOINTS } from '#lib/server/sources/source.js';
 
 const logger = createLogger('worker');
@@ -24,6 +25,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
+  logProblems(logger, env.optional);
   const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
   const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` }, telegram: { endpoint: TELEGRAM_API, keys: runner.keys } };
@@ -33,7 +35,7 @@ await runCommand(logger, 'worker', () => {
     env,
     logger,
     stop.signal,
-    { handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
+    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
     clock
   );
 });

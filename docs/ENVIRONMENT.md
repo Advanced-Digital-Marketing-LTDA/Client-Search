@@ -1,6 +1,8 @@
 # Environment variables
 
-Set these in Coolify for the app ([DEPLOYMENT.md](DEPLOYMENT.md)) and the worker ([WORKER.md](WORKER.md)). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every bad variable.
+Set these in Coolify for the app ([DEPLOYMENT.md](DEPLOYMENT.md)) and the worker ([WORKER.md](WORKER.md)). Secrets are read at runtime only and never reach the browser. The server refuses to start when a required value is missing or invalid, and the log line names every one of those.
+
+Provider keys, Stripe's settings and the Android app's never stop the web server or the worker from starting. While one is missing, what it turns on stays off. One that is wrong counts as missing, together with the ones it goes with, and is logged at `error` with the variable and the reason. An empty value counts as missing. An account in `ADMIN_EMAILS` sees which are set, missing or wrong, on the web server and the worker, under **Server settings** (`/admin/settings`), with what the two are set differently, whether the worker runs, and each service that failed the last run on the app's key. No value is ever shown.
 
 ## Core
 
@@ -24,7 +26,7 @@ All three are Postgres connection URLs. Each must name a role and its password a
 
 ## Worker
 
-The worker reads only these. It refuses to start, naming every bad variable, when one is invalid. It runs the saved searches and sends the alerts of what they find, so it needs the same provider, mail and notification settings as the web server.
+The worker reads only these. It refuses to start, naming every bad variable, when a required one is invalid. It runs the saved searches and sends the alerts of what they find, so it needs the same provider, mail and notification settings as the web server.
 
 | Variable | Required | What it does |
 | --- | --- | --- |
@@ -37,8 +39,8 @@ The worker reads only these. It refuses to start, naming every bad variable, whe
 | `PUSH_PRIVATE_KEY` | Yes | The same value as the web server's ([Notifications](#notifications)). With another value, push services refuse every notification. |
 | `DEPLOYMENT_MODE` | Yes | The same value as the web server's ([Deployment mode and provider keys](#deployment-mode-and-provider-keys)). |
 | `PROVIDER_KEY_ENCRYPTION_KEY` | Yes | The same value as the web server's. With another value, every search on a saved key fails. |
-| `STRIPE_SECRET_KEY` | On `hosted` | The same value as the web server's ([Billing](#billing)). |
-| The app's own provider keys | On `hosted` | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |
+| `STRIPE_SECRET_KEY` | No, `hosted` only | The same value as the web server's ([Billing](#billing)). |
+| The app's own provider keys | No, `hosted` only | The same values as the web server's, checked the same way. A provider left out has its searches fail on the worker, logged with the provider; without `ANTHROPIC_API_KEY` no search on the app's keys runs, logged at `warn` for each workspace. |
 
 ## Sign-in and email
 
@@ -67,7 +69,7 @@ The web server and the worker read this. Notifications also need the app on `htt
 The web server and the worker read these. `DEPLOYMENT_MODE` decides whose keys each search and AI call uses, and whether searches take credits:
 
 - `hosted`: the ClientSearch service. Workspaces on a hosted plan use the app's own keys below and pay in credits ([SEARCH.md](SEARCH.md#credits)). Lifetime workspaces use the keys they save under Settings, Provider keys, except for Telegram alerts, which stay on the app's bot.
-- `self-hosted`: a server someone runs for themselves. Every workspace uses the keys it saves under Settings, Provider keys, Telegram included, and the app keys below are refused.
+- `self-hosted`: a server someone runs for themselves. Every workspace uses the keys it saves under Settings, Provider keys, Telegram included, and the app keys below are left out.
 
 A source turns on once the key it needs is there, and stays off without one.
 
@@ -97,7 +99,7 @@ A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails
 
 ## Billing
 
-The hosted service sells its plan and credits through Stripe ([BILLING.md](BILLING.md) has the setup). Both are required when `DEPLOYMENT_MODE` is `hosted` and refused when it is `self-hosted`.
+The hosted service sells its plan and credits through Stripe ([BILLING.md](BILLING.md) has the setup). Until both are set, the service runs and sells nothing: `/pricing` is a 404, Plan and credits says nothing can be bought right now, and new accounts have no credits to search with. Billing jobs already queued wait until the worker has the key. They are left out when `DEPLOYMENT_MODE` is `self-hosted`.
 
 | Variable | Read by | What it does |
 | --- | --- | --- |

@@ -40,13 +40,17 @@ function toldOf({ product }: Checkout, outcome: Outcome): Outcome | 'card' | 'ca
 }
 
 /** How the checkout the user comes back from went, after giving the workspace what it paid for, or whether it saved their card. Null when the page was opened without one. */
-async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedWorkspace): Promise<ReturnType<typeof toldOf> | null> {
+async function cameBack(event: RequestEvent, billing: Billing | null, workspace: OwnedWorkspace): Promise<ReturnType<typeof toldOf> | null> {
   const { log } = event.locals;
   const checkout = await checkoutFrom(event, workspace);
   if (checkout === null) return null;
+  if (billing === null) {
+    log.error({ checkoutId: checkout.id }, 'Checkout come back from could not be looked up: Stripe’s settings are missing or wrong');
+    return toldOf(checkout, 'unknown');
+  }
   await limitRequest(event, [[LIMITS.billing, signedIn(event).user.id]]);
   try {
-    const state = await settleCheckout(webDatabase().db, ask, log, checkout, new Date());
+    const state = await settleCheckout(webDatabase().db, billing.ask, log, checkout, new Date());
     return toldOf(checkout, state.open ? 'open' : state.outcome);
   } catch (err) {
     if (!(err instanceof StripeFailed)) throw err;
@@ -59,8 +63,8 @@ async function cameBack(event: RequestEvent, { ask }: Billing, workspace: OwnedW
 const planOf = ({ lifetime }: OwnedWorkspace, account: BillingAccount | null) => (!lifetime && account && subscribed(account) ? { status: account.subscriptionStatus, renewsAt: account.renewsAt, endsAt: account.endsAt } : null);
 
 export const load: PageServerLoad = async event => {
-  const { billing } = appServices();
-  if (billing === null) return { billing: null };
+  const { billing, keys } = appServices();
+  if (keys.mode === 'self-hosted') return { billing: null };
   const { log } = event.locals;
   const { db } = webDatabase();
   const checkout = await cameBack(event, billing, await ownWorkspace(event, 'plan and credits'));
@@ -72,6 +76,7 @@ export const load: PageServerLoad = async event => {
   log.debug({ workspaceId: workspace.id, plan: plan?.status ?? null, credits: credits.total, checkout }, 'Plan and credits read');
   return {
     billing: {
+      sells: billing !== null,
       workspace: workspace.name,
       lifetime: workspace.lifetime,
       checkout,

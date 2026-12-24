@@ -6,7 +6,7 @@ import { earlierEachTime, uniqueKind } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { claimJob, enqueueJob } from './queue.js';
-import { runWorker, type JobContext, type JobHandler, type WorkerOptions } from './worker.js';
+import { runWorker, UNHANDLED_REPORT_MS, type JobContext, type JobHandler, type WorkerOptions } from './worker.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -69,6 +69,38 @@ describe('runWorker', () => {
     const stoppedAt = beats.length;
     await new Promise(resolve => setTimeout(resolve, 60));
     expect(beats).toHaveLength(stoppedAt);
+  });
+
+  it('says once an hour which queued jobs no worker handles, also those queued after it started', async () => {
+    const base = era().getTime();
+    let elapsed = 0;
+    let polls = 0;
+    const clock = () => {
+      polls += 1;
+      return new Date(base + elapsed);
+    };
+    const worker = start({}, new Date(base), { clock });
+    await expect.poll(() => worker.logs.lines().some(line => line.msg === 'Worker started')).toBe(true);
+    const orphan = uniqueKind();
+    await enqueueJob(db, quiet(), { kind: orphan, payload: {}, runAt: new Date(base) });
+    const reports = () => worker.logs.lines().filter(line => line.level === 50 && line.kind === orphan);
+    const pollMore = async () => {
+      const before = polls;
+      await expect.poll(() => polls).toBeGreaterThan(before + 3);
+    };
+    elapsed = UNHANDLED_REPORT_MS - 1;
+    await pollMore();
+    expect(reports()).toEqual([]);
+    for (const hours of [1, 2]) {
+      elapsed = hours * UNHANDLED_REPORT_MS;
+      await expect.poll(() => reports().length).toBe(hours);
+      await pollMore();
+      expect(reports()).toHaveLength(hours);
+    }
+    expect(reports()[0]).toMatchObject({ waiting: 1, msg: 'Queued jobs of a kind no worker handles; they will not run' });
+    worker.stop();
+    await worker.running;
+    await db.delete(jobs).where(eq(jobs.kind, orphan));
   });
 
   it('waits for a heartbeat still being written before it says it stopped', async () => {

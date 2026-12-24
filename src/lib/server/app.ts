@@ -16,6 +16,7 @@ import { COMPANY, type CompanyDetails } from './company.js';
 import { legalDetailsOf } from './legal.js';
 import { createMailer, type Mailer } from './mail/mailer.js';
 import { keySettingsOf, type KeySettings } from './providers/keys.js';
+import { logProblems, type GroupReport } from './settings.js';
 import { SEARCH_ENDPOINTS, type SearchEndpoints } from './search/adapter.js';
 
 /** The outside services the pages call. Production uses `OUTSIDE`; tests point these at local stand-ins. */
@@ -47,12 +48,14 @@ export interface AppServices extends Outside {
   /** Who runs this copy of ClientSearch and who processes data for them, as the legal pages name them. */
   legal: CompanyDetails;
   keys: KeySettings;
-  /** What selling plans and credits needs; null on a self-hosted server, which sells nothing. */
+  /** What selling plans and credits needs; null while Stripe is not set up and on a self-hosted server, which sells nothing. */
   billing: { ask: AskStripe; webhookSecret: string } | null;
   /** The key browsers know the app by when they turn on notifications. */
   pushKey: string;
   /** The Android app that opens this server's web app; null when none is set up. */
   android: AndroidApp | null;
+  /** How the settings the web server can start without are. */
+  optional: readonly GroupReport[];
 }
 
 let current: AppServices | undefined;
@@ -61,10 +64,11 @@ let current: AppServices | undefined;
 export function configureApp(env: WebEnv, logger: Logger, company: CompanyDetails = COMPANY, outside = OUTSIDE): AppServices {
   if (current) throw new Error('The app is already configured');
   const legal = legalDetailsOf(company);
+  logProblems(logger, env.optional);
   const keys = keySettingsOf(env, logger);
   const { STRIPE_SECRET_KEY: stripeKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
   const billing = stripeKey === undefined || webhookSecret === undefined ? null : { ask: stripeAt(outside.stripe, stripeKey), webhookSecret };
-  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, freeEmails: env.FREE_ACCOUNT_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), ...outside };
+  current = { origin: env.ORIGIN, adminEmails: env.ADMIN_EMAILS, freeEmails: env.FREE_ACCOUNT_EMAILS, totpKey: env.TOTP_ENCRYPTION_KEY, mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), rp: relyingPartyFor(env.ORIGIN), legal, keys, billing, pushKey: pushKeys(env.PUSH_PRIVATE_KEY).publicKey, android: androidAppOf(env), optional: env.optional, ...outside };
   logger.debug({ origin: env.ORIGIN, company: legal.name, admins: env.ADMIN_EMAILS.length, freeAccounts: env.FREE_ACCOUNT_EMAILS.length, mode: keys.mode, appKeys: Object.keys(keys.appKeys), billing: billing !== null, android: current.android?.packageName }, 'App services configured');
   return current;
 }

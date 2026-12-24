@@ -13,6 +13,7 @@ import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
+import type { DeploymentMode } from '../providers/registry.js';
 import { makeReports } from '../reports.js';
 import { sweepRetention } from '../retention.js';
 import { dispatchRuns, RUN_JOB, runQuery, type RunnerSettings } from '../runner/runs.js';
@@ -40,35 +41,39 @@ const TOP_UPS_JOB = 'top-ups';
 /** The job that makes the clients' reports of months that are over. */
 const REPORTS_JOB = 'client-reports';
 
-/** The work that needs Stripe. A self-hosted server sells nothing, so it has no checkouts to settle and is never sent the rest. */
-function billingHandlers(db: Database, stripe: AskStripe | null): Record<string, JobHandler> {
-  const ask = () => {
-    if (stripe === null) throw new Error('A job needs Stripe, which only the hosted service has: DEPLOYMENT_MODE differs between the web server and the worker');
-    return stripe;
+/** The work that needs Stripe. */
+const billingHandlers = (db: Database, stripe: AskStripe): Record<string, JobHandler> => ({
+  [CHECKOUTS_JOB]: async (_payload, { logger, now, signal }) => {
+    await settleOldCheckouts(db, stripe, logger, now, signal);
+  },
+  [RENEWALS_JOB]: async (_payload, { logger, now, signal }) => {
+    await settleLateMonths(db, stripe, logger, now, signal);
+  },
+  [TOP_UPS_JOB]: async (_payload, { logger, now, signal }) => {
+    await topUpCredits({ db, ask: stripe, logger, now }, signal);
+  },
+  [STRIPE_EVENT_JOB]: (payload, { logger, now }) => actOnEvent({ db, ask: stripe, logger, now }, payload),
+  [CUSTOMERS_JOB]: (payload, { logger, now, signal }) => settleStrayCustomers(db, stripe, logger, payload, now, signal),
+  [END_BILLING_JOB]: (payload, { logger, signal }) => endBilling(stripe, logger, payload, signal)
+});
+
+/**
+ * What a worker without Stripe's key does with that work. The scheduled jobs look through the database for what is
+ * unsettled, so they find it all once the key is there: each run says that it waits. The other jobs get no handler, so
+ * they stay queued, logged as unhandled, rather than use up their tries.
+ */
+function unsettled(mode: DeploymentMode): Record<string, JobHandler> {
+  const wait: JobHandler = async (_payload, { job, logger }) => {
+    if (mode === 'hosted') logger.warn({ kind: job.kind }, 'Billing waits: this worker has no working STRIPE_SECRET_KEY');
+    else logger.debug({ kind: job.kind }, 'No billing to do: a self-hosted server sells nothing');
   };
-  return {
-    [CHECKOUTS_JOB]: async (_payload, { logger, now, signal }) => {
-      if (stripe === null) logger.debug('No checkouts to settle: this server sells nothing');
-      else await settleOldCheckouts(db, stripe, logger, now, signal);
-    },
-    [RENEWALS_JOB]: async (_payload, { logger, now, signal }) => {
-      if (stripe === null) logger.debug('No plans to look up: this server sells nothing');
-      else await settleLateMonths(db, stripe, logger, now, signal);
-    },
-    [TOP_UPS_JOB]: async (_payload, { logger, now, signal }) => {
-      if (stripe === null) logger.debug('No credits to top up: this server sells nothing');
-      else await topUpCredits({ db, ask: stripe, logger, now }, signal);
-    },
-    [STRIPE_EVENT_JOB]: async (payload, { logger, now }) => actOnEvent({ db, ask: ask(), logger, now }, payload),
-    [CUSTOMERS_JOB]: async (payload, { logger, now, signal }) => settleStrayCustomers(db, ask(), logger, payload, now, signal),
-    [END_BILLING_JOB]: async (payload, { logger, signal }) => endBilling(ask(), logger, payload, signal)
-  };
+  return { [CHECKOUTS_JOB]: wait, [RENEWALS_JOB]: wait, [TOP_UPS_JOB]: wait };
 }
 
 /** The work the worker knows how to do, by job kind. */
 export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertSettings, stripe: AskStripe | null): Record<string, JobHandler> {
   return {
-    ...billingHandlers(db, stripe),
+    ...(stripe === null ? unsettled(runner.keys.mode) : billingHandlers(db, stripe)),
     [EXPIRY_JOB]: (_payload, { logger, now, signal }) => expirePlanCredits(db, logger, now, signal),
     retention: async (_payload, { logger, now, signal }) => {
       await sweepRetention(db, logger, now, signal);

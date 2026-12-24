@@ -1,6 +1,6 @@
 # Billing
 
-The hosted service sells a monthly plan, a lifetime plan and credit packs through Stripe. A self-hosted server sells nothing, and refuses to start with Stripe's settings. The code is in `src/lib/server/billing`, the page is Settings, Plan and credits (`src/routes/settings/billing`), and what each product costs and holds is in `src/lib/pricing.ts`. The public page `/pricing` shows it with the credits each engine takes, and is a 404 on a self-hosted server. Settings, Usage (`src/lib/server/usage.ts`), on every server, sets what a workspace used this calendar month (UTC) beside what its running searches are estimated to take in a whole month. It shows both for each engine and for each search.
+The hosted service sells a monthly plan, a lifetime plan and credit packs through Stripe. A self-hosted server sells nothing, and neither does the hosted service until Stripe's settings are there. The code is in `src/lib/server/billing`, the page is Settings, Plan and credits (`src/routes/settings/billing`), and what each product costs and holds is in `src/lib/pricing.ts`. The public page `/pricing` shows it with the credits each engine takes, and is a 404 on a server that sells nothing. Settings, Usage (`src/lib/server/usage.ts`), on every server, sets what a workspace used this calendar month (UTC) beside what its running searches are estimated to take in a whole month. It shows both for each engine and for each search.
 
 ## What is sold
 
@@ -73,3 +73,5 @@ Deleting an account queues an `end-billing` job in the same transaction. It clos
 | `Month given late: Stripe’s message of it did not come or was not acted on` | `warn` | If it repeats, check the webhook endpoint in Stripe: its address, its events and its failed deliveries. |
 | `Stripe customer found that no server recorded: it is recorded now, or its removal is queued` | `warn` | Nothing: a server stopped while Stripe made the customer. |
 | `Stripe event refused: its signature is missing, old or wrong` | `warn` | If it repeats for real events, `STRIPE_WEBHOOK_SECRET` is not this endpoint's. |
+| `Stripe event refused: the Stripe settings are missing or wrong` | `error` | Set them as `/admin/settings` says. Stripe sends the event again. |
+| `Queued jobs of a kind no worker handles; they will not run` | `error` | At startup and every hour. For `stripe-event`, `stray-customers` or `end-billing`, give the worker its `STRIPE_SECRET_KEY`. |

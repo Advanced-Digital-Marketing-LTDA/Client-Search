@@ -18,7 +18,7 @@ Follow [First setup in Coolify](DATABASE.md#first-setup-in-coolify), steps 1 to 
 1. Add an application from this repository's `main` branch with the **Dockerfile** build pack. Set **Ports Exposes** to `3000` and the domain to the `https://` address in `ORIGIN`.
 2. Under **Advanced**, **Build**, set **Source commit availability** to **Available during build**. The image is not built without its commit ([Coolify: Dockerfile](https://coolify.io/docs/applications/build-packs/dockerfile)).
 3. Mount Coolify's CA file ([DATABASE.md](DATABASE.md#first-setup-in-coolify), step 3).
-4. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md) and the three database URLs. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
+4. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md) and the three database URLs. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
 5. For the first deploy, set **Custom Docker Options** to
 
    ```

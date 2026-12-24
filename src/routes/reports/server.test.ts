@@ -150,7 +150,7 @@ describe('making reports', () => {
     await mark(owner, await addFind(owner), client, '1964-08-10T12:00:00Z');
     const now = new Date('1964-09-01T12:00:00Z');
     const job = { id: randomUUID(), kind: 'client-reports', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'reports-test', lockedUntil: now };
-    await jobHandlers(db(), null as never, null as never, null)['client-reports']?.({}, { job, logger: quiet(), now, signal: new AbortController().signal });
+    await jobHandlers(db(), { keys: { mode: 'hosted' } } as never, null as never, null)['client-reports']?.({}, { job, logger: quiet(), now, signal: new AbortController().signal });
     expect(await reportsOf(client)).toEqual([[client, '1964-08-01']]);
   });
 

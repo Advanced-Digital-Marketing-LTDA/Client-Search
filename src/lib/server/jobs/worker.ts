@@ -9,6 +9,8 @@ import { enqueueDueSchedules, saveSchedule, type Schedule } from './schedules.js
 export const LEASE_MS = 5 * 60_000;
 /** How long the worker waits before looking again when no job is due. */
 export const IDLE_POLL_MS = 5_000;
+/** How often the worker says which queued work no worker handles. */
+export const UNHANDLED_REPORT_MS = 3_600_000;
 
 export interface JobContext {
   job: ClaimedJob;
@@ -60,7 +62,8 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   };
   await beat(startedAt);
   for (const schedule of options.schedules) await saveSchedule(db, logger, schedule, startedAt);
-  await reportUnhandledWork(db, logger, kinds);
+  const reportUnhandled = unhandledReports(db, logger, kinds);
+  await reportUnhandled(startedAt);
   logger.info({ workerId, kinds, schedules: options.schedules.map(schedule => schedule.key) }, 'Worker started');
 
   // The job being run, so a handler that hangs past its lease stops the heartbeat and the health checks fail.
@@ -95,6 +98,7 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
         const now = clock();
         await failAbandonedJobs(db, logger, now);
         await enqueueDueSchedules(db, logger, now);
+        await reportUnhandled(now);
         // A stop that came while the queue was busy takes effect before any new job is taken.
         if (idle.aborted) break;
         const job = await claimJob(db, logger, { workerId, kinds, now, leaseMs });
@@ -114,6 +118,16 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     throw err;
   }
   logger.info({ workerId }, 'Worker stopped');
+}
+
+/** Reports the work no worker handles the first time it is called, and then again once every `UNHANDLED_REPORT_MS`. */
+function unhandledReports(db: Database, logger: Logger, kinds: readonly string[]): (now: Date) => Promise<void> {
+  let next = -Infinity;
+  return async now => {
+    if (now.getTime() < next) return;
+    await reportUnhandledWork(db, logger, kinds);
+    next = now.getTime() + UNHANDLED_REPORT_MS;
+  };
 }
 
 /** Waits before looking for work again, ending early, without an error, when the worker is told to stop. */

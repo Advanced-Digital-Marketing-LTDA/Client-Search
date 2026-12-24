@@ -263,8 +263,16 @@ async function recordAndUpdateIncident(page: Page) {
   await expect(page.getByRole('row', { name: new RegExp(summary) })).toContainText('Not reported');
 }
 
+/** Opens the server settings from the list of finds and checks how they say this self-hosted server, without an Android app, and its worker are set. */
+async function readServerSettings(page: Page) {
+  await page.goto('/app');
+  await page.getByRole('link', { name: 'Server settings' }).click();
+  await expect(page.getByRole('region', { name: 'Web server' }).getByRole('row')).toHaveText([/^For/, /^Android app.*OffANDROID_CERT_SHA256 MissingANDROID_APP_URL Missing$/]);
+  await expect(page.getByRole('region', { name: /^Worker, as it started/ })).toContainText('No setting is missing or wrong here.');
+}
+
 // The suite has one admin account, so this test runs in one browser project only and leaves the account as it found it.
-test('an admin must add a second factor, can add a passkey as the first, and then uses the app and the incident register', async ({ page }, testInfo) => {
+test('an admin must add a second factor, can add a passkey as the first, and then uses the app, the incident register and the server settings', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'the suite has one shared admin account');
   const admin = process.env.E2E_ADMIN_EMAIL;
   if (!admin) throw new Error('Set E2E_ADMIN_EMAIL to an address in the app’s ADMIN_EMAILS');
@@ -279,6 +287,7 @@ test('an admin must add a second factor, can add a passkey as the first, and the
   await page.goto('/app');
   await expect(page).toHaveURL(/\/app$/);
   await recordAndUpdateIncident(page);
+  await readServerSettings(page);
   await page.goto('/settings/security');
   await page.getByRole('button', { name: 'Remove passkey Admin key' }).click();
   await expect(page.getByRole('button', { name: 'Remove passkey Admin key' })).toHaveCount(0);

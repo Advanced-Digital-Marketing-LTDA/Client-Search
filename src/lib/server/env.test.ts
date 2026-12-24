@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import type { GroupReport } from './settings.js';
 import { TEST_CERTIFICATE } from './testing/android.js';
 
 const LOCAL_DB = 'postgres://app:secret@127.0.0.1:5432/clientsearch?sslmode=disable';
@@ -23,7 +24,10 @@ const db = {
 };
 /** What changes on a self-hosted server. */
 const selfHosted = { DEPLOYMENT_MODE: 'self-hosted', STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined };
+/** What is wrong with the settings a process can start without, by setting. */
+const problemsOf = (env: { optional: GroupReport[] }) => Object.fromEntries(env.optional.flatMap(group => group.settings).flatMap(({ name, problem }) => (problem === null ? [] : [[name, problem]])));
 const parsedRest = {
+  optional: expect.any(Array),
   SMTP_URL: db.SMTP_URL,
   EMAIL_FROM: db.EMAIL_FROM,
   TOTP_ENCRYPTION_KEY: KEY,
@@ -149,25 +153,49 @@ describe('deployment mode and provider keys', () => {
     expect(env).not.toHaveProperty('XAI_API_KEY');
   });
 
-  it('refuses app keys on a self-hosted server, naming each one', () => {
-    expect(web({ ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app', TELEGRAM_BOT_TOKEN: '123:abc' })).toThrow(
-      'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys; TELEGRAM_BOT_TOKEN: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
-    );
+  it('starts without the app keys a self-hosted server takes none of, naming each one', () => {
+    const env = web({ ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app', TELEGRAM_BOT_TOKEN: '123:abc' })();
+    const refused = 'is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys';
+    expect(problemsOf(env)).toEqual({ PERPLEXITY_API_KEY: refused, TELEGRAM_BOT_TOKEN: refused });
+    for (const name of ['PERPLEXITY_API_KEY', 'TELEGRAM_BOT_TOKEN']) expect(env).not.toHaveProperty(name);
   });
 
-  it('refuses half of a key that takes two values', () => {
-    expect(web({ BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow('Invalid environment: BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY, or both left unset');
-    expect(web({ DATAFORSEO_PASSWORD: 'secret' })).toThrow('Invalid environment: DATAFORSEO_LOGIN: must be set with DATAFORSEO_PASSWORD, or both left unset');
-    expect(web({ LOG_LEVEL: 'loud', DATAFORSEO_PASSWORD: 'secret' })).toThrow(/LOG_LEVEL: .*DATAFORSEO_LOGIN: must be set with DATAFORSEO_PASSWORD/);
+  it('leaves out half of a key that takes two values, and keeps the other keys', () => {
+    const half = web({ BRIGHT_DATA_API_KEY: 'bd-key', XAI_API_KEY: 'xai-app' })();
+    expect(problemsOf(half)).toEqual({ BRIGHT_DATA_ZONE: 'must be set with BRIGHT_DATA_API_KEY, or both left unset' });
+    expect(half).not.toHaveProperty('BRIGHT_DATA_API_KEY');
+    expect(half.XAI_API_KEY).toBe('xai-app');
+    expect(problemsOf(web({ DATAFORSEO_PASSWORD: 'secret' })())).toEqual({ DATAFORSEO_LOGIN: 'must be set with DATAFORSEO_PASSWORD, or both left unset' });
   });
 
-  it('refuses a key with spaces in it', () => {
-    expect(web({ XAI_API_KEY: 'xai key' })).toThrow('Invalid environment: XAI_API_KEY: must be the value from the provider’s dashboard, with no spaces');
+  it('leaves out a key with spaces in it, and never repeats it', () => {
+    const env = web({ XAI_API_KEY: 'xai key' })();
+    expect(env).not.toHaveProperty('XAI_API_KEY');
+    expect(problemsOf(env)).toEqual({ XAI_API_KEY: 'must be the value from the provider’s dashboard, with no spaces' });
+    expect(JSON.stringify(env.optional)).not.toContain('xai key');
   });
 
-  it('checks the app keys even when other settings are bad, so one error names every bad variable', () => {
-    expect(web({ ...selfHosted, LOG_LEVEL: 'loud', EXA_API_KEY: 'exa-app', DATAFORSEO_LOGIN: 'me@example.com' })).toThrow(
-      /LOG_LEVEL: .*DATAFORSEO_LOGIN: is read only on the hosted service.*EXA_API_KEY: is read only on the hosted service/
+  it('does not start with a setting it needs wrong, and then names only those', () => {
+    expect(web({ LOG_LEVEL: 'loud', SMTP_URL: '', XAI_API_KEY: 'xai key', STRIPE_SECRET_KEY: 'nope' })).toThrow(/^Invalid environment: LOG_LEVEL: [^;]*; SMTP_URL: [^;]*$/);
+  });
+});
+
+describe('settings a server can start without', () => {
+  const wrong = { XAI_API_KEY: 'x y', BRIGHT_DATA_ZONE: 'a zone', DATAFORSEO_LOGIN: 'a login', STRIPE_SECRET_KEY: 'not stripe’s', STRIPE_WEBHOOK_SECRET: 'not signed', ANDROID_CERT_SHA256: 'not a print', ANDROID_APP_URL: 'not a link' };
+  const right = { PERPLEXITY_API_KEY: 'pplx', XAI_API_KEY: 'xai', BRIGHT_DATA_API_KEY: 'bd', BRIGHT_DATA_ZONE: 'serp', DATAFORSEO_LOGIN: 'me', DATAFORSEO_PASSWORD: 'pw', STRIPE_SECRET_KEY: 'sk_live_a1', STRIPE_WEBHOOK_SECRET: 'whsec_a1', ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: 'https://downloads.example/a.apk' };
+  const some = fc.record(Object.fromEntries(Object.entries(right).map(([name, value]) => [name, fc.constantFrom(undefined, '', ' ', value, (wrong as Record<string, string>)[name] ?? 'a b')])));
+
+  it('never stop the start in any mix, are read only while their group is on, and are never repeated', async () => {
+    await fc.assert(
+      fc.property(some, fc.constantFrom('hosted', 'self-hosted'), fc.constantFrom(loadWebEnv, loadWorkerEnv), (settings, mode, load) => {
+        const source = { ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...settings, DEPLOYMENT_MODE: mode };
+        const env = load(source);
+        const read = Object.keys(right).filter(name => (env as Record<string, unknown>)[name] !== undefined);
+        const on = env.optional.filter(group => group.on).flatMap(group => group.settings.filter(({ state }) => state === 'set').map(({ name }) => name));
+        expect(read.toSorted()).toEqual(on.toSorted());
+        for (const value of Object.values(settings)) if (value?.trim() && value.includes(' ')) expect(JSON.stringify(env.optional)).not.toContain(value);
+        expect(() => load({ ...source, SMTP_URL: 'nowhere' })).toThrow(/^Invalid environment: SMTP_URL: [^;]*$/);
+      })
     );
   });
 });
@@ -175,25 +203,48 @@ describe('deployment mode and provider keys', () => {
 describe('Stripe settings', () => {
   const web = (overrides: Record<string, string | undefined>) => () => loadWebEnv({ ...db, ORIGIN: 'http://localhost:3000', SOURCE_COMMIT: 'local', ...overrides });
   const worker = (overrides: Record<string, string | undefined>) => () => loadWorkerEnv({ ...db, ORIGIN: 'http://localhost:3000', ...overrides });
-  const NEEDED = 'is needed on the hosted service, which sells plans and credits through Stripe';
   const REFUSED = 'is read only on the hosted service; a self-hosted server sells nothing';
+  const both = (env: ReturnType<typeof loadWebEnv>) => [env.STRIPE_SECRET_KEY, env.STRIPE_WEBHOOK_SECRET];
 
-  it('are needed on the hosted service, the webhook’s secret only by the web server', () => {
-    expect(web({ STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined })).toThrow(`Invalid environment: STRIPE_SECRET_KEY: ${NEEDED}; STRIPE_WEBHOOK_SECRET: ${NEEDED}`);
-    expect(worker({ STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined })).toThrow(new ConfigError([`STRIPE_SECRET_KEY: ${NEEDED}`]));
-    expect(worker({})()).not.toHaveProperty('STRIPE_WEBHOOK_SECRET');
+  it('may be missing on the hosted service, or empty as a hosting panel leaves them', () => {
+    for (const value of [undefined, '', '  ']) {
+      const env = web({ STRIPE_SECRET_KEY: value, STRIPE_WEBHOOK_SECRET: value })();
+      expect(both(env)).toEqual([undefined, undefined]);
+      expect(problemsOf(env)).toEqual({});
+      expect(worker({ STRIPE_SECRET_KEY: value })()).not.toHaveProperty('STRIPE_SECRET_KEY');
+    }
   });
 
-  it('are refused on a self-hosted server, also when another setting is bad', () => {
-    expect(web({ DEPLOYMENT_MODE: 'self-hosted', LOG_LEVEL: 'loud' })).toThrow(new RegExp(`LOG_LEVEL: .*STRIPE_SECRET_KEY: ${REFUSED}; STRIPE_WEBHOOK_SECRET: ${REFUSED}`));
-    expect(web(selfHosted)()).toMatchObject({ DEPLOYMENT_MODE: 'self-hosted' });
-    expect(worker({ ...selfHosted, STRIPE_SECRET_KEY: 'sk_live_a1' })).toThrow(`STRIPE_SECRET_KEY: ${REFUSED}`);
+  it('go together on the web server, while the worker reads the key alone', () => {
+    const env = web({ STRIPE_WEBHOOK_SECRET: undefined })();
+    expect(both(env)).toEqual([undefined, undefined]);
+    expect(problemsOf(env)).toEqual({ STRIPE_WEBHOOK_SECRET: 'must be set with STRIPE_SECRET_KEY, or both left unset' });
+    const alone = worker({ STRIPE_WEBHOOK_SECRET: undefined })();
+    expect(alone.STRIPE_SECRET_KEY).toBe(db.STRIPE_SECRET_KEY);
+    expect(worker({})()).not.toHaveProperty('STRIPE_WEBHOOK_SECRET');
+    expect(problemsOf(alone)).toEqual({});
+  });
+
+  it('are left out on a self-hosted server', () => {
+    const env = web({ DEPLOYMENT_MODE: 'self-hosted' })();
+    expect(both(env)).toEqual([undefined, undefined]);
+    expect(problemsOf(env)).toEqual({ STRIPE_SECRET_KEY: REFUSED, STRIPE_WEBHOOK_SECRET: REFUSED });
+    expect(problemsOf(web(selfHosted)())).toEqual({});
+    expect(problemsOf(worker({ ...selfHosted, STRIPE_SECRET_KEY: 'sk_live_a1' })())).toEqual({ STRIPE_SECRET_KEY: REFUSED });
   });
 
   it('take a secret or restricted key and a signing secret, and nothing else, without repeating it', () => {
     for (const key of ['sk_test_a1', 'rk_live_B2']) expect(web({ STRIPE_SECRET_KEY: key })().STRIPE_SECRET_KEY).toBe(key);
-    for (const key of ['pk_live_a1', 'sk_live_', 'sk_live_a1 ', 'xsk_live_a1', 'whsec_a1', '']) expect(web({ STRIPE_SECRET_KEY: key })).toThrow(new ConfigError(['STRIPE_SECRET_KEY: must be a secret or restricted key as Stripe shows it, such as sk_live_...']));
-    for (const secret of ['sk_live_a1', 'whsec_', 'whsec_a b', '']) expect(web({ STRIPE_WEBHOOK_SECRET: secret })).toThrow(new ConfigError(['STRIPE_WEBHOOK_SECRET: must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...']));
+    for (const key of ['pk_live_a1', 'sk_live_', 'sk_live_a1 ', 'xsk_live_a1', 'whsec_a1']) {
+      const env = web({ STRIPE_SECRET_KEY: key })();
+      expect(both(env)).toEqual([undefined, undefined]);
+      expect(problemsOf(env)).toEqual({ STRIPE_SECRET_KEY: 'must be a secret or restricted key as Stripe shows it, such as sk_live_...' });
+    }
+    for (const secret of ['sk_live_a1', 'whsec_', 'whsec_a b']) {
+      const env = web({ STRIPE_WEBHOOK_SECRET: secret })();
+      expect(both(env)).toEqual([undefined, undefined]);
+      expect(problemsOf(env)).toEqual({ STRIPE_WEBHOOK_SECRET: 'must be the signing secret of the webhook endpoint as Stripe shows it, such as whsec_...' });
+    }
   });
 });
 
@@ -204,7 +255,7 @@ describe('FREE_ACCOUNT_EMAILS', () => {
     expect(web({ FREE_ACCOUNT_EMAILS: ' A@x.example , b@Y.example' })().FREE_ACCOUNT_EMAILS).toEqual(['a@x.example', 'b@y.example']);
     expect(web({})().FREE_ACCOUNT_EMAILS).toEqual([]);
     expect(web({ FREE_ACCOUNT_EMAILS: 'a@x.example,nope' })).toThrow(/^Invalid environment: FREE_ACCOUNT_EMAILS\.1: /);
-    expect(web({ FREE_ACCOUNT_EMAILS: '' })).toThrow(/^Invalid environment: FREE_ACCOUNT_EMAILS\.0: /);
+    expect(web({ FREE_ACCOUNT_EMAILS: '' })().FREE_ACCOUNT_EMAILS).toEqual([]);
   });
 
   it('is refused on a self-hosted server, where every account is free', () => {
@@ -220,12 +271,24 @@ describe('Android app settings', () => {
     expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE })()).toMatchObject({ ANDROID_CERT_SHA256: TEST_CERTIFICATE });
     const download = 'https://downloads.example/clientsearch.apk';
     expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: download })()).toMatchObject({ ANDROID_APP_URL: download });
-    expect(web({ LOG_LEVEL: 'loud', ANDROID_APP_URL: download })).toThrow(/LOG_LEVEL: .*ANDROID_CERT_SHA256: must be set with ANDROID_APP_URL/);
+    const uncertified = web({ ANDROID_APP_URL: download })();
+    expect(uncertified).not.toHaveProperty('ANDROID_APP_URL');
+    expect(problemsOf(uncertified)).toEqual({ ANDROID_CERT_SHA256: 'must be set with ANDROID_APP_URL: the certificate that app is signed with' });
   });
 
-  it('refuse a fingerprint keytool would not show, and a download without TLS', () => {
-    for (const bad of [TEST_CERTIFICATE.toLowerCase(), TEST_CERTIFICATE.replaceAll(':', ''), `${TEST_CERTIFICATE}:0A`, TEST_CERTIFICATE.slice(3), ` ${TEST_CERTIFICATE}`, '']) expect(web({ ANDROID_CERT_SHA256: bad })).toThrow(/ANDROID_CERT_SHA256: must be the SHA-256 fingerprint/);
-    for (const bad of ['http://downloads.example/a.apk', 'a.apk', '']) expect(web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: bad })).toThrow(new ConfigError(['ANDROID_APP_URL: must be the https:// address the app is downloaded from']));
+  it('are left out with a fingerprint keytool would not show, or a download without TLS', () => {
+    const download = 'https://downloads.example/clientsearch.apk';
+    const left = (env: ReturnType<typeof loadWebEnv>) => [env.ANDROID_CERT_SHA256, env.ANDROID_APP_URL];
+    for (const bad of [TEST_CERTIFICATE.toLowerCase(), TEST_CERTIFICATE.replaceAll(':', ''), `${TEST_CERTIFICATE}:0A`, TEST_CERTIFICATE.slice(3), ` ${TEST_CERTIFICATE}`]) {
+      const env = web({ ANDROID_CERT_SHA256: bad, ANDROID_APP_URL: download })();
+      expect(left(env)).toEqual([undefined, undefined]);
+      expect(problemsOf(env)).toEqual({ ANDROID_CERT_SHA256: expect.stringMatching(/^must be the SHA-256 fingerprint/) });
+    }
+    for (const bad of ['http://downloads.example/a.apk', 'a.apk']) {
+      const env = web({ ANDROID_CERT_SHA256: TEST_CERTIFICATE, ANDROID_APP_URL: bad })();
+      expect(left(env)).toEqual([undefined, undefined]);
+      expect(problemsOf(env)).toEqual({ ANDROID_APP_URL: 'must be the https:// address the app is downloaded from' });
+    }
   });
 });
 
@@ -347,7 +410,7 @@ describe('database URLs', () => {
 describe('loadWorkerEnv', () => {
   const mail = { ORIGIN: 'https://app.clientsearch.example', SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM };
   const providers = { ...mail, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
-  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
+  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY, optional: expect.any(Array) };
 
   it('reads the database, log level, health check address, mail and provider settings, listening where the image says by default', () => {
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, TOTP_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
@@ -366,11 +429,10 @@ describe('loadWorkerEnv', () => {
   });
 
   it('checks the app keys as the web server does', () => {
-    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow('Invalid environment: BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY, or both left unset');
-    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app' })).toThrow(
-      'Invalid environment: PERPLEXITY_API_KEY: is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys'
-    );
-    expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: '0', ...providers, BRIGHT_DATA_API_KEY: 'bd-key' })).toThrow(/PORT: .*BRIGHT_DATA_ZONE: must be set with BRIGHT_DATA_API_KEY/);
+    const half = loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, BRIGHT_DATA_API_KEY: 'bd-key' });
+    expect(problemsOf(half)).toEqual({ BRIGHT_DATA_ZONE: 'must be set with BRIGHT_DATA_API_KEY, or both left unset' });
+    expect(half).not.toHaveProperty('BRIGHT_DATA_API_KEY');
+    expect(problemsOf(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, ...providers, ...selfHosted, PERPLEXITY_API_KEY: 'pplx-app' }))).toEqual({ PERPLEXITY_API_KEY: 'is read only on the hosted service; on a self-hosted server, save keys under Settings, Provider keys' });
   });
 });
 
