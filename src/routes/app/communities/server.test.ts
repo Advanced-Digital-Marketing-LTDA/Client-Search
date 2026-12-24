@@ -223,7 +223,7 @@ describe('the ordinary posts of a community', () => {
     expect((await choices()).forClient).toBe(acme);
     const post = await addPost(db(), { workspaceId, communityId: id }, 'z');
     const done = (forWhom: string) => ask(postActions.done, user, { post, type: 'comment', client: forWhom, link: '' }, id);
-    expect(await done(theirs)).toEqual(refused({ status: 409, message: 'That client is not there any more. Reload the page and pick another.', values: { type: 'comment', link: '' }, field: 'client' }));
+    expect(await done(theirs)).toEqual(refused({ status: 409, message: 'That client is not there any more. Reload the page and pick another.', values: { post, type: 'comment', link: '' }, field: 'client' }));
     expect(await done('')).toEqual({ data: { did: 'done' } });
     expect((await pageOf({ user, id })).answered).toMatchObject([{ client: null, final: false }]);
     expect(await done(acme)).toEqual({ data: { did: 'done' } });

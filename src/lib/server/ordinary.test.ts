@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { markDone } from './actions.js';
-import { ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { creditBalance } from './billing/credits.js';
 import { communityWith, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
 import { clientDays, clients, clientTasks, communities, communityPosts, creditEntries, expiredFinds, usageDays, workspaceFinds, workspaces, finds } from './db/schema.js';
@@ -451,18 +452,28 @@ describe('the lock of a find in stealth mode', () => {
 });
 
 describe('what goes before sales tasks in stealth mode', () => {
+  /** Does what sales replies in a workspace take, each a second after the one before. */
+  function repliesIn(workspaceId: string) {
+    let time = 0;
+    const done = (target: { postId: string } | { findId: string }) => markDone({ db, logger: quiet(), now: after((time += 1)) }, { workspaceId, ...target }, comment);
+    const answer = async (communityId: string) => done({ postId: await addPost(db, { workspaceId, communityId }, `p${time}`) });
+    /** Answers ordinary posts until a find is unlocked, replies to it, and returns how many that took. */
+    async function clear(communityId: string, findId: string): Promise<number> {
+      let count = 0;
+      for (; await lockOf(db, quiet(), workspaceId, findId); count += 1) await answer(communityId);
+      await done({ findId });
+      return count;
+    }
+    return { answer, clear };
+  }
+
   it('is the rest of a set before the next reply, and what replies to all tasks take is found by making them', async () => {
     const place = fc.record({ ratio: fc.integer({ min: 1, max: 3 }), done: fc.integer({ min: 0, max: 4 }), finds: fc.integer({ min: 0, max: 2 }) });
     await fc.assert(
       fc.asyncProperty(place, place, fc.boolean(), async (pools, onX, stealth) => {
         const { id: workspaceId } = await newWorkspace(db);
         await setStealth({ db, logger: quiet(), now: NOW }, workspaceId, stealth);
-        let time = 0;
-        const answer = async (communityId: string) => {
-          time += 1;
-          const postId = await addPost(db, { workspaceId, communityId }, `p${time}`);
-          await markDone({ db, logger: quiet(), now: after(time) }, { workspaceId, postId }, comment);
-        };
+        const { answer, clear } = repliesIn(workspaceId);
         const places = [];
         for (const [name, url, { ratio, done, finds: count }] of [['r/pools', 'https://www.reddit.com/r/pools', pools], ['X', 'https://x.com/ana', onX]] as const) {
           const communityId = await joinAt(db, workspaceId, url);
@@ -475,14 +486,9 @@ describe('what goes before sales tasks in stealth mode', () => {
         const all = places.flatMap(({ tasks }) => tasks);
         const [first, needed] = [await ordinaryFirst(db, quiet(), workspaceId, all), await ordinaryNeeded(db, quiet(), workspaceId, all)];
         for (const { name, communityId, tasks } of places) {
-          let [next, total] = [0, 0];
-          for (const [at, findId] of tasks.entries()) {
-            for (; await lockOf(db, quiet(), workspaceId, findId); total += 1) {
-              await answer(communityId);
-              if (at === 0) next += 1;
-            }
-            await markDone({ db, logger: quiet(), now: after((time += 1)) }, { workspaceId, findId }, comment);
-          }
+          const taken = [];
+          for (const findId of tasks) taken.push(await clear(communityId, findId));
+          const [next = 0, total] = [taken[0], taken.reduce((sum, count) => sum + count, 0)];
           expect(first.filter(each => each.name === name)).toEqual(next > 0 ? [{ name, left: next }] : []);
           expect(needed.get(communityId)).toBe(total > 0 ? total : undefined);
         }
@@ -545,6 +551,10 @@ describe('findTaskPosts', () => {
     const calls = outside.received().length;
     await findTaskPosts(contextOf({ clock: () => after(LOOK_AGAIN_MS - 1) }), { ...own, needed: 9 });
     expect(outside.received()).toHaveLength(calls);
+    outside.answer(PERPLEXITY, found('c'));
+    outside.answer(MESSAGES_PATH, pick(1));
+    await findTaskPosts(contextOf({ clock: () => after(LOOK_AGAIN_MS) }), { ...own, needed: 9 });
+    expect(await titles(own)).toContain('Post c');
   });
 
   it.each([
@@ -579,22 +589,16 @@ describe('findTaskPosts', () => {
     expect(await creditBalance(db, own.workspaceId)).toBe(5);
   });
 
-  it('is not tried again on a key that was turned down, which would search in vain each time, and the logs say so', async () => {
+  it('fails when a key is turned down, and gives its credits back', async () => {
     const own = await ready();
-    const refusals = [
-      () => outside.answer(PERPLEXITY, { status: 401, body: 'no' }),
-      () => {
-        outside.answer(PERPLEXITY, found('a'));
-        outside.answer(MESSAGES_PATH, { status: 401, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'authentication_error', message: 'No.' } } });
-      }
-    ];
-    for (const refuse of refusals) {
-      refuse();
-      const logs = captureLogs();
-      await findTaskPosts(contextOf({}, logs), { ...own, needed: 1 });
-      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, communityId: own.communityId, msg: 'Posts not looked for before sales tasks: a key was turned down' }));
-      expect(await creditBalance(db, own.workspaceId)).toBe(5);
-    }
+    const look = () => findTaskPosts(contextOf(), { ...own, needed: 1 });
+    outside.answer(PERPLEXITY, { status: 401, body: 'no' });
+    await expect(look()).rejects.toMatchObject({ keyRefused: true });
+    expect(await creditBalance(db, own.workspaceId)).toBe(5);
+    outside.answer(PERPLEXITY, found('a'));
+    outside.answer(MESSAGES_PATH, { status: 401, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'authentication_error', message: 'No.' } } });
+    await expect(look()).rejects.toThrow(ClaudeKeyRefused);
+    expect(await creditBalance(db, own.workspaceId)).toBe(5);
   });
 
   it('is a job of the worker, which fails when the search does, so it is tried again', async () => {
@@ -609,7 +613,7 @@ describe('findTaskPosts', () => {
     outside.answer(MESSAGES_PATH, pick(1));
     await run({ ...own, needed: 1 });
     expect(await titles(own)).toEqual(['Post a']);
-    await expect(run({ ...own, needed: 0 })).rejects.toThrow();
+    await expect(run({ ...own, needed: 0 })).rejects.toThrow(ZodError);
   });
 });
 

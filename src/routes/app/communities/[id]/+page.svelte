@@ -27,7 +27,7 @@
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ' On a day with a sales task here, ClientSearch looks by itself when you have too few posts to answer, once a day at most.' : ''}</p>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ' Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer, once a day at most.' : ''}</p>
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         What you can talk about here
