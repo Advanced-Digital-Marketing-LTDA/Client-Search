@@ -8,6 +8,7 @@ import { ADMIN_EMAIL, outcomeOf, startWebApp, tokenFor, webEvent, type WebApp } 
 import { POST } from '../../api/stripe/events/+server.js';
 import { actions, load as billing } from '../../settings/billing/+page.server.js';
 import { load as finds } from '../../app/+page.server.js';
+import { load as pricing } from '../../pricing/+page.server.js';
 import { load } from './+page.server.js';
 
 let app: WebApp;
@@ -22,7 +23,7 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const open = async (token: string) => outcomeOf(async () => load((await webEvent(app.connection, '/admin/settings', { token })) as never));
+const open = (token: string) => outcomeOf(async () => load((await webEvent(app.connection, '/admin/settings', { token })) as never));
 
 describe('a hosted server without working Stripe and Android settings', () => {
   it('tells an admin which are missing or wrong, never a value', async () => {
@@ -58,10 +59,17 @@ describe('a hosted server without working Stripe and Android settings', () => {
     expect(wrong.map(line => line.setting)).toEqual(expect.arrayContaining(['STRIPE_SECRET_KEY', 'ANDROID_APP_URL', 'EXA_API_KEY', 'BRIGHT_DATA_ZONE']));
     expect(await outcomeOf(async () => billing((await webEvent(app.connection, '/settings/billing', { token: memberToken })) as never))).toMatchObject({ data: { billing: { sells: false, plan: null, credits: { total: 0 } } } });
     expect(await outcomeOf(async () => finds((await webEvent(app.connection, '/app', { token: memberToken })) as never))).toMatchObject({ data: { hosted: true } });
-    for (const [action, form] of [['buy', { product: 'credits_1500' }], ['manage', {}]] as const) {
+    for (const [action, run, form] of [['buy', actions.buy, { product: 'credits_1500' }], ['manage', actions.manage, {}]] as const) {
       const event = await webEvent(app.connection, `/settings/billing?/${action}`, { method: 'POST', token: memberToken, form });
-      expect(await outcomeOf(() => actions[action]!(event as never))).toMatchObject({ failure: { status: 404 } });
+      expect(await outcomeOf(async () => run?.(event as never))).toMatchObject({ failure: { status: 404 } });
     }
-    expect(await outcomeOf(async () => POST((await webEvent(app.connection, '/api/stripe/events', { method: 'POST', body: '{}' })) as never))).toEqual({ error: { status: 404, message: 'Not found' } });
+    expect(await outcomeOf(async () => pricing((await webEvent(app.connection, '/pricing')) as never))).toEqual({ error: { status: 404, message: 'Not Found' } });
+  });
+
+  it('refuses an event of Stripe, and logs that its settings are why', async () => {
+    const [event, logs] = [await webEvent(app.connection, '/api/stripe/events', { method: 'POST', body: '{}' }), captureLogs()];
+    event.locals.log = logs.logger;
+    expect(await outcomeOf(() => POST(event as never))).toEqual({ error: { status: 404, message: 'Not found' } });
+    expect(logs.lines()).toEqual([expect.objectContaining({ level: 50, mode: 'hosted', msg: 'Stripe event refused: the Stripe settings are missing or wrong' })]);
   });
 });
