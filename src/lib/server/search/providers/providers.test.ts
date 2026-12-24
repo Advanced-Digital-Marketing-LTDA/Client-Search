@@ -546,7 +546,7 @@ describe('every provider', () => {
     const sites = SITE_IDS.filter(id => id !== 'web' && id !== 'x');
     const window = { kind: 'recency', value: 'day' } as const;
     const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', exclusions: [], sites }, window).length]));
-    expect(calls).toEqual({ perplexity: 1, brightdata: 14, dataforseo: 14, gemini: 1, parallel: 1, youcom: 1, brave: 13, tavily: 1, exa: 1 });
+    expect(calls).toEqual({ perplexity: 1, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 1, youcom: 1, brave: 14, tavily: 1, exa: 1 });
     expect(ADAPTERS.xai.sites).toEqual(['x']);
   });
 });

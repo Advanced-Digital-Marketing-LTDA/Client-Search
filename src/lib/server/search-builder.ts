@@ -41,7 +41,7 @@ const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'L
 
 /** The platforms the builder shows, by group. */
 const SITE_GROUPS: readonly { name: string; sites: readonly SiteId[] }[] = [
-  { name: 'Social', sites: ['reddit', 'x', 'linkedin', 'facebookGroups', 'threads'] },
+  { name: 'Social', sites: ['reddit', 'x', 'linkedin', 'facebookGroups', 'instagram', 'threads'] },
   { name: 'Jobs and gigs', sites: ['upwork', 'jobBoards'] },
   { name: 'Forums and Q&A', sites: ['forums'] },
   { name: 'Open web', sites: ['web'] }

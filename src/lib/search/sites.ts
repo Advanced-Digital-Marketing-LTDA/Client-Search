@@ -26,6 +26,7 @@ export const SITES = {
   forums: { name: 'Forums and Q&A sites', filters: [domain('quora.com'), domain('indiehackers.com')] },
   facebookGroups: { name: 'Public Facebook groups', filters: [under('facebook.com', '/groups/')] },
   linkedin: { name: 'LinkedIn posts', filters: [under('linkedin.com', '/posts/'), under('linkedin.com', '/feed/update/')] },
+  instagram: { name: 'Instagram', filters: [domain('instagram.com')] },
   threads: { name: 'Threads', filters: [domain('threads.com'), domain('threads.net')] }
 } as const satisfies Record<string, Site>;
 
