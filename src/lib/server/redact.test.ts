@@ -93,6 +93,7 @@ describe('scrub', () => {
     expect(scrub('cut off at password="hunter2')).toBe(`cut off at password=${REDACTED}`);
     expect(scrub('GET /signin/link?token=abc&next=%2Fapp failed')).toBe(`GET /signin/link?token=${REDACTED}&next=%2Fapp failed`);
     expect(scrub('maxTokens=5 key=a status=500')).toBe('maxTokens=5 key=a status=500');
+    expect(scrub('password=token=abc next')).toBe(`password=${REDACTED} next`);
     expect(scrub('token=&next=/app')).toBe('token=&next=/app');
     expect(scrub('PUSH_PRIVATE_KEY: must be 32 bytes')).toBe('PUSH_PRIVATE_KEY: must be 32 bytes');
     await fc.assert(

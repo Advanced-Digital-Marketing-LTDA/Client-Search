@@ -58,7 +58,7 @@ describe('POST /api/client-errors', () => {
   });
 
   it('accepts JSON with a charset', async () => {
-    for (const contentType of ['application/json; charset=utf-8', 'application/json;charset=utf-8', 'Application/JSON']) expect((await post(JSON.stringify(report), contentType)).status).toBe(204);
+    for (const contentType of ['application/json; charset=utf-8', 'application/json;charset=utf-8', 'application/json ; charset=utf-8', 'Application/JSON']) expect((await post(JSON.stringify(report), contentType)).status).toBe(204);
   });
 
   it('refuses other or missing content types with 415', async () => {
