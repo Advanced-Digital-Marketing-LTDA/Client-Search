@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
-import { actions, actionType, clients, communityPosts, findStatus, workspaceFinds, workspaces } from './db/schema.js';
+import { actions, actionType, clients, communityPosts, findScores, findStatus, workspaceFinds, workspaces } from './db/schema.js';
 import { isFinal } from './reports.js';
 
 export type ActionType = (typeof actionType.enumValues)[number];
@@ -55,16 +55,6 @@ export interface OwnPost {
 export type Target = OwnFind | OwnPost;
 const isOf = (target: Target) => and(eq(actions.workspaceId, target.workspaceId), 'findId' in target ? eq(actions.findId, target.findId) : eq(actions.postId, target.postId));
 
-/** Holds a workspace's find, so two changes at once follow each other, and makes sure it is no sales task later, also once it is unhidden. False when there is none. */
-async function holdFind(tx: Queryable, { workspaceId, findId }: OwnFind, now: Date): Promise<boolean> {
-  const held = await tx
-    .update(workspaceFinds)
-    .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)))
-    .returning({ findId: workspaceFinds.findId });
-  return held.length > 0;
-}
-
 /** Holds a workspace's ordinary post, so two changes at once follow each other. One its user took off the list counts as none. */
 export const holdPost = async (tx: Queryable, { workspaceId, postId }: OwnPost): Promise<boolean> =>
   (await tx.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, postId), isNull(communityPosts.dismissedAt))).for('update')).length > 0;
@@ -72,11 +62,40 @@ export const holdPost = async (tx: Queryable, { workspaceId, postId }: OwnPost):
 /** Holds a workspace, so none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */
 const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('key share');
 
-/** Holds what something is done about. False when the workspace has none. */
-const holdTarget = (tx: Queryable, target: Target, now: Date) => ('findId' in target ? holdFind(tx, target, now) : holdPost(tx, target));
+/** The time zone of the client something was done for, which is held; null when it was for none, and undefined when the workspace has no such client. */
+async function zoneOf(tx: Queryable, workspaceId: string, clientId: string | null): Promise<string | null | undefined> {
+  if (clientId === null) return null;
+  const [client] = await tx.select({ timeZone: clients.timeZone }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
+  return client?.timeZone;
+}
 
-/** The date something was done where its client is; null when it was for none. */
-const dayFor = (client: { timeZone: string } | undefined, doneAt: Date) => (client ? dayAt(doneAt, client.timeZone) : null);
+/** Holds a workspace's find, so two changes at once follow each other. False when it has none, or one without a score, which no page or report shows. */
+async function holdFind(tx: Queryable, { workspaceId, findId }: OwnFind): Promise<boolean> {
+  const held = await tx
+    .select({ findId: workspaceFinds.findId })
+    .from(workspaceFinds)
+    .innerJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)))
+    .for('no key update', { of: workspaceFinds });
+  return held.length > 0;
+}
+
+/** Holds what something is done about. False when the workspace has none. */
+const holdTarget = (tx: Queryable, target: Target) => ('findId' in target ? holdFind(tx, target) : holdPost(tx, target));
+
+/** Opens a find that is done, so it is no sales task later, also once it is unhidden. */
+const openDone = (tx: Queryable, { workspaceId, findId }: OwnFind, now: Date) =>
+  tx
+    .update(workspaceFinds)
+    .set({ status: doneFrom(workspaceFinds.status), statusBeforeHidden: doneFrom(workspaceFinds.statusBeforeHidden), updatedAt: now })
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
+
+/** When something was done, by the clock and by the date where its client is, which is null when it was for none. What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since. */
+function doneOn(before: typeof actions.$inferSelect | undefined, { clientId, zone, now }: { clientId: string | null; zone: string | null; now: Date }): { doneAt: Date; day: string | null } {
+  if (before?.clientId === clientId) return { doneAt: before.doneAt, day: before.day };
+  const doneAt = before?.doneAt ?? now;
+  return { doneAt, day: zone === null ? null : dayAt(doneAt, zone) };
+}
 
 /**
  * Marks a workspace's find or ordinary post done now, or changes what was said of it and keeps when it was done. Refused
@@ -87,15 +106,14 @@ export async function markDone({ db, logger, now }: Books, target: Target, { typ
   const { workspaceId } = target;
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
-    const [client] = clientId === null ? [] : await tx.select({ timeZone: clients.timeZone }).from(clients).where(and(eq(clients.id, clientId), eq(clients.workspaceId, workspaceId))).for('key share');
-    if (clientId !== null && !client) return 'no-client';
-    if (!(await holdTarget(tx, target, now))) return 'missing';
+    const zone = await zoneOf(tx, workspaceId, clientId);
+    if (zone === undefined) return 'no-client';
+    if (!(await holdTarget(tx, target))) return 'missing';
     const [before] = await tx.select().from(actions).where(isOf(target));
-    if (before && (await isFinal(tx, before))) return 'final';
-    const doneAt = before?.doneAt ?? now;
-    // What was done for the same client keeps its day, and so its report, also when the client's time zone was changed since.
-    const fields = { type, clientId, ownUrl, doneAt, day: before?.clientId === clientId ? before.day : dayFor(client, doneAt) };
+    if (await isFinal(tx, before)) return 'final';
+    const fields = { type, clientId, ownUrl, ...doneOn(before, { clientId, zone, now }) };
     if (await isFinal(tx, fields)) return 'client-final';
+    if ('findId' in target) await openDone(tx, target, now);
     await tx.insert(actions).values({ ...target, ...fields }).onConflictDoUpdate({ target: [actions.workspaceId, 'findId' in target ? actions.findId : actions.postId], set: fields });
     return 'done';
   });

@@ -70,12 +70,12 @@ export async function endDevices(email: string): Promise<void> {
   });
 }
 
-/** Moves what a user did to last month and makes the reports, as the worker does once that month is over. */
+/** Moves what a user did to the month before last, which is over wherever a client is, and makes the reports, as the worker does. */
 export async function endMonth(email: string): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
     const now = new Date();
-    const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15));
-    await db.update(actions).set({ doneAt: lastMonth, day: lastMonth.toISOString().slice(0, 10) }).where(eq(actions.workspaceId, owned.workspaceId));
+    const past = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15));
+    await db.update(actions).set({ doneAt: past, day: past.toISOString().slice(0, 10) }).where(eq(actions.workspaceId, owned.workspaceId));
     await makeReports(db, captureLogs().logger, now, new AbortController().signal);
   });
 }
