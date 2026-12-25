@@ -32,6 +32,9 @@ export class ClaudeModelRefused extends Error {}
 /** Claude did not do this one task: it refused it, turned the request down or gave no usable answer. Asking again would not help. */
 export class ClaudeDeclined extends Error {}
 
+/** Claude answered this task, but never in a way that can be used. */
+export class ClaudeUnusable extends ClaudeDeclined {}
+
 /** The statuses of a key or account that cannot be used, and of a request that will never be taken. */
 const KEY_REFUSED = new Set<unknown>([401, 402, 403]);
 const REQUEST_REFUSED = new Set<unknown>([400, 413, 422]);
@@ -85,7 +88,7 @@ export function claudeClient(logger: Logger, endpoint: string, apiKey: string): 
 /**
  * Asks Claude for one structured answer and checks it against the schema. Throws, after logging, a ClaudeUnavailable
  * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
- * task, turned the request down or gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
+ * task or turned the request down, which is a ClaudeUnusable when it gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
  */
 export async function askClaude<T>(claude: Claude, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
   const format = zodOutputFormat(task.answer);
@@ -101,7 +104,7 @@ export async function askClaude<T>(claude: Claude, logger: Logger, signal: Abort
     const answer = readAnswer(message, task.answer);
     if ('value' in answer) return answer.value;
     logger.warn({ ...asked, attempt, problem: answer.problem }, 'Claude’s answer cannot be used');
-    if (attempt === ANSWER_TRIES) throw new ClaudeDeclined(`Claude gave no usable answer in ${ANSWER_TRIES} tries: ${task.name}`);
+    if (attempt === ANSWER_TRIES) throw new ClaudeUnusable(`Claude gave no usable answer in ${ANSWER_TRIES} tries: ${task.name}`);
   }
 }
 

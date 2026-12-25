@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ANSWER_TRIES, ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { REPLY_LIMIT } from './ai/reply.js';
 import { saveModels } from './ai/models.js';
-import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
+import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, painPointsFor, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
 import { saveBusiness } from './business.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
@@ -39,7 +39,7 @@ const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings =
 const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
-const POOLS = { offer: 'Custom pools', sells: 'service' } as const;
+const POOLS = { offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], sells: 'service' } as const;
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */
@@ -495,7 +495,7 @@ describe('draftFor', () => {
     expect(await draftFor(contextOf(), workspaceId, { ...POOLS, offer: ' Custom pools ' })).toEqual(drafted);
     const call = claude.received().at(-1)!;
     expect(call.headers.authorization).toBe('Bearer claude-app');
-    expect(claudeRequest(call).input).toEqual({ offer: 'Custom pools' });
+    expect(claudeRequest(call).input).toEqual({ offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'] });
     expect(await creditBalance(db, workspaceId)).toBe(0);
   });
 
@@ -541,5 +541,28 @@ describe('draftFor', () => {
     const logs = captureLogs();
     await expect(draftFor(contextOf({}, logs), workspaceId, POOLS)).rejects.toBeInstanceOf(ClaudeUnavailable);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not drafted', workspaceId, err: expect.anything() }));
+  });
+});
+
+describe('painPointsFor', () => {
+  const painPoints = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
+  const { painPoints: _, ...aimed } = POOLS;
+
+  it('drafts by the offer, its audience and the business, for no credits', async () => {
+    const { workspaceId } = await scoredFind(0);
+    await saveBusiness(db, captureLogs().logger, workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, NOW);
+    claude.answer(MESSAGES_PATH, claudeAnswer({ painPoints }));
+    expect(await painPointsFor(contextOf(), workspaceId, aimed)).toEqual(painPoints);
+    expect(claude.received().slice(-1).map(claudeRequest)).toMatchObject([{ input: { offer: 'Custom pools', audience: 'Homeowners' }, context: { business: { industry: 'Pools', services: 'Gunite pools', area: 'Austin' } } }]);
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+  });
+
+  it('refuses, logged, an offer with no audience, without asking Claude', async () => {
+    const { workspaceId } = await scoredFind();
+    const before = claude.received().length;
+    const logs = captureLogs();
+    await expect(painPointsFor(contextOf({}, logs), workspaceId, { ...aimed, audience: ' ' })).rejects.toThrow('refused');
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not drafted: its offer is not valid', workspaceId }));
+    expect(claude.received()).toHaveLength(before);
   });
 });

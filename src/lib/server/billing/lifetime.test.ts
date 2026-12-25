@@ -37,7 +37,7 @@ const keys = { mode: 'hosted' as const, appKeys: { brave: { apiKey: 'b' }, anthr
 const lifetimeAt = async (workspaceId: string) => (await db.select({ at: workspaces.lifetimeAt }).from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.at;
 const placeOf = async (workspaceId: string, on: Queryable = db) => (await on.select({ number: lifetimePlaces.number }).from(lifetimePlaces).where(eq(lifetimePlaces.workspaceId, workspaceId)))[0]?.number;
 const save = (workspaceId: string, phrase: string) =>
-  saveSearch(db, quiet(), keys, workspaceId, { name: 'Pools', sells: 'service', offer: 'Pools', phrases: [phrase], exclusions: [], routes: [{ provider: 'brave', sites: ['reddit'] }], lookBack: '7d', frequency: '1d' }, LATER);
+  saveSearch(db, quiet(), keys, workspaceId, { name: 'Pools', sells: 'service', offer: 'Pools', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: [phrase], exclusions: [], routes: [{ provider: 'brave', sites: ['reddit'] }], lookBack: '7d', frequency: '1d' }, LATER);
 /** Whose keys each paid query of a workspace's searches runs on: null for the app's. */
 const ownersOf = async (workspaceId: string) =>
   (await db.select({ owner: queries.workspaceId, provider: queries.provider }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).innerJoin(searches, eq(searches.id, searchQueries.searchId)).where(eq(searches.workspaceId, workspaceId))).filter(({ provider }) => provider === 'brave').map(({ owner }) => owner);

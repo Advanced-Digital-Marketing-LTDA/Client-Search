@@ -17,7 +17,7 @@ import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
-import { buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
+import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN_POINT_LIMITS, painPoint, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
 import { whyUnread } from './unread.js';
@@ -51,6 +51,8 @@ export interface SearchValues {
   name: string;
   sells: string;
   offer: string;
+  audience: string;
+  painPoints: string;
   charges: string;
   /** One on each line, such as "$50 per design". */
   minBudgets: string;
@@ -85,6 +87,8 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
     name: '',
     sells: DEFAULT_OFFER_KIND,
     offer: '',
+    audience: '',
+    painPoints: '',
     charges: DEFAULT_CHARGE_KIND,
     minBudgets: '',
     phrases: '',
@@ -106,6 +110,8 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   name: search.name,
   sells: search.sells,
   offer: search.offer ?? '',
+  audience: search.audience ?? '',
+  painPoints: lines(search.painPoints ?? []),
   charges: search.charges ?? DEFAULT_CHARGE_KIND,
   minBudgets: lines((search.minBudgets ?? []).map(minimumText)),
   phrases: lines(search.phrases),
@@ -192,6 +198,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     timeZones: TIME_ZONES,
     mostPhrases: MOST_PHRASES,
     offerLimit: OFFER_LIMIT,
+    audienceLimit: AUDIENCE_LIMIT,
     takesCredits: credits,
     /** Whether the workspace can still preview: always on its own keys, and once on the app's. */
     canPreview: !credits || !workspace.previewed,
@@ -258,7 +265,13 @@ const searchForm = z
   .object({
     name: z.string().trim().min(1, 'Name this search.').max(100, atMost(100, 'characters')),
     sells: z.enum(OFFER_KINDS, 'Pick a service or a product.'),
-    offer: z.string().trim().min(1, 'Say what you sell, to whom and where.').max(OFFER_LIMIT, atMost(OFFER_LIMIT, 'characters')),
+    offer: z.string().trim().min(1, 'Say what you sell and where.').max(OFFER_LIMIT, atMost(OFFER_LIMIT, 'characters')),
+    audience: z.string().trim().min(1, 'Say whose posts count.').max(AUDIENCE_LIMIT, atMost(AUDIENCE_LIMIT, 'characters')),
+    painPoints: z
+      .array(z.string())
+      .min(1, 'Write at least one pain point.')
+      .max(PAIN_POINT_LIMITS.points, atMost(PAIN_POINT_LIMITS.points, 'pain points, one on each line'))
+      .refine(list => list.every(point => painPoint.safeParse(point).success), `Keep each pain point to at most ${PAIN_POINT_LIMITS.characters} characters.`),
     charges: z.enum(CHARGE_KINDS, 'Pick how you charge.'),
     minBudgets: smallestBudgets,
     phrases: z
@@ -308,7 +321,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), sells: text('sells'), offer: text('offer'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;
@@ -318,7 +331,7 @@ export const builderError = (status: number, field: string, message: string, val
 
 /** The search the fields describe, or a 400 failure that names each bad field and keeps what was typed. Marks that cannot be read are logged with why. */
 export function searchIn(values: SearchValues, log: Logger): { ok: true; search: ValidSearch } | { ok: false; failure: BuilderFailure } {
-  const parsed = searchForm.safeParse({ ...values, minBudgets: phrasesIn(values.minBudgets), phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
+  const parsed = searchForm.safeParse({ ...values, painPoints: phrasesIn(values.painPoints), minBudgets: phrasesIn(values.minBudgets), phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
   if (parsed.success) return { ok: true, search: parsed.data };
   const errors: FieldErrors = {};
   for (const issue of parsed.error.issues) {
@@ -331,3 +344,6 @@ export function searchIn(values: SearchValues, log: Logger): { ok: true; search:
 
 /** Puts drafted phrases in the fields in place of what was there. */
 export const withDraft = (values: SearchValues, draft: { phrases: readonly string[]; exclusions: readonly string[] }): SearchValues => ({ ...values, phrases: lines(draft.phrases), exclusions: lines(draft.exclusions) });
+
+/** Puts drafted pain points in their field in place of what was there. */
+export const withPainPoints = (values: SearchValues, painPoints: readonly string[]): SearchValues => ({ ...values, painPoints: lines(painPoints) });

@@ -1,17 +1,17 @@
 import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { claudeClient, ClaudeDeclined, ClaudeTooSlow, type Claude } from './ai/claude.js';
-import { draftSearch, type Draft, type Offer, type Tried } from './ai/draft.js';
+import { claudeClient, ClaudeDeclined, ClaudeTooSlow, ClaudeUnusable, type Claude } from './ai/claude.js';
+import { draftPainPoints, draftSearch, type AimedOffer, type Draft, type Offer, type Tried } from './ai/draft.js';
 import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
-import { businessOf } from './business.js';
+import { businessOf, type Business } from './business.js';
 import type { Database, Queryable } from './db/client.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
 import { holdCredits, lockCredits, releaseHeld, REPLY_HOLD } from './billing/credits.js';
-import { soldOffer } from './runner/searches.js';
+import { aimedOffer, soldOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */
 export const REPLY_CREDITS = 1;
@@ -64,25 +64,46 @@ export async function inTime<T>({ signal, timeoutMs }: Pick<AssistantContext, 's
   }
 }
 
-/** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any, on the key the workspace's plan uses. It takes no credits. Throws, after logging, on an offer no search may have, and when Claude is busy, down or turns down the key. */
-export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]?: unknown }, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
+/** An offer as its form holds it, checked. Throws, after logging, on one no search may have. */
+function validOffer<T>(logger: Logger, workspaceId: string, shape: z.ZodType<T>, offer: unknown): T {
+  const parsed = shape.safeParse(offer);
+  if (parsed.success) return parsed.data;
+  const reason = z.prettifyError(parsed.error);
+  logger.warn({ workspaceId, reason }, 'Search not drafted: its offer is not valid');
+  throw new Error(`Draft for workspace ${workspaceId} refused: ${reason}`);
+}
+
+/** Why there is no draft: there is no key, Claude would not write one, or what it wrote cannot be used. */
+export type Undrafted = 'no-key' | 'declined' | 'unusable';
+
+/** What Claude drafts for the workspace by its business profile, on the key its plan uses. It takes no credits. Throws, after logging, when Claude is busy, down or turns down the key. */
+async function drafted<T>(context: AssistantContext, workspaceId: string, ask: (claude: Claude, signal: AbortSignal, business: Business | null) => Promise<T>): Promise<T | Undrafted> {
   const { logger } = context;
-  const parsed = soldOffer.safeParse(offer);
-  if (!parsed.success) {
-    const reason = z.prettifyError(parsed.error);
-    logger.warn({ workspaceId, reason }, 'Search not drafted: its offer is not valid');
-    throw new Error(`Draft for workspace ${workspaceId} refused: ${reason}`);
-  }
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
   const business = await businessOf(context.db, logger, workspaceId);
   try {
-    return await inTime(context, signal => draftSearch(claude.writing, logger, signal, parsed.data, business, tried));
+    return await inTime(context, signal => ask(claude.writing, signal, business));
   } catch (err) {
     logger.warn({ workspaceId, err }, 'Search not drafted');
+    if (err instanceof ClaudeUnusable) return 'unusable';
     if (err instanceof ClaudeDeclined) return 'declined';
     throw err;
   }
+}
+
+/** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any. Throws as `validOffer` and `drafted` do. */
+export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]?: unknown }, tried: Tried | null = null): Promise<Draft | Undrafted> {
+  const { logger } = context;
+  const valid = validOffer(logger, workspaceId, soldOffer, offer);
+  return drafted(context, workspaceId, (claude, signal, business) => draftSearch(claude, logger, signal, valid, business, tried));
+}
+
+/** Drafts the pain points a search's offer solves for its audience. Throws as `validOffer` and `drafted` do. */
+export async function painPointsFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof AimedOffer]?: unknown }): Promise<string[] | Undrafted> {
+  const { logger } = context;
+  const valid = validOffer(logger, workspaceId, aimedOffer, offer);
+  return drafted(context, workspaceId, (claude, signal, business) => draftPainPoints(claude, logger, signal, { ...valid, business }));
 }
 
 /**

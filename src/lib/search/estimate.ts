@@ -77,6 +77,8 @@ export function expectedFinds({ groups, days }: { groups: readonly GroupFound[];
 interface Asked {
   sells: string;
   offer: string;
+  audience: string;
+  painPoints: string;
   charges: string;
   minBudgets: string;
   phrases: string;
@@ -85,11 +87,12 @@ interface Asked {
   providers: readonly string[];
 }
 
-/** Whether two searches ask their engines for the same posts and score them against the same offer of the same kind, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+/** Whether two searches ask their engines for the same posts and score them against the same offer of the same kind, for the same audience and pain points, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
-  const lists = (search: Asked) => [...[search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
-  return one.sells === other.sells && one.charges === other.charges && one.offer.trim() === other.offer.trim() && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
+  const texts = ['sells', 'offer', 'audience', 'charges'] as const;
+  return texts.every(field => one[field].trim() === other[field].trim()) && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */
