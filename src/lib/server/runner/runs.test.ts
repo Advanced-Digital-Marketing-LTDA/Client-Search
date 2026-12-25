@@ -23,7 +23,7 @@ import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { SCORES_AT_A_TIME } from './scoring.js';
-import { deleteSearch, moveSearches, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
+import { deleteSearch, moveSearches, NoProviderKey, AUDIENCE_LIMIT, OFFER_LIMIT, PAIN_POINT_LIMITS, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
 let standIn: SearchStandIn;
@@ -69,6 +69,8 @@ const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   name: 'Pool leads',
   sells: 'service',
   offer: 'Custom pools in Austin, Texas',
+  audience: 'Homeowners',
+  painPoints: ['no builder calls back'],
   phrases: [newPhrase()],
   exclusions: ['for hire'],
   routes: [{ provider: 'perplexity', sites: ['reddit'] }],
@@ -182,6 +184,10 @@ describe('saveSearch', () => {
       [search({ name: ' ' }), /name/],
       [search({ offer: ' ' }), /offer/],
       [search({ offer: 'a'.repeat(OFFER_LIMIT + 1) }), /offer/],
+      [search({ audience: ' ' }), /audience/],
+      [search({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }), /audience/],
+      [search({ painPoints: [] }), /painPoints/],
+      [search({ painPoints: Array.from({ length: PAIN_POINT_LIMITS.points + 1 }, newPhrase) }), /painPoints/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'tavily', sites: ['reddit'] }] }), /no key is there for Tavily$/]
     ];
     for (const [input, reason] of refusals) {
@@ -1369,7 +1375,7 @@ describe('scoring in runs', () => {
     expect(await runOnce(runnerOf('hosted'), runId, now, logs)).toMatchObject({ status: 'done', finds: 1, error: null });
     const [call] = claude.received().slice(before);
     expect(call!.headers.authorization).toBe('Bearer claude-app');
-    expect(claudeRequest(call!)).toMatchObject({ context: { offer: 'Custom pools in Austin, Texas' }, input: { title: 'Need a pool', text: `Budget is $50,000 ${secret}` } });
+    expect(claudeRequest(call!)).toMatchObject({ context: { offer: 'Custom pools in Austin, Texas', audience: 'Homeowners', painPoints: ['no builder calls back'] }, input: { title: 'Need a pool', text: `Budget is $50,000 ${secret}` } });
     expect(await scoresOf(workspaceId)).toEqual([{ url, ...score }]);
     expect(await findsOf(workspaceId)).toMatchObject([{ url, snippet: null }]);
     expect(logs.raw()).not.toContain(secret);

@@ -19,6 +19,8 @@ const unpriced = { budgetAmount: null, budgetUnit: null };
 const brief: ScoringBrief = {
   sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
+  audience: 'Homeowners, ask dave@pools.com',
+  painPoints: ['calls to 512-555-0147 go unanswered'],
   charges: 'job',
   minBudgets: [],
   business: { industry: 'Pools', services: 'Gunite pools. Regards, John Smith', rates: '$150 an hour, call 512-555-0147', area: 'Austin', portfolio: ['https://pools.example/work'] },
@@ -42,6 +44,8 @@ describe('scorePost', () => {
     expect(asked.model).toBe('claude-haiku-5-5');
     expect(asked.context).toEqual({
       offer: 'I’m [name] ([email]). Custom pools in Austin',
+      audience: 'Homeowners, ask [email]',
+      painPoints: ['calls to [phone] go unanswered'],
       business: { industry: 'Pools', services: 'Gunite pools. Regards, [name]', rates: '$150 an hour, call [phone]', area: 'Austin' },
       phrases: ['need a pool builder'],
       examples: [
@@ -58,18 +62,29 @@ describe('scorePost', () => {
       return claudeRequest(standIn.received().at(-1)!).system;
     };
     const rules = {
-      product: ['how likely the writer is to buy', '"request" when the writer asks for a product', 'the writer is not looking for a product', '70 or more only when the writer looks for such a product', 'under 10 for people who sell or promote something themselves', 'needs what the offer says it does not do or serve', 'location: where the writer is'],
+      product: ['how likely the writer is to buy', '"request" when the writer asks for a product', 'the writer is not looking for a product', '85 or more only when the writer looks for such a product', '70 to 84 when the writer tells of that problem', 'would not be the one to buy', 'under 10 for people who sell or promote something themselves', 'needs what the offer says it does not do or serve', 'location: where the writer is'],
       service: ['how likely the writer is to hire', '"request" when the writer asks for someone to do the work', 'the writer is not looking to hire', '70 or more only when the writer wants to hire', 'under 10 for sellers and people looking for work', 'names a place the seller cannot serve', 'location: where the work is']
     };
     expect(await rulesMistold(toldFor, rules)).toEqual([]);
+  });
+
+  it.each(['service', 'product'] as const)('counts a writer in the audience who tells of a pain point, asking for nothing, for a %s', async sells => {
+    await scored(good, 1, { ...brief, sells });
+    expect(standIn.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringMatching(/they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points[^.]*even when they ask for nothing[^.]*would not be the one to pay[^.]*unless they sell[^]*by what they mean, not by their words[^]*only the site, app or place differs[^.]*give 50 to 69[^.]*take nothing off for it/)]);
+  });
+
+  it('scores for a search saved without an audience or pain points', async () => {
+    await scored(good, 1, { ...brief, audience: null, painPoints: null });
+    expect(standIn.received().slice(-1).map(call => claudeRequest(call).context)).toMatchObject([{ audience: null, painPoints: null }]);
   });
 
   it('takes the ends of the scale and a post that gives no place', async () => {
     for (const intent of [0, 100]) expect(await scored({ ...good, intent, location: null })).toEqual({ ...good, ...unpriced, intent, location: null });
   });
 
-  it.each([[100, 80], [60, 40], [20, 0], [19, 0], [0, 0]])('scores a post Claude gives %i that names no budget %i', async (intent, lowered) => {
-    expect(await scored({ ...good, intent, budget: null })).toEqual({ ...good, ...unpriced, intent: lowered, budget: null });
+  it.each([[100, 80], [60, 40], [20, 0], [19, 0], [0, 0]])('scores a post Claude gives %i that names no budget %i for a service, and leaves it for a product', async (intent, lowered) => {
+    const scoreFor = async (sells: OfferKind) => (await scored({ ...good, intent, budget: null }, 1, { ...brief, sells })).intent;
+    expect([await scoreFor('service'), await scoreFor('product')]).toEqual([lowered, intent]);
   });
 
   const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design' }, { amount: 700, unit: 'month' }] };

@@ -38,7 +38,7 @@ const settingsOf = (overrides: Partial<LiveSettings> = {}): LiveSettings => ({ e
 const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomWord()}`;
-const search = (phrase: string): NewSearch => ({ name: 'Deck leads', sells: 'service', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
+const search = (phrase: string): NewSearch => ({ name: 'Deck leads', sells: 'service', offer: 'Decks in Denver', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
 /** A workspace whose searches the free sources run for: one with a paid plan, or on the lifetime plan since `lifetimeAt`. */
 const newWorkspace = async (lifetimeAt: Date | null = null) => {
   const [{ id }] = (await db.insert(workspaces).values({ name: 'Live test', lifetimeAt }).returning({ id: workspaces.id })) as [{ id: string }];
@@ -290,7 +290,7 @@ describe('listenToBluesky', () => {
     await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
     answerScores(claude);
     expect(await db.select({ type: findScores.type, intent: findScores.intent }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ type: 'gig', intent: 64 }]);
-    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', business: null, phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
+    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', audience: 'Homeowners', painPoints: ['no builder calls back'], business: null, phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
     listening.stop.abort();
     await listening.done;
     expect(await savedCursor()).toBe(seq + 1);
