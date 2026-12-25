@@ -217,6 +217,15 @@ const failing =
     throw new Error(`${PROVIDERS[provider].name} search for workspace ${workspaceId} refused: ${reason}`);
   };
 
+/** How many finds have no words to check for the phrases to leave out. */
+const uncheckedIn = (finds: Iterable<Found>, exclusions: readonly string[]) => (exclusions.length > 0 ? [...finds].filter(find => checkedWords(find) === '').length : 0);
+
+/** Warns of results that could not be read, and of finds that could not be checked for the phrases to leave out. */
+function warnOfGaps(logger: Logger, skipped: number, unchecked: number): void {
+  if (skipped > 0) logger.warn({ skipped }, 'Search results left out');
+  if (unchecked > 0) logger.warn({ unchecked }, 'Search results not checked for phrases to leave out');
+}
+
 /** Runs a search that may be asked, on the key the workspace's plan uses, and returns each find once. */
 async function runSearch<Site extends string>(context: SearchContext, workspaceId: string, provider: SearchProviderId, scope: Scope<Site>): Promise<SearchOutcome<Site>> {
   const { logger } = context;
@@ -234,9 +243,7 @@ async function runSearch<Site extends string>(context: SearchContext, workspaceI
     throw err;
   }
   const { calls, finds, dropped, postsFetched } = await makeCalls(context, { workspaceId, provider, credentials: key.credentials, scope, window });
-  if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');
-  const unchecked = query.exclusions.length > 0 ? [...finds.values()].filter(find => checkedWords(find) === '').length : 0;
-  if (unchecked > 0) logger.warn({ workspaceId, provider, unchecked }, 'Search results not checked for phrases to leave out');
+  warnOfGaps(logger.child({ workspaceId, provider }), dropped.skipped, uncheckedIn(finds.values(), query.exclusions));
   const undated = [...finds.values()].filter(find => find.published === null).length;
   logger.debug({ workspaceId, provider, source: key.source, window, calls, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
   return { finds: [...finds.values()], calls, postsFetched };
