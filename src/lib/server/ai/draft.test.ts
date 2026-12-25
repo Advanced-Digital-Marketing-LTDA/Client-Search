@@ -5,6 +5,7 @@ import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-
 import type { Business } from '../business.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
 import { draftSearch, type Tried } from './draft.js';
+import { STANDARD_MODELS } from './models.js';
 
 let standIn: SearchStandIn;
 beforeAll(async () => {
@@ -17,7 +18,7 @@ const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
 const draft = (output: unknown, offer = 'Custom pools', tried: Tried | null = null, business: Business | null = null) => {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
   const { logger } = captureLogs();
-  return draftSearch(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, offer, business, tried);
+  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, offer, business, tried);
 };
 
 describe('draftSearch', () => {

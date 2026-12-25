@@ -1,14 +1,15 @@
-import Anthropic, { APIConnectionError, APIError } from '@anthropic-ai/sdk';
+import Anthropic, { APIConnectionError, APIConnectionTimeoutError, APIError } from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import type { Effort, ModelChoice } from './models.js';
 import type { ContactFree, Stripped } from './strip.js';
 
 /** Where Claude is called. Production uses this; tests point it at a local stand-in. */
 export const CLAUDE_ENDPOINT = 'https://api.anthropic.com';
 /** How long one call may take before it is sent again. */
 const CALL_TIMEOUT_MS = 60_000;
-/** How many more times a call is sent, after growing waits, when Claude is busy or cannot be reached. */
+/** How many more times a call at low effort is sent, after growing waits, when Claude is busy or cannot be reached. */
 export const CALL_RETRIES = 4;
 /** How many answers that cannot be used are taken for one task before it is given up. */
 export const ANSWER_TRIES = 3;
@@ -22,6 +23,12 @@ export class ClaudeLimited extends ClaudeUnavailable {}
 /** Claude turned the key down, or its account may not be used: no task works on it until that is put right. */
 export class ClaudeKeyRefused extends Error {}
 
+/** Claude took longer than a call may, so a lighter model or effort may work where this one does not. */
+export class ClaudeTooSlow extends ClaudeUnavailable {}
+
+/** The key's account has no such model: no task works on it with this model. */
+export class ClaudeModelRefused extends Error {}
+
 /** Claude did not do this one task: it refused it, turned the request down or gave no usable answer. Asking again would not help. */
 export class ClaudeDeclined extends Error {}
 
@@ -29,14 +36,26 @@ export class ClaudeDeclined extends Error {}
 const KEY_REFUSED = new Set<unknown>([401, 402, 403]);
 const REQUEST_REFUSED = new Set<unknown>([400, 413, 422]);
 
+/** What each effort allows a call: the tokens to think with on top of the task's own, and how many more times it is sent. Slower calls are sent again less, so one post never takes a job's whole lease. */
+const ALLOWED: Record<Effort, { thinking: number; retries: number }> = { low: { thinking: 2_000, retries: CALL_RETRIES }, medium: { thinking: 6_000, retries: 2 }, high: { thinking: 12_000, retries: 2 } };
+
+/** What a call asked and of which model, as its log lines tell it. */
+interface Asked extends ModelChoice {
+  task: string;
+}
+
+/** Claude on one key, with the model to ask and how hard it thinks. */
+export interface Claude extends ModelChoice {
+  client: Anthropic;
+}
+
 /** What a task may send Claude: every text in it has been through `forClaude`, or through `withoutContacts` where `Text` allows it. */
 export type Shareable<Text extends ContactFree = Stripped> = Text | number | boolean | null | readonly Shareable<Text>[] | { readonly [field: string]: Shareable<Text> };
 
 export interface ClaudeTask<T> {
   /** What the task is, as errors and logs name it. */
   name: string;
-  model: string;
-  effort: 'low' | 'medium' | 'high';
+  /** The most tokens the answer may take, next to what its effort allows for thinking. */
   maxTokens: number;
   instructions: string;
   /** What many calls in a row share, sent before the input so Claude can cache it. It may hold what a user wrote of their own business. */
@@ -68,19 +87,20 @@ export function claudeClient(logger: Logger, endpoint: string, apiKey: string): 
  * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
  * task, turned the request down or gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
  */
-export async function askClaude<T>(client: Anthropic, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
+export async function askClaude<T>(claude: Claude, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
   const format = zodOutputFormat(task.answer);
+  const asked: Asked = { task: task.name, model: claude.model, effort: claude.effort };
   for (let attempt = 1; ; attempt += 1) {
-    const message = await send(client, logger, signal, task, format);
+    const message = await send(claude, logger, signal, task, format);
     const { stop_reason: reason, usage } = message;
-    logger.debug({ task: task.name, model: message.model, reason, inputTokens: usage.input_tokens, cachedTokens: usage.cache_read_input_tokens, outputTokens: usage.output_tokens }, 'Claude answered');
+    logger.debug({ ...asked, reason, inputTokens: usage.input_tokens, cachedTokens: usage.cache_read_input_tokens, outputTokens: usage.output_tokens }, 'Claude answered');
     if (reason === 'refusal') {
-      logger.warn({ task: task.name, category: message.stop_details?.category }, 'Claude refused a task');
+      logger.warn({ ...asked, category: message.stop_details?.category }, 'Claude refused a task');
       throw new ClaudeDeclined(`Claude refused to do the task: ${task.name}`);
     }
     const answer = readAnswer(message, task.answer);
     if ('value' in answer) return answer.value;
-    logger.warn({ task: task.name, attempt, problem: answer.problem }, 'Claude’s answer cannot be used');
+    logger.warn({ ...asked, attempt, problem: answer.problem }, 'Claude’s answer cannot be used');
     if (attempt === ANSWER_TRIES) throw new ClaudeDeclined(`Claude gave no usable answer in ${ANSWER_TRIES} tries: ${task.name}`);
   }
 }
@@ -94,14 +114,15 @@ const messageShape = z.object({
 });
 
 /** The answer to one call, checked to be a message at all. */
-async function send<T>(client: Anthropic, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>, format: ReturnType<typeof zodOutputFormat>): Promise<Anthropic.Message> {
+async function send<T>({ client, model, effort }: Claude, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>, format: ReturnType<typeof zodOutputFormat>): Promise<Anthropic.Message> {
+  const asked: Asked = { task: task.name, model, effort };
   let message: Anthropic.Message;
   try {
     message = await client.messages.create(
       {
-        model: task.model,
-        max_tokens: task.maxTokens,
-        output_config: { effort: task.effort, format },
+        model,
+        max_tokens: task.maxTokens + ALLOWED[effort].thinking,
+        output_config: { effort, format },
         system: task.instructions,
         messages: [
           {
@@ -113,45 +134,51 @@ async function send<T>(client: Anthropic, logger: Logger, signal: AbortSignal, t
           }
         ]
       },
-      { signal }
+      { signal, maxRetries: ALLOWED[effort].retries }
     );
   } catch (err) {
-    throw failureOf(logger, task.name, err, signal);
+    throw failureOf(logger, asked, err, signal);
   }
   const shape = messageShape.safeParse(message);
   if (shape.success) return message;
-  throw notAMessage(logger, task.name, problemsOf(shape.error));
+  throw notAMessage(logger, asked, problemsOf(shape.error));
 }
 
 /** The error a failed call is told as, after logging it. */
-function failureOf(logger: Logger, task: string, err: unknown, signal: AbortSignal): unknown {
+function failureOf(logger: Logger, asked: Asked, err: unknown, signal: AbortSignal): unknown {
   // The parser's own error quotes what it could not read, so only the reason is kept.
-  if (err instanceof SyntaxError) return notAMessage(logger, task, 'not JSON');
+  if (err instanceof SyntaxError) return notAMessage(logger, asked, 'not JSON');
   if (signal.aborted) {
-    logger.warn({ task, err }, 'Claude call stopped');
+    logger.warn({ ...asked, err }, 'Claude call stopped');
     return err;
   }
   if (!(err instanceof APIError)) {
-    logger.error({ task, err }, 'Claude call broke');
+    logger.error({ ...asked, err }, 'Claude call broke');
     return err;
   }
   const { status, type, requestID } = err;
-  logger.warn({ task, status, type, requestId: requestID, err }, 'Claude call failed');
+  logger.warn({ ...asked, status, type, requestId: requestID, err }, 'Claude call failed');
+  if (REQUEST_REFUSED.has(status)) logger.error({ ...asked, status, type, requestId: requestID }, 'Claude turned a request down');
+  return kindOf(err, asked);
+}
+
+/** What a failure the API client reports means for the task. */
+function kindOf(err: APIError, { model }: Asked): Error {
+  if (err instanceof APIConnectionTimeoutError) return new ClaudeTooSlow('Claude took too long to answer', { cause: err });
   if (err instanceof APIConnectionError) return new ClaudeUnavailable('Claude could not be reached', { cause: err });
+  const { status, type } = err;
   const said = `Claude answered ${status}`;
+  // A 404 of another type is not Claude's own, such as a proxy's.
+  if (type === 'not_found_error') return new ClaudeModelRefused(`${said}: the key’s account has no ${model}`, { cause: err });
   if (KEY_REFUSED.has(status)) return new ClaudeKeyRefused(said, { cause: err });
   if (status === 429) return new ClaudeLimited(said, { cause: err });
-  if (REQUEST_REFUSED.has(status)) {
-    // Claude read the request and would not take it, which is a fault in what the app sent.
-    logger.error({ task, status, type, requestId: requestID }, 'Claude turned a request down');
-    return new ClaudeDeclined(said, { cause: err });
-  }
-  return new ClaudeUnavailable(said, { cause: err });
+  // Claude read the request and would not take it, so asking again would not help.
+  return REQUEST_REFUSED.has(status) ? new ClaudeDeclined(said, { cause: err }) : new ClaudeUnavailable(said, { cause: err });
 }
 
 /** What answered is not Claude, such as a proxy's error page. */
-function notAMessage(logger: Logger, task: string, problem: string): ClaudeUnavailable {
-  logger.warn({ task, problem }, 'Claude’s answer is not a message');
+function notAMessage(logger: Logger, asked: Asked, problem: string): ClaudeUnavailable {
+  logger.warn({ ...asked, problem }, 'Claude’s answer is not a message');
   return new ClaudeUnavailable(`Claude’s answer is not a message: ${problem}`);
 }
 

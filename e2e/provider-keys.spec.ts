@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { email, signInByLink } from './accounts.js';
 import { expect, test } from './fixtures.js';
+import { saveKey } from './keys.js';
 
 // The refused key answers 400.
 test.use({ allowedStatuses: [400] });
@@ -46,4 +47,27 @@ test('save a provider key, never see it again, replace it, then remove it', asyn
   await expect(perplexity.getByText('Off: no key saved.')).toBeVisible();
   await expect(perplexity.getByRole('button', { name: 'Remove Perplexity key' })).toHaveCount(0);
   await expect(brightData.getByText(/^On: key saved /)).toBeVisible();
+});
+
+test('pick a model and an effort for each kind of Claude’s work, and find them kept', async ({ page }) => {
+  await signInByLink(page, email('models'), 'new account');
+  await page.goto('/settings/keys');
+  await expect(page.getByText('Save your Claude key below, then pick its models here.')).toBeVisible();
+  await saveKey(page, 'Anthropic (Claude)');
+  const models = page.getByRole('region', { name: 'Claude’s models' });
+  const [reading, writing] = [models.getByRole('group', { name: 'Reading posts' }), models.getByRole('group', { name: 'Writing' })];
+  await expect(writing.getByLabel('Model')).toHaveValue('claude-sonnet-5-6');
+  await writing.getByLabel('Model').selectOption('Claude Haiku 5.5');
+  await reading.getByLabel('Effort').selectOption('Medium');
+  await models.getByRole('button', { name: 'Save Claude’s models' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved Claude’s models.');
+  const kept = async () => {
+    await expect(writing.getByLabel('Model')).toHaveValue('claude-haiku-5-5');
+    await expect(writing.getByLabel('Effort')).toHaveValue('low');
+    await expect(reading.getByLabel('Model')).toHaveValue('claude-haiku-5-5');
+    await expect(reading.getByLabel('Effort')).toHaveValue('medium');
+  };
+  await kept();
+  await page.reload();
+  await kept();
 });

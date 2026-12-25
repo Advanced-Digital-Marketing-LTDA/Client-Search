@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
+import { ClaudeKeyRefused, ClaudeLimited, ClaudeTooSlow, ClaudeUnavailable } from '../ai/claude.js';
+import { STANDARD_MODELS } from '../ai/models.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
 import { joinCommunities } from '../communities.js';
 import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
+import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
 import { whileHeld } from '../testing/locks.js';
@@ -33,7 +35,7 @@ const newSearch = async (workspaceId: string) =>
   (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
 const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -50,6 +52,7 @@ const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) 
 const callsOn = (recipient: Recipient, before: number) => claude.received().slice(before).filter(request => keyOf(request) === recipient.claudeKey).length;
 const keyOf = (request: Received) => String(request.headers.authorization).replace('Bearer ', '');
 const refusedKey = { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } };
+const noModel = { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } };
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const limitedKey = { ...down, status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
 const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind => {
@@ -60,8 +63,8 @@ const give = (recipient: Recipient, post: FoundPost, score: Score = PLAIN_SCORE)
 const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
 
 describe('scoreFound', () => {
-  it('scores each post for each workspace by its own search, on its own key', async () => {
-    const [pools, decks] = [await newRecipient({}, 'Custom pools'), await newRecipient({}, null)];
+  it('scores each post for each workspace by its own search, on its own key and with its own model', async () => {
+    const [pools, decks] = [await newRecipient({ scoredBy: { model: 'claude-sonnet-5-6', effort: 'medium' } }, 'Custom pools'), await newRecipient({}, null)];
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, intent: claudeRequest(request).context.offer === 'Custom pools' ? 90 : 10 }));
     await saveBusiness(db, captureLogs().logger, pools.workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] }, NOW);
     const posts = [newPost({ snippet: 'Call Dave at 512-555-0147' }), newPost({ title: null })];
@@ -78,6 +81,7 @@ describe('scoreFound', () => {
     expect(calls).toHaveLength(4);
     for (const call of calls) {
       const mine = keyOf(call) === pools.claudeKey;
+      expect(claudeRequest(call)).toMatchObject(mine ? { model: 'claude-sonnet-5-6', output_config: { effort: 'medium' } } : { model: 'claude-haiku-5-5', output_config: { effort: 'low' } });
       expect(claudeRequest(call).context).toEqual({ offer: mine ? 'Custom pools' : null, business: mine ? { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin' } : null, phrases: ['need a pool builder'], examples: [] });
     }
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
@@ -113,6 +117,7 @@ describe('scoreFound', () => {
 
   it.each([
     ['turns down', refusedKey, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
+    ['has no picked model for', noModel, 'noModel', 'Workspace left out: its Claude account does not have its picked model'],
     ['limits', limitedKey, 'limited', 'Workspace left out: Claude limits its own key']
   ] as const)('leaves out of a shared search a workspace whose own key Claude %s, logged once, and scores for the rest', async (_what, answer, reason, message) => {
     const [refused, fine] = [await newRecipient({ ownClaudeKey: true }), await newRecipient()];
@@ -121,11 +126,28 @@ describe('scoreFound', () => {
     const before = claude.received().length;
     const { done, logs } = run(posts, [refused, fine]);
     const scored = await done;
-    expect(scored).toMatchObject({ turnedDown: [], limited: [], [reason]: [refused.workspaceId], skipped: posts.length });
+    expect(scored).toMatchObject({ turnedDown: [], noModel: [], limited: [], tooSlow: [], [reason]: [refused.workspaceId], skipped: posts.length });
     expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual(posts.map(() => [fine.workspaceId]));
     expect(logs.lines().filter(line => line.msg === message)).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
     // Once a key is turned down, no further call is made on it.
     expect(callsOn(refused, before)).toBeLessThan(SCORING_AT_ONCE);
+  });
+
+  it('leaves out of a shared search a workspace whose picked model is too slow, without blaming its key, and scores for the rest', async () => {
+    const [slow, fine] = [await newRecipient({ ownClaudeKey: true, scoredBy: { model: 'claude-opus-5-6', effort: 'high' } }), await newRecipient()];
+    claude.respond(MESSAGES_PATH, request => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: keyOf(request) === slow.claudeKey ? TOO_SLOW_MS : 0 }));
+    const post = newPost();
+    const logs = captureLogs();
+    const scored = await impatient(() => run([post], [slow, fine], logs).done);
+    expect(scored).toMatchObject({ turnedDown: [], limited: [], tooSlow: [slow.workspaceId], skipped: 1 });
+    expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual([[fine.workspaceId]]);
+    expect(logs.lines().filter(line => String(line.msg).startsWith('Workspace left out'))).toEqual([expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude takes too long with its picked model', workspaceId: slow.workspaceId })]);
+  });
+
+  it('fails when Claude is too slow on the app’s key', async () => {
+    const recipient = await newRecipient({ scoredBy: { model: 'claude-haiku-5-5', effort: 'high' } });
+    claude.respond(MESSAGES_PATH, () => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: TOO_SLOW_MS }));
+    await impatient(() => expect(run([newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeTooSlow));
   });
 
   it.each([

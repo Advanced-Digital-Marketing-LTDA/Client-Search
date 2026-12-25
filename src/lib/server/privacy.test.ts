@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as fc from 'fast-check';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ClaudeModels } from './ai/models.js';
 import { saveDevice } from './alerts/devices.js';
 import { EMAIL_TOKEN_LIFETIME_MS, issueEmailToken, revokeEmailTokens } from './auth/email-tokens.js';
 import { resetPassword } from './auth/flows.js';
@@ -108,8 +109,11 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   const answered = single(await db.insert(communityPosts).values({ ...ordinary, workspaceId, communityId: pools }).returning({ id: communityPosts.id }));
   await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
   await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
-  await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
+  await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED }).where(eq(workspaces.id, workspaceId));
 }
+
+/** The models the workspace's owner picked. */
+const PICKED: ClaudeModels = { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-haiku-5-5', effort: 'low' } };
 
 /** Records messages that told both workspaces of the find on every channel, and returns when the first one's email and Telegram message were sent; its notification was at `used`. */
 async function told({ workspaceId, elsewhere, findId, used, now }: { workspaceId: string; elsewhere: string; findId: string; used: Date; now: Date }) {
@@ -189,7 +193,7 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           previewedAt: null,
-          stealthSince: used,
+          stealthSince: used, claudeModels: PICKED,
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],

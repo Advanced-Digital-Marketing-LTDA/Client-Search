@@ -13,6 +13,13 @@
   };
   /** A field's error, shown only on the provider whose form was sent. */
   const errorOf = (provider: string, field: string): string | undefined => (form?.values?.provider === provider ? form.errors?.[field] : undefined);
+  const typed = $derived<Record<string, string>>(form?.values ?? {});
+  const errors = $derived<Record<string, string>>(form?.errors ?? {});
+  /** The two kinds of work Claude does, with what each picks. */
+  const WORK = [
+    { id: 'reading', title: 'Reading posts', does: 'Scores your finds and picks ordinary posts to answer.' },
+    { id: 'writing', title: 'Writing', does: 'Drafts your searches and writes reply ideas.' }
+  ] as const;
 </script>
 
 {#snippet removeForm(provider: { id: string; name: string })}
@@ -20,6 +27,17 @@
     <input type="hidden" name="provider" value={provider.id} />
     <button class="danger" disabled={busy !== ''}>{busy === `remove-${provider.id}` ? 'Removing…' : `Remove ${provider.name} key`}</button>
   </form>
+{/snippet}
+
+{#snippet pick(field: string, work: string, label: string, names: Record<string, string>, picked: string)}
+  <label>
+    <span class="sr-only">{work}</span>
+    {label}
+    <select name={field} value={typed[field] ?? picked} aria-invalid={errors[field] ? 'true' : undefined} aria-describedby={errors[field] ? `${field}-error` : undefined}>
+      {#each Object.entries(names) as [id, name] (id)}<option value={id}>{name}</option>{/each}
+    </select>
+  </label>
+  {#if errors[field]}<p class="error" id="{field}-error">{errors[field]}</p>{/if}
 {/snippet}
 
 <svelte:head><title>Provider keys · ClientSearch</title></svelte:head>
@@ -40,6 +58,30 @@
     {#if form?.errors?.form}<p class="error" role="alert">{form.errors.form}</p>{/if}
     {#if form?.saved}<p class="success" role="status">Saved the {data.providers.find(row => row.id === form.saved)?.name} key.</p>{/if}
     {#if form?.removed}<p class="success" role="status">Removed the {data.providers.find(row => row.id === form.removed)?.name} key.</p>{/if}
+
+    {#if form?.models}<p class="success" role="status">Saved Claude’s models.</p>{/if}
+
+    {#if data.claude}
+      <section class="card stack" aria-labelledby="models-heading">
+        <h2 id="models-heading">Claude’s models</h2>
+        <p class="muted">Pick which model Claude uses on your key, and how hard it thinks. A bigger model or a higher effort costs more on your Anthropic account and takes longer.</p>
+        {#if data.providers.some(row => row.id === 'anthropic' && row.on)}
+        <form method="POST" action="?/models" {@attach track('models')}>
+          {#each WORK as { id, title, does } (id)}
+            <fieldset class="stack">
+              <legend>{title}</legend>
+              <p class="muted">{does}</p>
+              {@render pick(`${id}Model`, title, 'Model', data.claude.modelNames, data.claude[id].model)}
+              {@render pick(`${id}Effort`, title, 'Effort', data.claude.effortNames, data.claude[id].effort)}
+            </fieldset>
+          {/each}
+          <button disabled={busy !== ''}>{busy === 'models' ? 'Trying them on your key…' : 'Save Claude’s models'}</button>
+        </form>
+        {:else}
+          <p>Save your Claude key below, then pick its models here.</p>
+        {/if}
+      </section>
+    {/if}
 
     {#each ownKeys as provider (provider.id)}
       <section class="card stack" aria-labelledby="{provider.id}-heading">

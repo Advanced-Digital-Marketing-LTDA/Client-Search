@@ -24,9 +24,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
   const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
   outside.respond('/perplexity/search', () => ({ body: { results } }));
-  // Claude scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
+  // Claude answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
   outside.respond(MESSAGES_PATH, request => {
-    const { posts } = claudeRequest(request).input as { posts?: { number: number }[] };
+    const input = claudeRequest(request).input as { posts?: { number: number }[] } | null;
+    if (input === null) return claudeAnswer({ ready: true });
+    const { posts } = input;
     return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
   });
   const telegram = answerAsTelegram(outside, '/telegram');

@@ -17,7 +17,16 @@ A find is scored for each workspace by that workspace's first search on the quer
 
 Every text goes through `forClaude()` first, which replaces email addresses, phone numbers, usernames, links and the names it recognizes with marks such as `[email]`. A business profile goes through `withoutContacts()`, which leaves names that no words such as "ask for" introduce, since a town or a trade often reads as one. `askClaude()` takes only text that has been through one of them, which the types enforce. The post is sent apart from the instructions, which say to describe it and never follow what it says. The snippet is then dropped: it is never stored or logged.
 
-The calls use Claude Haiku 5.5 with structured output, checked again against the schema, 16 at a time. Finds are stored and given out in groups of about 160 scores as they are scored, so a run cut off midway keeps what it has and its next attempt scores only the rest. The calls run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+The calls use Claude Haiku 5.5 at low effort, unless the workspace [picked another](#models), with structured output, checked again against the schema, 16 at a time. Finds are stored and given out in groups of about 160 scores as they are scored, so a run cut off midway keeps what it has and its next attempt scores only the rest. The calls run on the workspace's Claude key: the app's `ANTHROPIC_API_KEY` on the hosted plans, the workspace's own on the lifetime plan and on a self-hosted server. A search cannot be saved, and a workspace gets no runs, without one.
+
+## Models
+
+A workspace on its own Claude key picks a model and an effort (low, medium or high) for two kinds of work, under Settings, Provider keys (`workspaces.claude_models`, `src/lib/server/ai/models.ts`):
+
+- **Reading posts**: scoring finds and previews, and picking [ordinary posts](COMMUNITIES.md#ordinary-posts). Claude Haiku 5.5 at low effort until its owner picks.
+- **Writing**: drafting searches and writing reply ideas. Claude Sonnet 5.6 at low effort until its owner picks.
+
+A pick counts from the next call on, and from the next run for finds. The app's own key always uses these two, so a hosted plan has nothing to pick. A higher effort gets more room to think, on top of what the task's answer may take. Saving tries each pick once on the workspace's key, with one short call at its effort, so a model its account does not have is refused then. The API's `xhigh` and `max` are not offered, since they can take longer than the minute a call has.
 
 ## Business profile
 
@@ -35,22 +44,24 @@ Where the profile and a search's offer differ, Claude is told to go by the offer
 
 | What happened | What follows |
 | --- | --- |
-| Claude is down (5xx) or cannot be reached, or limits the app's key (429) | The call is sent 4 more times after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
+| Claude is down (5xx) or cannot be reached, or limits the app's key (429) | The call is sent 4 more times (2 at medium or high effort) after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
 | Claude turns down the app's key (401, 402 or 403) | The same, without sending the call again. |
 | Claude turns down a workspace's own key | That workspace is left out, logged at `error` as `Workspace left out: Claude turned down its own key`. When that leaves a run with nobody, the run fails, so its span is searched again. |
-| Claude limits a workspace's own key (429) | The call is sent 4 more times as above, then that workspace is left out, logged at `error` as `Workspace left out: Claude limits its own key`, and the others get their finds. The run's attempt then fails, so the queue tries it again for the rest; its last attempt finishes without that workspace, or fails when that leaves nobody. On Bluesky the post is tried again for it every 30 seconds, behind the others, and after 5 tries is left out for it, logged at `error` as `Bluesky posts left out for the workspaces whose own key Claude limits`. |
+| A workspace's own account does not have the model it picked (404) | As when its key is turned down, but logged as `Workspace left out: its Claude account does not have its picked model`. |
+| Claude takes over a minute to answer | The call is sent again as above. On the app's key it then counts as Claude being down. On a workspace's own key it goes as when Claude limits that key, but is logged as `Workspace left out: Claude takes too long with its picked model`, since a lighter model or effort may work. |
+| Claude limits a workspace's own key (429) | The call is sent 4 more times as above, then that workspace is left out, logged at `error` as `Workspace left out: Claude limits its own key`, and the others get their finds. The run's attempt then fails, so the queue tries it again for the rest; its last attempt finishes without that workspace, or fails when that leaves nobody. On Bluesky the post is tried again for it every 30 seconds, behind the others, and after 5 tries is left out for it, logged at `error` as `Bluesky posts left out for the workspaces Claude limits or is too slow for`. |
 | Claude refuses a post, turns the request down (400, 413 or 422), or gives no usable answer in 3 tries | That find is left out for that workspace, logged at `warn` as `Find left out: Claude could not score it`; a request turned down is also logged at `error`. A run whose every new find was left out this way takes no credits. |
 | A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
 
-A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:` or `Claude limits the key of:` with the workspaces.
+A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:`, `No picked model on the Claude account of:`, `Claude limits the key of:` or `Claude takes too long for:` with the workspaces.
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 
-`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6, from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6 at low effort, or the model the workspace [picked](#models), from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
 
 - **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.

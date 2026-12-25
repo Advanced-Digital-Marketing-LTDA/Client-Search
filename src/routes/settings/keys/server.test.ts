@@ -1,20 +1,30 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as fc from 'fast-check';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ClaudeModelRefused, ClaudeTooSlow } from '#lib/server/ai/claude.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
+import { claudeProblem } from '#lib/server/claude-requests.js';
 import { memberships, providerKeys, workspaces } from '#lib/server/db/schema.js';
 import { resolveProviderKey, saveProviderKey } from '#lib/server/providers/keys.js';
 import { PROVIDER_IDS } from '#lib/server/providers/registry.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, TEST_APP_PERPLEXITY_KEY, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
 
 let app: WebApp;
+let claude: SearchStandIn;
 beforeAll(async () => {
-  app = await startWebApp();
+  claude = await startSearchStandIn();
+  app = await startWebApp({}, { claude: claude.origin });
 });
-afterAll(() => app.close());
+afterAll(async () => {
+  await app.close();
+  await claude.close();
+});
 
 type Run = (event: never) => unknown;
 const run = (action: Run, event: unknown) => outcomeOf(() => action(event as never));
@@ -150,7 +160,7 @@ describe('who may change provider keys', () => {
     await app.connection.db.delete(memberships).where(eq(memberships.userId, member.id));
     await app.connection.db.insert(memberships).values({ workspaceId: shared, userId: member.id, role: 'member' });
     await run(actions.save as Run, await post('save', owner, { provider: 'xai', apiKey: 'xai-owner' }));
-    expect(await pageOf(member)).toEqual({ data: { plan: null, providers: [] } });
+    expect(await pageOf(member)).toEqual({ data: { plan: null, claude: null, providers: [] } });
     const refused = { failure: { status: 403, data: { errors: { form: 'Only the workspace’s owner can change its provider keys.' }, values: { provider: 'xai' } } } };
     const notOwner = await logged(actions.save as Run, await post('save', member, { provider: 'xai', apiKey: 'xai-member' }));
     expect(notOwner.outcome).toEqual(refused);
@@ -167,5 +177,115 @@ describe('who may change provider keys', () => {
     expect(await savedRows(other)).toEqual([{ provider: 'tavily' }]);
     expect(await run(actions.save as Run, await post('save', user, { provider: 'tavily', apiKey: 'tvly-mine', workspace: randomUUID() }))).toEqual({ data: { saved: 'tavily' } });
     expect(await resolveProviderKey(app.connection.db, captureLogs().logger, settings, await workspaceIdOf(other), 'tavily')).toEqual({ source: 'workspace', credentials: { apiKey: 'tvly-other' } });
+  });
+});
+
+describe('Claude’s models, on the provider keys page', () => {
+  const standard = { reading: { model: 'claude-haiku-5-5', effort: 'low' }, writing: { model: 'claude-sonnet-5-6', effort: 'low' } };
+  const typed = { readingModel: 'claude-sonnet-5-6', readingEffort: 'medium', writingModel: 'claude-haiku-5-5', writingEffort: 'high' };
+  const picked = { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-haiku-5-5', effort: 'high' } };
+  const chosen = async (user: User) => {
+    const { claude } = ((await pageOf(user)) as { data: { claude: typeof standard | null } }).data;
+    return claude && { reading: claude.reading, writing: claude.writing };
+  };
+  /** An owner on the lifetime plan with a Claude key saved. */
+  const newOwner = async () => {
+    const user = await newUser();
+    await makeLifetime(user);
+    await saveProviderKey(app.connection.db, captureLogs().logger, TEST_PROVIDER_KEY_ENCRYPTION_KEY, await workspaceIdOf(user), 'anthropic', { apiKey: `claude-${user.id}` }, new Date());
+    return user;
+  };
+  beforeEach(() => claude.respond(MESSAGES_PATH, () => claudeAnswer({ ready: true })));
+  const save = async (user: User | undefined, form: Record<string, string>) => logged(actions.models as Run, await post('models', user, form));
+
+  it('are the standard ones until the owner picks, and then what they picked, for their own workspace only', async () => {
+    const [user, other] = [await newOwner(), await newOwner()];
+    expect(await chosen(user)).toEqual(standard);
+    const before = claude.received().length;
+    expect((await save(user, { ...typed, workspaceId: await workspaceIdOf(other) })).outcome).toEqual({ data: { models: true } });
+    expect([await chosen(user), await chosen(other)]).toEqual([picked, standard]);
+    const tried = claude.received().slice(before);
+    expect(tried.map(call => claudeRequest(call).model)).toEqual([typed.writingModel, typed.readingModel]);
+    expect(tried.map(call => call.headers.authorization)).toEqual(Array(2).fill(`Bearer claude-${user.id}`));
+    expect(tried.map(call => claudeRequest(call).output_config.effort)).toEqual([typed.writingEffort, typed.readingEffort]);
+    // The same pick for both is tried once, and one model at two efforts at each.
+    const triesOf = async (form: typeof typed) => {
+      const start = claude.received().length;
+      await save(user, form);
+      return claude.received().slice(start).map(call => claudeRequest(call).output_config.effort);
+    };
+    expect(await triesOf({ ...typed, writingModel: typed.readingModel, writingEffort: typed.readingEffort })).toEqual(['medium']);
+    expect(await triesOf({ ...typed, writingModel: typed.readingModel })).toEqual(['high', 'medium']);
+  });
+
+  const refusing = (status: number) => ({ status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: status === 404 ? 'not_found_error' : 'some_error', message: 'No' } } });
+  it.each([
+    ['whose account has no such model', 404, 400, { writingModel: 'Claude Haiku 5.5 did not answer on your Claude key. Pick another model.' }],
+    ['that may not be used with it', 400, 400, { writingModel: 'Claude Haiku 5.5 did not answer on your Claude key. Pick another model.' }],
+    ['that does not work', 401, 409, { form: 'Your Claude key does not work. Save it again in Provider keys.' }],
+    ['while Claude is down', 529, 503, { form: 'Claude is busy or down. Try again in a minute.' }]
+  ])('are not saved on a key %s, and what was picked stays in the form', async (_what, answered, status, errors) => {
+    const user = await newOwner();
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).model === typed.writingModel ? refusing(answered) : claudeAnswer({ ready: true })));
+    expect((await save(user, typed)).outcome).toEqual({ failure: { status, data: { errors, values: typed } } });
+    expect(await chosen(user)).toEqual(standard);
+  });
+
+  it('wait for a Claude key', async () => {
+    const user = await newUser();
+    await makeLifetime(user);
+    expect((await save(user, typed)).outcome).toMatchObject({ failure: { status: 409, data: { errors: { form: 'Save your Claude key in Provider keys first.' } } } });
+    expect(await chosen(user)).toEqual(standard);
+  });
+
+  it('keep any model and effort offered, for each kind of work, and nothing else', async () => {
+    const user = await newOwner();
+    const choice = fc.record({ model: fc.constantFrom('claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'), effort: fc.constantFrom('low', 'medium', 'high') });
+    const form = (reading: { model: string; effort: string }, writing: { model: string; effort: string }) => ({ readingModel: reading.model, readingEffort: reading.effort, writingModel: writing.model, writingEffort: writing.effort });
+    await fc.assert(
+      fc.asyncProperty(choice, choice, fc.constantFrom('readingModel', 'readingEffort', 'writingModel', 'writingEffort'), fc.constantFrom('', 'xhigh', 'claude-opus-4-1', 'toString'), async (reading, writing, field, wrong) => {
+        expect((await save(user, form(reading, writing))).outcome).toEqual({ data: { models: true } });
+        expect((await save(user, { ...form(writing, reading), [field]: wrong })).outcome).toMatchObject({ failure: { status: 400, data: { errors: { [field]: expect.any(String) } } } });
+        expect(await chosen(user)).toEqual({ reading, writing });
+      }),
+      { numRuns: 15 }
+    );
+  });
+
+  it('are not for a hosted plan to pick, whose AI runs on the app’s key', async () => {
+    const user = await newUser();
+    expect(await chosen(user)).toBeNull();
+    const { outcome, warnings } = await save(user, typed);
+    expect(outcome).toEqual({ failure: { status: 409, data: { errors: { form: 'Claude runs on ClientSearch’s own key on your plan, so there is no model to pick.' }, values: {} } } });
+    expect(warnings).toMatchObject([refusal('the plan runs on the app’s key', { userId: user.id, workspaceId: await workspaceIdOf(user) })]);
+    await makeLifetime(user);
+    expect(await chosen(user)).toEqual(standard);
+  });
+
+  it.each([
+    ['a model', 'readingModel', 'gpt-5', 'Pick a model from the list.'],
+    ['an effort', 'writingEffort', 'max', 'Pick an effort from the list.']
+  ])('refuse %s that is not offered, and change nothing', async (_what, field, value, message) => {
+    const user = await newOwner();
+    const { outcome } = await save(user, { ...typed, [field]: value });
+    expect(outcome).toMatchObject({ failure: { status: 400, data: { errors: { [field]: message } } } });
+    expect(await chosen(user)).toEqual(standard);
+  });
+
+  it('are not for a member who owns no workspace, or a visitor, to pick', async () => {
+    const member = await newUser();
+    await app.connection.db.update(memberships).set({ role: 'member' }).where(eq(memberships.userId, member.id));
+    expect((await save(member, typed)).outcome).toMatchObject({ failure: { status: 403, data: { errors: { form: 'Only the workspace’s owner can pick its models.' } } } });
+    await expect(run(actions.models as Run, await post('models', undefined, typed))).rejects.toThrow(SIGNED_OUT);
+  });
+
+  it('are what an owner is told to change when their pick is too slow or gone from their account, and nobody on the app’s key is', () => {
+    const { logger } = captureLogs();
+    const workspace = { id: randomUUID(), name: 'Pools', lifetime: true, previewed: false, stealth: false };
+    const [slow, gone] = [new ClaudeTooSlow('slow'), new ClaudeModelRefused('gone')];
+    expect(claudeProblem(logger, slow, workspace, 'Try again.')).toEqual({ status: 503, message: 'Claude took too long. Try again. A lower effort or a lighter model, picked in Provider keys, answers sooner.' });
+    expect(claudeProblem(logger, gone, workspace, 'Try again.')).toEqual({ status: 409, message: 'Your Claude account does not have the model you picked. Pick another in Provider keys.' });
+    expect(claudeProblem(logger, slow, { ...workspace, lifetime: false }, 'Try again.')).toEqual({ status: 503, message: 'Claude is busy or down. Try again.' });
+    expect(() => claudeProblem(logger, gone, { ...workspace, lifetime: false }, 'Try again.')).toThrow(gone);
   });
 });

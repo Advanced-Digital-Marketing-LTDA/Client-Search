@@ -1,9 +1,8 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
-import { askClaude, ClaudeDeclined } from './claude.js';
+import { askClaude, ClaudeDeclined, type Claude } from './claude.js';
 import type { PostText } from './score.js';
 import { forClaude, withoutContacts } from './strip.js';
 
@@ -60,11 +59,9 @@ function usable<P extends PostText>(logger: Logger, answered: z.infer<typeof pic
 }
 
 /** Has Claude pick the posts someone can answer without selling, each with a summary of it. A pick that names no post, or one it picked before, or whose summary is empty or too long, is skipped and counted in the logs. Throws as `askClaude` does, and a ClaudeDeclined when none of its picks can be used. */
-export async function pickOrdinary<P extends PostText>(client: Anthropic, logger: Logger, signal: AbortSignal, { community, topic, business, posts }: TakingPart<P>): Promise<{ post: P; summary: string }[]> {
-  const answer = await askClaude(client, logger, signal, {
+export async function pickOrdinary<P extends PostText>(claude: Claude, logger: Logger, signal: AbortSignal, { community, topic, business, posts }: TakingPart<P>): Promise<{ post: P; summary: string }[]> {
+  const answer = await askClaude(claude, logger, signal, {
     name: 'pick ordinary posts',
-    model: 'claude-haiku-5-5',
-    effort: 'low',
     maxTokens: 8_000,
     instructions: INSTRUCTIONS,
     context: { community: withoutContacts(community), topic: withoutContacts(topic), business: sharedBusiness(business, ['industry', 'services', 'area']) },

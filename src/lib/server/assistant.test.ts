@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ANSWER_TRIES, ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { REPLY_LIMIT } from './ai/reply.js';
+import { saveModels } from './ai/models.js';
 import { ASSISTANT_TIMEOUT_MS, draftFor, dropLostReplies, REPLY_LOST_MS, replyIdea, type AssistantContext, type ReplyIdea } from './assistant.js';
 import { saveBusiness } from './business.js';
 import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
@@ -117,6 +118,30 @@ describe('replyIdea', () => {
       expect(claudeRequest(claude.received().at(-1)!).context.business).toEqual(expected);
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Business profile read', workspaceId, found: true }));
     }
+  });
+
+  it('writes and drafts with the model and effort its workspace chose for its own key, and with the standard ones until it chooses and on the app’s key', async () => {
+    const { workspaceId } = await scoredFind();
+    const other = (await newWorkspace(db)).id;
+    for (const id of [workspaceId, other]) await saveProviderKey(db, captureLogs().logger, sealKey, id, 'anthropic', { apiKey: 'claude-own' }, NOW);
+    /** The models a reply idea and a draft are asked of, on the app's key or the workspace's own. */
+    const asked = async (id: string, mode: KeySettings['mode']) => {
+      const { findId } = await scoredFind(5, { workspaceId: id });
+      const before = claude.received().length;
+      answerReply();
+      await replyIdea(contextOf({ keys: keysOf(mode) }), id, findId);
+      claude.answer(MESSAGES_PATH, claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `need pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] }));
+      await draftFor(contextOf({ keys: keysOf(mode) }), id, 'Custom pools');
+      return claude.received().slice(before).map(call => [claudeRequest(call).model, claudeRequest(call).output_config.effort]);
+    };
+    const [standard, chosen] = [['claude-sonnet-5-6', 'low'], ['claude-opus-5-6', 'high']];
+    expect(await asked(workspaceId, 'self-hosted')).toEqual([standard, standard]);
+    await saveModels(db, captureLogs().logger, workspaceId, { reading: { model: 'claude-haiku-5-5', effort: 'medium' }, writing: { model: 'claude-opus-5-6', effort: 'high' } });
+    expect(await asked(workspaceId, 'self-hosted')).toEqual([chosen, chosen]);
+    expect(await asked(workspaceId, 'hosted')).toEqual([standard, standard]);
+    expect(await asked(other, 'self-hosted')).toEqual([standard, standard]);
+    await db.update(workspaces).set({ lifetimeAt: NOW }).where(eq(workspaces.id, workspaceId));
+    expect(await asked(workspaceId, 'hosted')).toEqual([chosen, chosen]);
   });
 
   it('refuses to wait for Claude for as long as a reply counts as lost', async () => {

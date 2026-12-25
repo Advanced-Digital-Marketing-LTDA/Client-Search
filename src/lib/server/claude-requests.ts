@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
-import { ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeKeyRefused, ClaudeModelRefused, ClaudeTooSlow, ClaudeUnavailable } from './ai/claude.js';
 import { appServices } from './app.js';
 import { ASSISTANT_TIMEOUT_MS, type AssistantContext } from './assistant.js';
 import { webDatabase } from './db/web.js';
@@ -29,14 +29,21 @@ export function stoppedMessage(err: SearchStopped, workspace: OwnedWorkspace, un
   return err.keyRefused ? `${stopped} Check your ${err.provider} key in Provider keys, or try again in a minute.` : `${stopped} Try again in a minute.`;
 }
 
-/** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
-export function claudeProblem(logger: Logger, err: unknown, workspace: OwnedWorkspace, whenDown: string): { status: number; message: string } {
-  const told = (status: number, message: string) => {
-    logger.debug({ workspaceId: workspace.id, status }, 'User told why Claude gave nothing');
-    return { status, message };
-  };
-  if (err instanceof ClaudeUnavailable) return told(503, `Claude is busy or down. ${whenDown}`);
+type Told = { status: number; message: string };
+
+/** What an owner whose workspace runs on its own Claude key can do about a failed ask, or null when it is not about their key or what they picked for it. */
+function ownKeyProblem(err: unknown, whenDown: string): Told | null {
+  if (err instanceof ClaudeTooSlow) return { status: 503, message: `Claude took too long. ${whenDown} A lower effort or a lighter model, picked in Provider keys, answers sooner.` };
+  if (err instanceof ClaudeModelRefused) return { status: 409, message: 'Your Claude account does not have the model you picked. Pick another in Provider keys.' };
   const badKey = err instanceof ClaudeKeyRefused || err instanceof UnreadableKey;
-  if (badKey && !takesCredits(appServices().keys, workspace)) return told(409, 'Your Claude key does not work. Save it again in Provider keys.');
-  throw err;
+  return badKey ? { status: 409, message: 'Your Claude key does not work. Save it again in Provider keys.' } : null;
+}
+
+/** What the user can do about a failed ask of Claude, whose error has been logged; any error they can do nothing about is thrown on. */
+export function claudeProblem(logger: Logger, err: unknown, workspace: OwnedWorkspace, whenDown: string): Told {
+  const own = takesCredits(appServices().keys, workspace) ? null : ownKeyProblem(err, whenDown);
+  const told = own ?? (err instanceof ClaudeUnavailable ? { status: 503, message: `Claude is busy or down. ${whenDown}` } : null);
+  if (told === null) throw err;
+  logger.debug({ workspaceId: workspace.id, status: told.status }, 'User told why Claude gave nothing');
+  return told;
 }

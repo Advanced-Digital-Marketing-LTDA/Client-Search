@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { PROVIDER_IDS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import { FIND_TYPES } from '../ai/find-types.js';
+import type { ClaudeModels } from '../ai/models.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { SiteId } from '../../search/sites.js';
@@ -24,7 +25,9 @@ export const workspaces = pgTable('workspaces', {
   /** When the workspace got its free preview of a search on the app's keys. */
   previewedAt: timestamp('previewed_at', { withTimezone: true }),
   /** When its owner turned stealth mode on, which holds sales replies in a community back until they took part in it; null while it is off. */
-  stealthSince: timestamp('stealth_since', { withTimezone: true })
+  stealthSince: timestamp('stealth_since', { withTimezone: true }),
+  /** The Claude models its owner picked for its own key; null until they pick. */
+  claudeModels: jsonb('claude_models').$type<ClaudeModels>()
 });
 
 /** The most ordinary interactions a user can ask of themselves before each sales reply in a community. */

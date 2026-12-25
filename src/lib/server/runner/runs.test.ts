@@ -14,8 +14,10 @@ import { appConnection } from '../testing/database.js';
 import { NO_EMAILS } from '../testing/alerts.js';
 import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
+import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
+import { saveModels, STANDARD_MODELS, type ModelChoice } from '../ai/models.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
@@ -1235,6 +1237,24 @@ describe('free sources', () => {
     expect(await recipients('self-hosted')).toHaveLength(5);
   });
 
+  it('scores with the model a workspace picked on its own key, on the lifetime plan too, and with the standard one on the app’s', async () => {
+    const saved = nextNow();
+    const [picked, standard, lifetime] = [await newWorkspace(), await newWorkspace(), await newWorkspace(saved)];
+    const phrase = newPhrase();
+    const ids = [];
+    for (const workspaceId of [picked, standard, lifetime]) {
+      await givePlan(db, workspaceId);
+      await saveOwnKey(workspaceId);
+      ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    }
+    const [opus, haiku]: ModelChoice[] = [{ model: 'claude-opus-5-6', effort: 'medium' }, { model: 'claude-haiku-5-5', effort: 'low' }];
+    for (const workspaceId of [picked, lifetime]) await saveModels(db, captureLogs().logger, workspaceId, { reading: opus!, writing: { model: 'claude-fable-5-2', effort: 'high' } });
+    const query = await freeQuery(ids[0]!, 'hackernews');
+    const scoredBy = async (mode: KeySettings['mode']) => new Map((await recipientsOf(db, captureLogs().logger, keysOf(mode), query, null)).map(recipient => [recipient.workspaceId, recipient.scoredBy]));
+    expect(await scoredBy('self-hosted')).toEqual(new Map([[picked, opus], [standard, haiku], [lifetime, opus]]));
+    expect(await scoredBy('hosted')).toEqual(new Map([[picked, haiku], [standard, haiku], [lifetime, opus]]));
+  });
+
   it('fails a free run when its source fails as a whole, leaving its span to the next run, and takes no credits', async () => {
     const saved = nextNow();
     const workspaceId = await newWorkspace();
@@ -1446,7 +1466,7 @@ describe('scoring in runs', () => {
     limit();
     const id = String(Date.now());
     finding(id, first);
-    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Claude limits the key of 1 of the 2 workspaces the run is for');
+    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Of the 2 workspaces the run is for, Claude limits the key of 1 and takes too long for 0');
     expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
     answerScores(claude);
     finding(id, first);
@@ -1465,6 +1485,33 @@ describe('scoring in runs', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude limits its own key', workspaceId: limited }));
   });
 
+  it('tries a run again for a workspace whose picked model is too slow, and leaves it out only on the last attempt, by name', async () => {
+    const saved = nextNow();
+    const phrase = newPhrase();
+    const [hosted, slow] = [await newWorkspace(), await newWorkspace(saved)];
+    await givePlan(db, hosted);
+    await saveOwnKey(slow);
+    await db.update(workspaces).set({ claudeModels: { ...STANDARD_MODELS, reading: { model: 'claude-opus-5-6', effort: 'high' } } }).where(eq(workspaces.id, slow));
+    const ids = [];
+    for (const workspaceId of [hosted, slow]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, ids));
+    const query = (await freeQueriesOf(ids[0]!)).find(each => each.provider === 'hackernews')!;
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), query.nextRunAt);
+    const runId = (await runsOf(query.id)).at(-1)!.id;
+    claude.respond(MESSAGES_PATH, request => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: request.headers.authorization === `Bearer claude-${slow}` ? TOO_SLOW_MS : 0 }));
+    const id = String(Date.now());
+    const attempt = (n: number) => {
+      standIn.answer(HN_PATH, hackerNewsAnswer([story(id, new Date(query.nextRunAt.getTime() - 60_000), `Ask HN: ${phrase}`)]));
+      standIn.answer(HN_PATH, hackerNewsAnswer([]));
+      return impatient(() => runQuery(db, runnerOf('hosted'), { runId }, { job: { ...jobOf(query.nextRunAt), attempt: n }, logger: captureLogs().logger, now: query.nextRunAt, signal: new AbortController().signal }));
+    };
+    await expect(attempt(1)).rejects.toThrow('Of the 2 workspaces the run is for, Claude limits the key of 0 and takes too long for 1');
+    await attempt(RUN_ATTEMPTS);
+    answerScores(claude);
+    expect((await runsOf(query.id)).find(run => run.id === runId)).toMatchObject({ status: 'done', error: expect.stringMatching(new RegExp(`; Claude takes too long for: ${slow}$`)) });
+    expect([await findsOf(hosted), await findsOf(slow)].map(list => list.length)).toEqual([1, 0]);
+  });
+
   it('charges nothing for a run whose every find Claude left unscored', async () => {
     const { now, workspaceId, runId } = await queued();
     standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
@@ -1474,7 +1521,10 @@ describe('scoring in runs', () => {
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls: 1, credits: 0 }]);
   });
 
-  it('fails a run when Claude turns down the key of everyone it is for, so its span is searched again', async () => {
+  it.each([
+    ['turns down the key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }],
+    ['has no such model for the account', { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } }]
+  ])('fails a run when Claude %s of everyone it is for, so its span is searched again', async (_what, answer) => {
     const saved = nextNow();
     const workspaceId = await newWorkspace(saved);
     await saveOwnKey(workspaceId);
@@ -1486,8 +1536,8 @@ describe('scoring in runs', () => {
     const [run] = await runsOf(query!.id);
     const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
     standIn.answer(pathOf('perplexity'), perplexityAnswer(url));
-    claude.answer(MESSAGES_PATH, { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } });
-    await expect(runOnce(runnerOf('hosted'), run!.id, due)).rejects.toThrow('Claude turned down the key of every workspace the run is for');
+    claude.answer(MESSAGES_PATH, answer);
+    await expect(runOnce(runnerOf('hosted'), run!.id, due)).rejects.toThrow('Claude turned down the key or the picked model of every workspace the run is for');
     expect(await findsOf(workspaceId)).toEqual([]);
     expect((await db.select().from(queries).where(eq(queries.id, query!.id)))[0]!.coveredUntil).toEqual(saved);
     standIn.answer(pathOf('perplexity'), perplexityAnswer(url));

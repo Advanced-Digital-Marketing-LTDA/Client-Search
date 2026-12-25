@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { finds, findScores, searches, streamCursors, workspaceFinds, workspaces } from '../db/schema.js';
+import { STANDARD_MODELS } from '../ai/models.js';
 import { saveProviderKey, type KeySettings } from '../providers/keys.js';
 import { MAX_PENDING, MAX_UNREADABLE } from '../sources/jetstream.js';
 import { appConnection, ownerConnection } from '../testing/database.js';
@@ -9,6 +10,7 @@ import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE }
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { JETSTREAM_COMMIT, jetstreamPost, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
 import { givePlan, randomWord } from '../testing/finds.js';
+import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { BLUESKY_STREAM, listenToBluesky, type LiveSettings } from './live.js';
@@ -49,6 +51,11 @@ const saveOwnKeys = async (workspaceId: string) => {
 };
 /** Has Claude take no more calls on the workspace's own key for now, and answer on every other. */
 const limitKeyOf = (workspaceId: string) => claude.respond(MESSAGES_PATH, request => (request.headers.authorization === `Bearer own-${workspaceId}` ? { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } } : claudeAnswer(PLAIN_SCORE)));
+/** Has Claude answer too late on the workspace's own key, with a picked effort that is sent again few times, and in time on every other. */
+const slowFor = async (workspaceId: string) => {
+  await db.update(workspaces).set({ claudeModels: { ...STANDARD_MODELS, reading: { model: 'claude-opus-5-6', effort: 'high' } } }).where(eq(workspaces.id, workspaceId));
+  claude.respond(MESSAGES_PATH, request => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: request.headers.authorization === `Bearer own-${workspaceId}` ? TOO_SLOW_MS : 0 }));
+};
 const findsOf = (workspaceId: string) =>
   db
     .select({ url: finds.url, title: finds.title, site: finds.site, publishedAt: finds.publishedAt, searchId: workspaceFinds.searchId })
@@ -260,7 +267,8 @@ describe('listenToBluesky', () => {
 
   it.each([
     ['is down', { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }],
-    ['turns down the app’s key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }]
+    ['turns down the app’s key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }],
+    ['has no such model for the app’s key', { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } }]
   ])('keeps a post waiting while Claude %s, however long, its place before it, and gives it with its score once Claude answers', async (_what, away) => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
@@ -311,25 +319,28 @@ describe('listenToBluesky', () => {
     expect(await savedCursor()).toBe(seq + 1);
   });
 
-  it('leaves a post out, logged, for a workspace whose own key Claude limits again and again', async () => {
+  it.each([
+    ['whose own key Claude limits again and again', limitKeyOf, 'limited', 3],
+    ['Claude is too slow for', slowFor, 'tooSlow', 1]
+  ] as const)('leaves a post out, logged, for a workspace %s', async (_which, hinder, reason, tries) => impatient(async () => {
     const [rest, limited] = [await newWorkspace(), await newWorkspace(SAVED_AT)];
     const phrase = newPhrase();
     await saveOwnKeys(limited);
     for (const workspaceId of [rest, limited]) await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const seq = 9_500_000 + Math.floor(Math.random() * 1_000_000);
-    limitKeyOf(limited);
-    const listening = listen(settingsOf({ giveUpAfter: 3 }));
+    await hinder(limited);
+    const listening = listen(settingsOf({ giveUpAfter: tries }));
     const connection = await standIn.connection();
     connection.send(jetstreamPost(seq, {}, phrase));
-    const leftOut = () => listening.logs.lines().filter(line => line.msg === 'Bluesky posts left out for the workspaces whose own key Claude limits');
+    const leftOut = () => listening.logs.lines().filter(line => line.msg === 'Bluesky posts left out for the workspaces Claude limits or is too slow for');
     await expect.poll(leftOut, { timeout: 5_000 }).toHaveLength(1);
-    expect(leftOut()[0]).toMatchObject({ level: 50, limited: [limited], uris: [expect.stringMatching(new RegExp(`/3msx${seq}$`))], tries: 3 });
+    expect(leftOut()[0]).toMatchObject({ level: 50, limited: [], tooSlow: [], [reason]: [limited], uris: [expect.stringMatching(new RegExp(`/3msx${seq}$`))], tries });
     listening.stop.abort();
     await listening.done;
     answerScores(claude);
     expect([await findsOf(rest), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
     expect(await savedCursor()).toBe(seq);
-  });
+  }));
 
   it('reads on while Claude takes its time, however many posts come', async () => {
     const workspaceId = await newWorkspace();

@@ -281,6 +281,13 @@
       "when": 1798131450935,
       "tag": "0039_settings_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798227393790,
+      "tag": "0040_claude_models",
+      "breakpoints": true
     }
   ]
 }

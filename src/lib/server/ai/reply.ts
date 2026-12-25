@@ -1,9 +1,8 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
-import { askClaude } from './claude.js';
+import { askClaude, type Claude } from './claude.js';
 import type { Score } from './score.js';
 import { forClaude } from './strip.js';
 
@@ -43,11 +42,9 @@ export interface RepliedTo extends Pick<Score, 'type' | 'summary' | 'location' |
 const share = (text: string | null) => (text === null ? null : forClaude(text));
 
 /** Writes a reply idea to a find. Every text is stripped of contact details and names before it is sent. */
-export async function writeReply(client: Anthropic, logger: Logger, signal: AbortSignal, offer: string | null, business: Business | null, find: RepliedTo): Promise<string> {
-  const { reply: text } = await askClaude(client, logger, signal, {
+export async function writeReply(claude: Claude, logger: Logger, signal: AbortSignal, offer: string | null, business: Business | null, find: RepliedTo): Promise<string> {
+  const { reply: text } = await askClaude(claude, logger, signal, {
     name: 'write a reply idea',
-    model: 'claude-sonnet-5-6',
-    effort: 'low',
     maxTokens: 4_000,
     instructions: INSTRUCTIONS,
     context: { offer: share(offer), business: sharedBusiness(business, ['industry', 'services', 'area', 'hasPastWork']) },
