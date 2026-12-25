@@ -15,7 +15,8 @@ function decodeBase32(text: string): Buffer {
 
 /** Signs up with the shared password and waits for the answer, so the next navigation cannot cut off the form post. */
 async function signUp(page: Page, address: string) {
-  await page.goto('/signup');
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Create your account' }).click();
   await page.getByLabel('Email').fill(address);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).click();
@@ -69,7 +70,17 @@ test('sign up with a password, confirm the email, sign in and out', async ({ pag
   await expect(page.getByText('No searches yet.')).toBeVisible();
   const cookie = (await page.context().cookies()).find(entry => entry.name === 'session');
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax' });
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Open ClientSearch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /^(Create your account|Sign in)$/ })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open ClientSearch' }).click();
+  await expect(page).toHaveURL(/\/app$/);
   await signOut(page);
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open ClientSearch' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(/\/signin$/);
   await page.goto('/app');
   await expect(page).toHaveURL(/\/signin\?next=%2Fapp$/);
 });
