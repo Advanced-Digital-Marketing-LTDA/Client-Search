@@ -46,11 +46,18 @@
   let sent = $state<'draft' | 'draftPainPoints' | 'preview' | 'save'>('save');
   let phrasesBox: HTMLTextAreaElement;
   let painPointsBox: HTMLTextAreaElement;
-  // Sending the form turned its fields off, which took the focus from the button; what was drafted is what comes next.
+  /** The draft button that was pressed last. */
+  let drafter: HTMLButtonElement | undefined;
+  const pressDraft = (what: 'draft' | 'draftPainPoints') => ({ currentTarget }: { currentTarget: HTMLButtonElement }) => {
+    sent = what;
+    drafter = currentTarget;
+  };
+  // Sending the form turned its fields off, which took the focus from the button. What was drafted comes next, or the first field to change, or the button to try again.
   $effect(() => {
     if (busy) return;
     if (form?.drafted === 'phrases' && sent === 'draft') phrasesBox.focus();
     if (form?.drafted === 'pain points' && sent === 'draftPainPoints') painPointsBox.focus();
+    if (form?.errors && (sent === 'draft' || sent === 'draftPainPoints')) (drafter?.form?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? drafter)?.focus();
   });
   const errors = $derived(form?.errors ?? {});
   const phraseList = $derived(phrasesIn(phrases));
@@ -127,7 +134,7 @@
     {@render errorOf('audience')}
     {#if builder.claudeOn}
       <p class="muted">Claude can draft the pain points from what you sell and who it is for. Its draft replaces the list.</p>
-      <div><button formaction="?/painPoints" formnovalidate disabled={busy} onclick={() => (sent = 'draftPainPoints')}>{busy && sent === 'draftPainPoints' ? 'Drafting…' : 'Draft pain points'}</button></div>
+      <div><button formaction="?/painPoints" formnovalidate disabled={busy} onclick={pressDraft('draftPainPoints')}>{busy && sent === 'draftPainPoints' ? 'Drafting…' : 'Draft pain points'}</button></div>
     {/if}
     {@render alertOf('draftPainPoints')}
     {@render brokenAfter('draftPainPoints')}
@@ -151,7 +158,7 @@
     <legend>2. Review buyer phrases</legend>
     {#if builder.claudeOn}
       <p class="muted">Claude can draft them from all of step 1. Its draft replaces both lists.</p>
-      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases'}</button></div>
+      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={pressDraft('draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases'}</button></div>
     {/if}
     {@render alertOf('draft')}
     {@render brokenAfter('draft')}

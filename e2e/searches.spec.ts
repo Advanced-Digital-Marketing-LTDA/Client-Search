@@ -88,6 +88,7 @@ test.describe('a draft of the pain points', () => {
     await page.getByLabel('What you sell and where').fill('Custom pools');
     await page.getByRole('button', { name: 'Draft pain points' }).click();
     await expect(page.getByText('Say whose posts count.')).toBeVisible();
+    await expect(page.getByLabel('Who it is for')).toBeFocused();
     await page.getByLabel('Who it is for').fill('Homeowners');
     await page.getByRole('button', { name: 'Draft pain points' }).click();
     await expect(pains).toHaveValue(PAIN_POINTS.join('\n'));
@@ -96,6 +97,7 @@ test.describe('a draft of the pain points', () => {
     await page.getByRole('button', { name: 'Draft pain points' }).click();
     // No field is wrong, so the page says only what Claude did.
     await expect(page.getByRole('alert')).toHaveText([/^Claude could not draft pain points for this offer\./]);
+    await expect(page.getByRole('button', { name: 'Draft pain points' })).toBeFocused();
     await page.getByLabel('What you sell and where').fill('Custom pools');
     await expect(phrases).toHaveValue('');
     await page.getByRole('button', { name: 'Draft phrases' }).click();
