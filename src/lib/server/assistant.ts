@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { claudeClient, ClaudeDeclined, ClaudeTooSlow, type Claude } from './ai/claude.js';
+import { claudeClient, ClaudeDeclined, ClaudeTooSlow, ClaudeUnusable, type Claude } from './ai/claude.js';
 import { draftPainPoints, draftSearch, type AimedOffer, type Draft, type Offer, type Tried } from './ai/draft.js';
 import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
@@ -73,8 +73,11 @@ function validOffer<T>(logger: Logger, workspaceId: string, shape: z.ZodType<T>,
   throw new Error(`Draft for workspace ${workspaceId} refused: ${reason}`);
 }
 
+/** Why there is no draft: there is no key, Claude would not write one, or what it wrote cannot be used. */
+export type Undrafted = 'no-key' | 'declined' | 'unusable';
+
 /** What Claude drafts for the workspace by its business profile, on the key its plan uses. It takes no credits. Throws, after logging, when Claude is busy, down or turns down the key. */
-async function drafted<T>(context: AssistantContext, workspaceId: string, ask: (claude: Claude, signal: AbortSignal, business: Business | null) => Promise<T>): Promise<T | 'no-key' | 'declined'> {
+async function drafted<T>(context: AssistantContext, workspaceId: string, ask: (claude: Claude, signal: AbortSignal, business: Business | null) => Promise<T>): Promise<T | Undrafted> {
   const { logger } = context;
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-key';
@@ -83,20 +86,21 @@ async function drafted<T>(context: AssistantContext, workspaceId: string, ask: (
     return await inTime(context, signal => ask(claude.writing, signal, business));
   } catch (err) {
     logger.warn({ workspaceId, err }, 'Search not drafted');
+    if (err instanceof ClaudeUnusable) return 'unusable';
     if (err instanceof ClaudeDeclined) return 'declined';
     throw err;
   }
 }
 
 /** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any. Throws as `validOffer` and `drafted` do. */
-export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]?: unknown }, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
+export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]?: unknown }, tried: Tried | null = null): Promise<Draft | Undrafted> {
   const { logger } = context;
   const valid = validOffer(logger, workspaceId, soldOffer, offer);
   return drafted(context, workspaceId, (claude, signal, business) => draftSearch(claude, logger, signal, valid, business, tried));
 }
 
 /** Drafts the pain points a search's offer solves for its audience. Throws as `validOffer` and `drafted` do. */
-export async function painPointsFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof AimedOffer]?: unknown }): Promise<string[] | 'no-key' | 'declined'> {
+export async function painPointsFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof AimedOffer]?: unknown }): Promise<string[] | Undrafted> {
   const { logger } = context;
   const valid = validOffer(logger, workspaceId, aimedOffer, offer);
   return drafted(context, workspaceId, (claude, signal, business) => draftPainPoints(claude, logger, signal, { ...valid, business }));

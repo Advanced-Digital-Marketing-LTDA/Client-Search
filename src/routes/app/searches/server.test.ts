@@ -233,6 +233,11 @@ describe('drafting pain points', () => {
     expect(claude.received()).toHaveLength(before);
     claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
     expect(await draftPains(await newUser(), values)).toEqual(refusedPains(422, 'Claude could not draft pain points for this offer. Reword it or your business profile, or write the pain points yourself.'));
+    for (let tries = 0; tries < 3; tries += 1) claude.answer(MESSAGES_PATH, claudeAnswer({ painPoints: ['only one'] }));
+    // Nothing is wrong with the offer when the answer is what cannot be used.
+    expect(await draftPains(await newUser(), values)).toEqual(refusedPains(503, 'Claude’s draft could not be used. Try again, or write the pain points yourself.'));
+    claude.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });
+    expect(await draftPains(await newUser(), values)).toEqual(refusedPains(503, 'Claude is busy or down. Try again in a minute, or write the pain points yourself.'));
   });
 });
 
@@ -402,6 +407,16 @@ describe('previewing a search', () => {
 });
 
 describe('editing a search', () => {
+  it('opens one saved before searches had an audience and pain points with both empty, and asks for them', async () => {
+    const user = await newUser();
+    const values = fields();
+    const row = await saved(user, values);
+    await db().update(searches).set({ audience: null, painPoints: null }).where(eq(searches.id, row.id));
+    const opened = { ...values, audience: '', painPoints: '' };
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(opened);
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(opened) })).toEqual({ failure: { status: 400, data: { errors: { audience: 'Say whose posts count.', painPoints: 'Write at least one pain point.' }, values: opened } } });
+  });
+
   it('shows the saved search as its fields, and saves changes in its place', async () => {
     const user = await newUser();
     const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'], examples: JSON.stringify([{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }]) });

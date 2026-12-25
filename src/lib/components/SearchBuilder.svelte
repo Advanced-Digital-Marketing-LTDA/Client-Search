@@ -105,6 +105,15 @@
 {#snippet brokenAfter(button: typeof sent)}
   {#if sent === button}<BrokenForm error={broken} />{/if}
 {/snippet}
+{#snippet drafting({ button, action, what, field, label, hint }: { button: 'draft' | 'draftPainPoints'; action: string; what: 'phrases' | 'pain points'; field: 'phrases' | 'painPoints'; label: string; hint: string })}
+  {#if builder.claudeOn}
+    <p class="muted">{hint}</p>
+    <div><button formaction={action} formnovalidate disabled={busy} onclick={pressDraft(button)}>{busy && sent === button ? 'Drafting…' : label}</button></div>
+  {/if}
+  {@render alertOf(button)}
+  {@render brokenAfter(button)}
+  {#if form?.drafted === what}<p class="success" role="status">Drafted {phrasesIn(form.values?.[field] ?? '').length} {what}. Edit them before you save.</p>{/if}
+{/snippet}
 
 <form
   method="POST"
@@ -132,13 +141,7 @@
     <label>Who it is for <textarea name="audience" rows="2" bind:value={audience} maxlength={builder.audienceLimit} required aria-invalid={errors.audience ? 'true' : undefined} aria-describedby={describedBy('audience', 'audience-hint')}></textarea></label>
     <p class="muted" id="audience-hint">Name everyone whose posts count, also when someone else pays, such as “channel owners, and viewers tired of abusive comments”.</p>
     {@render errorOf('audience')}
-    {#if builder.claudeOn}
-      <p class="muted">Claude can draft the pain points from what you sell and who it is for. Its draft replaces the list.</p>
-      <div><button formaction="?/painPoints" formnovalidate disabled={busy} onclick={pressDraft('draftPainPoints')}>{busy && sent === 'draftPainPoints' ? 'Drafting…' : 'Draft pain points'}</button></div>
-    {/if}
-    {@render alertOf('draftPainPoints')}
-    {@render brokenAfter('draftPainPoints')}
-    {#if form?.drafted === 'pain points'}<p class="success" role="status">Drafted {phrasesIn(form.values?.painPoints ?? '').length} pain points. Edit them before you save.</p>{/if}
+    {@render drafting({ button: 'draftPainPoints', action: '?/painPoints', what: 'pain points', field: 'painPoints', label: 'Draft pain points', hint: 'Claude can draft the pain points from what you sell and who it is for. Its draft replaces the list.' })}
     <label>Pain points it solves, one on each line <textarea name="painPoints" rows="4" bind:value={painPoints} bind:this={painPointsBox} required aria-invalid={errors.painPoints ? 'true' : undefined} aria-describedby={describedBy('painPoints', 'painPoints-hint')}></textarea></label>
     <p class="muted" id="painPoints-hint">A post by someone it is for that tells of one of these scores high, even when it asks for nothing.</p>
     {@render errorOf('painPoints')}
@@ -156,13 +159,7 @@
 
   <fieldset class="card stack" disabled={busy}>
     <legend>2. Review buyer phrases</legend>
-    {#if builder.claudeOn}
-      <p class="muted">Claude can draft them from all of step 1. Its draft replaces both lists.</p>
-      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={pressDraft('draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases'}</button></div>
-    {/if}
-    {@render alertOf('draft')}
-    {@render brokenAfter('draft')}
-    {#if form?.drafted === 'phrases'}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
+    {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
     <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
     {@render errorOf('phrases')}

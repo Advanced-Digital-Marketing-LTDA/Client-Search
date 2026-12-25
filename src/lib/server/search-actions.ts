@@ -3,7 +3,7 @@ import { phrasesIn } from '../search/phrases.js';
 import { ClaudeDeclined } from './ai/claude.js';
 import type { Tried } from './ai/draft.js';
 import { appServices } from './app.js';
-import { draftFor, painPointsFor, type AssistantContext } from './assistant.js';
+import { draftFor, painPointsFor, type AssistantContext, type Undrafted } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys, stoppedMessage } from './claude-requests.js';
 import { webDatabase } from './db/web.js';
@@ -53,7 +53,7 @@ function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } 
 interface Drafting<D> {
   field: 'draft' | 'draftPainPoints';
   what: 'phrases' | 'pain points';
-  ask: (context: AssistantContext, workspaceId: string) => Promise<D | 'no-key' | 'declined'>;
+  ask: (context: AssistantContext, workspaceId: string) => Promise<D | Undrafted>;
   fill: (draft: D) => SearchValues;
 }
 
@@ -65,6 +65,7 @@ async function draftInto<D>(event: Event, workspace: OwnedWorkspace, values: Sea
     const draft = await ask(assistantContext(event), workspace.id);
     if (draft === 'no-key') return builderError(409, field, missingKeys(workspace, ['Claude']), values);
     if (draft === 'declined') return builderError(422, field, `Claude could not draft ${what} for this offer. Reword it or your business profile, or write the ${what} yourself.`, values);
+    if (draft === 'unusable') return builderError(503, field, `Claude’s draft could not be used. Try again, or write the ${what} yourself.`, values);
     return { drafted: what, values: fill(draft) };
   } catch (err) {
     return claudeFailure(event, err, workspace, values, { field, whenDown: `Try again in a minute, or write the ${what} yourself.` });
