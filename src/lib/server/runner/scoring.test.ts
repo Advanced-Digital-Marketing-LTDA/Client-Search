@@ -258,7 +258,7 @@ describe('rateFind', () => {
 
   it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
     const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
-    const recipient = await newRecipient({ asks: { sells: null, offer: null, phrases: [], examples: previewed } });
+    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, phrases: [], examples: previewed } });
     const examplesSent = async () => {
       await run([newPost()], [recipient]).done;
       return claudeRequest(claude.received().at(-1)!).context.examples;

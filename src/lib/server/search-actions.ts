@@ -1,4 +1,4 @@
-import { redirect, type RequestEvent } from '@sveltejs/kit';
+import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { ClaudeDeclined } from './ai/claude.js';
 import type { Tried } from './ai/draft.js';
 import { appServices } from './app.js';
@@ -33,8 +33,8 @@ function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } 
   const marked = values.examples !== '[]';
   if (checked.ok) return { tried: marked ? { phrases: checked.search.phrases, examples: checked.search.examples } : null };
   const { errors, values: kept } = checked.failure.data;
-  const unsold = (['sells', 'offer'] as const).find(field => errors[field] !== undefined);
-  if (unsold !== undefined) return builderError(400, unsold, errors[unsold]!, kept);
+  const unsold = Object.entries(errors).filter(([field]) => field === 'sells' || field === 'offer');
+  if (unsold.length > 0) return fail(400, { errors: Object.fromEntries(unsold), values: kept });
   // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
   return marked ? checked.failure : { tried: null };
 }

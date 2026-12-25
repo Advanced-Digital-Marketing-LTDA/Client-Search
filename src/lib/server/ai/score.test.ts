@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesTold } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
 import { STANDARD_MODELS } from './models.js';
+import type { OfferKind } from '../../search/offers.js';
 import { scorePost, sharedBrief, type PostText, type ScoringBrief } from './score.js';
 
 let standIn: SearchStandIn;
@@ -47,16 +48,17 @@ describe('scorePost', () => {
     expect(asked.input).toEqual({ title: 'Contact [name] about a pool', text: 'Email [email] or [username]. Budget $50,000 in Austin, Texas' });
   });
 
-  it('judges a post by who would buy a product or hire for a service, as the search says, and by who would hire when it does not say', async () => {
-    const toldFor = async (sells: ScoringBrief['sells']) => {
+  it('judges a post by who would buy a product or hire for a service, as the search says', async () => {
+    const toldFor = async (sells: OfferKind) => {
       await scored(good, 1, { ...brief, sells });
       return claudeRequest(standIn.received().at(-1)!).system;
     };
-    const [product, service, unsaid] = [await toldFor('product'), await toldFor('service'), await toldFor(null)];
-    expect(product).toMatch(/how likely the writer is to buy/);
-    expect(product).not.toMatch(/how likely the writer is to hire/);
-    expect(service).toMatch(/how likely the writer is to hire/);
-    expect(unsaid).toBe(service);
+    const rules = {
+      product: ['how likely the writer is to buy', '"request" when the writer asks for a product', 'the writer is not looking for a product', '70 or more only when the writer looks for such a product', 'under 10 for people who sell or promote something themselves', 'needs what the offer says it does not do or serve', 'location: where the writer is'],
+      service: ['how likely the writer is to hire', '"request" when the writer asks for someone to do the work', 'the writer is not looking to hire', '70 or more only when the writer wants to hire', 'under 10 for sellers and people looking for work', 'names a place the seller cannot serve', 'location: where the work is']
+    };
+    expect(rulesTold(await toldFor('product'), rules)).toEqual({ product: rules.product, service: [] });
+    expect(rulesTold(await toldFor('service'), rules)).toEqual({ product: [], service: rules.service });
   });
 
   it('takes the ends of the scale and a post that gives no place or budget', async () => {

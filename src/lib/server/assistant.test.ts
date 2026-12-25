@@ -14,7 +14,7 @@ import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import type { OfferKind } from '../search/offers.js';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesTold } from './testing/claude-stand-in.js';
 import { connectionCutAfter } from './testing/cut-connection.js';
 import { appConnection } from './testing/database.js';
 import { NO_EMAILS } from './testing/alerts.js';
@@ -113,8 +113,14 @@ describe('replyIdea', () => {
       const { system, input } = claudeRequest(claude.received().at(-1)!);
       return { system, location: input.location };
     };
-    expect(await toldFor('product')).toEqual({ system: expect.stringMatching(/someone who sells a product\.[^]*makes or sells a product for this/), location: 'The writer is in Austin, Texas' });
-    expect(await toldFor('service')).toEqual({ system: expect.stringMatching(/someone who sells a service\.[^]*does this work/), location: 'The work is in Austin, Texas' });
+    const rules = {
+      product: ['someone who sells a product.', 'what would solve it', 'the seller makes or sells a product for this', 'which part of the work the product does', 'features the offer does not name'],
+      service: ['someone who sells a service.', 'decides the work', 'the seller does this work', 'offer to show past work', 'a short answer to the listing', 'past clients']
+    };
+    const [product, service] = [await toldFor('product'), await toldFor('service')];
+    expect(rulesTold(product.system, rules)).toEqual({ product: rules.product, service: [] });
+    expect(rulesTold(service.system, rules)).toEqual({ product: [], service: rules.service });
+    expect([product.location, service.location]).toEqual(['The writer is in Austin, Texas', 'The work is in Austin, Texas']);
   });
 
   it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {

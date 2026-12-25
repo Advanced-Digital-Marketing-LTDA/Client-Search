@@ -105,7 +105,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
 /** A saved search as the builder's fields. */
 const savedValues = (search: SavedSearch): SearchValues => ({
   name: search.name,
-  sells: search.sells ?? DEFAULT_OFFER_KIND,
+  sells: search.sells,
   offer: search.offer ?? '',
   phrases: lines(search.phrases),
   exclusions: lines(search.exclusions),

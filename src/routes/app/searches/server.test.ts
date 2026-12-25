@@ -201,6 +201,8 @@ describe('drafting phrases', () => {
     const before = claude.received().length;
     const neither = fields({ sells: 'both' });
     expect(await draft(user, neither)).toEqual(refusedDraft(400, 'Pick a service or a product.', neither, 'sells'));
+    const unsaid = fields({ sells: 'both', offer: ' ', name: '' });
+    expect(await draft(user, unsaid)).toEqual({ failure: { status: 400, data: { errors: { sells: 'Pick a service or a product.', offer: 'Say what you sell, to whom and where.' }, values: unsaid } } });
     expect(claude.received()).toHaveLength(before);
   });
 

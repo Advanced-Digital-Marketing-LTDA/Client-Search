@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { DEFAULT_OFFER_KIND, type OfferKind } from '../../search/offers.js';
+import type { OfferKind } from '../../search/offers.js';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
 import { askClaude, type Claude, type Shareable } from './claude.js';
@@ -31,8 +31,7 @@ export type RatedExample = z.infer<typeof ratedExample>;
 
 /** What a search is after: the offer it is for, the business that makes it, its buyer phrases and its rated examples. */
 export interface ScoringBrief {
-  /** Null for a search saved before searches said what they sell, which was a service. */
-  sells: OfferKind | null;
+  sells: OfferKind;
   /** Null for a search saved without one. */
   offer: string | null;
   /** Null for a workspace with no business profile. */
@@ -97,7 +96,7 @@ export const sharedExample = ({ title, summary, relevant }: RatedExample) => ({ 
 /** The brief as it may go to Claude. */
 export function sharedBrief({ sells, offer, business, phrases, examples }: ScoringBrief): SharedBrief {
   return {
-    sells: sells ?? DEFAULT_OFFER_KIND,
+    sells,
     context: {
       offer: offer === null ? null : forClaude(offer),
       business: sharedBusiness(business, ['industry', 'services', 'rates', 'area']),

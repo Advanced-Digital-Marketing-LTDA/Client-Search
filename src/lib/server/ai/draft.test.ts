@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesTold } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { OfferKind } from '../../search/offers.js';
@@ -52,10 +52,12 @@ describe('draftSearch', () => {
       await draft(good, { sells });
       return claudeRequest(standIn.received().at(-1)!).system;
     };
-    const [product, service] = [await toldFor('product'), await toldFor('service')];
-    expect(product).toContain('someone who sells a product');
-    expect(product).not.toContain('want to hire');
-    expect(service).toContain('someone who sells a service');
+    const rules = {
+      product: ['people who would buy it', 'before they know this product', 'half of them ask for such a product', 'the rest tell of the problem it solves', "Never use the product's own name", 'promoting a product of their own', 'would quote when they tell of the problem'],
+      service: ['people who want to hire for it', 'when asking for this work', 'from everyday words to trade words', 'is selling or looking for work instead', '"hire me"']
+    };
+    expect(rulesTold(await toldFor('product'), rules)).toEqual({ product: rules.product, service: [] });
+    expect(rulesTold(await toldFor('service'), rules)).toEqual({ product: [], service: rules.service });
   });
 
   it.each([[9, false], [10, true], [20, true], [21, false]])('of a draft of %i phrases, takes it: %s', async (count, taken) => {

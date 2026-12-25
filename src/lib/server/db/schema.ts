@@ -720,7 +720,7 @@ export const searches = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     /** Whether it sells a service or a product, which decides how its phrases are drafted and its finds scored and replied to. */
-    sells: offerKind('sells').default(DEFAULT_OFFER_KIND),
+    sells: offerKind('sells').notNull().default(DEFAULT_OFFER_KIND),
     /** What the search is for, in the user's words: what they sell, to whom and where. Null for a search saved before searches had one. */
     offer: text('offer'),
     phrases: text('phrases').array().notNull(),

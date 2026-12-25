@@ -1,3 +1,4 @@
+import type { OfferKind } from '../../search/offers.js';
 import type { Answer, Received, SearchStandIn } from './search-stand-in.js';
 
 /** The path of Claude's Messages API, below the endpoint. */
@@ -37,4 +38,10 @@ export const PLAIN_SCORE = { type: 'request', intent: 80, summary: 'Wants the wo
 /** Has the stand-in give every post `PLAIN_SCORE` unless a test queued another answer. */
 export function answerScores(standIn: SearchStandIn): void {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
+}
+
+/** Which of each kind of offer's rules an instruction holds. */
+export function rulesTold(instructions: string, rules: Record<OfferKind, readonly string[]>): Record<OfferKind, string[]> {
+  const held = (kind: OfferKind) => rules[kind].filter(rule => instructions.includes(rule));
+  return { service: held('service'), product: held('product') };
 }
