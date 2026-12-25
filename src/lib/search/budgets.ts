@@ -12,15 +12,17 @@ export interface Minimum {
 export const MINIMUM_LIMITS = { amount: 20_000_000, unit: 40, minimums: 10 } as const;
 
 /** An amount, what stands between it and its unit, and the unit. */
-const WRITTEN = /^\$? ?(\d+|\d{1,3}(?:,\d{3})+)(\.\d{1,2})?(?: ?\/ ?| (?:per|an?|each|every) )(.+)$/;
+const WRITTEN = /^\$? ?([\d,]+)(\.\d{1,2})?(?: ?\/ ?| (?:per|an?|each|every) )(.+)$/;
+/** The dollars of an amount, with a comma after every thousand or with none. */
+const DOLLARS = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
 
 /** Whether a text is a unit as a minimum keeps it. */
 export const isUnit = (text: string) => text === normalPhrase(text) && text.length <= MINIMUM_LIMITS.unit && /\p{L}/u.test(text);
 
 /** The minimum a line such as "$50 per design" gives, or null when it gives none. */
 export function minimumIn(line: string): Minimum | null {
-  const [, whole, cents = '', unit] = WRITTEN.exec(normalPhrase(line)) ?? [];
-  if (whole === undefined || unit === undefined) return null;
+  const [, whole = '', cents = '', unit] = WRITTEN.exec(normalPhrase(line)) ?? [];
+  if (unit === undefined || !DOLLARS.test(whole)) return null;
   const amount = Number(whole.replaceAll(',', '') + cents);
   return amount > 0 && amount <= MINIMUM_LIMITS.amount && isUnit(unit) ? { amount, unit } : null;
 }

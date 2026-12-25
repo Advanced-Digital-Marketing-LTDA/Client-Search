@@ -220,7 +220,7 @@ describe('drafting phrases', () => {
     const user = await newUser();
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
     await draft(user, fields({ name: '', charges: 'free_build', minBudgets: '$50 per design' }));
-    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/instead of upfront[^]*turns down low budgets/);
+    expect(claudeRequest(single(claude.received().slice(-1))).system).toMatch(/instead of upfront[^]*turns down low budgets/);
     const before = claude.received().length;
     const bad = fields({ minBudgets: 'fifty' });
     expect(await draft(user, bad)).toEqual(refusedDraft(400, 'Write “fifty” as an amount and its unit, such as $50 per design.', bad, 'minBudgets'));

@@ -53,7 +53,7 @@ async function memberOf(owner: User) {
 }
 
 const addSearch = async (user: User, name = 'Pools', minScore = 70, minBudgets: Minimum[] | null = null) =>
-  (await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name, minScore, minBudgets, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() }).returning({ id: searches.id }))[0]!.id;
+  single(await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name, minScore, minBudgets, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() }).returning({ id: searches.id })).id;
 
 interface Given {
   title?: string | null;
@@ -176,14 +176,12 @@ describe('the list of finds', () => {
     const kept = [await addFind(user, { searchId, pays: [1, 'design'], savedAt: new Date() }), await addFind(user, { searchId, pays: [1, 'design'], status: 'won' })];
     // It scores too low as well, so showing what pays too little does not bring it.
     await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
-    const { inbox } = await listOf(user);
-    expect(new Set(inbox!.finds.map(find => find.id))).toEqual(new Set([...enough, ...kept]));
-    expect(inbox).toMatchObject({ lower: 0, lowBudget: 2 });
+    expect(new Set(await idsOf(user))).toEqual(new Set([...enough, ...kept]));
+    expect((await listOf(user)).inbox).toMatchObject({ lower: 0, lowBudget: 2 });
     expect((await listOf(user, 'kind=gig')).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 1 });
     expect((await listOf(user, 'score=0')).inbox).toMatchObject({ lowBudget: 3 });
-    const shown = (await listOf(user, 'budget=low')).inbox!;
-    expect(new Set(shown.finds.map(find => find.id))).toEqual(new Set(low));
-    expect(shown).toMatchObject({ lowBudget: 0 });
+    expect(new Set(await idsOf(user, 'budget=low'))).toEqual(new Set(low));
+    expect((await listOf(user, 'budget=low')).inbox).toMatchObject({ lowBudget: 0 });
     // A changed minimum counts for the finds that are there.
     await db().update(searches).set({ minBudgets: [{ amount: 60, unit: 'design' }] }).where(eq(searches.id, searchId));
     expect((await idsOf(user, 'budget=low')).sort()).toEqual([low[0], enough[0]].sort());
