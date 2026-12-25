@@ -246,7 +246,7 @@ describe('drafting phrases', () => {
     const values = fields({ name: '', painPoints: 'no builder calls back\n prices keep changing \n\nNo builder calls back', phrases: 'old', sites: [], minScore: '' });
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
     expect(await draft(user, values)).toEqual({ data: { drafted: 'phrases', values: { ...values, phrases: drafted.phrases.join('\n'), exclusions: 'for hire\nmy services' } } });
-    expect(claudeRequest(claude.received().at(-1)!).input).toEqual({ offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: ['no builder calls back', 'prices keep changing'] });
+    expect(claudeRequest(single(claude.received().slice(-1))).input).toEqual({ offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: ['no builder calls back', 'prices keep changing'] });
     expect(await storedSearches(user)).toEqual([]);
   });
 
@@ -332,7 +332,7 @@ describe('previewing a search', () => {
     expect(await preview(user, values)).toEqual({
       data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z'), budgetAmount: null, budgetUnit: null, low: false }], found: 1, days: 3, groups: [{ found: 1, scored: 1, scores: [intent] }] }, values }
     });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, audience: 'Homeowners', painPoints: ['no builder calls back'], business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
+    expect(claudeRequest(single(claude.received().slice(-1))).context).toEqual({ offer: values.offer, audience: 'Homeowners', painPoints: ['no builder calls back'], business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
     expect(await canPreview(user)).toBe(false);
     const before = providers.received().length;

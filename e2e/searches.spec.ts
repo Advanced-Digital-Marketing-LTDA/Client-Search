@@ -10,22 +10,27 @@ test.use({ allowedStatuses: [400, 409] });
 /** A figure of the estimate card, by its label. */
 const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
-/** Says who the search is for and what it solves for them. */
-async function fillAudience(page: Page) {
+/** Opens a new search as a new user whose workspace has these keys. */
+async function newSearchWithKeys(page: Page, user: string, providers: readonly string[] = ['Perplexity', 'Anthropic (Claude)']) {
+  await signInByLink(page, email(user), 'new account');
+  await page.goto('/settings/keys');
+  for (const provider of providers) await saveKey(page, provider);
+  await page.goto('/app/searches/new');
+}
+
+/** Fills in what a search needs before it can be saved, besides what the page starts with. */
+async function describeSearch(page: Page, { name = 'Pools', offer = 'Custom pools for homeowners in Austin, Texas', phrases }: { name?: string; offer?: string; phrases: string }) {
+  await page.getByLabel('Search name').fill(name);
+  await page.getByLabel('What you sell and where').fill(offer);
   await page.getByLabel('Who it is for').fill('Homeowners');
   await page.getByLabel('Pain points it solves').fill('no builder calls back');
+  await page.getByLabel('Phrases a buyer would write').fill(phrases);
 }
 
 // The suite's app runs as a self-hosted server, so every workspace saves its own keys.
 test('mark the finds of a preview, and the saved search keeps the marks', async ({ page }) => {
-  await signInByLink(page, email('searches-preview'), 'new account');
-  await page.goto('/settings/keys');
-  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
-  await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools for homeowners in Austin, Texas');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  await newSearchWithKeys(page, 'searches-preview');
+  await describeSearch(page, { phrases: 'need a pool' });
   await page.getByRole('button', { name: 'Preview this search' }).click();
   await expect(page.getByText('Found 2 posts.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
@@ -76,10 +81,7 @@ test.describe('a draft of the pain points', () => {
   test.use({ allowedStatuses: [400, 422] });
 
   test('comes from the offer and its audience, then with them makes the phrases, and the saved search keeps both', async ({ page }) => {
-    await signInByLink(page, email('searches-pain-points'), 'new account');
-    await page.goto('/settings/keys');
-    for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
-    await page.goto('/app/searches/new');
+    await newSearchWithKeys(page, 'searches-pain-points');
     const pains = page.getByLabel('Pain points it solves');
     const phrases = page.getByLabel('Phrases a buyer would write');
     await page.getByLabel('Search name').fill('Pools');
@@ -107,14 +109,8 @@ test.describe('a draft of the pain points', () => {
 });
 
 test('say how you charge and your smallest budgets in any unit, and the saved search keeps them', async ({ page }) => {
-  await signInByLink(page, email('searches-budget'), 'new account');
-  await page.goto('/settings/keys');
-  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
-  await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Sites');
-  await page.getByLabel('What you sell and where').fill('Websites for small shops, remote');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('need a website');
+  await newSearchWithKeys(page, 'searches-budget');
+  await describeSearch(page, { name: 'Sites', offer: 'Websites for small shops, remote', phrases: 'need a website' });
   await page.getByRole('radio', { name: 'Every month, with the build free' }).check();
   const budgets = page.getByLabel('Smallest budgets you take');
   await budgets.fill('$100 per month\n$50');
@@ -132,10 +128,7 @@ test('say how you charge and your smallest budgets in any unit, and the saved se
 test('an error while a search is built keeps what was typed, with a reference', async ({ page, browserProblems }) => {
   await signInByLink(page, email('searches-error'), 'new account');
   await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
   await page.getByRole('checkbox', { name: 'LinkedIn posts' }).uncheck();
   // The connection drops while the form is on its way.
   await page.route('**/app/searches/new?/preview', route => route.abort());
@@ -157,10 +150,7 @@ test('an error that comes once the user has gone to another page is shown there'
   await signInByLink(page, email('searches-error-moved'), 'new account');
   await page.goto('/app/searches');
   await page.getByRole('link', { name: 'Build your first one' }).click();
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+  await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
   const drop = Promise.withResolvers<void>();
   await page.route('**/app/searches/new?/preview', async route => {
     await drop.promise;
@@ -184,10 +174,7 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await saveKey(page, 'Perplexity');
   await saveKey(page, 'Brave');
   await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools for homeowners in Austin, Texas');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool builder\n\nNeed a  pool builder');
+  await describeSearch(page, { phrases: 'looking for a pool builder\nneed a pool builder\n\nNeed a  pool builder' });
   await expect(page.getByText('2 of at most 20.')).toBeVisible();
 
   // Two phrases once a day, on one engine that searches social, job and forum sites in a call each.
@@ -218,10 +205,7 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await saveKey(page, 'Anthropic (Claude)');
 
   await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools for homeowners in Austin, Texas');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder');
+  await describeSearch(page, { phrases: 'looking for a pool builder' });
   // Enter in a field saves; it never drafts over the phrases.
   await page.getByLabel('Search name').press('Enter');
   await expect(page).toHaveURL(/\/app\/searches$/);
@@ -260,15 +244,8 @@ test.describe('in São Paulo', () => {
   test.use({ timezoneId: 'America/Sao_Paulo' });
 
   test('have a search email its finds each week at a time on the user’s clocks, then pause and resume its emails', async ({ page }) => {
-    await signInByLink(page, email('searches-emails'), 'new account');
-    await page.goto('/settings/keys');
-    await saveKey(page, 'Perplexity');
-    await saveKey(page, 'Anthropic (Claude)');
-    await page.goto('/app/searches/new');
-    await page.getByLabel('Search name').fill('Pools');
-    await page.getByLabel('What you sell and where').fill('Custom pools');
-    await fillAudience(page);
-    await page.getByLabel('Phrases a buyer would write').fill('need a pool');
+    await newSearchWithKeys(page, 'searches-emails');
+    await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
     const [day, hour, zone] = [page.getByRole('combobox', { name: 'Day' }), page.getByRole('combobox', { name: 'Hour' }), page.getByRole('combobox', { name: 'Time zone' })];
     await page.getByLabel('Email me new finds').selectOption('Every hour');
     await expect(hour).toBeHidden();
@@ -294,14 +271,8 @@ test.describe('in São Paulo', () => {
 });
 
 test('says to pick again when a platform on the page is no longer one, and keeps what was typed', async ({ page }) => {
-  await signInByLink(page, email('unknown-platform'), 'new account');
-  await page.goto('/settings/keys');
-  await saveKey(page, 'Perplexity');
-  await page.goto('/app/searches/new');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools for homeowners in Austin, Texas');
-  await fillAudience(page);
-  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder');
+  await newSearchWithKeys(page, 'unknown-platform', ['Perplexity']);
+  await describeSearch(page, { phrases: 'looking for a pool builder' });
   await page.getByRole('checkbox', { name: 'Reddit' }).evaluate(box => box.setAttribute('value', 'a-platform-of-before'));
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByText('Pick from the list.')).toBeVisible();

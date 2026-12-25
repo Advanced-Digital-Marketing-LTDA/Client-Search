@@ -36,7 +36,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
     if ((asked.input as { offer?: string } | null)?.offer === DECLINED_OFFER) return claudeAnswer('', { stop_reason: 'refusal' });
     if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
-    if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] });
+    if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCodePoint(97 + n)}`), exclusions: ['for hire'] });
     const input = asked.input as { posts?: { number: number }[] } | null;
     if (input === null) return claudeAnswer({ ready: true });
     const { posts } = input;
