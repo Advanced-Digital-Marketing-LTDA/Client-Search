@@ -7,6 +7,9 @@ import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
 import { answerAsTelegram } from '../src/lib/server/testing/telegram.js';
 
+/** The pain points the stand-in for Claude drafts for every offer. */
+export const PAIN_POINTS = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
+
 function portIn(name: string, use: string): number {
   const port = Number(process.env[name]);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`Set ${name} to ${use}`);
@@ -26,7 +29,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   outside.respond('/perplexity/search', () => ({ body: { results } }));
   // Claude answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
   outside.respond(MESSAGES_PATH, request => {
-    const input = claudeRequest(request).input as { posts?: { number: number }[] } | null;
+    const asked = claudeRequest(request);
+    const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
+    if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
+    if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] });
+    const input = asked.input as { posts?: { number: number }[] } | null;
     if (input === null) return claudeAnswer({ ready: true });
     const { posts } = input;
     return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
