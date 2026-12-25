@@ -38,6 +38,15 @@ it('shows anyone the lifetime places left as they are and how often each schedul
   expect(await open(await tokenFor(app.connection, { id: (await newOwner(db)).userId }))).toMatchObject({ data: { signedIn: true } });
 });
 
+it('has the home page tell a visitor, who can sign up, from a user who is signed in', async () => {
+  const openHome = (token?: string) => outcomeOf(async () => loadHome((await webEvent(app.connection, '/', { token })) as never));
+  const user = { id: (await newOwner(app.connection.db)).userId };
+  expect(await openHome()).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome('not a session')).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome(await tokenFor(app.connection, user, 'second_factor'))).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome(await tokenFor(app.connection, user))).toMatchObject({ data: { signedIn: true } });
+});
+
 it('names the credits each engine takes, as a run is charged them', async () => {
   const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perPost: number; eachSite: boolean }[]; replyCredits: number } }).data;
   expect(Object.fromEntries(engines.map(({ id, perCall, perPost, eachSite }) => [id, [perCall, perPost, eachSite]]))).toEqual({
