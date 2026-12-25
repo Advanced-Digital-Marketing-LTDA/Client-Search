@@ -158,18 +158,21 @@ function failureOf(logger: Logger, asked: Asked, err: unknown, signal: AbortSign
   }
   const { status, type, requestID } = err;
   logger.warn({ ...asked, status, type, requestId: requestID, err }, 'Claude call failed');
+  if (REQUEST_REFUSED.has(status)) logger.error({ ...asked, status, type, requestId: requestID }, 'Claude turned a request down');
+  return kindOf(err, asked);
+}
+
+/** What a failure the API client reports means for the task. */
+function kindOf(err: APIError, { model }: Asked): Error {
   if (err instanceof APIConnectionTimeoutError) return new ClaudeTooSlow('Claude took too long to answer', { cause: err });
   if (err instanceof APIConnectionError) return new ClaudeUnavailable('Claude could not be reached', { cause: err });
+  const { status } = err;
   const said = `Claude answered ${status}`;
-  if (status === 404) return new ClaudeModelRefused(`${said}: the key’s account has no ${asked.model}`, { cause: err });
+  if (status === 404) return new ClaudeModelRefused(`${said}: the key’s account has no ${model}`, { cause: err });
   if (KEY_REFUSED.has(status)) return new ClaudeKeyRefused(said, { cause: err });
   if (status === 429) return new ClaudeLimited(said, { cause: err });
-  if (REQUEST_REFUSED.has(status)) {
-    // Claude read the request and would not take it, which is a fault in what the app sent.
-    logger.error({ ...asked, status, type, requestId: requestID }, 'Claude turned a request down');
-    return new ClaudeDeclined(said, { cause: err });
-  }
-  return new ClaudeUnavailable(said, { cause: err });
+  // Claude read the request and would not take it, so asking again would not help.
+  return REQUEST_REFUSED.has(status) ? new ClaudeDeclined(said, { cause: err }) : new ClaudeUnavailable(said, { cause: err });
 }
 
 /** What answered is not Claude, such as a proxy's error page. */

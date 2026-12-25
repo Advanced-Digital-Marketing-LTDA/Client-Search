@@ -29,8 +29,9 @@
   </form>
 {/snippet}
 
-{#snippet pick(field: string, label: string, names: Record<string, string>, picked: string)}
+{#snippet pick(field: string, work: string, label: string, names: Record<string, string>, picked: string)}
   <label>
+    <span class="sr-only">{work}</span>
     {label}
     <select name={field} value={typed[field] ?? picked} aria-invalid={errors[field] ? 'true' : undefined} aria-describedby={errors[field] ? `${field}-error` : undefined}>
       {#each Object.entries(names) as [id, name] (id)}<option value={id}>{name}</option>{/each}
@@ -64,14 +65,14 @@
       <section class="card stack" aria-labelledby="models-heading">
         <h2 id="models-heading">Claude’s models</h2>
         <p class="muted">Pick which model Claude uses on your key, and how hard it thinks. A bigger model or a higher effort costs more on your Anthropic account and takes longer.</p>
-        {#if data.providers.some(row => row.id === 'anthropic' && row.savedAt !== null)}
+        {#if data.providers.some(row => row.id === 'anthropic' && row.on)}
         <form method="POST" action="?/models" {@attach track('models')}>
           {#each WORK as { id, title, does } (id)}
             <fieldset class="stack">
               <legend>{title}</legend>
               <p class="muted">{does}</p>
-              {@render pick(`${id}Model`, 'Model', data.claude.modelNames, data.claude[id].model)}
-              {@render pick(`${id}Effort`, 'Effort', data.claude.effortNames, data.claude[id].effort)}
+              {@render pick(`${id}Model`, title, 'Model', data.claude.modelNames, data.claude[id].model)}
+              {@render pick(`${id}Effort`, title, 'Effort', data.claude.effortNames, data.claude[id].effort)}
             </fieldset>
           {/each}
           <button disabled={busy !== ''}>{busy === 'models' ? 'Trying them on your key…' : 'Save Claude’s models'}</button>

@@ -7,6 +7,7 @@ import type { KeySource } from '../providers/registry.js';
 /** The Claude models a workspace can pick, by the id the API takes. */
 export const MODELS = { 'claude-haiku-5-5': 'Claude Haiku 5.5', 'claude-sonnet-5-6': 'Claude Sonnet 5.6', 'claude-opus-5-6': 'Claude Opus 5.6', 'claude-fable-5-2': 'Claude Fable 5.2' } as const;
 export type ModelId = keyof typeof MODELS;
+export const modelName = (model: ModelId): string => MODELS[model];
 /** How hard Claude can be asked to think, lightest first. The API's two higher efforts can take longer than a call may. */
 export const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High' } as const;
 export type Effort = keyof typeof EFFORTS;

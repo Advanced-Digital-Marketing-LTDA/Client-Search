@@ -1,6 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
-import { EFFORTS, MODELS, modelsOf, saveModels, type Effort, type ModelId } from '#lib/server/ai/models.js';
+import { EFFORTS, modelName, MODELS, modelsOf, saveModels, type Effort, type ModelId } from '#lib/server/ai/models.js';
 import { takesModel } from '#lib/server/ai/try-model.js';
 import { appServices } from '#lib/server/app.js';
 import { claudeOf, inTime } from '#lib/server/assistant.js';
@@ -92,10 +92,11 @@ async function tryPicked(event: Event, workspace: OwnedWorkspace, picked: z.infe
     const claude = await claudeOf(asking, workspace.id);
     if (claude === null) return refused(event, 'no Claude key', context, formError(409, missingKeys(workspace, ['Claude']), picked));
     const { client } = claude.reading;
-    for (const field of ['readingModel', 'writingModel'] as const) {
-      const model = picked[field];
+    // A model picked for both is tried once.
+    const fields = new Map([[picked.writingModel, 'writingModel'], [picked.readingModel, 'readingModel']] as const);
+    for (const [model, field] of fields) {
       if (await inTime(asking, signal => takesModel({ client, model, effort: 'low' }, event.locals.log, signal))) continue;
-      return refused(event, 'the key does not take the model', { ...context, model }, fieldError(400, field, `${MODELS[model]} did not answer on your Claude key. Pick another model.`, picked));
+      return refused(event, 'the key does not take the model', { ...context, model }, fieldError(400, field, `${modelName(model)} did not answer on your Claude key. Pick another model.`, picked));
     }
     return null;
   } catch (err) {

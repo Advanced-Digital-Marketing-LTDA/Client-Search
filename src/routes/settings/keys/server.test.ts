@@ -205,8 +205,12 @@ describe('Claude’s models, on the provider keys page', () => {
     expect((await save(user, { ...typed, workspaceId: await workspaceIdOf(other) })).outcome).toEqual({ data: { models: true } });
     expect([await chosen(user), await chosen(other)]).toEqual([picked, standard]);
     const tried = claude.received().slice(before);
-    expect(tried.map(call => claudeRequest(call).model)).toEqual([typed.readingModel, typed.writingModel]);
+    expect(tried.map(call => claudeRequest(call).model)).toEqual([typed.writingModel, typed.readingModel]);
     expect(tried.map(call => call.headers.authorization)).toEqual(Array(2).fill(`Bearer claude-${user.id}`));
+    // A model picked for both is tried once.
+    const once = claude.received().length;
+    await save(user, { ...typed, writingModel: typed.readingModel });
+    expect(claude.received()).toHaveLength(once + 1);
   });
 
   const refusing = (status: number) => ({ status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'some_error', message: 'No' } } });
