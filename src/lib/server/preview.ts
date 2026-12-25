@@ -3,12 +3,13 @@ import type { Logger } from 'pino';
 import { normalPhrase } from '../search/phrases.js';
 import { SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
-import { claudeClient, ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeDeclined, ClaudeTooSlow } from './ai/claude.js';
 import { scorePost, sharedBrief, type Score } from './ai/score.js';
+import { claudeOf } from './assistant.js';
 import { businessOf } from './business.js';
 import type { Database } from './db/client.js';
 import { workspaces } from './db/schema.js';
-import { resolveProviderKey, type KeySettings } from './providers/keys.js';
+import type { KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import { LOOK_BACK_MS } from './runner/plan.js';
 import { CALL_TIMEOUT_MS } from './runner/runs.js';
@@ -74,7 +75,7 @@ function notMade({ logger, signal }: PreviewContext, workspaceId: string, at: { 
   const late = at.timeout.aborted && !signal.aborted;
   logger.warn({ workspaceId, late, scoring, err }, 'Search not previewed');
   if (!late) return err;
-  return scoring ? new ClaudeUnavailable('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
+  return scoring ? new ClaudeTooSlow('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
 }
 
 /** Searches, and scores the newest of what it finds, within the time a preview may take. */
@@ -122,18 +123,18 @@ export async function previewSearch(context: PreviewContext, workspaceId: string
 }
 
 /** Has Claude score the newest posts, newest first. One it gives no usable answer for is left out, logged. */
-async function scoreNewest({ db, logger, keys, claude }: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch, posts: readonly Find[]): Promise<PreviewFind[]> {
-  const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
+async function scoreNewest(context: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch, posts: readonly Find[]): Promise<PreviewFind[]> {
+  const { db, logger } = context;
+  const claude = await claudeOf(context, workspaceId);
   // Removed while the engines searched.
-  if (key?.credentials.apiKey === undefined) throw new NoProviderKey(workspaceId, [PROVIDERS.anthropic.name]);
-  const client = claudeClient(logger, claude, key.credentials.apiKey);
+  if (claude === null) throw new NoProviderKey(workspaceId, [PROVIDERS.anthropic.name]);
   const brief = sharedBrief({ ...search, business: await businessOf(db, logger, workspaceId) });
   const newest = posts.toSorted(newestFirst).slice(0, PREVIEW_FINDS);
   const scored = new Map<Find, PreviewFind>();
   await eachAtOnce(newest, SCORING_AT_ONCE, signal, async (post, stopping) => {
     const { url, site, title, snippet, published } = post;
     try {
-      const score = await scorePost(client, logger, stopping, brief, { title, snippet });
+      const score = await scorePost(claude.reading, logger, stopping, brief, { title, snippet });
       scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null });
     } catch (err) {
       if (!(err instanceof ClaudeDeclined)) throw err;

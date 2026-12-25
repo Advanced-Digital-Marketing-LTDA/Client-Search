@@ -181,7 +181,7 @@ const byCommunity = (ratios: ReadonlyMap<string, number>, rows: readonly { id: s
 /** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
-    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince })
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince, claudeModels: workspaces.claudeModels })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))

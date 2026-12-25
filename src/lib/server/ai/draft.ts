@@ -1,4 +1,3 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { normalPhrase } from '../../search/phrases.js';
@@ -6,7 +5,7 @@ import { buyerPhrase, MOST_PHRASES } from '../runner/searches.js';
 import { queryFields } from '../search/run.js';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
-import { askClaude } from './claude.js';
+import { askClaude, type Claude } from './claude.js';
 import { sharedExample, type RatedExample } from './score.js';
 import { forClaude } from './strip.js';
 
@@ -45,11 +44,9 @@ export interface Tried {
 }
 
 /** Drafts the buyer phrases and exclusions of a search from its offer, its workspace's business profile, and a preview of it when its user marked finds, for the user to edit. */
-export async function draftSearch(client: Anthropic, logger: Logger, signal: AbortSignal, offer: string, business: Business | null, tried: Tried | null): Promise<Draft> {
-  const drafted = await askClaude(client, logger, signal, {
+export async function draftSearch(claude: Claude, logger: Logger, signal: AbortSignal, offer: string, business: Business | null, tried: Tried | null): Promise<Draft> {
+  const drafted = await askClaude(claude, logger, signal, {
     name: 'draft a search',
-    model: 'claude-sonnet-5-6',
-    effort: 'low',
     maxTokens: 4_000,
     instructions: INSTRUCTIONS,
     context: { business: sharedBusiness(business, ['industry', 'services', 'area']), tried: tried === null ? null : { phrases: tried.phrases.map(forClaude), examples: tried.examples.map(sharedExample) } },

@@ -3,6 +3,7 @@ import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-st
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
+import { STANDARD_MODELS } from './models.js';
 import { scorePost, sharedBrief, type PostText, type ScoringBrief } from './score.js';
 
 let standIn: SearchStandIn;
@@ -25,7 +26,7 @@ const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Em
 const scored = (output: unknown, tries = 1) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
   const { logger } = captureLogs();
-  return scorePost(claudeClient(logger, standIn.origin, 'sk-ant-1'), logger, new AbortController().signal, sharedBrief(brief), post);
+  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(brief), post);
 };
 
 describe('scorePost', () => {

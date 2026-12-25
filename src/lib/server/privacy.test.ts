@@ -108,7 +108,7 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   const answered = single(await db.insert(communityPosts).values({ ...ordinary, workspaceId, communityId: pools }).returning({ id: communityPosts.id }));
   await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
   await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
-  await db.update(workspaces).set({ stealthSince: used }).where(eq(workspaces.id, workspaceId));
+  await db.update(workspaces).set({ stealthSince: used, claudeModels: { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-haiku-5-5', effort: 'low' } } }).where(eq(workspaces.id, workspaceId));
 }
 
 /** Records messages that told both workspaces of the find on every channel, and returns when the first one's email and Telegram message were sent; its notification was at `used`. */
@@ -190,6 +190,7 @@ describe('accountExport', () => {
           lifetimeAt: null,
           previewedAt: null,
           stealthSince: used,
+          claudeModels: { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-haiku-5-5', effort: 'low' } },
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
           searches: [{ name: 'Pools', offer: 'Custom pools', phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 70, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],

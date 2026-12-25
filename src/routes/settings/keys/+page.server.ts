@@ -1,9 +1,13 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
+import { EFFORTS, MODELS, modelsOf, saveModels, type Effort, type ModelId } from '#lib/server/ai/models.js';
+import { takesModel } from '#lib/server/ai/try-model.js';
 import { appServices } from '#lib/server/app.js';
+import { claudeOf, inTime } from '#lib/server/assistant.js';
 import { signedIn } from '#lib/server/auth/requests.js';
+import { assistantContext, claudeProblem, missingKeys } from '#lib/server/claude-requests.js';
 import { webDatabase } from '#lib/server/db/web.js';
-import { formError, readForm } from '#lib/server/forms.js';
+import { fieldError, formError, readForm } from '#lib/server/forms.js';
 import { providerKeyStatus, removeProviderKey, saveProviderKey } from '#lib/server/providers/keys.js';
 import { CREDENTIAL_PATTERN, keySourceFor, PROVIDER_IDS, PROVIDERS, type ProviderId } from '#lib/server/providers/registry.js';
 import { ownedWorkspaceOf, type OwnedWorkspace } from '#lib/server/workspaces.js';
@@ -17,15 +21,21 @@ function planOf(workspace: OwnedWorkspace): Plan {
   return workspace.lifetime ? 'lifetime' : 'hosted';
 }
 
+/** Whose key Claude runs on for the workspace. */
+const claudeSourceOf = (workspace: OwnedWorkspace) => keySourceFor(appServices().keys.mode, workspace.lifetime, 'anthropic');
+
 export const load: PageServerLoad = async event => {
   const { user } = signedIn(event);
   const { db } = webDatabase();
   const workspace = await ownedWorkspaceOf(db, event.locals.log, user.id);
   const plan = workspace && planOf(workspace);
   const status = workspace ? await providerKeyStatus(db, event.locals.log, appServices().keys, workspace.id) : [];
+  // On the app's own key there is nothing to pick.
+  const ownClaude = workspace !== null && claudeSourceOf(workspace) === 'workspace';
   event.locals.log.debug({ userId: user.id, plan }, 'Provider keys shown');
   return {
     plan,
+    claude: ownClaude ? { ...(await modelsOf(db, event.locals.log, workspace.id, 'workspace')), modelNames: MODELS, effortNames: EFFORTS } : null,
     providers: status.map(row => ({
       id: row.provider,
       name: PROVIDERS[row.provider].name,
@@ -46,6 +56,10 @@ function credentialsForm(provider: ProviderId) {
   const { name, fields } = PROVIDERS[provider];
   return z.object(Object.fromEntries(fields.map(field => [field.id, z.string().trim().regex(CREDENTIAL_PATTERN, `Enter the ${field.label} with no spaces, as ${name} shows it.`)])));
 }
+
+const model = z.enum(Object.keys(MODELS) as ModelId[], 'Pick a model from the list.');
+const effort = z.enum(Object.keys(EFFORTS) as Effort[], 'Pick an effort from the list.');
+const modelsForm = z.object({ readingModel: model, readingEffort: effort, writingModel: model, writingEffort: effort });
 
 type Event = Parameters<Actions[string]>[0];
 
@@ -70,6 +84,26 @@ async function target(event: Event) {
   return { ok: true as const, provider, workspace, values };
 }
 
+/** Tries each model picked on the workspace's key, and returns the failure to show for the first it does not take, or null. */
+async function tryPicked(event: Event, workspace: OwnedWorkspace, picked: z.infer<typeof modelsForm>) {
+  const context = { workspaceId: workspace.id };
+  const asking = assistantContext(event);
+  try {
+    const claude = await claudeOf(asking, workspace.id);
+    if (claude === null) return refused(event, 'no Claude key', context, formError(409, missingKeys(workspace, ['Claude']), picked));
+    const { client } = claude.reading;
+    for (const field of ['readingModel', 'writingModel'] as const) {
+      const model = picked[field];
+      if (await inTime(asking, signal => takesModel({ client, model, effort: 'low' }, event.locals.log, signal))) continue;
+      return refused(event, 'the key does not take the model', { ...context, model }, fieldError(400, field, `${MODELS[model]} did not answer on your Claude key. Pick another model.`, picked));
+    }
+    return null;
+  } catch (err) {
+    const { status, message } = claudeProblem(event.locals.log, err, workspace, 'Try again in a minute.');
+    return refused(event, 'the models could not be tried', { ...context, err }, formError(status, message, picked));
+  }
+}
+
 export const actions: Actions = {
   save: async event => {
     const chosen = await target(event);
@@ -89,5 +123,19 @@ export const actions: Actions = {
     const { provider, workspace, values } = chosen;
     if (!(await removeProviderKey(webDatabase().db, event.locals.log, workspace.id, provider))) return refused(event, 'no key saved', { workspaceId: workspace.id, provider }, formError(404, `No ${PROVIDERS[provider].name} key is saved.`, values));
     return { removed: provider };
+  },
+  models: async event => {
+    const { user } = signedIn(event);
+    const workspace = await ownedWorkspaceOf(webDatabase().db, event.locals.log, user.id);
+    if (!workspace) return refused(event, 'not the owner of a workspace', {}, formError(403, 'Only the workspace’s owner can pick its models.'));
+    const context = { workspaceId: workspace.id };
+    if (claudeSourceOf(workspace) === 'app') return refused(event, 'the plan runs on the app’s key', context, formError(409, 'Claude runs on ClientSearch’s own key on your plan, so there is no model to pick.'));
+    const form = await readForm(event.request, modelsForm);
+    if (!form.ok) return refused(event, 'no such model or effort', { ...context, fields: Object.keys(form.failure.data.errors) }, form.failure);
+    const failure = await tryPicked(event, workspace, form.data);
+    if (failure) return failure;
+    const { readingModel, readingEffort, writingModel, writingEffort } = form.data;
+    await saveModels(webDatabase().db, event.locals.log, workspace.id, { reading: { model: readingModel, effort: readingEffort }, writing: { model: writingModel, effort: writingEffort } });
+    return { models: true };
   }
 };

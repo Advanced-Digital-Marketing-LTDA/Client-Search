@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
+import { saveModels } from './ai/models.js';
 import { creditEntries, finds, findScores, queries, searches, usageDays, workspaceFinds, workspaces } from './db/schema.js';
 import { removeProviderKey, saveProviderKey } from './providers/keys.js';
 import { PREVIEW_FINDS, previewSearch, PreviewTooLate, type PreviewContext } from './preview.js';
@@ -128,12 +129,14 @@ describe('previewSearch', () => {
     expect(engines.received()).toHaveLength(before);
   });
 
-  it('previews as often as asked on a self-hosted server’s own keys', async () => {
+  it('previews as often as asked on a self-hosted server’s own keys, scoring with the model picked for them', async () => {
     engines.respond(PERPLEXITY, () => found([{ id: 'one' }]));
     const { id } = await newWorkspace(db);
     const sealKey = Buffer.alloc(32, 1);
     for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, sealKey, id, provider, { apiKey: 'own' }, NOW);
+    await saveModels(db, captureLogs().logger, id, { reading: { model: 'claude-sonnet-5-6', effort: 'high' }, writing: { model: 'claude-opus-5-6', effort: 'low' } });
     for (let time = 0; time < 2; time += 1) expect(await previewSearch(contextOf({ keys: { mode: 'self-hosted', appKeys: {}, sealKey } }), id, searchFor())).toMatchObject({ found: 1 });
+    expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'high' } });
     expect(await previewedAt(id)).toBeNull();
   });
 

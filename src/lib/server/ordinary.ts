@@ -1,11 +1,10 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
 import { communityOf } from '../search/communities.js';
 import { actionForm, holdPost, type OwnPost } from './actions.js';
-import { ClaudeDeclined } from './ai/claude.js';
+import { ClaudeDeclined, type Claude } from './ai/claude.js';
 import { pickOrdinary, type TakingPart } from './ai/ordinary.js';
 import type { PostText } from './ai/score.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
@@ -174,14 +173,14 @@ async function giveUp({ db, logger }: RefreshContext, begun: Begun, err: unknown
 }
 
 /** The posts Claude picks. It is not asked when there are none. */
-const pickOf = async <P extends PostText>(context: RefreshContext, client: Anthropic, part: TakingPart<P>) =>
-  part.posts.length === 0 ? [] : inTime(context, stopping => pickOrdinary(client, context.logger, stopping, part));
+const pickOf = async <P extends PostText>(context: RefreshContext, claude: Claude, part: TakingPart<P>) =>
+  part.posts.length === 0 ? [] : inTime(context, stopping => pickOrdinary(claude, context.logger, stopping, part));
 
 /** A search for ordinary posts that was begun, and what it runs with. */
 interface Ready {
   begun: Begun;
   service: Service;
-  client: Anthropic;
+  claude: Claude;
   business: Business | null;
 }
 
@@ -195,16 +194,16 @@ async function prepare(context: RefreshContext, asked: Asked): Promise<Ready | N
   if (claude === null) return 'no-claude-key';
   const business = await businessOf(db, logger, workspaceId);
   const begun = await db.transaction(tx => begin(tx, context, asked, service.credits));
-  return typeof begun === 'string' ? begun : { begun, service, client: claude.client, business };
+  return typeof begun === 'string' ? begun : { begun, service, claude: claude.reading, business };
 }
 
 /** Makes the search, has Claude pick from what is new and keeps that. */
-async function searchAndPick(context: RefreshContext, { begun, service, client, business }: Ready): Promise<Refreshed> {
+async function searchAndPick(context: RefreshContext, { begun, service, claude, business }: Ready): Promise<Refreshed> {
   const { db, logger, keys, search, signal } = context;
   const { workspaceId, communityId, key, topic, startedAt } = begun;
   const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, topic });
   const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
-  const picked = await pickOf(context, client, { community: communityOf(key).name, topic, business, posts });
+  const picked = await pickOf(context, claude, { community: communityOf(key).name, topic, business, posts });
   const added = await finish(context, begun, { ...service, calls }, picked);
   if (typeof added === 'string') return added;
   logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');

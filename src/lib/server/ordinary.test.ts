@@ -17,6 +17,7 @@ import { SEARCH_ENDPOINTS, type SearchProviderId } from './search/adapter.js';
 import { looksForAny, SearchStopped } from './search/run.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { NO_EMAILS } from './testing/alerts.js';
+import { saveModels } from './ai/models.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
 import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
@@ -301,13 +302,15 @@ describe('refreshPosts', () => {
     expect(await rowOf(other.communityId)).toMatchObject({ topic: null, refreshingAt: null });
   });
 
-  it('takes no credits on the workspace’s own keys', async () => {
+  it('takes no credits on the workspace’s own keys, and picks with the model picked for them', async () => {
     const own = await newCommunity(0);
     const keys: KeySettings = { mode: 'self-hosted', appKeys: {}, sealKey };
     for (const provider of ['perplexity', 'anthropic'] as const) await saveProviderKey(db, quiet(), sealKey, own.workspaceId, provider, { apiKey: `own-${provider}` }, NOW);
+    await saveModels(db, quiet(), own.workspaceId, { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-opus-5-6', effort: 'low' } });
     outside.answer(PERPLEXITY, found('own'));
     outside.answer(MESSAGES_PATH, pick(1));
     expect(await refresh(contextOf({ keys }), own)).toEqual({ added: 1 });
+    expect(claudeRequest(outside.received().at(-1)!)).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'medium' } });
     expect(outside.received().slice(-2).map(({ headers }) => headers.authorization)).toEqual(['Bearer own-perplexity', 'Bearer own-anthropic']);
     expect(await db.$count(creditEntries, eq(creditEntries.workspaceId, own.workspaceId))).toBe(0);
   });

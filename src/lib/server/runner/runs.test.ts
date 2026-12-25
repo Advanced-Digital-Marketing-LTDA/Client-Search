@@ -16,6 +16,7 @@ import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
+import { saveModels, type ModelChoice } from '../ai/models.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
@@ -1233,6 +1234,24 @@ describe('free sources', () => {
     expect(new Set(await recipients('hosted'))).toEqual(new Set([paid, credited, lifetime]));
     expect(logs.lines().filter(line => line.msg === 'Run left out a workspace: it has no paid plan and no credits').map(line => line.workspaceId)).toEqual([nothing, unpaid]);
     expect(await recipients('self-hosted')).toHaveLength(5);
+  });
+
+  it('scores with the model a workspace picked on its own key, on the lifetime plan too, and with the standard one on the app’s', async () => {
+    const saved = nextNow();
+    const [picked, standard, lifetime] = [await newWorkspace(), await newWorkspace(), await newWorkspace(saved)];
+    const phrase = newPhrase();
+    const ids = [];
+    for (const workspaceId of [picked, standard, lifetime]) {
+      await givePlan(db, workspaceId);
+      await saveOwnKey(workspaceId);
+      ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    }
+    const [opus, haiku]: ModelChoice[] = [{ model: 'claude-opus-5-6', effort: 'medium' }, { model: 'claude-haiku-5-5', effort: 'low' }];
+    for (const workspaceId of [picked, lifetime]) await saveModels(db, captureLogs().logger, workspaceId, { reading: opus!, writing: { model: 'claude-fable-5-2', effort: 'high' } });
+    const query = await freeQuery(ids[0]!, 'hackernews');
+    const scoredBy = async (mode: KeySettings['mode']) => new Map((await recipientsOf(db, captureLogs().logger, keysOf(mode), query, null)).map(recipient => [recipient.workspaceId, recipient.scoredBy]));
+    expect(await scoredBy('self-hosted')).toEqual(new Map([[picked, opus], [standard, haiku], [lifetime, opus]]));
+    expect(await scoredBy('hosted')).toEqual(new Map([[picked, haiku], [standard, haiku], [lifetime, opus]]));
   });
 
   it('fails a free run when its source fails as a whole, leaving its span to the next run, and takes no credits', async () => {

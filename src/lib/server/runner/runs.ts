@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
+import { modelsOn, type ModelChoice } from '../ai/models.js';
 import { z } from 'zod';
 import { waitForCredits } from '../billing/accounts.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
@@ -104,6 +105,8 @@ export interface Recipient {
   /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
   claudeKey: string;
   ownClaudeKey: boolean;
+  /** The model that scores its finds. */
+  scoredBy: ModelChoice;
 }
 
 /** The key a workspace's run uses for a provider, or null, after logging, when it has none that can be read. */
@@ -153,7 +156,7 @@ interface Taking {
 /** The searches on the query that are not paused, or only `searchId`, oldest first, with whose they are. */
 const linkedTo = (db: Queryable, query: Query, searchId: string | null) =>
   db
-    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, asks: { offer: searches.offer, phrases: searches.phrases, examples: searches.examples } })
+    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { offer: searches.offer, phrases: searches.phrases, examples: searches.examples } })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))
@@ -180,7 +183,7 @@ async function recipientOf({ db, logger, keys, query, hold }: Taking, link: Awai
   const charged = keys.mode === 'hosted' && source === 'app';
   const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites).length);
   if (charged && !(await setAside(db, logger, query.id, workspaceId, least, hold))) return null;
-  return { workspaceId, searchId, asks, charged, claudeKey: claude.credentials.apiKey!, ownClaudeKey: claude.source === 'workspace' };
+  return { workspaceId, searchId, asks, charged, claudeKey: claude.credentials.apiKey!, ownClaudeKey: claude.source === 'workspace', scoredBy: modelsOn(claude.source, link.claudeModels).reading };
 }
 
 /**

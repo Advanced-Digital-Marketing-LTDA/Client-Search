@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Logger } from 'pino';
-import { ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
+import { ClaudeKeyRefused, ClaudeModelRefused, ClaudeTooSlow, ClaudeUnavailable } from './ai/claude.js';
 import { appServices } from './app.js';
 import { ASSISTANT_TIMEOUT_MS, type AssistantContext } from './assistant.js';
 import { webDatabase } from './db/web.js';
@@ -35,8 +35,11 @@ export function claudeProblem(logger: Logger, err: unknown, workspace: OwnedWork
     logger.debug({ workspaceId: workspace.id, status }, 'User told why Claude gave nothing');
     return { status, message };
   };
+  const ownKey = !takesCredits(appServices().keys, workspace);
+  if (ownKey && err instanceof ClaudeTooSlow) return told(503, `Claude took too long. ${whenDown} A lower effort or a lighter model, picked in Provider keys, answers sooner.`);
+  if (ownKey && err instanceof ClaudeModelRefused) return told(409, 'Your Claude account does not have the model you picked. Pick another in Provider keys.');
   if (err instanceof ClaudeUnavailable) return told(503, `Claude is busy or down. ${whenDown}`);
   const badKey = err instanceof ClaudeKeyRefused || err instanceof UnreadableKey;
-  if (badKey && !takesCredits(appServices().keys, workspace)) return told(409, 'Your Claude key does not work. Save it again in Provider keys.');
+  if (badKey && ownKey) return told(409, 'Your Claude key does not work. Save it again in Provider keys.');
   throw err;
 }

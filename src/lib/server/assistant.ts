@@ -1,9 +1,9 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { claudeClient, ClaudeDeclined, ClaudeUnavailable } from './ai/claude.js';
+import { claudeClient, ClaudeDeclined, ClaudeTooSlow, type Claude } from './ai/claude.js';
 import { draftSearch, type Draft, type Tried } from './ai/draft.js';
+import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
 import { businessOf } from './business.js';
 import type { Database, Queryable } from './db/client.js';
@@ -34,14 +34,23 @@ export interface AssistantContext {
   clock: () => Date;
 }
 
-/** Claude on the key the workspace's plan uses, or null, after logging, when it has none. */
-export async function claudeOf({ db, logger, keys, claude }: Pick<AssistantContext, 'db' | 'logger' | 'keys' | 'claude'>, workspaceId: string): Promise<{ client: Anthropic; source: KeySource } | null> {
+/** Claude as a workspace uses it for each kind of work, and whose key it runs on. */
+export interface WorkspaceClaude {
+  reading: Claude;
+  writing: Claude;
+  source: KeySource;
+}
+
+/** Claude on the key the workspace's plan uses, with the models picked for it, or null, after logging, when it has none. */
+export async function claudeOf({ db, logger, keys, claude }: Pick<AssistantContext, 'db' | 'logger' | 'keys' | 'claude'>, workspaceId: string): Promise<WorkspaceClaude | null> {
   const key = await resolveProviderKey(db, logger, keys, workspaceId, 'anthropic');
   if (key?.credentials.apiKey === undefined) {
     logger.warn({ workspaceId }, 'Claude not asked: the workspace has no Claude key');
     return null;
   }
-  return { client: claudeClient(logger, claude, key.credentials.apiKey), source: key.source };
+  const client = claudeClient(logger, claude, key.credentials.apiKey);
+  const { reading, writing } = await modelsOf(db, logger, workspaceId, key.source);
+  return { reading: { client, ...reading }, writing: { client, ...writing }, source: key.source };
 }
 
 /** Makes a call to Claude that ends when the caller stops it or its time is up, which counts as Claude being unavailable. */
@@ -50,7 +59,7 @@ export async function inTime<T>({ signal, timeoutMs }: Pick<AssistantContext, 's
   try {
     return await call(AbortSignal.any([signal, timeout]));
   } catch (err) {
-    if (timeout.aborted && !signal.aborted) throw new ClaudeUnavailable(`Claude did not answer in ${timeoutMs} ms`, { cause: err });
+    if (timeout.aborted && !signal.aborted) throw new ClaudeTooSlow(`Claude did not answer in ${timeoutMs} ms`, { cause: err });
     throw err;
   }
 }
@@ -68,7 +77,7 @@ export async function draftFor(context: AssistantContext, workspaceId: string, o
   if (claude === null) return 'no-key';
   const business = await businessOf(context.db, logger, workspaceId);
   try {
-    return await inTime(context, signal => draftSearch(claude.client, logger, signal, parsed.data, business, tried));
+    return await inTime(context, signal => draftSearch(claude.writing, logger, signal, parsed.data, business, tried));
   } catch (err) {
     logger.warn({ workspaceId, err }, 'Search not drafted');
     if (err instanceof ClaudeDeclined) return 'declined';
@@ -228,5 +237,5 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   const business = await businessOf(db, logger, workspaceId);
   const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  return writeBegun(context, ask, begun, signal => writeReply(claude.client, logger, signal, find.offer, business, find));
+  return writeBegun(context, ask, begun, signal => writeReply(claude.writing, logger, signal, find.offer, business, find));
 }

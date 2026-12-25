@@ -1,7 +1,6 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited } from '../ai/claude.js';
+import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, type Claude } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
 import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
@@ -180,7 +179,7 @@ function keyFault(err: unknown): KeyFault | null {
 /** Posts being scored: what each workspace's are scored with, which workspaces were left out, and the counts so far. */
 interface Scoring {
   logger: Logger;
-  scorers: Map<string, { client: Anthropic; brief: SharedBrief }>;
+  scorers: Map<string, { claude: Claude; brief: SharedBrief }>;
   leftOut: Map<string, KeyFault>;
   counts: { scored: number; declined: number; skipped: number };
 }
@@ -192,9 +191,9 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
     counts.skipped += 1;
     return;
   }
-  const { client, brief } = scorers.get(workspaceId)!;
+  const { claude, brief } = scorers.get(workspaceId)!;
   try {
-    find.scores.push({ recipient, score: await scorePost(client, logger, signal, brief, { title: find.title, snippet }) });
+    find.scores.push({ recipient, score: await scorePost(claude, logger, signal, brief, { title: find.title, snippet }) });
     counts.scored += 1;
   } catch (err) {
     if (err instanceof ClaudeDeclined) {
@@ -222,7 +221,7 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   const { posts, expired, repeated, tasks } = await toScore(db, found, recipients);
   const scorers: Scoring['scorers'] = new Map();
   for (const recipient of new Set(tasks.flat().map(task => task.recipient))) {
-    scorers.set(recipient.workspaceId, { client: claudeClient(logger, context.claude, recipient.claudeKey), brief: await briefOf(db, logger, recipient) });
+    scorers.set(recipient.workspaceId, { claude: { client: claudeClient(logger, context.claude, recipient.claudeKey), ...recipient.scoredBy }, brief: await briefOf(db, logger, recipient) });
   }
   const scoring: Scoring = { logger, scorers, leftOut: new Map(), counts: { scored: 0, declined: 0, skipped: 0 } };
   const given: Given = { stored: 0, given: 0, expired };

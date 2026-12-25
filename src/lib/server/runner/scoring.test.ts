@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
+import { STANDARD_MODELS } from '../ai/models.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
 import { joinCommunities } from '../communities.js';
@@ -33,7 +34,7 @@ const newSearch = async (workspaceId: string) =>
   (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
 const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { offer, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -60,8 +61,8 @@ const give = (recipient: Recipient, post: FoundPost, score: Score = PLAIN_SCORE)
 const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
 
 describe('scoreFound', () => {
-  it('scores each post for each workspace by its own search, on its own key', async () => {
-    const [pools, decks] = [await newRecipient({}, 'Custom pools'), await newRecipient({}, null)];
+  it('scores each post for each workspace by its own search, on its own key and with its own model', async () => {
+    const [pools, decks] = [await newRecipient({ scoredBy: { model: 'claude-sonnet-5-6', effort: 'medium' } }, 'Custom pools'), await newRecipient({}, null)];
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, intent: claudeRequest(request).context.offer === 'Custom pools' ? 90 : 10 }));
     await saveBusiness(db, captureLogs().logger, pools.workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] }, NOW);
     const posts = [newPost({ snippet: 'Call Dave at 512-555-0147' }), newPost({ title: null })];
@@ -78,6 +79,7 @@ describe('scoreFound', () => {
     expect(calls).toHaveLength(4);
     for (const call of calls) {
       const mine = keyOf(call) === pools.claudeKey;
+      expect(claudeRequest(call)).toMatchObject(mine ? { model: 'claude-sonnet-5-6', output_config: { effort: 'medium' } } : { model: 'claude-haiku-5-5', output_config: { effort: 'low' } });
       expect(claudeRequest(call).context).toEqual({ offer: mine ? 'Custom pools' : null, business: mine ? { industry: 'Pools', services: 'Gunite pools', rates: '$150 an hour', area: 'Austin' } : null, phrases: ['need a pool builder'], examples: [] });
     }
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
@@ -113,6 +115,7 @@ describe('scoreFound', () => {
 
   it.each([
     ['turns down', refusedKey, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
+    ['has no picked model for', { ...refusedKey, status: 404 }, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
     ['limits', limitedKey, 'limited', 'Workspace left out: Claude limits its own key']
   ] as const)('leaves out of a shared search a workspace whose own key Claude %s, logged once, and scores for the rest', async (_what, answer, reason, message) => {
     const [refused, fine] = [await newRecipient({ ownClaudeKey: true }), await newRecipient()];

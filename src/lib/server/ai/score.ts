@@ -1,9 +1,8 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
-import { askClaude, type Shareable } from './claude.js';
+import { askClaude, type Claude, type Shareable } from './claude.js';
 import { FIND_TYPES } from './find-types.js';
 import { forClaude, type ContactFree } from './strip.js';
 
@@ -78,11 +77,9 @@ export function sharedBrief({ offer, business, phrases, examples }: ScoringBrief
 }
 
 /** Scores one post for one search. The post's text is stripped of contact details and names before it is sent. */
-export async function scorePost(client: Anthropic, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Score> {
-  return askClaude(client, logger, signal, {
+export async function scorePost(claude: Claude, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Score> {
+  return askClaude(claude, logger, signal, {
     name: 'score a find',
-    model: 'claude-haiku-5-5',
-    effort: 'low',
     maxTokens: 2_000,
     instructions: INSTRUCTIONS,
     context: brief,
