@@ -86,7 +86,7 @@ test('in stealth mode a find is locked until its user took part in the community
   await expect(page.getByRole('heading', { name: 'Take part in r/pools' })).toBeVisible();
   await page.goto('/app');
   await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'Take part in r/pools first' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'The post' }).getByRole('link', { name: 'Take part in r/pools first' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Mark done' })).toBeHidden();
   const locked = page.getByRole('region', { name: 'Locked by stealth mode' });
   await expect(locked).toContainText('You have done 0 of the 2 ordinary interactions');
