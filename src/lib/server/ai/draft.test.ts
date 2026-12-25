@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import type { OfferKind } from '../../search/offers.js';
 import type { Business } from '../business.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
 import { draftSearch, type Tried } from './draft.js';
@@ -15,10 +16,10 @@ afterAll(() => standIn.close());
 
 const phrases = (count: number) => Array.from({ length: count }, (_, n) => `looking for builder ${String.fromCharCode(97 + n)}`);
 const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
-const draft = (output: unknown, offer = 'Custom pools', tried: Tried | null = null, business: Business | null = null) => {
+const draft = (output: unknown, offer = 'Custom pools', tried: Tried | null = null, business: Business | null = null, sells: OfferKind = 'service') => {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
   const { logger } = captureLogs();
-  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, offer, business, tried);
+  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { offer, sells }, business, tried);
 };
 
 describe('draftSearch', () => {
@@ -38,6 +39,17 @@ describe('draftSearch', () => {
     expect(claudeRequest(standIn.received().at(-1)!).context).toEqual({ business: { industry: 'Pools', services: 'Gunite pools, ask for [name]', area: 'Austin' }, tried: null });
     await draft(good, 'Custom pools', null, { industry: 'Pools', services: 'Gunite pools', rates: null, area: null, portfolio: [] });
     expect(claudeRequest(standIn.received().at(-1)!).context).toEqual({ business: { industry: 'Pools', services: 'Gunite pools', area: null }, tried: null });
+  });
+
+  it('asks for the words of people who would buy a product, or hire for a service', async () => {
+    const toldFor = async (sells: OfferKind) => {
+      await draft(good, 'Custom pools', null, null, sells);
+      return claudeRequest(standIn.received().at(-1)!).system;
+    };
+    const [product, service] = [await toldFor('product'), await toldFor('service')];
+    expect(product).toContain('someone who sells a product');
+    expect(product).not.toContain('want to hire');
+    expect(service).toContain('someone who sells a service');
   });
 
   it.each([[9, false], [10, true], [20, true], [21, false]])('of a draft of %i phrases, takes it: %s', async (count, taken) => {

@@ -77,7 +77,7 @@ export interface SearchAdapter extends SiteLimits {
   provider: SearchProviderId;
   /** The only sites it searches, or null for any. */
   sites: readonly SiteId[] | null;
-  /** Whether it is asked, in words, for people who want to hire, so it finds no other posts. */
+  /** Whether it is asked, in words, for people who want to buy or hire, so it finds no other posts. */
   buyersOnly?: true;
   window: WindowSupport;
   request: (call: ProviderCall, credentials: Credentials, endpoints: SearchEndpoints) => ProviderRequest;

@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { claudeClient, ClaudeDeclined, ClaudeTooSlow, type Claude } from './ai/claude.js';
-import { draftSearch, type Draft, type Tried } from './ai/draft.js';
+import { draftSearch, type Draft, type Offer, type Tried } from './ai/draft.js';
 import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
 import { businessOf } from './business.js';
@@ -11,7 +11,7 @@ import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds 
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
 import { holdCredits, lockCredits, releaseHeld, REPLY_HOLD } from './billing/credits.js';
-import { offer as searchOffer } from './runner/searches.js';
+import { soldOffer } from './runner/searches.js';
 
 /** The credits a reply idea takes on the app's keys. */
 export const REPLY_CREDITS = 1;
@@ -65,9 +65,9 @@ export async function inTime<T>({ signal, timeoutMs }: Pick<AssistantContext, 's
 }
 
 /** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any, on the key the workspace's plan uses. It takes no credits. Throws, after logging, on an offer no search may have, and when Claude is busy, down or turns down the key. */
-export async function draftFor(context: AssistantContext, workspaceId: string, offer: string, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
+export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]: string }, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
   const { logger } = context;
-  const parsed = searchOffer.safeParse(offer);
+  const parsed = soldOffer.safeParse(offer);
   if (!parsed.success) {
     const reason = z.prettifyError(parsed.error);
     logger.warn({ workspaceId, reason }, 'Search not drafted: its offer is not valid');
@@ -129,7 +129,7 @@ const replyOf = ({ workspaceId, findId }: Ask) => and(eq(replyIdeas.workspaceId,
 /** What a reply to the find is written from, or null when the workspace has no such find. */
 async function findAsked(db: Queryable, ask: Ask) {
   const [find] = await db
-    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, offer: searches.offer })
+    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer })
     .from(findScores)
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
     .innerJoin(finds, eq(finds.id, findScores.findId))
@@ -237,5 +237,5 @@ export async function replyIdea(context: AssistantContext, workspaceId: string, 
   const business = await businessOf(db, logger, workspaceId);
   const begun = await db.transaction(tx => beginReply(tx, context, ask, claude.source));
   if (typeof begun === 'string' || 'text' in begun) return begun;
-  return writeBegun(context, ask, begun, signal => writeReply(claude.writing, logger, signal, find.offer, business, find));
+  return writeBegun(context, ask, begun, signal => writeReply(claude.writing, logger, signal, find, business, find));
 }

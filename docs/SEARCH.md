@@ -66,6 +66,7 @@ A refused call (any status that is not OK), a body that stops arriving, a body t
 
 The pages under `/app/searches` list a workspace's searches and build, edit, pause, resume and delete them. Only the workspace's owner may open them: a member gets a 403, and another workspace's search is a 404. The form is read and checked in `src/lib/server/search-builder.ts`, and `src/lib/server/search-actions.ts` holds its load and actions.
 
+- **Service or product.** What the search sells (`searches.sells`), a service unless changed. It decides how Claude drafts, scores and replies ([SCORING.md](SCORING.md#a-service-or-a-product)), not where the engines look.
 - **Phrases.** One on each line, at most 20, without repeats. When the workspace has a Claude key, "Draft phrases from the offer" fills both lists from the offer ([SCORING.md](SCORING.md#drafting-a-search)), at most 20 times an hour for each user. A draft saves nothing. Once finds of a preview are marked, the draft is sent them and the phrases too, and is refused until every field is valid.
 - **Platforms and engines.** Every picked engine searches every picked platform it can. An engine that searches only some platforms, as xAI does X, takes those, and the others leave them to it. A platform no picked engine searches, or an engine left with no platform, is refused.
 - **Lowest score.** `searches.min_score`, 0 to 100, 70 unless changed.

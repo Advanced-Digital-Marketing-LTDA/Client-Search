@@ -23,6 +23,10 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await expect(page.getByRole('link', { name: 'Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
   // Its scores tell what to expect only of the offer they were given for.
   await expect(figure(page, 'Finds a month, about')).toBeVisible();
+  await page.getByRole('radio', { name: 'A product people buy' }).check();
+  await expect(figure(page, 'Finds a month, about')).toHaveCount(0);
+  await page.getByRole('radio', { name: 'A service people hire you for' }).check();
+  await expect(figure(page, 'Finds a month, about')).toBeVisible();
   await page.getByLabel('What you sell, to whom and where').fill('Pool repairs');
   await expect(figure(page, 'Finds a month, about')).toHaveCount(0);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -162,10 +166,14 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await page.getByLabel('Lowest score to show').fill('');
   await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool');
   await page.getByLabel('Lowest score to show').fill('85');
+  await expect(page.getByRole('radio', { name: 'A service people hire you for' })).toBeChecked();
+  await page.getByRole('radio', { name: 'A product people buy' }).check();
+  await expect(page.getByText('For product buyers, pick social sites, forums and the open web.')).toBeVisible();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(search.getByText('Paused. 2 phrases.')).toBeVisible();
   await search.getByRole('link', { name: 'Edit Pools' }).click();
   await expect(page.getByLabel('Lowest score to show')).toHaveValue('85');
+  await expect(page.getByRole('radio', { name: 'A product people buy' })).toBeChecked();
   await page.getByRole('link', { name: 'Back to your searches' }).click();
 
   await search.getByRole('button', { name: 'Resume Pools' }).click();

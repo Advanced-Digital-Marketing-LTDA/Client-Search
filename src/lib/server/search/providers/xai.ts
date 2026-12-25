@@ -44,7 +44,7 @@ export const xai: SearchAdapter = {
   request(call, credentials, endpoints) {
     if (call.window.kind !== 'range') throw new Error('xAI takes only a date range');
     const leaveOut = call.exclusions.length > 0 ? ` Leave out posts that say ${quotedList(call.exclusions)}.` : '';
-    const prompt = `Find X posts where someone asks for or wants to hire: ${call.text}.${leaveOut} For each post, write one line saying what it asks for, then cite the post.`;
+    const prompt = `Find X posts where someone asks for, wants to buy or wants to hire: ${call.text}.${leaveOut} For each post, write one line saying what it asks for, then cite the post.`;
     return postJson(endpoints.xai, { authorization: `Bearer ${credential(credentials, 'apiKey')}` }, {
       model: 'grok-4.7',
       input: [{ role: 'user', content: prompt }],

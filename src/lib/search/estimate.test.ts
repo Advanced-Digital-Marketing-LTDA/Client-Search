@@ -113,11 +113,11 @@ describe('expectedFinds', () => {
 });
 
 describe('asksTheSame', () => {
-  const search = { offer: 'Custom pools', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+  const search = { sells: 'service', offer: 'Custom pools', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
 
   it('is so however the lists are ordered, spaced or repeated, and not once the offer or anything asked for changes', () => {
-    expect(asksTheSame(search, { offer: ' Custom pools\n', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
-    for (const change of [{ offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+    expect(asksTheSame(search, { sells: 'service', offer: ' Custom pools\n', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ sells: 'product' }, { offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
   });
 });
 

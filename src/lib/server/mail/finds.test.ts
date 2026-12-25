@@ -15,7 +15,7 @@ describe('findsMessage', () => {
       `Your search “Pools & spas” has a new find.
 
 Need pool 1
-Score 91 · Request for work · example.com · posted 3 hours ago
+Score 91 · Request · example.com · posted 3 hours ago
 Wants a pool built.
 In ClientSearch: https://app.clientsearch.example/app/finds/find-1
 The post: https://example.com/1?a=1&b=2
@@ -28,7 +28,7 @@ Unsubscribe from all email alerts: https://app.clientsearch.example/email-alerts
     );
     expect(mail.html).toBe(
       '<p>Your search “Pools &amp; spas” has a new find.</p>' +
-        '<p><strong><a href="https://app.clientsearch.example/app/finds/find-1">Need pool 1</a></strong><br>Score 91 · Request for work · example.com · posted 3 hours ago<br>Wants a pool built.<br><a href="https://example.com/1?a=1&amp;b=2">Open the post</a></p>' +
+        '<p><strong><a href="https://app.clientsearch.example/app/finds/find-1">Need pool 1</a></strong><br>Score 91 · Request · example.com · posted 3 hours ago<br>Wants a pool built.<br><a href="https://example.com/1?a=1&amp;b=2">Open the post</a></p>' +
         '<p><a href="https://app.clientsearch.example/app?search=search-1">See all its finds in ClientSearch</a></p>' +
         '<p><a href="https://app.clientsearch.example/email-alerts?token=key-1&amp;do=pause">Pause emails from this search</a> · <a href="https://app.clientsearch.example/email-alerts?token=key-1&amp;do=stop">Unsubscribe from all email alerts</a></p>'
     );

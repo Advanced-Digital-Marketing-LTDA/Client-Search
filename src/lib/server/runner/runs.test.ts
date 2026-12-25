@@ -1317,11 +1317,11 @@ describe('scoring in runs', () => {
   const claudeDown = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
   const claudeLimited = { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
   /** A workspace with credits and a search whose first run is queued. */
-  const queued = async () => {
+  const queued = async (overrides: Partial<NewSearch> = {}) => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
     await grant(workspaceId, 10);
-    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(), now);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(overrides), now);
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
     const [query] = await queriesOf(searchId);
     const [run] = await runsOf(query!.id);
@@ -1336,6 +1336,14 @@ describe('scoring in runs', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(await findsOf(workspaceId)).toMatchObject([{ url, title: null }]);
+  });
+
+  it('scores finds by who would buy when the search sells a product', async () => {
+    const { now, runId } = await queued({ sells: 'product' });
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    const before = claude.received().length;
+    expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
+    expect(claude.received().slice(before).map(request => claudeRequest(request).system)).toEqual([expect.stringContaining('how likely the writer is to buy')]);
   });
 
   it('keeps each find’s score and never the post’s text, and does not score it again in a later run', async () => {

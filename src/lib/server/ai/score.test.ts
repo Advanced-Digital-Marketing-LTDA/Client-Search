@@ -14,6 +14,7 @@ afterAll(() => standIn.close());
 
 const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 const brief: ScoringBrief = {
+  sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
   business: { industry: 'Pools', services: 'Gunite pools. Regards, John Smith', rates: '$150 an hour, call 512-555-0147', area: 'Austin', portfolio: ['https://pools.example/work'] },
   phrases: ['need a pool builder'],
@@ -23,10 +24,10 @@ const brief: ScoringBrief = {
   ]
 };
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
-const scored = (output: unknown, tries = 1) => {
+const scored = (output: unknown, tries = 1, asked = brief) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
   const { logger } = captureLogs();
-  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(brief), post);
+  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
 };
 
 describe('scorePost', () => {
@@ -44,6 +45,18 @@ describe('scorePost', () => {
       ]
     });
     expect(asked.input).toEqual({ title: 'Contact [name] about a pool', text: 'Email [email] or [username]. Budget $50,000 in Austin, Texas' });
+  });
+
+  it('judges a post by who would buy a product or hire for a service, as the search says, and by who would hire when it does not say', async () => {
+    const toldFor = async (sells: ScoringBrief['sells']) => {
+      await scored(good, 1, { ...brief, sells });
+      return claudeRequest(standIn.received().at(-1)!).system;
+    };
+    const [product, service, unsaid] = [await toldFor('product'), await toldFor('service'), await toldFor(null)];
+    expect(product).toMatch(/how likely the writer is to buy/);
+    expect(product).not.toMatch(/how likely the writer is to hire/);
+    expect(service).toMatch(/how likely the writer is to hire/);
+    expect(unsaid).toBe(service);
   });
 
   it('takes the ends of the scale and a post that gives no place or budget', async () => {
