@@ -69,14 +69,14 @@ describe('usageOf', () => {
         { id: 'brave', searches: 0, expected: 240 }
       ],
       searches: { used: 0, expected: 450 },
-      credits: { used: 0, expected: 90 + 480, perPost: 1 },
+      credits: { used: 0, expected: 90 + 240 * 5, perPost: 5 },
       paused: 1
     });
-    expect(await read(id)).toMatchObject({ searches: { expected: 465 }, credits: { expected: 589 } });
-    // A weekly search runs 4.29 times in 30 days: 8.57 searches of two phrases, 17.14 credits.
+    expect(await read(id)).toMatchObject({ searches: { expected: 465 }, credits: { expected: 1_333 } });
+    // A weekly search runs 4.29 times in 30 days: 8.57 searches of two phrases, 42.86 credits.
     const { id: weekly } = await newWorkspace(db);
     await search(weekly, { routes: [{ provider: 'brave', sites: ['reddit'] }], frequency: '7d' });
-    expect(await read(weekly, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 9 }, credits: { expected: 17 } });
+    expect(await read(weekly, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 9 }, credits: { expected: 43 } });
   });
 
   it('splits this month between the searches that took it, and what deleted ones and searches for posts to answer took', async () => {

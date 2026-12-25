@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
-import { SITE_IDS } from '../../search/sites.js';
+import { SITE_IDS, siteGroups } from '../../search/sites.js';
 import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, nextSlot, queryHash, queryPlan } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
@@ -9,20 +9,38 @@ const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('210
 const word = fc.stringMatching(/^[a-z]{1,8}$/);
 
 describe('creditsFor', () => {
-  it('takes the scope’s credits per call, and one per X post on xAI', async () => {
-    const perCall: Record<SearchProviderId, number> = { perplexity: 1, brightdata: 1, dataforseo: 1, parallel: 1, brave: 2, tavily: 2, youcom: 2, gemini: 3, exa: 3, xai: 0 };
+  // What each engine takes for a call to sites, for a call to the open web, and for an X post read.
+  const TAKES: Record<SearchProviderId, [site: number, open: number, post: number]> = {
+    perplexity: [1, 1, 0],
+    brightdata: [2, 2, 0],
+    brave: [5, 5, 0],
+    youcom: [5, 5, 0],
+    tavily: [8, 8, 0],
+    parallel: [11, 11, 0],
+    dataforseo: [12, 4, 0],
+    gemini: [14, 14, 0],
+    exa: [14, 14, 0],
+    xai: [0, 0, 5]
+  };
+  const reddit = [{ domain: 'reddit.com', path: null }];
+
+  it('takes each engine’s credits for every call, fewer for the open web on DataForSEO, and for every X post read', async () => {
     await fc.assert(
-      fc.property(fc.constantFrom(...providers), fc.nat(50), fc.nat(500), (provider, calls, postsFetched) => {
-        expect(creditsFor(provider, { calls, postsFetched })).toBe(perCall[provider] * calls + (provider === 'xai' ? postsFetched : 0));
+      fc.property(fc.constantFrom(...providers), fc.nat(20), fc.nat(5), fc.nat(500), (provider, sites, open, postsFetched) => {
+        const [perSite, perOpen, perPost] = TAKES[provider];
+        const groups = [...Array.from({ length: sites }, () => reddit), ...Array.from({ length: open }, () => [])];
+        expect(creditsFor(provider, { groups, postsFetched })).toBe(perSite * sites + perOpen * open + perPost * postsFetched);
       })
     );
   });
 
   it('asks a workspace to hold every call’s credits, and one X post more on xAI, before a run is made for it', () => {
-    expect(leastCreditsFor('gemini', 4)).toBe(12);
-    expect(leastCreditsFor('perplexity', 1)).toBe(1);
-    expect(leastCreditsFor('xai', 1)).toBe(1);
-    expect(leastCreditsFor('xai', 3)).toBe(1);
+    const callsOf = (sitesPerCall: number | null) => siteGroups({ sitesPerCall, paths: true }, ['reddit', 'upwork', 'web']);
+    expect(leastCreditsFor('dataforseo', callsOf(1))).toBe(28);
+    expect(leastCreditsFor('gemini', callsOf(null))).toBe(28);
+    expect(leastCreditsFor('perplexity', callsOf(20))).toBe(3);
+    expect(leastCreditsFor('xai', [reddit])).toBe(5);
+    expect(leastCreditsFor('xai', [reddit, reddit, reddit])).toBe(5);
   });
 });
 

@@ -53,17 +53,17 @@ export async function overdraw(email: string, credits: number): Promise<void> {
   });
 }
 
-/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 3 credits each and wrote a reply idea so far this month. One of those was for a search it deleted. */
+/** Has a user's workspace run a search on Exa each day, which took `calls` searches at 14 credits each and wrote a reply idea so far this month. One of those was for a search it deleted. */
 export async function useExa(email: string, calls: number): Promise<void> {
   await inWorkspaceOf(email, async (db, owned) => {
     const saveNamed = async (name: string) =>
       single(await db.insert(searches).values({ ...owned, name, phrases: ['need a pool'], exclusions: [], routes: [{ provider: 'exa', sites: ['reddit'] }], lookBack: '24h', frequency: '1d' }).returning({ id: searches.id })).id;
     const [kept, deleted] = [await saveNamed('Pools'), await saveNamed('Spas')];
-    const used = (calls: number) => ({ day: new Date().toISOString().slice(0, 10), calls, postsFetched: 0, credits: calls * 3 });
+    const used = (calls: number) => ({ day: new Date().toISOString().slice(0, 10), calls, postsFetched: 0, credits: calls * 14 });
     await db.insert(usageDays).values({ ...owned, ...used(calls), provider: 'exa' });
     await db.insert(searchUsageDays).values([{ searchId: kept, ...used(calls - 1) }, { searchId: deleted, ...used(1) }]);
     await deleteSearch(db, captureLogs().logger, owned.workspaceId, deleted);
-    await db.insert(creditEntries).values([{ ...owned, amount: 100, reason: 'test grant' }, { ...owned, amount: -calls * 3, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
+    await db.insert(creditEntries).values([{ ...owned, amount: 200, reason: 'test grant' }, { ...owned, amount: -calls * 14, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
   });
 }
 

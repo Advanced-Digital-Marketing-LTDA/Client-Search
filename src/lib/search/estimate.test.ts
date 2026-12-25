@@ -4,10 +4,10 @@ import { asksTheSame, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, m
 import { SITE_IDS, type SiteId } from './sites.js';
 
 const MINUTE = 60_000;
-const provider = (id: string, overrides: Partial<EstimatedProvider> = {}): EstimatedProvider => ({ id, sitesPerCall: 20, paths: false, sites: null, perCall: 1, perPost: 0, ...overrides });
+const provider = (id: string, overrides: Partial<EstimatedProvider> = {}): EstimatedProvider => ({ id, sitesPerCall: 20, paths: false, sites: null, perCall: 1, perOpenCall: 1, perPost: 0, ...overrides });
 const wide = provider('wide');
-const oneSite = provider('oneSite', { sitesPerCall: 1, perCall: 2 });
-const xOnly = provider('xOnly', { sitesPerCall: null, sites: ['x'], perCall: 0, perPost: 1 });
+const oneSite = provider('oneSite', { sitesPerCall: 1, perCall: 4, perOpenCall: 2 });
+const xOnly = provider('xOnly', { sitesPerCall: null, sites: ['x'], perCall: 0, perOpenCall: 0, perPost: 1 });
 
 const anyProviders = fc.uniqueArray(fc.constantFrom(wide, oneSite, xOnly), { minLength: 1 });
 const anySites = fc.uniqueArray(fc.constantFrom(...SITE_IDS));
@@ -47,15 +47,17 @@ describe('monthlyEstimate', () => {
   });
 
   it('counts a call for each site on an engine that takes one a call, at that engine’s credits', () => {
-    // Quora and Indie Hackers are the two sites of forums. Social sites, forums and the open web are a call each on the other engine.
+    // Quora and Indie Hackers are the two sites of forums. Social sites, forums and the open web are a call each on the other engine, which takes fewer credits for the open web.
     expect(monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [wide, oneSite, xOnly], sites: ['reddit', 'forums', 'web', 'x'] })).toEqual({
       runs: 30,
       searches: 30 * (6 + 8 + 2),
-      credits: 30 * (6 + 16),
+      credits: 30 * (6 + 28),
+      creditsPerRun: 34,
+      period: { name: 'day', credits: 34 },
       perPost: 1,
       providers: [
         { id: 'wide', searchesPerRun: 6, creditsPerRun: 6, searches: 180 },
-        { id: 'oneSite', searchesPerRun: 8, creditsPerRun: 16, searches: 240 },
+        { id: 'oneSite', searchesPerRun: 8, creditsPerRun: 28, searches: 240 },
         { id: 'xOnly', searchesPerRun: 2, creditsPerRun: 0, searches: 60 }
       ]
     });
@@ -65,7 +67,16 @@ describe('monthlyEstimate', () => {
     const none = { searches: 0, credits: 0 };
     expect(monthlyEstimate({ phrases: 0, everyMs: 60 * MINUTE, providers: [wide], sites: ['reddit'] })).toMatchObject(none);
     expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [wide], sites: [] })).toMatchObject(none);
-    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, perPost: 0, providers: [] });
+    expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, creditsPerRun: 0, period: { name: 'day', credits: 0 }, perPost: 0, providers: [] });
+  });
+
+  it('gives the credits of a run, of a day or, for a search that runs less than daily, of a week', () => {
+    const of = (minutes: number) => monthlyEstimate({ phrases: 3, everyMs: minutes * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'web'] });
+    // Three phrases, each a call for Reddit and one for the open web: 2 credits on one engine, 4 and 2 on the other.
+    expect(of(15)).toMatchObject({ creditsPerRun: 24, period: { name: 'day', credits: 24 * 96 }, credits: 24 * 96 * 30 });
+    expect(of(1_440)).toMatchObject({ creditsPerRun: 24, period: { name: 'day', credits: 24 }, credits: 24 * 30 });
+    expect(of(10_080)).toMatchObject({ creditsPerRun: 24, period: { name: 'week', credits: 24 } });
+    expect(of(10_080).credits).toBeCloseTo((24 * 30) / 7, 6);
   });
 
   it('counts X posts only for an engine that has a platform to search', () => {
@@ -141,7 +152,7 @@ describe('queryCredits', () => {
   const daily = { phrases: ['Need a  pool', 'pool builder'], exclusions: ['for hire', 'DIY'], everyMs: 1_440 * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'upwork'] as SiteId[] };
 
   it('counts once what two searches ask the same way as often, however it is written', () => {
-    const alone = 30 * (2 * 2 + 2 * 2 * 2);
+    const alone = 30 * (2 * 2 + 2 * 2 * 4);
     const same = { ...daily, phrases: ['need a pool', 'spa'], exclusions: ['diy', 'For hire'], sites: ['upwork', 'reddit'] as SiteId[] };
     expect(creditsTogether(queryCredits(daily))).toBe(alone);
     expect(creditsTogether(queryCredits(daily), queryCredits(same))).toBe(alone * 1.5);

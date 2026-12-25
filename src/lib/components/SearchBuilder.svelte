@@ -76,8 +76,12 @@
   const costOf = (provider: Builder['providers'][number]) => {
     const { searchesPerRun, creditsPerRun } = perRun(provider.id);
     const searches = `${searchesPerRun} ${searchesPerRun === 1 ? 'search' : 'searches'} a run`;
-    if (!builder.takesCredits) return searches;
-    return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
+    return builder.takesCredits && provider.perPost === 0 ? `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}` : searches;
+  };
+  /** How many credits each search on a provider takes, as a multiple of one. */
+  const multipleOf = ({ perCall, perOpenCall, perPost }: Builder['providers'][number]) => {
+    if (perPost > 0) return `${perPost}× credits for each X post read`;
+    return perOpenCall === perCall ? `${perCall}× credits` : `${perCall}× credits, ${perOpenCall}× on the open web`;
   };
   const REFUSED = { draft: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
   const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
@@ -159,9 +163,9 @@
     {/each}
     {@render errorOf('sites')}
     <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers')} class="choices">
-      <span class="muted" aria-hidden="true">Search engines</span>
+      <span class="muted" aria-hidden="true">Search engines{builder.takesCredits ? '. At 5×, one search takes 5 credits.' : ''}</span>
       {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
-        <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. <span class="muted">{costOf(provider)}</span></span></label>
+        <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. {#if builder.takesCredits}<strong>{multipleOf(provider)}</strong>. {/if}<span class="muted">{costOf(provider)}</span></span></label>
       {:else}
         <p>{builder.takesCredits ? 'No search engine is available yet.' : 'No search engine has a key.'} {#if !builder.takesCredits}<a href="/settings/keys">Save a key</a> to turn one on.{/if}</p>
       {/each}

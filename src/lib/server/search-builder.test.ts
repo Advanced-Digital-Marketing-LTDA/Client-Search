@@ -173,7 +173,7 @@ describe('withDraft', () => {
 
 describe('creditsOf', () => {
   it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
-    // Perplexity: 2 phrases, a call for social sites and one for job sites, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 2 credits. xAI charges by the post.
+    // Perplexity: 2 phrases, a call for social sites and one for job sites, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 5 credits. xAI charges by the post.
     const routes = [
       { provider: 'perplexity' as const, sites: ['reddit' as const, 'upwork' as const] },
       { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
@@ -181,19 +181,19 @@ describe('creditsOf', () => {
     ];
     const daily = { phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
     const often = { phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
-    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (4 + 8), perPost: 1 });
+    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (4 + 20), perPost: 5 });
     expect(creditsOf([often])).toMatchObject({ credits: 11_520, perPost: 0 });
-    expect(creditsOf([daily, often])).toMatchObject({ credits: 11_880, perPost: 1 });
+    expect(creditsOf([daily, often])).toMatchObject({ credits: 11_520 + 30 * (4 + 20), perPost: 5 });
     expect(creditsOf([])).toEqual({ credits: 0, perPost: 0, queries: {} });
   });
 
   it('counts each engine only on the platforms the search saved for it', () => {
-    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 2, each on one platform of its own.
+    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 5, each on one platform of its own.
     const routes = [
       { provider: 'perplexity' as const, sites: ['reddit' as const] },
       { provider: 'brave' as const, sites: ['upwork' as const] }
     ];
-    expect(creditsOf([{ phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 2));
+    expect(creditsOf([{ phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
   });
 
   it('takes the credits of a query two searches share once, as a run does', () => {

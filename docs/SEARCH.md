@@ -77,7 +77,7 @@ The pages under `/app/searches` list a workspace's searches and build, edit, pau
 - **Marks.** Finds marked relevant or not are kept with the search when it is saved, by title and summary, at most 20 (`searches.examples`). Its finds are scored by them ([SCORING.md](SCORING.md)).
 - **Editing.** `updateSearch()` replaces every setting. A query that stays the same goes on where it was. A changed one gets a first run over the look-back, or from where the query it replaces left off when that is earlier, at most 30 days back (`search_queries.left_off_at`). One no longer asked is unlinked. A paused search stays paused, and so do paused emails; emails that stay on still bring the finds that wait for the next one. What a deleted search found stays.
 
-The estimate (`src/lib/search/estimate.ts`) is worked out in the browser as the fields change, for a month of 30 days: runs, paid searches (runs × phrases × the calls each engine needs for its platforms), and credits, or searches on each of the workspace's own keys. Over the monthly plan's credits, counting the workspace's other searches that are not paused, and a query they share with this one once, as runs charge it, it shows the credit packs that cover the rest for the least money (`src/lib/pricing.ts`). X posts read are not in it, since no one knows how many before a run; the card says what each takes. After a preview it also shows the finds to expect a month: for each platform group, the posts the preview found, times the share of those scored that reach the lowest score and do not pay under a smallest budget; their sum over the days of its look-back, times 30. It is left out once the offer, how the user charges, the smallest budgets, phrases, platforms or engines are no longer the ones previewed.
+The estimate (`src/lib/search/estimate.ts`) is worked out in the browser as the fields change, for a month of 30 days: runs, paid searches (runs × phrases × the calls each engine needs for its platforms), and credits each run, a day (a week for a weekly search) and a month, or searches on each of the workspace's own keys. Beside each engine the page shows the credits one of its searches takes, as a multiple of one. Over the monthly plan's credits, counting the workspace's other searches that are not paused, and a query they share with this one once, as runs charge it, it shows the credit packs that cover the rest for the least money (`src/lib/pricing.ts`). X posts read are not in it, since no one knows how many before a run; the card says what each takes. After a preview it also shows the finds to expect a month: for each platform group, the posts the preview found, times the share of those scored that reach the lowest score and do not pay under a smallest budget; their sum over the days of its look-back, times 30. It is left out once the offer, how the user charges, the smallest budgets, phrases, platforms or engines are no longer the ones previewed.
 
 ## Runs
 
@@ -95,10 +95,14 @@ Credits come from the monthly plan and credit packs ([BILLING.md](BILLING.md)). 
 
 | Provider | Credits |
 | --- | --- |
-| Perplexity, Bright Data, DataForSEO, Parallel | 1 a call |
-| Brave, Tavily, You.com | 2 a call |
-| Gemini, Exa | 3 a call |
-| xAI | 1 for each X post read |
+| Perplexity | 1 a call |
+| Bright Data | 2 a call |
+| Brave, You.com | 5 a call |
+| Tavily | 8 a call |
+| Parallel | 11 a call |
+| DataForSEO | 12 a call, 4 on the open web |
+| Gemini, Exa | 14 a call |
+| xAI | 5 for each X post read |
 | Reply idea | 1 ([SCORING.md](SCORING.md#reply-ideas)) |
 
 A workspace must hold a run's credits for every call, and one X post on xAI, before a run is made for it. Just before it calls the provider, the run locks the workspace and sets those credits aside as a `search run hold` row, so two runs made at the same time cannot spend the same credits. When the run finishes, its finds scored, the hold becomes its charge; when an attempt fails or is lost, the hold is given back. When the run is deleted with its search or its query while it calls, the next dispatch gives the hold back, logged at `info`. How many posts an xAI call reads is known only once it answers, so an xAI run can take a balance below zero.

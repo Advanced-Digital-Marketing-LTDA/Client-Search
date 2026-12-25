@@ -7,7 +7,7 @@ import { saveKey } from './keys.js';
 test.use({ allowedStatuses: [400, 409] });
 
 /** A figure of the estimate card, by its label. */
-const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
+const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Estimate', exact: true }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
 // The suite's app runs as a self-hosted server, so every workspace saves its own keys.
 test('mark the finds of a preview, and the saved search keeps the marks', async ({ page }) => {

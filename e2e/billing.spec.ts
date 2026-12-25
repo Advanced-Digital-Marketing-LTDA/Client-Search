@@ -87,8 +87,8 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await page.goto('/');
   await page.getByRole('link', { name: 'See the pricing' }).click();
   await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'Exa 3 credits a search, and social, job and forum sites and the open web are each a search of their own', exact: true })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'xAI 1 credit for each X post read' })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Exa 14 credits a search, and social, job and forum sites and the open web are each a search of their own', exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'xAI 5 credits for each X post read' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Create your account' }).click();
   await expect(page).toHaveURL(/\/signup$/);
@@ -101,15 +101,40 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   const now = new Date();
   const month = now.toLocaleDateString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const days = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  await expect(page.getByText(`Credits your running searches are estimated to take in ${month}: ${days * 3}. Taken by searches so far: 30.`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`Credits your running searches are estimated to take in ${month}: ${days * 14}. Taken by searches so far: 140.`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Engine searches your running searches are estimated to take in ${month}: ${days}. Taken by searches so far: 10.`, { exact: true })).toBeVisible();
-  await expect(page.getByText('69 credits left.')).toBeVisible();
-  await expect(page.getByRole('row', { name: `Exa 10 ${days} 30` })).toBeVisible();
+  await expect(page.getByText('59 credits left.')).toBeVisible();
+  await expect(page.getByRole('row', { name: `Exa 10 ${days} 140` })).toBeVisible();
   await expect(page.getByRole('row', { name: 'Reply ideas 1' })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'Deleted searches and posts to answer 1 3' })).toBeVisible();
-  await page.getByRole('row', { name: `Pools 9 ${days} 27` }).getByRole('link', { name: 'Pools' }).click();
+  await expect(page.getByRole('row', { name: 'Deleted searches and posts to answer 1 14' })).toBeVisible();
+  await page.getByRole('row', { name: `Pools 9 ${days} 126` }).getByRole('link', { name: 'Pools' }).click();
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
   await page.goBack();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('see the credits each engine takes, and what a search takes each run, a day or week and a month', async ({ page }) => {
+  await signInByLink(page, email('multiples'), 'new account');
+  await page.goto('/app/searches/new');
+  const estimate = page.getByRole('region', { name: 'Estimate', exact: true });
+  const figure = (label: string) => estimate.locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
+  const engine = (name: string) => page.getByRole('checkbox', { name });
+  await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool builder');
+  for (const platform of ['LinkedIn posts', 'Upwork', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform }).uncheck();
+  await page.getByRole('checkbox', { name: 'Open web', exact: true }).check();
+  await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);
+  await expect(engine('DataForSEO: ')).toHaveAccessibleName(/ 12× credits, 4× on the open web\. 4 searches a run, 32 credits$/);
+  await engine('DataForSEO: ').check();
+  await expect(figure('Credits each run')).toHaveText('36');
+  await expect(figure('Credits a day')).toHaveText('36');
+  await expect(figure('Credits a month')).toHaveText('1,080');
+  await page.getByLabel('Search again').selectOption('Every 12 hours');
+  await expect(figure('Credits each run')).toHaveText('36');
+  await expect(figure('Credits a day')).toHaveText('72');
+  await expect(figure('Credits a month')).toHaveText('2,160');
+  await page.getByLabel('Search again').selectOption('Every week');
+  await expect(figure('Credits a week')).toHaveText('36');
+  await expect(figure('Credits a month')).toHaveText('154');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

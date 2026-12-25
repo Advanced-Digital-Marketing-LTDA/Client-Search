@@ -43,7 +43,7 @@ afterAll(async () => {
 // never reaches another test's rows; this file's rows are in the 2300s, which no other file's sweeps reach.
 const nextNow = earlierEachTime(new Date('2399-12-01T00:00:00.000Z'));
 const sealKey = randomBytes(32);
-const appKeys: KeySettings['appKeys'] = { perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, anthropic: { apiKey: 'claude-app' } };
+const appKeys: KeySettings['appKeys'] = { dataforseo: { login: 'app', password: 'app-dataforseo' }, perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, anthropic: { apiKey: 'claude-app' } };
 const HN_PATH = '/api/v1/search_by_date';
 const keysOf = (mode: KeySettings['mode']): KeySettings => ({ mode, appKeys: mode === 'hosted' ? appKeys : {}, sealKey });
 const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({
@@ -628,7 +628,7 @@ describe('runQuery', () => {
     const workspaceId = await newWorkspace();
     let queryIds: string[] = [];
     try {
-      await grant(workspaceId, 50);
+      await grant(workspaceId, 100);
       const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'xai', sites: ['x'] }] }), saved);
       const [query] = await queriesOf(searchId);
       queryIds = [query!, ...(await freeQueriesOf(searchId))].map(each => each.id);
@@ -651,10 +651,10 @@ describe('runQuery', () => {
       const scheduled = (await runsOf(query!.id))[1]!;
       standIn.answer(pathOf('xai'), xaiAnswer(4));
       await runOnce(runnerOf('hosted'), scheduled.id, due);
-      expect(await creditBalance(db, workspaceId)).toBe(50 - 9 - 4);
-      expect(await db.select().from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, scheduled.id)))).toEqual([expect.objectContaining({ amount: -4, reason: 'search run' })]);
-      expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([{ workspaceId, day: '2026-12-21', provider: 'xai', calls: 2, postsFetched: 13, credits: 13 }]);
-      expect(await usedBy(searchId)).toEqual([{ searchId, day: '2026-12-21', calls: 2, postsFetched: 13, credits: 13 }]);
+      expect(await creditBalance(db, workspaceId)).toBe(100 - 45 - 20);
+      expect(await db.select().from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.runId, scheduled.id)))).toEqual([expect.objectContaining({ amount: -20, reason: 'search run' })]);
+      expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toEqual([{ workspaceId, day: '2026-12-21', provider: 'xai', calls: 2, postsFetched: 13, credits: 65 }]);
+      expect(await usedBy(searchId)).toEqual([{ searchId, day: '2026-12-21', calls: 2, postsFetched: 13, credits: 65 }]);
       expect(await findsOf(workspaceId)).toEqual([{ url: post, title: null, snippet: null, site: 'x', searchId }]);
     } finally {
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
@@ -815,12 +815,27 @@ describe('shared queries', () => {
     expect([await usedBy(lateSearch), await usedBy(twin)]).toMatchObject([[{ calls: 2, credits: 2 }], [{ calls: 1, credits: 1 }]]);
   });
 
+  it('charges a DataForSEO run more for its call to a site than for its call to the open web', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 20);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'dataforseo', sites: ['reddit', 'web'] }] }), now);
+    const [query] = await queriesOf(searchId);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    const [run] = await runsOf(query!.id);
+    const ok = { status_code: 20000, status_message: 'Ok.' };
+    for (const _call of ['reddit', 'web']) standIn.answer(pathOf('dataforseo'), { body: { ...ok, tasks: [{ ...ok, result: [{ items: [] }] }] } });
+    expect(await runOnce(runnerOf('hosted'), run!.id, now)).toMatchObject({ status: 'done' });
+    expect(await creditBalance(db, workspaceId)).toBe(20 - 12 - 4);
+    expect(await usedBy(searchId)).toMatchObject([{ calls: 2, credits: 16 }]);
+  });
+
   it('makes a run for a workspace that holds exactly its fewest credits, and not for one a credit short', async () => {
     const now = nextNow();
     const [enough, short] = [await newWorkspace(), await newWorkspace()];
-    // Brave searches one site a call, and job boards are five sites: five calls at 2 credits each.
-    await grant(enough, 10);
-    await grant(short, 9);
+    // Brave searches one site a call, and job boards are five sites: five calls at 5 credits each.
+    await grant(enough, 25);
+    await grant(short, 24);
     const phrases = [newPhrase()];
     const route = { provider: 'brave' as const, sites: ['jobBoards' as const] };
     const enoughSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, enough, search({ phrases, routes: [route] }), now);
@@ -831,7 +846,7 @@ describe('shared queries', () => {
     await dispatchRuns(db, logs.logger, keysOf('hosted'), query!.nextRunAt);
     expect(await runsOf(query!.id)).toHaveLength(1);
     const leftOut = logs.lines().filter(line => line.msg === 'Run left out a workspace: not enough credits' && line.queryId === query!.id);
-    expect(leftOut).toEqual([expect.objectContaining({ workspaceId: short, balance: 9, least: 10 })]);
+    expect(leftOut).toEqual([expect.objectContaining({ workspaceId: short, balance: 24, least: 25 })]);
   });
 
   it('leaves out of a query on the app’s keys a workspace whose plan now uses its own key, and lets its first run wait', async () => {
