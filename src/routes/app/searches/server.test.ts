@@ -197,7 +197,7 @@ describe('drafting phrases', () => {
     const user = await newUser();
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
     expect(await draft(user, fields({ sells: 'product' }))).toMatchObject({ data: { drafted: true, values: { sells: 'product' } } });
-    expect(claudeRequest(claude.received().at(-1)!).system).toContain('someone who sells a product');
+    expect(claude.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringContaining('someone who sells a product')]);
     const before = claude.received().length;
     const neither = fields({ sells: 'both' });
     expect(await draft(user, neither)).toEqual(refusedDraft(400, 'Pick a service or a product.', neither, 'sells'));
