@@ -67,6 +67,7 @@ const grant = (workspaceId: string, amount: number) => db.insert(creditEntries).
 const newPhrase = () => `need a pool builder ${randomWord()}`;
 const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   name: 'Pool leads',
+  sells: 'service',
   offer: 'Custom pools in Austin, Texas',
   phrases: [newPhrase()],
   exclusions: ['for hire'],

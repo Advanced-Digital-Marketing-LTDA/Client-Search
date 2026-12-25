@@ -110,9 +110,11 @@ describe('replyIdea', () => {
       const { workspaceId, findId } = await scoredFind(5, { sells });
       answerReply();
       await replyIdea(contextOf(), workspaceId, findId);
-      return claudeRequest(claude.received().at(-1)!).system;
+      const { system, input } = claudeRequest(claude.received().at(-1)!);
+      return { system, location: input.location };
     };
-    expect([await toldFor('product'), await toldFor('service')]).toEqual([expect.stringContaining('someone who sells a product'), expect.stringContaining('someone who sells a service')]);
+    expect(await toldFor('product')).toEqual({ system: expect.stringMatching(/someone who sells a product\.[^]*makes or sells a product for this/), location: 'The writer is in Austin, Texas' });
+    expect(await toldFor('service')).toEqual({ system: expect.stringMatching(/someone who sells a service\.[^]*does this work/), location: 'The work is in Austin, Texas' });
   });
 
   it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {
@@ -435,7 +437,10 @@ describe('replyIdea', () => {
     await db.delete(searches).where(eq(searches.id, searchId));
     answerReply();
     expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text: REPLY });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: null, business: null });
+    const asked = claudeRequest(claude.received().at(-1)!);
+    expect(asked.context).toEqual({ offer: null, business: null });
+    // What it sold went with it.
+    expect(asked.system).toContain('someone who sells services or products');
     await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await creditBalance(db, workspaceId)).toBe(4);

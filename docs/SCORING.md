@@ -24,7 +24,7 @@ A find is scored for each workspace by that workspace's first search on the quer
 | Drafted phrases | Ways to ask for the work | Ways to ask for the product, and to tell of the problem |
 | Reply idea | Says the seller does this work | Says the seller makes or sells the product |
 
-A search saved before there was a choice sells a service.
+A search saved before there was a choice sells a service. Once a find's search is deleted, a reply idea to it says neither.
 
 ## What Claude is sent
 
