@@ -3,6 +3,7 @@ import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => {
   const sells = appServices().billing !== null;
-  locals.log.debug({ sells }, 'Home page shown');
-  return { sells };
+  const signedIn = locals.session?.stage === 'signed_in';
+  locals.log.debug({ sells, signedIn }, 'Home page shown');
+  return { sells, signedIn };
 };

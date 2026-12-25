@@ -7,7 +7,7 @@ it('is not there on a self-hosted server, whose home page does not lead to it', 
   const app = await startWebApp({ DEPLOYMENT_MODE: 'self-hosted', PERPLEXITY_API_KEY: undefined });
   try {
     expect(await outcomeOf(async () => load((await webEvent(app.connection, '/pricing')) as never))).toEqual({ error: { status: 404, message: 'Not Found' } });
-    expect(await outcomeOf(async () => loadHome((await webEvent(app.connection, '/')) as never))).toEqual({ data: { sells: false } });
+    expect(await outcomeOf(async () => loadHome((await webEvent(app.connection, '/')) as never))).toEqual({ data: { sells: false, signedIn: false } });
   } finally {
     await app.close();
   }

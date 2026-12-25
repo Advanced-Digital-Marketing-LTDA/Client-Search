@@ -32,10 +32,19 @@ it('shows anyone the lifetime places left as they are and how often each schedul
   await freePlace(db, logger, id);
   const [home, logs] = [await webEvent(app.connection, '/'), captureLogs()];
   home.locals.log = logs.logger;
-  expect(await outcomeOf(async () => await loadHome(home as never))).toEqual({ data: { sells: true } });
+  expect(await outcomeOf(async () => await loadHome(home as never))).toEqual({ data: { sells: true, signedIn: false } });
   expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, sells: true, msg: 'Home page shown' }));
   expect(await open()).toMatchObject({ data: { signedIn: false, frequencies: expect.arrayContaining([{ id: '15m', label: 'Every 15 minutes', runs: 2_880 }, { id: '1h', label: 'Every hour', runs: 720 }, { id: '7d', label: 'Every week', runs: 4 }]) } });
   expect(await open(await tokenFor(app.connection, { id: (await newOwner(db)).userId }))).toMatchObject({ data: { signedIn: true } });
+});
+
+it('has the home page tell a visitor, who can sign up, from a user who is signed in', async () => {
+  const openHome = (token?: string) => outcomeOf(async () => loadHome((await webEvent(app.connection, '/', { token })) as never));
+  const user = { id: (await newOwner(app.connection.db)).userId };
+  expect(await openHome()).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome('not a session')).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome(await tokenFor(app.connection, user, 'second_factor'))).toMatchObject({ data: { signedIn: false } });
+  expect(await openHome(await tokenFor(app.connection, user))).toMatchObject({ data: { signedIn: true } });
 });
 
 it('names the credits each engine takes, as a run is charged them', async () => {
