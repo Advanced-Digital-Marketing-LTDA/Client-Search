@@ -1,5 +1,7 @@
 <script lang="ts">
   import RelevantChoice from '#lib/components/RelevantChoice.svelte';
+  import { NO_BUDGET } from '#lib/finds.js';
+  import { hasUnscored } from '#lib/search/estimate.js';
   import { markOf, withMark } from '#lib/search/marks.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
   import type { Preview, PreviewFind } from '#lib/server/preview.js';
@@ -7,14 +9,16 @@
   let { preview, marks = $bindable(), mostMarks }: { preview: Preview; marks: RatedExample[]; mostMarks: number } = $props();
 
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
-  const facts = (find: PreviewFind) => [find.site, find.publishedAt && day(find.publishedAt), find.location, find.budget].filter(Boolean).join(' · ');
+  const facts = (find: PreviewFind) => [find.site, find.publishedAt && day(find.publishedAt), find.location, find.budget ?? NO_BUDGET, find.low && 'Under your smallest budget'].filter(Boolean).join(' · ');
 </script>
 
 {#if preview.finds.length === 0}
   <p role="status">This search found nothing in its look-back. Try other phrases, more platforms or a longer look-back.</p>
 {:else}
-  <p role="status">Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest from each kind of platform.` : ''}</p>
-  {#if preview.groups.some(group => group.scores.length === 0)}<p>Claude could not score any post from one kind of platform, so there is no estimate of finds a month.</p>{/if}
+  <div role="status">
+    <p>Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest, spread over the kinds of platform.` : ''}</p>
+    {#if hasUnscored(preview.groups)}<p>Claude could not score any post from one kind of platform, so there is no estimate of finds a month.</p>{/if}
+  </div>
   <ol class="finds">
     {#each preview.finds as find, at (find.url)}
       <li>

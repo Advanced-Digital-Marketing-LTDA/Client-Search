@@ -64,6 +64,28 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await expect(marked).toHaveCount(0);
 });
 
+test('say how you charge and your smallest budgets in any unit, and the saved search keeps them', async ({ page }) => {
+  await signInByLink(page, email('searches-budget'), 'new account');
+  await page.goto('/settings/keys');
+  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search name').fill('Sites');
+  await page.getByLabel('What you sell, to whom and where').fill('Websites for small shops, remote');
+  await page.getByLabel('Phrases a buyer would write').fill('need a website');
+  await page.getByRole('radio', { name: 'Every month, with the build free' }).check();
+  const budgets = page.getByLabel('Smallest budgets you take');
+  await budgets.fill('$100 per month\n$50');
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await expect(page.getByText('Write “$50” as an amount and its unit, such as $50 per design.')).toBeVisible();
+  await expect(budgets).toHaveValue('$100 per month\n$50');
+  await expect(page.getByRole('radio', { name: 'Every month, with the build free' })).toBeChecked();
+  await budgets.fill('100/month\n$50 a design');
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await page.getByRole('link', { name: 'Edit Sites' }).click();
+  await expect(budgets).toHaveValue('$100 per month\n$50 per design');
+  await expect(page.getByRole('radio', { name: 'Every month, with the build free' })).toBeChecked();
+});
+
 test('an error while a search is built keeps what was typed, with a reference', async ({ page, browserProblems }) => {
   await signInByLink(page, email('searches-error'), 'new account');
   await page.goto('/app/searches/new');

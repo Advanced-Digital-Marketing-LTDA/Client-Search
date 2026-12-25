@@ -162,7 +162,8 @@ describe('saveSearch', () => {
       const id = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(overrides), nextNow());
       return (await db.select({ minScore: searches.minScore }).from(searches).where(eq(searches.id, id)))[0]!.minScore;
     };
-    expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([70, 0, 100]);
+    expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([40, 0, 100]);
+    for (const minBudgets of [[{ amount: 0, unit: 'design' }], [{ amount: 50, unit: 'Design' }], [{ amount: 50, unit: '' }], [{ amount: 50, unit: 'design' }, { amount: 60, unit: 'design' }]]) await expect(saved({ minBudgets })).rejects.toThrow(/minBudgets/);
     for (const minScore of [-1, 101, 70.5]) await expect(saved({ minScore })).rejects.toThrow(/minScore/);
   });
 
@@ -1337,6 +1338,15 @@ describe('scoring in runs', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(await findsOf(workspaceId)).toMatchObject([{ url, title: null }]);
+  });
+
+  it('scores finds by how the search charges, and keeps what each pays in the search’s own unit', async () => {
+    const { now, workspaceId, runId } = await queued({ charges: 'free_build', minBudgets: [{ amount: 100, unit: 'month' }, { amount: 50, unit: 'design' }] });
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'gig', intent: 60, summary: 'Wants 4 logos.', location: null, budget: '$120 for 4 designs', priced: { unit: 2, amount: 30 } }));
+    expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
+    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/builds for free/);
+    expect(await db.select({ amount: findScores.budgetAmount, unit: findScores.budgetUnit }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ amount: 30, unit: 'design' }]);
   });
 
   it('scores finds by who would buy when the search sells a product', async () => {

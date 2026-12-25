@@ -100,7 +100,7 @@ export interface Recipient {
   workspaceId: string;
   searchId: string;
   /** What the search is for, its phrases and the finds marked in its previews as the run started, since its user may delete it before its finds are scored. */
-  asks: Pick<typeof searches.$inferSelect, 'sells' | 'offer' | 'phrases' | 'examples'>;
+  asks: Pick<typeof searches.$inferSelect, 'sells' | 'offer' | 'charges' | 'minBudgets' | 'phrases' | 'examples'>;
   charged: boolean;
   /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
   claudeKey: string;
@@ -156,7 +156,7 @@ interface Taking {
 /** The searches on the query that are not paused, or only `searchId`, oldest first, with whose they are. */
 const linkedTo = (db: Queryable, query: Query, searchId: string | null) =>
   db
-    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { sells: searches.sells, offer: searches.offer, phrases: searches.phrases, examples: searches.examples } })
+    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { sells: searches.sells, offer: searches.offer, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, examples: searches.examples } })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))

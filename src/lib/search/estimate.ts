@@ -41,11 +41,15 @@ export interface Estimate {
   providers: ProviderEstimate[];
 }
 
-/** What a preview found on the sites of one group: how many posts, and the scores of those it scored. */
+/** What a preview found on the sites of one group: how many posts, how many of them it scored, and the scores of those that pay enough. */
 export interface GroupFound {
   found: number;
+  scored: number;
   scores: readonly number[];
 }
+
+/** Whether Claude scored none of the posts of some group, which leaves nothing to estimate by. */
+export const hasUnscored = (groups: readonly GroupFound[]) => groups.some(({ scored }) => scored === 0);
 
 /**
  * About how many finds a month a search brings at a lowest score, from a preview of its look-back. A preview scores
@@ -53,8 +57,8 @@ export interface GroupFound {
  * found none, or scored none of a group's.
  */
 export function expectedFinds({ groups, days }: { groups: readonly GroupFound[]; days: number }, minScore: number): number | null {
-  if (groups.length === 0 || groups.some(({ scores }) => scores.length === 0)) return null;
-  const reaching = groups.reduce((sum, { found, scores }) => sum + (found * scores.filter(score => score >= minScore).length) / scores.length, 0);
+  if (groups.length === 0 || hasUnscored(groups)) return null;
+  const reaching = groups.reduce((sum, { found, scored, scores }) => sum + (found * scores.filter(score => score >= minScore).length) / scored, 0);
   return Math.round((reaching / days) * MONTH_DAYS);
 }
 
@@ -62,17 +66,19 @@ export function expectedFinds({ groups, days }: { groups: readonly GroupFound[];
 interface Asked {
   sells: string;
   offer: string;
+  charges: string;
+  minBudgets: string;
   phrases: string;
   exclusions: string;
   sites: readonly string[];
   providers: readonly string[];
 }
 
-/** Whether two searches ask their engines for the same posts and score them against the same offer of the same kind, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+/** Whether two searches ask their engines for the same posts and score them against the same offer of the same kind, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
-  const lists = (search: Asked) => [...[search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const lists = (search: Asked) => [...[search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
-  return one.sells === other.sells && one.offer.trim() === other.offer.trim() && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
+  return one.sells === other.sells && one.charges === other.charges && one.offer.trim() === other.offer.trim() && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */

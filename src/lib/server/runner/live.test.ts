@@ -286,7 +286,7 @@ describe('listenToBluesky', () => {
     // Both posts are read, and the place saved after each is still that of the one that waits.
     await expect.poll(() => listening.logs.lines().filter(line => line.msg === 'Bluesky place saved').map(line => line.cursor), { timeout: 5_000 }).toEqual([seq, seq]);
     expect(await savedCursor()).toBe(seq);
-    claude.respond(MESSAGES_PATH, () => claudeAnswer({ type: 'gig', intent: 64, summary: 'Wants a deck.', location: null, budget: null }));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer({ type: 'gig', intent: 64, summary: 'Wants a deck.', location: null, budget: '$900' }));
     await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
     answerScores(claude);
     expect(await db.select({ type: findScores.type, intent: findScores.intent }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ type: 'gig', intent: 64 }]);

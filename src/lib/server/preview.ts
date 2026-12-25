@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { normalPhrase } from '../search/phrases.js';
+import { isLow } from '../search/budgets.js';
 import type { GroupFound } from '../search/estimate.js';
 import { SITE_GROUP_IDS, SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
@@ -43,6 +44,8 @@ export interface PreviewFind extends Score {
   site: string;
   title: string | null;
   publishedAt: Date | null;
+  /** Whether it pays under the search's smallest budget, so a saved search would leave it out. */
+  low: boolean;
 }
 
 export interface Preview {
@@ -102,7 +105,10 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
     const scored = await scoreEach(context, signal, workspaceId, search, sampleOf(posts));
     if (posts.length > 0 && scored.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
     signal.throwIfAborted();
-    const groups = byGroup(posts).map(inGroup => ({ found: inGroup.length, scores: scored.filter(({ post }) => inGroup.includes(post)).map(({ find }) => find.intent) }));
+    const groups = byGroup(posts).map(inGroup => {
+      const ofGroup = scored.filter(({ post }) => inGroup.includes(post)).map(({ find }) => find);
+      return { found: inGroup.length, scored: ofGroup.length, scores: ofGroup.filter(find => !find.low).map(find => find.intent) };
+    });
     return { finds: scored.map(({ find }) => find), found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS, groups: groups.filter(({ found }) => found > 0) };
   } catch (err) {
     throw notMade(context, workspaceId, { timeout, scoring }, err);
@@ -148,7 +154,7 @@ async function scoreEach(context: PreviewContext, signal: AbortSignal, workspace
     const { url, site, title, snippet, published } = post;
     try {
       const score = await scorePost(claude.reading, logger, stopping, brief, { title, snippet });
-      scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null });
+      scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null, low: isLow(search.minBudgets, score) });
     } catch (err) {
       if (!(err instanceof ClaudeDeclined)) throw err;
       logger.warn({ workspaceId, site, err }, 'Find left out of the preview: Claude could not score it');

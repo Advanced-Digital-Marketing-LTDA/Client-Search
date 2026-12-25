@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, isNull, sql, type SQL } from 'drizzle-orm';
 import { single } from '../db/rows.js';
 import type { Queryable } from '../db/client.js';
 import { findScores, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
-import { ofScore, scoredEnough } from '../finds.js';
+import { ofScore, goodEnough } from '../finds.js';
 
 export type AlertChannel = (typeof notifications.$inferSelect)['channel'];
 
@@ -18,7 +18,7 @@ const SINCE = { email: searches.emailSince, push: searches.notifySince, telegram
 
 /**
  * The finds a search has to tell its user of on a channel, best first, that also meet `and`: those it brought first, at
- * or above its lowest score, that no message on that channel told of yet.
+ * or above its lowest score and smallest budgets, that no message on that channel told of yet.
  */
 export async function waitingFinds(tx: Queryable, searchId: string, channel: AlertChannel, alsoMeets?: SQL): Promise<string[]> {
   const waiting = await tx
@@ -33,7 +33,7 @@ export async function waitingFinds(tx: Queryable, searchId: string, channel: Ale
         eq(workspaceFinds.status, 'new'),
         isNull(workspaceFinds.savedAt),
         gte(workspaceFinds.createdAt, SINCE[channel]),
-        scoredEnough,
+        goodEnough,
         sql`not exists (select 1 from ${notificationFinds} where ${notificationFinds.workspaceId} = ${workspaceFinds.workspaceId} and ${notificationFinds.findId} = ${workspaceFinds.findId} and ${notificationFinds.channel} = ${channel})`,
         alsoMeets
       )

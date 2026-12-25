@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesMistold } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import type { OfferKind } from '../../search/offers.js';
+import type { ChargeKind, OfferKind } from '../../search/offers.js';
+import type { Minimum } from '../../search/budgets.js';
 import type { Business } from '../business.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
 import { draftSearch, type Tried } from './draft.js';
@@ -19,13 +20,15 @@ const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
 interface Asked {
   offer?: string;
   sells?: OfferKind;
+  charges?: ChargeKind;
+  minBudgets?: Minimum[];
   business?: Business | null;
   tried?: Tried | null;
 }
-const draft = (output: unknown, { offer = 'Custom pools', sells = 'service', business = null, tried = null }: Asked = {}) => {
+const draft = (output: unknown, { offer = 'Custom pools', sells = 'service', charges = 'job', minBudgets = [], business = null, tried = null }: Asked = {}) => {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
   const { logger } = captureLogs();
-  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { offer, sells }, business, tried);
+  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { offer, sells, charges, minBudgets }, business, tried);
 };
 
 describe('draftSearch', () => {
@@ -57,6 +60,18 @@ describe('draftSearch', () => {
       service: ['people who want to hire for it', 'when asking for this work', 'from everyday words to trade words', 'is selling or looking for work instead', '"hire me"']
     };
     expect(await rulesMistold(toldFor, rules)).toEqual([]);
+  });
+
+  it('asks for buyers who fit how the seller charges, and for no words that draw low budgets once there is a smallest one', async () => {
+    const toldFor = async (asked: Asked) => {
+      await draft(good, asked);
+      return claudeRequest(standIn.received().at(-1)!).system;
+    };
+    const [job, monthly, freeBuild, minimum] = [await toldFor({}), await toldFor({ charges: 'monthly' }), await toldFor({ charges: 'free_build' }), await toldFor({ minBudgets: [{ amount: 50, unit: 'design' }] })];
+    expect(job).not.toMatch(/month|cheap/);
+    expect(monthly).toMatch(/ongoing help/);
+    expect(freeBuild).toMatch(/instead of upfront/);
+    expect(minimum).toMatch(/turns down low budgets[^.]*"cheap"/);
   });
 
   it.each([[9, false], [10, true], [20, true], [21, false]])('of a draft of %i phrases, takes it: %s', async (count, taken) => {

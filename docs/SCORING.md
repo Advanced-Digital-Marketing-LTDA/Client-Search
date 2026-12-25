@@ -10,6 +10,9 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 - **intent**: 0 to 100, how likely the writer is to hire for the service, or buy the product, the search offers.
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
+- **budget_amount** and **budget_unit**: what the budget comes to for one of the units of the search's [smallest budgets](#budgets), or both null.
+
+`intent` is kept 20 points lower than Claude scored it, and never below 0, when the post gives no budget. Claude is told not to take anything off for that itself.
 
 A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
 
@@ -25,6 +28,24 @@ A find is scored for each workspace by that workspace's first search on the quer
 | Reply idea | Says the seller does this work | Says the seller makes or sells the product |
 
 A search saved before there was a choice sells a service. Once a find's search is deleted, a reply idea to it says neither.
+
+## Budgets
+
+`searches.min_budgets` holds the smallest budgets the user takes, at most 10, each an amount in dollars for a unit in their own words, such as $50 per design (`src/lib/search/budgets.ts`). Claude is sent the units, numbered, but not the amounts. For a budget in one of them it answers with the unit's number and the dollars for one of it, worked out where the post gives the numbers: $120 for 4 designs is $30 per design. The app compares. A find under the smallest budget for its unit stays stored, but is left out of the list, alerts and sales tasks (`goodEnough` in `src/lib/server/finds.ts`), unless the user saved or acted on it. One whose budget is in none of the units, or that gives none, is never left out for it.
+
+Changing an amount counts at once for the finds that are there. A new unit counts for the finds scored from then on.
+
+## How the user charges
+
+`searches.charges` adds to the instructions Claude gets:
+
+| | For each job (`job`) | Every month (`monthly`) | Every month, with the build free (`free_build`) |
+| --- | --- | --- | --- |
+| Scoring | Nothing | Ongoing help scores above a single job | The same, and so does a writer who cannot pay much at the start. A small one-off budget takes nothing off. |
+| Drafted phrases | Nothing | A few for buyers who want ongoing help or a monthly plan | A few for buyers who want ongoing help, or to pay by the month instead of upfront |
+| Reply idea | Nothing | Nothing | May say the build is free with a monthly plan, without a price |
+
+A search saved before there was a choice is judged as `job`. A search with a smallest budget also has its phrases drafted without words that draw low budgets, such as "cheap".
 
 ## What Claude is sent
 
@@ -70,11 +91,11 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product) and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product), [how the user charges](#how-the-user-charges), whether it has a smallest budget and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 
-`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6 at low effort, or the model the workspace [picked](#models), from the find's title, summary, kind, place and budget, the search's offer and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6 at low effort, or the model the workspace [picked](#models), from the find's title, summary, kind, place and budget, the search's offer, [how the user charges](#how-the-user-charges) and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
 
 - **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.

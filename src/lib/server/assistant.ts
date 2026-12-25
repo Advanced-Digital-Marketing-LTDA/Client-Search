@@ -65,7 +65,7 @@ export async function inTime<T>({ signal, timeoutMs }: Pick<AssistantContext, 's
 }
 
 /** Drafts a search's buyer phrases and exclusions from its offer, and from what a preview of it taught when there is any, on the key the workspace's plan uses. It takes no credits. Throws, after logging, on an offer no search may have, and when Claude is busy, down or turns down the key. */
-export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]: string }, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
+export async function draftFor(context: AssistantContext, workspaceId: string, offer: { [part in keyof Offer]?: unknown }, tried: Tried | null = null): Promise<Draft | 'no-key' | 'declined'> {
   const { logger } = context;
   const parsed = soldOffer.safeParse(offer);
   if (!parsed.success) {
@@ -129,7 +129,7 @@ const replyOf = ({ workspaceId, findId }: Ask) => and(eq(replyIdeas.workspaceId,
 /** What a reply to the find is written from, or null when the workspace has no such find. */
 async function findAsked(db: Queryable, ask: Ask) {
   const [find] = await db
-    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer })
+    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer, charges: searches.charges })
     .from(findScores)
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
     .innerJoin(finds, eq(finds.id, findScores.findId))

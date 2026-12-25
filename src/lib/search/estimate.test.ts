@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { asksTheSame, creditsTogether, expectedFinds, MONTH_DAYS, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
+import { asksTheSame, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
 import { SITE_IDS, type SiteId } from './sites.js';
 
 const MINUTE = 60_000;
@@ -92,19 +92,22 @@ describe('monthlyEstimate', () => {
 });
 
 describe('expectedFinds', () => {
-  const anyGroup = fc.record({ found: fc.integer({ min: 0, max: 5_000 }), scores: fc.array(fc.integer({ min: 0, max: 100 }), { minLength: 1, maxLength: 20 }) });
+  const anyGroup = fc.record({ found: fc.integer({ min: 0, max: 5_000 }), scores: fc.array(fc.integer({ min: 0, max: 100 }), { minLength: 1, maxLength: 20 }) }).map(group => ({ ...group, scored: group.scores.length }));
   const anyPreview = fc.record({ groups: fc.array(anyGroup, { minLength: 1, maxLength: 4 }), days: fc.integer({ min: 1, max: 30 }) });
   const anyScore = fc.integer({ min: 0, max: 100 });
 
   it('spreads the finds of a preview that reach the lowest score over a month', () => {
     // 40 posts in 3 days, of which half of those scored reach 70: 20 in 3 days.
-    expect(expectedFinds({ groups: [{ found: 40, scores: [70, 69, 100, 0] }], days: 3 }, 70)).toBe(200);
-    expect(expectedFinds({ groups: [{ found: 1, scores: [90] }], days: 7 }, 70)).toBe(4);
+    expect(expectedFinds({ groups: [{ found: 40, scored: 4, scores: [70, 69, 100, 0] }], days: 3 }, 70)).toBe(200);
+    expect(expectedFinds({ groups: [{ found: 1, scored: 1, scores: [90] }], days: 7 }, 70)).toBe(4);
     // Each group counts by its own share: 10 of 100 job posts and all 10 social ones in 30 days, not half of 110.
-    expect(expectedFinds({ groups: [{ found: 100, scores: [90, ...Array<number>(9).fill(0)] }, { found: 10, scores: Array<number>(10).fill(90) }], days: 30 }, 70)).toBe(20);
+    expect(expectedFinds({ groups: [{ found: 100, scored: 10, scores: [90, ...Array<number>(9).fill(0)] }, { found: 10, scored: 10, scores: Array<number>(10).fill(90) }], days: 30 }, 70)).toBe(20);
     expect(expectedFinds({ groups: [], days: 7 }, 0)).toBeNull();
+    // Half of those scored pay too little, so their scores are not there.
+    expect(expectedFinds({ groups: [{ found: 40, scored: 4, scores: [90, 80] }], days: 30 }, 70)).toBe(20);
+    expect(expectedFinds({ groups: [{ found: 40, scored: 4, scores: [] }], days: 30 }, 0)).toBe(0);
     // A group none of whose posts was scored leaves nothing to expect by.
-    expect(expectedFinds({ groups: [{ found: 1, scores: [90] }, { found: 3, scores: [] }], days: 7 }, 70)).toBeNull();
+    expect(expectedFinds({ groups: [{ found: 1, scored: 1, scores: [90] }, { found: 3, scored: 0, scores: [] }], days: 7 }, 70)).toBeNull();
   });
 
   it('counts every find at a lowest score of zero, and never more at a higher one', async () => {
@@ -117,12 +120,20 @@ describe('expectedFinds', () => {
   });
 });
 
+describe('hasUnscored', () => {
+  it('is so only when Claude scored none of a group’s posts, not when all of them pay too little', () => {
+    const low = { found: 3, scored: 3, scores: [] };
+    expect(hasUnscored([low, { found: 1, scored: 1, scores: [90] }])).toBe(false);
+    expect(hasUnscored([low, { found: 1, scored: 0, scores: [] }])).toBe(true);
+  });
+});
+
 describe('asksTheSame', () => {
-  const search = { sells: 'service', offer: 'Custom pools', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+  const search = { sells: 'service', offer: 'Custom pools', charges: 'job', minBudgets: '$50 per design\n$100 per month', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
 
   it('is so however the lists are ordered, spaced or repeated, and not once the offer or anything asked for changes', () => {
-    expect(asksTheSame(search, { sells: 'service', offer: ' Custom pools\n', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
-    for (const change of [{ sells: 'product' }, { offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+    expect(asksTheSame(search, { sells: 'service', offer: ' Custom pools\n', charges: 'job', minBudgets: '$100 per  month\n$50 PER design', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ sells: 'product' }, { charges: 'monthly' }, { minBudgets: '$51 per design\n$100 per month' }, { minBudgets: '' }, { offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
   });
 });
 

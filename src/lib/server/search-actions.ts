@@ -10,7 +10,7 @@ import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
 import { previewSearch, PreviewTooLate } from './preview.js';
 import { NoProviderKey, NoSuchClient, saveSearch, updateSearch, type NewSearch } from './runner/searches.js';
-import { builderError, builderFor, searchIn, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
+import { builderError, builderFor, minimumsIn, searchIn, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
 import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
@@ -33,7 +33,7 @@ function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } 
   const marked = values.examples !== '[]';
   if (checked.ok) return { tried: marked ? { phrases: checked.search.phrases, examples: checked.search.examples } : null };
   const { errors, values: kept } = checked.failure.data;
-  const unsold = Object.entries(errors).filter(([field]) => field === 'sells' || field === 'offer');
+  const unsold = Object.entries(errors).filter(([field]) => ['sells', 'offer', 'charges', 'minBudgets'].includes(field));
   if (unsold.length > 0) return fail(400, { errors: Object.fromEntries(unsold), values: kept });
   // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
   return marked ? checked.failure : { tried: null };
@@ -49,7 +49,7 @@ export async function draftAction(event: Event) {
   const wait = await refusal(event, [[LIMITS.drafts, user.id]]);
   if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
   try {
-    const draft = await draftFor(assistantContext(event), workspace.id, { sells: values.sells, offer: values.offer }, from.tried);
+    const draft = await draftFor(assistantContext(event), workspace.id, { sells: values.sells, offer: values.offer, charges: values.charges, minBudgets: minimumsIn(values) }, from.tried);
     if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
     if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values);
     return { drafted: true, values: withDraft(values, draft) };

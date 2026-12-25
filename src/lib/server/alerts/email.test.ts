@@ -76,9 +76,10 @@ describe('dispatchAlerts', () => {
   it('queues one digest of a due search’s new finds that score enough, came since its emails were turned on and were not opened or saved, and moves on to its next slot', async () => {
     const now = nextNow();
     const owner = await newOwner();
-    const search = await emailing(owner, { frequency: '1h' }, now, { minScore: 80 });
+    const search = await emailing(owner, { frequency: '1h' }, now, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
     await found(search, after(now, -1));
-    const [atStart, atScore] = [await found(search, now), await found(search, after(now, 1), { score: 80 })];
+    const [atStart, atScore] = [await found(search, now), await found(search, after(now, 1), { score: 80, pays: [50, 'design'] })];
+    await found(search, after(now, 1), { pays: [49, 'design'] });
     await found(search, after(now, 1), { score: 79 });
     await found(search, after(now, 1), { status: 'opened' });
     await found(search, after(now, 1), { savedAt: after(now, 2) });
@@ -104,8 +105,8 @@ describe('dispatchAlerts', () => {
     const now = nextNow();
     const owner = await newOwner();
     const search = await emailing(owner, { frequency: 'immediate' }, now, { minScore: null });
-    const enough = await found(search, now, { score: 70 });
-    await found(search, now, { score: 69 });
+    const enough = await found(search, now, { score: 40 });
+    await found(search, now, { score: 39 });
     await dispatchAlerts(db, quiet(), now);
     expect(await told(owner.workspaceId)).toEqual([[enough]]);
   });

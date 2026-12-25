@@ -90,7 +90,7 @@
         <select name="score" value={inbox.query.score}>
           <option value="">Each search’s own</option>
           <option value="0">Any score</option>
-          {#each ['50', '70', '80', '90'] as score (score)}<option value={score}>{score}</option>{/each}
+          {#each ['40', '50', '70', '80', '90'] as score (score)}<option value={score}>{score}</option>{/each}
         </select>
       </label>
       <label>
@@ -101,12 +101,26 @@
           {#each inbox.searches as search (search.id)}<option value={search.id}>{search.name}</option>{/each}
         </select>
       </label>
+      <label>
+        Order
+        <select name="order" value={inbox.query.order}>
+          <option value="">{inbox.query.show === 'saved' ? 'Last saved first' : 'Newest first'}</option>
+          <option value="score">Highest score first</option>
+        </select>
+      </label>
+      {#if inbox.query.budget !== ''}<input type="hidden" name="budget" value={inbox.query.budget} />{/if}
       <button>Show finds</button>
     </form>
 
     {#if form?.errors}<p class="error" role="alert">{form.errors.form ?? form.errors.find}</p>{/if}
     {#if form?.did}<p class="success" role="status">{DONE[form.did]}</p>{/if}
     {#if navigating.to}<p class="muted" role="status">Loading…</p>{/if}
+
+    {#if inbox.query.budget === 'low'}
+      <p>These pay less than the smallest budget of their search. <a href={listed({ budget: '', page: 1 })}>Back to the others</a></p>
+    {:else if inbox.lowBudget > 0}
+      <p>{inbox.lowBudget.toLocaleString('en')} hidden for low budget. <a href={listed({ budget: 'low', page: 1 })}>Show {inbox.lowBudget === 1 ? 'it' : 'them'}</a></p>
+    {/if}
 
     {#if inbox.finds.length > 0}
       <ol class="finds" aria-busy={navigating.to !== null}>
@@ -128,10 +142,12 @@
       <div class="card empty" aria-busy={navigating.to !== null}>
         {#if inbox.lower > 0}
           <p>Nothing here scores high enough. <a href={listed({ score: '0' })}>Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
+        {:else if inbox.neither > 0}
+          <p>Nothing here scores or pays enough. <a href={listed({ score: '0', budget: 'low' })}>Show {inbox.neither === 1 ? 'the 1 find' : `all ${inbox.neither.toLocaleString('en')} finds`} left out</a></p>
         {:else if inbox.query.page > 1}
-          <p>No more finds. <a href={listed({ page: 1 })}>Go to the newest</a></p>
-        {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== ''}
-          <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '' })}>Show every find in this list</a></p>
+          <p>No more finds. <a href={listed({ page: 1 })}>Go to the first page</a></p>
+        {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== '' || inbox.query.budget !== ''}
+          <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '', budget: '' })}>Show every find in this list</a></p>
         {:else}
           <p>{EMPTY[inbox.query.show]}</p>
         {/if}
@@ -139,8 +155,8 @@
     {/if}
     {#if inbox.finds.length > 0 && (inbox.query.page > 1 || inbox.more)}
       <nav aria-label="Pages of finds" class="actions">
-        {#if inbox.query.page > 1}<a class="button" href={listed({ page: inbox.query.page - 1 })}>Newer finds</a>{/if}
-        {#if inbox.more}<a class="button" href={listed({ page: inbox.query.page + 1 })}>Older finds</a>{/if}
+        {#if inbox.query.page > 1}<a class="button" href={listed({ page: inbox.query.page - 1 })}>{inbox.query.order === 'score' ? 'Higher scores' : 'Newer finds'}</a>{/if}
+        {#if inbox.more}<a class="button" href={listed({ page: inbox.query.page + 1 })}>{inbox.query.order === 'score' ? 'Lower scores' : 'Older finds'}</a>{/if}
       </nav>
     {/if}
     <p class="muted">A find stays while it is saved or marked done. Any other is deleted 90 days after ClientSearch first found it.</p>

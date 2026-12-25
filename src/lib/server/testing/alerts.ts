@@ -35,16 +35,18 @@ export interface FoundFields {
   status?: FindStatus;
   title?: string | null;
   savedAt?: Date | null;
+  /** What it pays for one of a unit of its search. */
+  pays?: [amount: number, unit: string];
   /** A find that is stored already. */
   id?: string;
 }
 /** Gives a workspace a scored find, as a run of its search would. */
-export async function found(db: Queryable, search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, id }: FoundFields = {}): Promise<string> {
+export async function found(db: Queryable, search: { id: string; workspaceId: string }, at: Date, { score = 90, status = 'new', title = 'Need a pool', savedAt = null, pays, id }: FoundFields = {}): Promise<string> {
   if (id === undefined) {
     ({ id } = await newFind(db));
     await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
   }
   await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, statusBeforeHidden: status === 'hidden' ? 'new' : null, savedAt });
-  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', scoredAt: at });
+  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', budgetAmount: pays?.[0], budgetUnit: pays?.[1], scoredAt: at });
   return id;
 }

@@ -33,7 +33,7 @@ export function claudeRequest(received: Received) {
 }
 
 /** A score that fits any post. */
-export const PLAIN_SCORE = { type: 'request', intent: 80, summary: 'Wants the work done.', location: null, budget: null } as const;
+export const PLAIN_SCORE = { type: 'request', intent: 80, summary: 'Wants the work done.', location: null, budget: '$5,000' } as const;
 
 /** Has the stand-in give every post `PLAIN_SCORE` unless a test queued another answer. */
 export function answerScores(standIn: SearchStandIn): void {

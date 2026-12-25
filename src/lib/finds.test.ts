@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { ago, dollars, listAddress } from './finds.js';
 import { FIND_TYPES } from './server/ai/find-types.js';
-import { findQuery, LISTS, SCORES } from './server/finds.js';
+import { findQuery, LISTS, ORDERS, SCORES } from './server/finds.js';
 
 const now = new Date('2026-12-22T15:00:00.000Z');
 const before = (ms: number) => ago(new Date(now.getTime() - ms), now);
@@ -52,7 +52,7 @@ describe('listAddress', () => {
   });
 
   it('is read back by the page as the list it was made for', async () => {
-    const query = fc.record({ show: fc.constantFrom(...LISTS), kind: fc.constantFrom('' as const, ...FIND_TYPES), score: fc.constantFrom('' as const, ...SCORES), search: fc.oneof(fc.constant(''), fc.uuid()), page: fc.integer({ min: 1, max: 10_000 }) });
+    const query = fc.record({ show: fc.constantFrom(...LISTS), kind: fc.constantFrom('' as const, ...FIND_TYPES), score: fc.constantFrom('' as const, ...SCORES), search: fc.oneof(fc.constant(''), fc.uuid()), budget: fc.constantFrom('' as const, 'low' as const), order: fc.constantFrom('' as const, ...ORDERS), page: fc.integer({ min: 1, max: 10_000 }) });
     await fc.assert(
       fc.property(query, asked => {
         const [list, pressed] = [listAddress(asked), listAddress(asked, 'save')].map(address => new URL(address, 'https://clientsearch.example').searchParams);

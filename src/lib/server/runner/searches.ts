@@ -11,7 +11,8 @@ import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
-import { OFFER_KINDS } from '../../search/offers.js';
+import { isUnit, MINIMUM_LIMITS } from '../../search/budgets.js';
+import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
 import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
@@ -28,8 +29,18 @@ const route = z
 
 /** The longest offer a search may give, in characters. */
 export const OFFER_LIMIT = 500;
-/** What a search is for, as its user writes it, and whether that is a service or a product. */
-export const soldOffer = z.object({ sells: z.enum(OFFER_KINDS), offer: z.string().trim().min(1).max(OFFER_LIMIT) });
+const minimum = z.object({ amount: z.number().positive().max(MINIMUM_LIMITS.amount), unit: z.string().refine(isUnit, { message: 'is not a unit' }) });
+/** What a search is for, as its user writes it, whether that is a service or a product, how they charge and the smallest budgets they take. */
+export const soldOffer = z.object({
+  sells: z.enum(OFFER_KINDS),
+  offer: z.string().trim().min(1).max(OFFER_LIMIT),
+  charges: z.enum(CHARGE_KINDS).default(DEFAULT_CHARGE_KIND),
+  minBudgets: z
+    .array(minimum)
+    .max(MINIMUM_LIMITS.minimums)
+    .refine(list => new Set(list.map(({ unit }) => unit)).size === list.length, { message: 'names a unit twice' })
+    .default([])
+});
 /** The most buyer phrases a search may have. */
 export const MOST_PHRASES = 20;
 // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.

@@ -1,4 +1,4 @@
-import { and, count, desc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, not, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { FIND_TYPES } from './ai/find-types.js';
@@ -12,7 +12,9 @@ export type FindStatus = (typeof findStatus.enumValues)[number];
 /** The lists of finds: the inbox, which leaves out hidden ones, the finds of one status, and the saved ones. */
 export const LISTS = ['inbox', 'new', 'done', 'won', 'lost', 'saved', 'hidden'] as const;
 /** The lowest scores the list can be narrowed to. */
-export const SCORES = ['0', '50', '70', '80', '90'] as const;
+export const SCORES = ['0', '40', '50', '70', '80', '90'] as const;
+/** The ways a list can be ordered besides its own, which is the newest posts first, or the last saved. */
+export const ORDERS = ['score'] as const;
 /** How many finds a page of the list holds. */
 export const FINDS_PAGE = 25;
 
@@ -23,6 +25,9 @@ export const findQuery = z.object({
   /** Empty for each search's own lowest score. */
   score: z.enum(['', ...SCORES]).default(''),
   search: z.union([z.literal(''), z.uuid()]).default(''),
+  /** `low` for the finds left out since they pay under a smallest budget of their search. */
+  budget: z.enum(['', 'low']).default(''),
+  order: z.enum(['', ...ORDERS]).default(''),
   page: z.coerce.number().int().min(1).max(10_000).default(1)
 });
 export type FindQuery = z.infer<typeof findQuery>;
@@ -30,11 +35,17 @@ export type FindQuery = z.infer<typeof findQuery>;
 /** Whether the user marked a find done. */
 const done = sql<boolean>`exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId})`;
 
-/**
- * Whether a find scores high enough for the search that brought it. A find its user saved or acted on stays in its
- * lists whatever it scored, and one whose search was deleted needs the score a new search starts with.
- */
-export const scoredEnough = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${done} or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
+/** Whether its user saved or acted on a find, so it stays in its lists whatever it scored or pays. */
+const kept = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${done})`;
+
+/** Whether a find scores high enough for the search that brought it. One whose search was deleted needs the score a new search starts with. */
+const scoredEnough = sql`(${kept} or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
+
+/** Whether a find does not pay under the smallest budget of its search in the same unit. A budget in none of its units, or none at all, is never too small. */
+const paysEnough = sql`(${kept} or not exists (select 1 from jsonb_array_elements(${searches.minBudgets}) minimum where minimum->>'unit' = ${findScores.budgetUnit} and ${findScores.budgetAmount} < (minimum->>'amount')::double precision))`;
+
+/** Whether a find is worth showing or telling of: it scores and pays enough for its search. */
+export const goodEnough = sql`(${scoredEnough} and ${paysEnough})`;
 
 /** The finds of a list, whatever they score. */
 function listed({ show }: FindQuery): SQL {
@@ -67,25 +78,37 @@ const isOf = (workspaceId: string, findId: string) => and(eq(workspaceFinds.work
 /** Ties a workspace's find to its score. */
 export const ofScore = and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId));
 
-/** One page of a workspace's finds, the newest posts first, or for the saved list the last saved first. */
+/** The order of a list: the highest scores first when asked, then the newest posts first, or for the saved list the last saved first. */
+function orderOf({ show, order }: FindQuery): SQL[] {
+  const newest = show === 'saved' ? desc(workspaceFinds.savedAt) : desc(sql`coalesce(${finds.publishedAt}, ${workspaceFinds.createdAt})`);
+  return [...(order === 'score' ? [desc(findScores.intent)] : []), newest, desc(finds.id)];
+}
+
+/** One page of a workspace's finds, with how many more only score or pay too little to be in it. */
 export async function findsOf(db: Queryable, logger: Logger, workspaceId: string, query: FindQuery) {
-  const { show, kind, score, search, page } = query;
+  const { kind, score, search, budget, page } = query;
   const narrowed = and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), kind === '' ? undefined : eq(findScores.type, kind), search === '' ? undefined : eq(workspaceFinds.searchId, search));
+  const scores = score === '' ? scoredEnough : sql`${findScores.intent} >= ${Number(score)}`;
+  const pays = budget === 'low' ? not(paysEnough) : paysEnough;
   const rows = await db
     .select(shown)
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
     .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
-    .where(and(narrowed, score === '' ? scoredEnough : sql`${findScores.intent} >= ${Number(score)}`))
-    .orderBy(show === 'saved' ? desc(workspaceFinds.savedAt) : desc(sql`coalesce(${finds.publishedAt}, ${workspaceFinds.createdAt})`), desc(finds.id))
+    .where(and(narrowed, scores, pays))
+    .orderBy(...orderOf(query))
     .limit(FINDS_PAGE + 1)
     .offset((page - 1) * FINDS_PAGE);
   const found = rows.slice(0, FINDS_PAGE);
+  const countOf = async (which: SQL | undefined) => single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).leftJoin(searches, eq(searches.id, workspaceFinds.searchId)).where(and(narrowed, which))).count;
   // An empty list says so when there are finds that only score too low for it.
-  const lower = found.length > 0 || page > 1 ? 0 : single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).where(narrowed)).count;
-  logger.debug({ workspaceId, ...query, found: found.length, lower }, 'Finds listed');
-  return { finds: found, more: rows.length > FINDS_PAGE, lower };
+  const lower = found.length > 0 || page > 1 ? 0 : await countOf(pays);
+  const lowBudget = budget === 'low' ? 0 : await countOf(and(scores, not(paysEnough)));
+  // Those that miss both are in neither count, so a list with nothing else says so.
+  const neither = found.length + lower + lowBudget > 0 || page > 1 || budget === 'low' ? 0 : await countOf(and(not(scores), not(paysEnough)));
+  logger.debug({ workspaceId, ...query, found: found.length, lower, lowBudget, neither }, 'Finds listed');
+  return { finds: found, more: rows.length > FINDS_PAGE, lower, lowBudget, neither };
 }
 export type ListedFind = Awaited<ReturnType<typeof findsOf>>['finds'][number];
 

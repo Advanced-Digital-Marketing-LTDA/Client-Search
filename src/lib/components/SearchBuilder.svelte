@@ -19,6 +19,8 @@
   let name = $derived(start.name);
   let sells = $derived(start.sells);
   let offer = $derived(start.offer);
+  let charges = $derived(start.charges);
+  let minBudgets = $derived(start.minBudgets);
   let phrases = $derived(start.phrases);
   let exclusions = $derived(start.exclusions);
   let sites = $derived(start.sites);
@@ -66,7 +68,7 @@
     return last;
   });
   const expected = $derived.by(() => {
-    if (!shown || !asksTheSame(shown.values, { sells, offer, phrases, exclusions, sites, providers })) return null;
+    if (!shown || !asksTheSame(shown.values, { sells, offer, charges, minBudgets, phrases, exclusions, sites, providers })) return null;
     return expectedFinds(shown.preview, Number(minScore));
   });
   /** What one provider takes in a run, or would take if it were picked too. */
@@ -115,6 +117,16 @@
     <label>What you sell, to whom and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
     <p class="muted" id="offer-hint">{sells === 'product' ? 'One product for each search works best. Say what problem it solves, for whom, and its price.' : 'One offer for each search works best. Name the city or region, or say “remote”.'}</p>
     {@render errorOf('offer')}
+    <div role="radiogroup" aria-label="How you charge" aria-describedby={describedBy('charges')} class="choices">
+      <span class="muted" aria-hidden="true">How you charge</span>
+      {#each builder.chargeKinds as kind (kind.id)}
+        <label class="choice"><input type="radio" name="charges" value={kind.id} bind:group={charges} /> {kind.label}</label>
+      {/each}
+    </div>
+    {@render errorOf('charges')}
+    <label>Smallest budgets you take, one on each line (optional) <textarea name="minBudgets" rows="3" bind:value={minBudgets} aria-invalid={errors.minBudgets ? 'true' : undefined} aria-describedby={describedBy('minBudgets', 'minBudgets-hint')}></textarea></label>
+    <p class="muted" id="minBudgets-hint">{charges === 'free_build' ? 'Set one for your plan, such as $100 per month, and one for one-off work, such as $1,000 per project.' : 'Use any unit, such as $50 per design, $100 per month or $1,000 per project.'} A find that pays less for the same unit is left out of your list and alerts. A new unit counts for finds from then on.</p>
+    {@render errorOf('minBudgets')}
   </fieldset>
 
   <fieldset class="card stack" disabled={busy}>
@@ -168,7 +180,7 @@
     </label>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
-    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}.</p>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}. A post that gives no budget scores 20 points lower.</p>
     {@render errorOf('minScore')}
   </fieldset>
 
@@ -210,7 +222,7 @@
       <label>Email me new finds
         <select name="emailFrequency" bind:value={emailFrequency} aria-describedby={describedBy('emailFrequency', 'emailFrequency-hint')}><option value="">Never</option>{#each builder.emailFrequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
       </label>
-      <p class="muted" id="emailFrequency-hint">Only finds at or above your lowest score, each one once. Emails cost no credits.</p>
+      <p class="muted" id="emailFrequency-hint">Only finds at or above your lowest score and smallest budgets, each one once. Emails cost no credits.</p>
       {@render errorOf('emailFrequency')}
       <div class="stack" hidden={emailFrequency !== '7d'}>
         <label>Day

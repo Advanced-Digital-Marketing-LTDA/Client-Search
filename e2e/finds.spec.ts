@@ -89,6 +89,27 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(page.getByLabel('Value won')).toHaveValue('$12,500');
 });
 
+test('the inbox keeps what pays too little apart, and puts the highest scores first when asked', async ({ page }) => {
+  const address = email('finds-budget');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted', 'Cheap pool wanted', 'Fence builder wanted'], { low: ['Cheap pool wanted'] });
+  await giveFinds(address, ['Best pool wanted']);
+  await page.reload();
+  await expect(titles(page)).toHaveCount(3);
+  await page.getByLabel('Order').selectOption('Highest score first');
+  await page.getByRole('button', { name: 'Show finds' }).click();
+  await expect(page).toHaveURL(/order=score/);
+  await expect(titles(page).last()).toHaveText('Fence builder wanted');
+  await expect(page.getByText('1 hidden for low budget.')).toBeVisible();
+  await page.getByRole('link', { name: 'Show it' }).click();
+  await expect(titles(page)).toHaveText(['Cheap pool wanted']);
+  await page.getByRole('button', { name: 'Save Cheap pool wanted' }).click();
+  // Saved, it is no longer left out.
+  await expect(page.getByText('Nothing here matches.')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the others' }).click();
+  await expect(titles(page)).toHaveCount(4);
+});
+
 test('a reply idea shows on the find’s page with the links to past work, and stays there', async ({ page }) => {
   const address = email('finds-reply');
   await signInByLink(page, address, 'new account');

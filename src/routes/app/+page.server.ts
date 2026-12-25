@@ -38,8 +38,8 @@ export const load: PageServerLoad = async event => {
   }
   const searches = await searchesOf(db, log, workspace.id);
   const toDo = nextStep((await businessOf(db, log, workspace.id)) !== null, searches.length > 0);
-  const { finds, more, lower } = await findsOf(db, log, workspace.id, query.data);
-  return { email: user.email, admin, hosted: appServices().keys.mode === 'hosted', inbox: { workspace: workspace.name, toDo, searches: searches.map(({ id, name }) => ({ id, name })), query: query.data, finds, more, lower, now: new Date() } };
+  const { finds, more, lower, lowBudget, neither } = await findsOf(db, log, workspace.id, query.data);
+  return { email: user.email, admin, hosted: appServices().keys.mode === 'hosted', inbox: { workspace: workspace.name, toDo, searches: searches.map(({ id, name }) => ({ id, name })), query: query.data, finds, more, lower, lowBudget, neither, now: new Date() } };
 };
 
 const listForm = z.object({ find: z.uuid('Pick a find from the list.') });
