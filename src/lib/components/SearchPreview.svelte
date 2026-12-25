@@ -13,7 +13,8 @@
 {#if preview.finds.length === 0}
   <p role="status">This search found nothing in its look-back. Try other phrases, more platforms or a longer look-back.</p>
 {:else}
-  <p role="status">Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length}, from every kind of platform with posts.` : ''}</p>
+  <p role="status">Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest from each kind of platform.` : ''}</p>
+  {#if preview.groups.some(group => group.scores.length === 0)}<p>Claude could not score any post from one kind of platform, so there is no estimate of finds a month.</p>{/if}
   <ol class="finds">
     {#each preview.finds as find, at (find.url)}
       <li>

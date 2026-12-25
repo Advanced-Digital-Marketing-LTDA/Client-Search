@@ -218,9 +218,20 @@ describe('searchProvider', () => {
       }
     });
     const logs = captureLogs();
-    const outcome = await searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x'], exclusions: ['agency'], since: new Date('2025-01-01T00:00:00Z') }));
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x'], since: new Date('2025-01-01T00:00:00Z') }));
     expect(outcome).toMatchObject({ calls: 1, postsFetched: 9, finds: [{ url: 'https://x.com/i/status/2002000000000000000', site: 'x', snippet: 'Wants a pool builder' }] });
     expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', undated: 0 });
+  });
+
+  it('looks for a left-out phrase in what an engine says of a post it gives no title for', async () => {
+    const workspaceId = await withKey('gemini', { apiKey: randomUUID() });
+    const says = ['Wants a pool.', 'A pool builder For Hire.'];
+    for (const at of says.keys()) standIn.answer(`/grounding-api-redirect/said${at}`, { status: 302, headers: { location: `https://www.reddit.com/r/pools/comments/said${at}/` }, body: '' });
+    const groundingChunks = says.map((_, at) => ({ web: { uri: `${standIn.origin}/grounding-api-redirect/said${at}`, title: 'reddit.com' } }));
+    const groundingSupports = says.map((text, at) => ({ segment: { text }, groundingChunkIndices: [at] }));
+    standIn.answer(pathOf('gemini'), { body: { candidates: [{ finishReason: 'STOP', groundingMetadata: { groundingChunks, groundingSupports } }] } });
+    const { finds } = await searchProvider(contextOf(), workspaceId, 'gemini', query({ exclusions: ['for hire'], since: ago(2 * DAY_MS) }));
+    expect(finds.map(find => find.url)).toEqual(['https://www.reddit.com/r/pools/comments/said0/']);
   });
 
   it('reads each Gemini link through Google’s redirect', async () => {
@@ -344,6 +355,15 @@ describe('planCalls', () => {
     expect(plan(null, true, ['forums', 'upwork', 'reddit'])).toEqual([[quora, hackers, upwork, reddit]]);
     expect(plan(null, true, ['web'])).toEqual([[]]);
     expect(planCalls(adapter(2, false), { text: 't', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+  });
+
+  it('asks for social, job and forum sites apart, whichever are picked', () => {
+    expect(plan(20, false, SITE_IDS).map(filters => filters.map(({ domain }) => domain).toSorted())).toEqual([
+      ['facebook.com', 'instagram.com', 'linkedin.com', 'reddit.com', 'threads.com', 'threads.net', 'x.com'],
+      ['freelancer.com', 'peopleperhour.com', 'remoteok.com', 'remotive.com', 'upwork.com', 'weworkremotely.com'],
+      ['indiehackers.com', 'quora.com'],
+      []
+    ]);
   });
 
   it('asks for every picked filter exactly once, in calls no larger than the provider takes', async () => {

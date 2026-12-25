@@ -93,8 +93,14 @@ export function unsearchedSites(provider: SearchProviderId, sites: readonly Site
   return only === null ? [] : sites.filter(site => !only.includes(site));
 }
 
-/** Whether the result's title holds any of the phrases, in any case. Its snippet may quote a reply, so what that says tells nothing of the post's own writer. */
-const titleHolds = ({ title }: Pick<Found, 'title'>, phrases: readonly string[]) => phrases.some(phrase => title?.toLowerCase().includes(phrase.toLowerCase()));
+/**
+ * Whether what a result says of the post itself holds any of the phrases, in any case. That is its title, since its
+ * snippet may quote a reply; xAI and Gemini give no title, and their snippet is their own line about the post.
+ */
+function postHolds({ title, snippet }: Pick<Found, 'title' | 'snippet'>, phrases: readonly string[]): boolean {
+  const ofPost = (title === null ? snippet : title).toLowerCase();
+  return phrases.some(phrase => ofPost.includes(phrase.toLowerCase()));
+}
 
 type ValidQuery = z.output<typeof searchQuery>;
 
@@ -118,7 +124,7 @@ function keptAs<Site extends string>(found: Found, { query, siteOf }: Scope<Site
   const site = siteOf(found.url);
   if (site === null) return { dropped: 'offSite' };
   if (!inSpan(found.published, { since: query.since, until: query.until ?? now })) return { dropped: 'outsideSpan' };
-  if (titleHolds(found, query.exclusions)) return { dropped: 'leftOut' };
+  if (postHolds(found, query.exclusions)) return { dropped: 'leftOut' };
   return finds.has(found.url) ? { dropped: 'repeated' } : { site };
 }
 

@@ -57,7 +57,7 @@ it('names the credits each engine takes, and what each of its searches covers, a
     brave: [2, 0, 'site'],
     tavily: [2, 0, 'group'],
     youcom: [2, 0, 'group'],
-    gemini: [3, 0, null],
+    gemini: [3, 0, 'all'],
     exa: [3, 0, 'group'],
     xai: [0, 1, null]
   });

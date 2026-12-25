@@ -81,9 +81,9 @@ function inGroups(filters: readonly SiteFilter[], size: number): SiteFilter[][] 
   return Array.from({ length: Math.ceil(filters.length / size) }, (_, at) => filters.slice(at * size, (at + 1) * size));
 }
 
-/** What each call a provider is asked for covers: one site, one group of sites, or null for every site. */
-export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'group' | null {
-  if (sitesPerCall === null) return null;
+/** What each call a provider is asked for covers: one site, one group of sites, or all of them. The open web is always a call of its own. */
+export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'group' | 'all' {
+  if (sitesPerCall === null) return 'all';
   return sitesPerCall === 1 ? 'site' : 'group';
 }
 
@@ -91,7 +91,7 @@ export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'group' | null {
  * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
  * by domain where the provider takes no paths, and one call with no site filter when the open web is picked. A call
  * returns only so many results, so social, job and forum sites each get calls of their own, unless the provider takes
- * every site in one.
+ * every site but the open web in one.
  */
 export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[]): SiteFilter[][] {
   const { sitesPerCall } = adapter;

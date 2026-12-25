@@ -141,6 +141,18 @@ describe('previewSearch', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out of the preview: Claude could not score it', workspaceId: preview.workspaceId, site: 'reddit', err: expect.anything() }));
   });
 
+  it('counts each post and score on the platform group it is from, and a group Claude scored none of', async () => {
+    const posts = [['https://www.upwork.com/jobs/1', '2026-12-21'], ['https://www.reddit.com/r/pools/comments/refused/', '2026-12-20'], ['https://www.quora.com/refused', '2026-12-19'], ['https://www.reddit.com/r/pools/comments/1/', '2026-12-18'], ['https://www.upwork.com/jobs/2', '2026-12-17']];
+    const intents: Record<string, number> = { 'jobs/1': 10, 'jobs/2': 20, 'comments/1/': 90 };
+    claude.respond(MESSAGES_PATH, request => {
+      const { text } = claudeRequest(request).input as { text: string };
+      return text in intents ? claudeAnswer({ ...PLAIN_SCORE, intent: intents[text] }) : claudeAnswer('', { stop_reason: 'refusal' });
+    });
+    engines.respond(PERPLEXITY, () => ({ body: { results: posts.map(([url, date]) => ({ title: 'Pool', url, snippet: Object.keys(intents).find(end => url!.endsWith(end)) ?? 'refused', date })) } }));
+    const { groups, found } = await shown(searchFor({ routes: [{ provider: 'perplexity', sites: ['reddit', 'upwork', 'forums'] }] }));
+    expect({ groups, found }).toEqual({ found: 5, groups: [{ found: 2, scores: [90] }, { found: 2, scores: [10, 20] }, { found: 1, scores: [] }] });
+  });
+
   it('gives a workspace on the app’s keys one, however many it asks for at once, and spends nothing on the next', async () => {
     engines.respond(PERPLEXITY, () => ({ ...found([{ id: 'one' }]), delayMs: 50 }));
     const { id } = await newWorkspace(db);

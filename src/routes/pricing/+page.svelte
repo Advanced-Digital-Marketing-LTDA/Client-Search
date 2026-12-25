@@ -4,7 +4,7 @@
   import { LIFETIME_CENTS, PACKS, placesText, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
   import { count } from '#lib/text.js';
   let { data } = $props();
-  const COVERS = { site: ', and each site is a search of its own', group: ', and social, job and forum sites and the open web are each a search of their own' };
+  const COVERS = { site: ', and each site is a search of its own', group: ', and social, job and forum sites and the open web are each a search of their own', all: ', and the open web is a search of its own' };
   const credits = (value: number) => `${count(value)} ${value === 1 ? 'credit' : 'credits'}`;
   const start = $derived(data.signedIn ? { href: '/settings/billing', label: 'Go to plan and credits' } : { href: '/signup', label: 'Create your account' });
   const SOURCE = 'https://github.com/Advanced-Digital-Marketing-LTDA/Client-Search';
