@@ -680,7 +680,7 @@ describe('a find’s reply idea', () => {
     const mark = (tx: Queryable, target: { findId: string } | { postId: string }, now: Date) => markDone({ db: tx, logger: quiet(), now }, { workspaceId, ...target }, { type: 'comment', clientId: null, ownUrl: null });
     await mark(db(), { postId: await addPost(db(), { workspaceId, communityId }, 'one') }, new Date(1));
     const replying = async (tx: Queryable) => {
-      await holdCommunityOf(tx, workspaceId, first);
+      await holdCommunityOf(tx, { workspaceId, findId: first });
       await mark(tx, { findId: first }, new Date(2));
     };
     const outcome = await whileHeld(db(), { first: replying, waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id: second, form: { type: 'comment', client: '', link: '' } }) });

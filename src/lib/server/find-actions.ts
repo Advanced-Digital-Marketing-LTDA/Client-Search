@@ -67,7 +67,7 @@ export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>
   return webDatabase().db.transaction(async tx => {
     await holdWorkspace(tx, workspace.id);
     // Of two finds marked done at once, the second then sees that the first used up the ordinary interactions.
-    await holdCommunityOf(tx, workspace.id, findId);
+    await holdCommunityOf(tx, target);
     const lock = await lockOf(tx, event.locals.log, workspace.id, findId);
     return lock ? refuseLocked(event, target, lock) : markTarget(event, target, form.data, { db: tx, gone: GONE });
   });

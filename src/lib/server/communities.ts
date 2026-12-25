@@ -150,7 +150,7 @@ export async function guarded<F extends { id: string; url: string }>(db: Queryab
 }
 
 /** Holds the community a workspace's find is in, so sales replies there follow each other and each uses up its own ordinary interactions. */
-export async function holdCommunityOf(tx: Queryable, workspaceId: string, findId: string): Promise<void> {
+export async function holdCommunityOf(tx: Queryable, { workspaceId, findId }: { workspaceId: string; findId: string }): Promise<void> {
   const ofFind = tx.select({ id: workspaceFinds.communityId }).from(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
   await tx.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, ofFind))).for('update');
 }
