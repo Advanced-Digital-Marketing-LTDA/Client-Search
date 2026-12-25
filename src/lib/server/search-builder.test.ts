@@ -5,12 +5,12 @@ import type { KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
 import type { EmailFrequency } from './alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
-import { newSearch, OFFER_LIMIT } from './runner/searches.js';
+import { AUDIENCE_LIMIT, newSearch, OFFER_LIMIT } from './runner/searches.js';
 import { creditsOf, emailText, searchIn, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
 import { captureLogs } from './testing/log-capture.js';
 
-const filled: SearchValues = { name: ' Pools ', sells: 'product', offer: ' Custom pools ', charges: 'free_build', minBudgets: '$50 per Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
+const filled: SearchValues = { name: ' Pools ', sells: 'product', offer: ' Custom pools ', audience: ' Homeowners ', painPoints: 'No builder calls back\n\nno builder  calls back\nprices keep changing', charges: 'free_build', minBudgets: '$50 per Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
 const quiet = captureLogs().logger;
 const providerIds = Object.keys(ADAPTERS);
 
@@ -32,7 +32,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled, quiet)).toEqual({
       ok: true,
-      search: { name: 'Pools', sells: 'product', offer: 'Custom pools', charges: 'free_build', minBudgets: [{ amount: 50, unit: 'design' }, { amount: 100, unit: 'month' }], phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
+      search: { name: 'Pools', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['No builder calls back', 'prices keep changing'], charges: 'free_build', minBudgets: [{ amount: 50, unit: 'design' }, { amount: 100, unit: 'month' }], phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
       ok: true,
@@ -42,12 +42,17 @@ describe('searchIn', () => {
 
   it('takes each field at its limit and refuses one past it, saying what to change and keeping what was typed', () => {
     const many = (count: number, length = 8) => Array.from({ length: count }, (_, n) => String(n).padStart(length, 'a')).join('\n');
-    for (const atLimit of [{ name: 'a'.repeat(100) }, { offer: 'a'.repeat(OFFER_LIMIT) }, { phrases: many(20) }, { phrases: 'a'.repeat(500) }, { exclusions: many(20, 100) }, { exclusions: '' }, { minScore: '100' }]) expect(errorsOf(atLimit)).toBeUndefined();
+    for (const atLimit of [{ name: 'a'.repeat(100) }, { offer: 'a'.repeat(OFFER_LIMIT) }, { audience: 'a'.repeat(AUDIENCE_LIMIT) }, { painPoints: many(10, 200) }, { phrases: many(20) }, { phrases: 'a'.repeat(500) }, { exclusions: many(20, 100) }, { exclusions: '' }, { minScore: '100' }]) expect(errorsOf(atLimit)).toBeUndefined();
     refusal({ name: ' ' }, { name: 'Name this search.' });
     refusal({ name: 'a'.repeat(101) }, { name: 'Use at most 100 characters.' });
     for (const sells of ['', 'Product', 'both']) refusal({ sells }, { sells: 'Pick a service or a product.' });
-    refusal({ offer: '\n' }, { offer: 'Say what you sell, to whom and where.' });
+    refusal({ offer: '\n' }, { offer: 'Say what you sell and where.' });
     refusal({ offer: 'a'.repeat(OFFER_LIMIT + 1) }, { offer: 'Use at most 500 characters.' });
+    refusal({ audience: ' ' }, { audience: 'Say whose posts count.' });
+    refusal({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }, { audience: 'Use at most 300 characters.' });
+    refusal({ painPoints: '\n' }, { painPoints: 'Write at least one pain point.' });
+    refusal({ painPoints: many(11) }, { painPoints: 'Use at most 10 pain points, one on each line.' });
+    refusal({ painPoints: `no one calls\n${'a'.repeat(201)}` }, { painPoints: 'Keep each pain point to at most 200 characters.' });
     refusal({ phrases: ' \n ' }, { phrases: 'Write at least one phrase a buyer would use.' });
     refusal({ phrases: many(21) }, { phrases: 'Use at most 20 phrases, one on each line.' });
     refusal({ phrases: 'need a pool\n?!' }, { phrases: 'Phrase 2 must hold a word and at most 500 characters.' });
@@ -150,7 +155,7 @@ describe('valuesIn', () => {
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', sells: '', offer: '', charges: '', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', sells: '', offer: '', audience: '', painPoints: '', charges: '', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
   });
 });
 

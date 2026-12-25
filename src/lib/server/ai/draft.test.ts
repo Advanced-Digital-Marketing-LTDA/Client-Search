@@ -6,7 +6,7 @@ import type { ChargeKind, OfferKind } from '../../search/offers.js';
 import type { Minimum } from '../../search/budgets.js';
 import type { Business } from '../business.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
-import { draftSearch, type Tried } from './draft.js';
+import { draftPainPoints, draftSearch, type Tried } from './draft.js';
 import { STANDARD_MODELS } from './models.js';
 
 let standIn: SearchStandIn;
@@ -19,23 +19,25 @@ const phrases = (count: number) => Array.from({ length: count }, (_, n) => `look
 const good = { phrases: phrases(10), exclusions: ['for hire', 'I offer'] };
 interface Asked {
   offer?: string;
+  audience?: string;
+  painPoints?: string[];
   sells?: OfferKind;
   charges?: ChargeKind;
   minBudgets?: Minimum[];
   business?: Business | null;
   tried?: Tried | null;
 }
-const draft = (output: unknown, { offer = 'Custom pools', sells = 'service', charges = 'job', minBudgets = [], business = null, tried = null }: Asked = {}) => {
+const draft = (output: unknown, { offer = 'Custom pools', audience = 'Homeowners', painPoints = ['no builder calls back'], sells = 'service', charges = 'job', minBudgets = [], business = null, tried = null }: Asked = {}) => {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(output));
   const { logger } = captureLogs();
-  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { offer, sells, charges, minBudgets }, business, tried);
+  return draftSearch({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { offer, audience, painPoints, sells, charges, minBudgets }, business, tried);
 };
 
 describe('draftSearch', () => {
   it('sends the offer with contact details taken out, and returns the phrases and exclusions', async () => {
-    expect(await draft(good, { offer: 'Custom pools in Austin, call 512-555-0147' })).toEqual(good);
+    expect(await draft(good, { offer: 'Custom pools in Austin, call 512-555-0147', audience: 'Homeowners, ask dave@pools.com', painPoints: ['calls to 512-555-0147 go unanswered', 'prices keep changing'] })).toEqual(good);
     const asked = claudeRequest(standIn.received().at(-1)!);
-    expect(asked).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low' }, input: { offer: 'Custom pools in Austin, call [phone]' }, context: { business: null, tried: null } });
+    expect(asked).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low' }, input: { offer: 'Custom pools in Austin, call [phone]', audience: 'Homeowners, ask [email]', painPoints: ['calls to [phone] go unanswered', 'prices keep changing'] }, context: { business: null, tried: null } });
   });
 
   it('sends the phrases a preview was made with and the finds marked in it, with contact details taken out', async () => {
@@ -90,5 +92,36 @@ describe('draftSearch', () => {
     ['more exclusions than a search may have', { ...good, exclusions: phrases(21) }]
   ])('never takes %s', async (_what, output) => {
     await expect(draft(output)).rejects.toThrow(new ClaudeDeclined('Claude gave no usable answer in 3 tries: draft a search'));
+  });
+});
+
+describe('draftPainPoints', () => {
+  const found = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
+  const pains = (painPoints: unknown, sells: OfferKind = 'service', business: Business | null = null) => {
+    standIn.respond(MESSAGES_PATH, () => claudeAnswer({ painPoints }));
+    const { logger } = captureLogs();
+    return draftPainPoints({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.writing }, logger, new AbortController().signal, { sells, offer: 'Custom pools, call 512-555-0147', audience: 'Homeowners, ask dave@pools.com', business });
+  };
+  const many = (count: number) => Array.from({ length: count }, (_, n) => `trouble ${String.fromCharCode(97 + n)}`);
+
+  it('sends the offer, its audience and the business with contact details taken out, and returns the pain points', async () => {
+    expect(await pains(found, 'product', { industry: 'Pools', services: 'Gunite pools, call 512-555-0147', rates: '$150 an hour', area: 'Austin', portfolio: [] })).toEqual(found);
+    expect(standIn.received().slice(-1).map(claudeRequest)).toMatchObject([{ model: 'claude-sonnet-5-6', system: expect.stringContaining('someone who sells a product'), input: { offer: 'Custom pools, call [phone]', audience: 'Homeowners, ask [email]' }, context: { business: { industry: 'Pools', services: 'Gunite pools, call [phone]', area: 'Austin' } } }]);
+  });
+
+  it.each([[2, false], [3, true], [10, true], [11, false]])('of a draft of %i pain points, takes it: %s', async (count, taken) => {
+    const drafted = pains(many(count));
+    if (taken) expect(await drafted).toEqual(many(count));
+    else await expect(drafted).rejects.toBeInstanceOf(ClaudeDeclined);
+  });
+
+  it.each([
+    ['one twice', [...found, 'No Builder  calls back']],
+    ['a mark for what was taken out', [...found, '[name] never calls']],
+    ['one longer than a search may have', [...found, 'a'.repeat(201)]],
+    ['a blank one', [...found, ' ']],
+    ['two in one', [...found, 'pumps fail\npumps leak']]
+  ])('never takes a draft with %s', async (_what, output) => {
+    await expect(pains(output)).rejects.toBeInstanceOf(ClaudeDeclined);
   });
 });

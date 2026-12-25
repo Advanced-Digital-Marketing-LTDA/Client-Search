@@ -11,7 +11,7 @@
   import type { Preview } from '#lib/server/preview.js';
   import type { Builder, SearchValues } from '#lib/server/search-builder.js';
 
-  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: boolean; preview?: Preview } | null;
+  type Sent = { values?: SearchValues; errors?: Record<string, string>; drafted?: 'phrases' | 'pain points'; preview?: Preview } | null;
   let { builder, form, saveLabel }: { builder: Builder; form: Sent; saveLabel: string } = $props();
 
   // What the server sent back, or the search as it is saved, until the user changes a field.
@@ -19,6 +19,8 @@
   let name = $derived(start.name);
   let sells = $derived(start.sells);
   let offer = $derived(start.offer);
+  let audience = $derived(start.audience);
+  let painPoints = $derived(start.painPoints);
   let charges = $derived(start.charges);
   let minBudgets = $derived(start.minBudgets);
   let phrases = $derived(start.phrases);
@@ -41,11 +43,21 @@
   /** An error that would have replaced the page, and with it what was typed and the preview. */
   let broken = $state<App.Error | null>(null);
   /** The button that sent the form last. */
-  let sent = $state<'draft' | 'preview' | 'save'>('save');
+  let sent = $state<'draft' | 'draftPainPoints' | 'preview' | 'save'>('save');
   let phrasesBox: HTMLTextAreaElement;
-  // Sending the form turned its fields off, which took the focus from the button; the drafted phrases are what comes next.
+  let painPointsBox: HTMLTextAreaElement;
+  /** The draft button that was pressed last. */
+  let drafter: HTMLButtonElement | undefined;
+  const pressDraft = (what: 'draft' | 'draftPainPoints') => ({ currentTarget }: { currentTarget: HTMLButtonElement }) => {
+    sent = what;
+    drafter = currentTarget;
+  };
+  // Sending the form turned its fields off, which took the focus from the button. What was drafted comes next, or the first field to change, or the button to try again.
   $effect(() => {
-    if (form?.drafted && sent === 'draft' && !busy) phrasesBox.focus();
+    if (busy) return;
+    if (form?.drafted === 'phrases' && sent === 'draft') phrasesBox.focus();
+    if (form?.drafted === 'pain points' && sent === 'draftPainPoints') painPointsBox.focus();
+    if (form?.errors && (sent === 'draft' || sent === 'draftPainPoints')) (drafter?.form?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? drafter)?.focus();
   });
   const errors = $derived(form?.errors ?? {});
   const phraseList = $derived(phrasesIn(phrases));
@@ -68,7 +80,7 @@
     return last;
   });
   const expected = $derived.by(() => {
-    if (!shown || !asksTheSame(shown.values, { sells, offer, charges, minBudgets, phrases, exclusions, sites, providers })) return null;
+    if (!shown || !asksTheSame(shown.values, { sells, offer, audience, painPoints, charges, minBudgets, phrases, exclusions, sites, providers })) return null;
     return expectedFinds(shown.preview, Number(minScore));
   });
   /** What one provider takes in a run, or would take if it were picked too. */
@@ -79,7 +91,7 @@
     if (!builder.takesCredits) return searches;
     return provider.perPost > 0 ? `${searches}, ${provider.perPost} credit for each X post read` : `${searches}, ${creditsPerRun} ${creditsPerRun === 1 ? 'credit' : 'credits'}`;
   };
-  const REFUSED = { draft: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
+  const REFUSED = { draft: 'Nothing was drafted', draftPainPoints: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };
   const describedBy = (field: string, ...others: string[]) => [...others, ...(errors[field] ? [`${field}-error`] : [])].join(' ') || undefined;
 </script>
 
@@ -92,6 +104,15 @@
 <!-- Beside the button that was pressed, where its user still looks. -->
 {#snippet brokenAfter(button: typeof sent)}
   {#if sent === button}<BrokenForm error={broken} />{/if}
+{/snippet}
+{#snippet drafting({ button, action, what, field, label, hint }: { button: 'draft' | 'draftPainPoints'; action: string; what: 'phrases' | 'pain points'; field: 'phrases' | 'painPoints'; label: string; hint: string })}
+  {#if builder.claudeOn}
+    <p class="muted">{hint}</p>
+    <div><button formaction={action} formnovalidate disabled={busy} onclick={pressDraft(button)}>{busy && sent === button ? 'Drafting…' : label}</button></div>
+  {/if}
+  {@render alertOf(button)}
+  {@render brokenAfter(button)}
+  {#if form?.drafted === what}<p class="success" role="status">Drafted {phrasesIn(form.values?.[field] ?? '').length} {what}. Edit them before you save.</p>{/if}
 {/snippet}
 
 <form
@@ -114,9 +135,16 @@
       {/each}
     </div>
     {@render errorOf('sells')}
-    <label>What you sell, to whom and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
-    <p class="muted" id="offer-hint">{sells === 'product' ? 'One product for each search works best. Say what problem it solves, for whom, and its price.' : 'One offer for each search works best. Name the city or region, or say “remote”.'}</p>
+    <label>What you sell and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
+    <p class="muted" id="offer-hint">{sells === 'product' ? 'One product for each search works best. Say what it does and its price.' : 'One offer for each search works best. Name the city or region, or say “remote”.'}</p>
     {@render errorOf('offer')}
+    <label>Who it is for <textarea name="audience" rows="2" bind:value={audience} maxlength={builder.audienceLimit} required aria-invalid={errors.audience ? 'true' : undefined} aria-describedby={describedBy('audience', 'audience-hint')}></textarea></label>
+    <p class="muted" id="audience-hint">Name everyone whose posts count, also when someone else pays, such as “channel owners, and viewers tired of abusive comments”.</p>
+    {@render errorOf('audience')}
+    {@render drafting({ button: 'draftPainPoints', action: '?/painPoints', what: 'pain points', field: 'painPoints', label: 'Draft pain points', hint: 'Claude can draft the pain points from what you sell and who it is for. Its draft replaces the list.' })}
+    <label>Pain points it solves, one on each line <textarea name="painPoints" rows="4" bind:value={painPoints} bind:this={painPointsBox} required aria-invalid={errors.painPoints ? 'true' : undefined} aria-describedby={describedBy('painPoints', 'painPoints-hint')}></textarea></label>
+    <p class="muted" id="painPoints-hint">A post by someone it is for that tells of one of these scores high, even when it asks for nothing.</p>
+    {@render errorOf('painPoints')}
     <div role="radiogroup" aria-label="How you charge" aria-describedby={describedBy('charges')} class="choices">
       <span class="muted" aria-hidden="true">How you charge</span>
       {#each builder.chargeKinds as kind (kind.id)}
@@ -131,13 +159,7 @@
 
   <fieldset class="card stack" disabled={busy}>
     <legend>2. Review buyer phrases</legend>
-    {#if builder.claudeOn}
-      <p class="muted">Claude can draft them from your offer. Its draft replaces both lists.</p>
-      <div><button formaction="?/draft" formnovalidate disabled={busy} onclick={() => (sent = 'draft')}>{busy && sent === 'draft' ? 'Drafting…' : marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases from the offer'}</button></div>
-    {/if}
-    {@render alertOf('draft')}
-    {@render brokenAfter('draft')}
-    {#if form?.drafted}<p class="success" role="status">Drafted {phrasesIn(form.values?.phrases ?? '').length} phrases. Edit them before you save.</p>{/if}
+    {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
     <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
     {@render errorOf('phrases')}
@@ -180,7 +202,7 @@
     </label>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
-    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}. A post that gives no budget scores 20 points lower.</p>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}, or how much they have a pain point it solves.{sells === 'service' ? ' A post that gives no budget scores 20 points lower.' : ''}</p>
     {@render errorOf('minScore')}
   </fieldset>
 
@@ -240,7 +262,7 @@
 
   <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
-  <RefusedFields {errors} besides={['draft', 'preview', 'form']} refused={REFUSED[sent]} />
+  <RefusedFields {errors} besides={['draft', 'draftPainPoints', 'preview', 'form']} refused={REFUSED[sent]} />
   {@render alertOf('form')}
   {@render brokenAfter('save')}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>

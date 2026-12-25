@@ -727,8 +727,12 @@ export const searches = pgTable(
     name: text('name').notNull(),
     /** Whether it sells a service or a product, which decides how its phrases are drafted and its finds scored and replied to. */
     sells: offerKind('sells').notNull().default(DEFAULT_OFFER_KIND),
-    /** What the search is for, in the user's words: what they sell, to whom and where. Null for a search saved before searches had one. */
+    /** What the search is for, in the user's words: what they sell and where. Null for a search saved before searches had one. */
     offer: text('offer'),
+    /** Whose posts count, in the user's words, also when someone else pays. Null for a search saved before searches had one. */
+    audience: text('audience'),
+    /** The problems the offer solves for them, in the user's words. Null for a search saved before searches had them. */
+    painPoints: text('pain_points').array(),
     /** How its user charges, which its finds are scored, its phrases drafted and its reply ideas written by. Null for a search saved before there was a choice. */
     charges: chargeKind('charges').default(DEFAULT_CHARGE_KIND),
     /** The smallest budgets its user takes, each in a unit of their own: a find under the one for its unit is left out. Null for a search saved before searches had them. */

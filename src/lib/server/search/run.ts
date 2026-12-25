@@ -189,7 +189,7 @@ export async function searchProvider(context: SearchContext, workspaceId: string
 /** How far back a search for ordinary posts looks. */
 const ORDINARY_SPAN_MS = 7 * DAY_MS;
 
-/** Whether a provider looks for any posts on a subject, rather than only for people who want to buy or hire. */
+/** Whether a provider looks for any posts on a subject, rather than only for people who want to buy or hire or tell of a problem. */
 export const looksForAny = (provider: SearchProviderId) => !ADAPTERS[provider].buyersOnly;
 
 /**

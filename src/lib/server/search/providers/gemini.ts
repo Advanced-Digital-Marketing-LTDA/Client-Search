@@ -16,7 +16,7 @@ export function promptOf(call: ProviderCall): string {
   const { first, last } = dayBounds(call.window);
   const sites = call.filters.length > 0 ? ` Only pages on ${call.filters.map(filter => siteOperator(filter, true)).join(', ')}.` : '';
   const leaveOut = call.exclusions.length > 0 ? ` Leave out pages whose title says ${quotedList(call.exclusions)}.` : '';
-  return `Search Google for public posts where someone asks for, wants to buy or wants to hire: ${call.text}.${sites} Only posts published from ${isoDay(first)} to ${isoDay(last)}.${leaveOut} Name each post you find in one sentence.`;
+  return `Search Google for public posts where someone asks for, wants to buy, wants to hire or complains of: ${call.text}.${sites} Only posts published from ${isoDay(first)} to ${isoDay(last)}.${leaveOut} Name each post you find in one sentence.`;
 }
 
 /** Gemini with Grounding with Google Search: each find is a page its answer is grounded on, with the sentences grounded on it. */
