@@ -59,12 +59,12 @@ export interface Preview {
 /** Newest first, then those with no date. */
 const newestFirst = (a: Find, b: Find) => (b.published?.at.getTime() ?? -Infinity) - (a.published?.at.getTime() ?? -Infinity) || 0;
 
-const groupOf = (post: Find) => SITES[post.site].group;
+/** The posts of each platform group, in the groups' order. */
+const byGroup = (posts: readonly Find[]) => SITE_GROUP_IDS.map(group => posts.filter(post => SITES[post.site].group === group));
 
 /** The posts to score: the newest of each platform group in turn, so one group's many new posts leave room for the others'. Newest first. */
 function sampleOf(posts: readonly Find[]): Find[] {
-  const newest = posts.toSorted(newestFirst);
-  const groups = SITE_GROUP_IDS.map(group => newest.filter(post => groupOf(post) === group));
+  const groups = byGroup(posts.toSorted(newestFirst));
   const inTurn = Array.from({ length: PREVIEW_FINDS }, (_, at) => groups.flatMap(group => group.slice(at, at + 1))).flat();
   return inTurn.slice(0, PREVIEW_FINDS).toSorted(newestFirst);
 }
@@ -102,7 +102,7 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
     const scored = await scoreEach(context, signal, workspaceId, search, sampleOf(posts));
     if (posts.length > 0 && scored.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
     signal.throwIfAborted();
-    const groups = SITE_GROUP_IDS.map(group => ({ found: posts.filter(post => groupOf(post) === group).length, scores: scored.filter(({ post }) => groupOf(post) === group).map(({ find }) => find.intent) }));
+    const groups = byGroup(posts).map(inGroup => ({ found: inGroup.length, scores: scored.filter(({ post }) => inGroup.includes(post)).map(({ find }) => find.intent) }));
     return { finds: scored.map(({ find }) => find), found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS, groups: groups.filter(({ found }) => found > 0) };
   } catch (err) {
     throw notMade(context, workspaceId, { timeout, scoring }, err);

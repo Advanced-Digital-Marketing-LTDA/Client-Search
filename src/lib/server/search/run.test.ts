@@ -71,6 +71,9 @@ describe('searchCommunity', () => {
   });
 });
 
+/** What the log says of finds that could not be checked for the phrases to leave out. */
+const UNCHECKED = 'Search results not checked for phrases to leave out';
+
 describe('searchProvider', () => {
   it('searches on the workspace’s own key and keeps each find once, on a picked site, inside the span and with no left-out phrase in its title', async () => {
     const apiKey = randomUUID();
@@ -232,6 +235,28 @@ describe('searchProvider', () => {
     standIn.answer(pathOf('gemini'), { body: { candidates: [{ finishReason: 'STOP', groundingMetadata: { groundingChunks, groundingSupports } }] } });
     const { finds } = await searchProvider(contextOf(), workspaceId, 'gemini', query({ exclusions: ['for hire'], since: ago(2 * DAY_MS) }));
     expect(finds.map(find => find.url)).toEqual(['https://www.reddit.com/r/pools/comments/said0/']);
+  });
+
+  it.each([[null, 'exa'], ['', 'perplexity'], [' ', 'perplexity']] as const)('looks for a left-out phrase in the text of a post whose title is %j, from %s', async (title, provider) => {
+    const workspaceId = await withKey(provider, { apiKey: randomUUID() });
+    const says = ['Wants a pool.', 'A pool builder For Hire.'];
+    const urls = says.map((_, at) => `https://www.reddit.com/r/pools/comments/bare${at}/`);
+    standIn.answer(pathOf(provider), { body: { results: says.map((text, at) => ({ title, url: urls[at], snippet: text, date: null, highlights: [text] })) } });
+    const logs = captureLogs();
+    const { finds } = await searchProvider(contextOf(logs), workspaceId, provider, query({ exclusions: ['for hire'] }));
+    expect(finds.map(find => find.url)).toEqual([urls[0]]);
+    expect(logs.lines().filter(line => line.msg === UNCHECKED)).toEqual([]);
+  });
+
+  it.each([[['for hire'], [1]], [[], []]])('with %j to leave out, warns of the finds that have no words to check: %j', async (exclusions, counts) => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    const results = [['', ' '], ['', 'Wants a pool.'], ['Wants a pool', '']].map(([title, snippet], at) => ({ title, snippet, url: `https://www.reddit.com/r/pools/comments/words${at}/`, date: null }));
+    standIn.answer(pathOf('perplexity'), { body: { results } });
+    const logs = captureLogs();
+    const { finds } = await searchProvider(contextOf(logs), workspaceId, 'perplexity', query({ exclusions }));
+    expect(finds).toHaveLength(3);
+    const warned = logs.lines().filter(line => line.msg === UNCHECKED);
+    expect(warned).toEqual(counts.map(unchecked => expect.objectContaining({ level: 40, workspaceId, provider: 'perplexity', unchecked })));
   });
 
   it('reads each Gemini link through Google’s redirect', async () => {

@@ -93,12 +93,12 @@ export function unsearchedSites(provider: SearchProviderId, sites: readonly Site
   return only === null ? [] : sites.filter(site => !only.includes(site));
 }
 
-/**
- * Whether what a result says of the post itself holds any of the phrases, in any case. That is its title, since its
- * snippet may quote a reply; xAI and Gemini give no title, and their snippet is their own line about the post.
- */
-function postHolds({ title, snippet }: Pick<Found, 'title' | 'snippet'>, phrases: readonly string[]): boolean {
-  const ofPost = (title === null ? snippet : title).toLowerCase();
+/** The words a result is checked by for phrases to leave out: its title, since its text may quote a reply, or its text when it has no title. */
+const checkedWords = ({ title, snippet }: Pick<Found, 'title' | 'snippet'>) => (title?.trim() || snippet.trim()).toLowerCase();
+
+/** Whether what a result says of the post itself holds any of the phrases, in any case. */
+function postHolds(found: Found, phrases: readonly string[]): boolean {
+  const ofPost = checkedWords(found);
   return phrases.some(phrase => ofPost.includes(phrase.toLowerCase()));
 }
 
@@ -235,6 +235,8 @@ async function runSearch<Site extends string>(context: SearchContext, workspaceI
   }
   const { calls, finds, dropped, postsFetched } = await makeCalls(context, { workspaceId, provider, credentials: key.credentials, scope, window });
   if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');
+  const unchecked = query.exclusions.length > 0 ? [...finds.values()].filter(find => checkedWords(find) === '').length : 0;
+  if (unchecked > 0) logger.warn({ workspaceId, provider, unchecked }, 'Search results not checked for phrases to leave out');
   const undated = [...finds.values()].filter(find => find.published === null).length;
   logger.debug({ workspaceId, provider, source: key.source, window, calls, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
   return { finds: [...finds.values()], calls, postsFetched };

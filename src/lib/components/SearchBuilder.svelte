@@ -130,7 +130,7 @@
     <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
     {@render errorOf('phrases')}
     <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions', 'exclusions-hint')}></textarea></label>
-    <p class="muted" id="exclusions-hint">Search engines’ results are checked by title only, since their text may quote a seller’s reply to a buyer. Claude scores sellers low either way.</p>
+    <p class="muted" id="exclusions-hint">Search engines’ results are checked by their title, since their text may quote a seller’s reply to a buyer. One without a title is checked by its text. Claude scores sellers low either way.</p>
     {@render errorOf('exclusions')}
   </fieldset>
 
