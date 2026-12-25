@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ClaudeModelRefused, ClaudeTooSlow } from '#lib/server/ai/claude.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
+import { claudeProblem } from '#lib/server/claude-requests.js';
 import { memberships, providerKeys, workspaces } from '#lib/server/db/schema.js';
 import { resolveProviderKey, saveProviderKey } from '#lib/server/providers/keys.js';
 import { PROVIDER_IDS } from '#lib/server/providers/registry.js';
@@ -266,5 +268,15 @@ describe('Claude’s models, on the provider keys page', () => {
     await app.connection.db.update(memberships).set({ role: 'member' }).where(eq(memberships.userId, member.id));
     expect((await save(member, typed)).outcome).toMatchObject({ failure: { status: 403, data: { errors: { form: 'Only the workspace’s owner can pick its models.' } } } });
     await expect(run(actions.models as Run, await post('models', undefined, typed))).rejects.toThrow(SIGNED_OUT);
+  });
+
+  it('are what an owner is told to change when their pick is too slow or gone from their account, and nobody on the app’s key is', () => {
+    const { logger } = captureLogs();
+    const workspace = { id: randomUUID(), name: 'Pools', lifetime: true, previewed: false, stealth: false };
+    const [slow, gone] = [new ClaudeTooSlow('slow'), new ClaudeModelRefused('gone')];
+    expect(claudeProblem(logger, slow, workspace, 'Try again.')).toEqual({ status: 503, message: 'Claude took too long. Try again. A lower effort or a lighter model, picked in Provider keys, answers sooner.' });
+    expect(claudeProblem(logger, gone, workspace, 'Try again.')).toEqual({ status: 409, message: 'Your Claude account does not have the model you picked. Pick another in Provider keys.' });
+    expect(claudeProblem(logger, slow, { ...workspace, lifetime: false }, 'Try again.')).toEqual({ status: 503, message: 'Claude is busy or down. Try again.' });
+    expect(() => claudeProblem(logger, gone, { ...workspace, lifetime: false }, 'Try again.')).toThrow(gone);
   });
 });
