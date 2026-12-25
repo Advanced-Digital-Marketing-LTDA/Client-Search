@@ -68,6 +68,8 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
       summary: findScores.summary,
       location: findScores.location,
       budget: findScores.budget,
+      budgetAmount: findScores.budgetAmount,
+      budgetUnit: findScores.budgetUnit,
       scoredAt: findScores.scoredAt,
       replyIdea: replyIdeas.text,
       replyIdeaWrittenAt: replyIdeas.writtenAt,
@@ -208,7 +210,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, sells: searches.sells, offer: searches.offer, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince, client: clients.name })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, sells: searches.sells, offer: searches.offer, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince, client: clients.name })
     .from(searches)
     .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))

@@ -6,6 +6,9 @@ import type { FindQuery, FindStatus } from './server/finds.js';
 /** What each kind of find is called. */
 export const KIND_NAMES: Record<FindType, string> = { request: 'Request', job: 'Job', gig: 'Gig', discussion: 'Discussion', seller: 'Someone selling' };
 
+/** What stands in the budget's place for a post that gives none. */
+export const NO_BUDGET = 'No budget given';
+
 /** What each status is called. */
 export const STATUS_NAMES: Record<FindStatus, string> = { new: 'New', opened: 'Opened', contacted: 'Contacted', won: 'Won', lost: 'Lost', hidden: 'Hidden' };
 
@@ -37,7 +40,7 @@ export function dollars(cents: number): string {
   return (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', trailingZeroDisplay: 'stripIfInteger' });
 }
 
-const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', score: '', search: '', page: 1 };
+const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', score: '', search: '', budget: '', order: '', page: 1 };
 
 /** The address of a list of finds, without what the first page of the inbox leaves out, or of one of its finds' buttons, which comes back to it. */
 export function listAddress(query: FindQuery, button?: FindButton): string {

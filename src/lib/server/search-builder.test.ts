@@ -10,7 +10,7 @@ import { creditsOf, emailText, searchIn, takesCredits, valuesIn, withDraft, type
 import { ADAPTERS } from './search/run.js';
 import { captureLogs } from './testing/log-capture.js';
 
-const filled: SearchValues = { name: ' Pools ', sells: 'product', offer: ' Custom pools ', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
+const filled: SearchValues = { name: ' Pools ', sells: 'product', offer: ' Custom pools ', charges: 'free_build', minBudgets: '$50 per Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
 const quiet = captureLogs().logger;
 const providerIds = Object.keys(ADAPTERS);
 
@@ -32,7 +32,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled, quiet)).toEqual({
       ok: true,
-      search: { name: 'Pools', sells: 'product', offer: 'Custom pools', phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
+      search: { name: 'Pools', sells: 'product', offer: 'Custom pools', charges: 'free_build', minBudgets: [{ amount: 50, unit: 'design' }, { amount: 100, unit: 'month' }], phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
       ok: true,
@@ -62,6 +62,15 @@ describe('searchIn', () => {
     refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
     for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
     expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('reads smallest budgets in any unit, and names the line that gives none or a unit twice', () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, n) => `$1 per unit ${n}`).join('\n');
+    for (const minBudgets of ['', ' \n', lines(10)]) expect(errorsOf({ minBudgets })).toBeUndefined();
+    refusal({ minBudgets: lines(11) }, { minBudgets: 'Use at most 10 budgets, one on each line.' });
+    refusal({ minBudgets: '$50 per design\n\n$50 per design\n$100' }, { minBudgets: 'Write “$100” as an amount and its unit, such as $50 per design.' });
+    refusal({ minBudgets: '$50 per design\n$100 per month\n$60 a DESIGN' }, { minBudgets: '“$60 a DESIGN” names a unit you gave above. Keep one amount for each.' });
+    for (const charges of ['', 'yearly']) refusal({ charges }, { charges: 'Pick how you charge.' });
   });
 
   it('reads the finds marked in a preview, and refuses marks that are not ones the page made', () => {
@@ -141,7 +150,7 @@ describe('valuesIn', () => {
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', sells: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', sells: '', offer: '', charges: '', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
   });
 });
 

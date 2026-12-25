@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
 import { clientDays, clients, clientTasks, findScores, notificationFinds, searches, workspaceFinds, workspaces } from '../db/schema.js';
 import { ordinaryNeeded } from '../communities.js';
-import { ofScore, scoredEnough } from '../finds.js';
+import { ofScore, goodEnough } from '../finds.js';
 import { queueTaskPosts } from '../ordinary.js';
 import { DAY_MS } from '../search/window.js';
 import { EMAILS, NOTHING, type Queued } from './email.js';
@@ -39,7 +39,7 @@ export async function tasksDue(db: Queryable, now: Date): Promise<string[]> {
 
 /**
  * The best new finds of a client's searches, at most as many as asked for: fresh ones at or above the search's lowest
- * score, which its user has not opened, marked or saved, that were no task before and that are in no message.
+ * score and smallest budgets, which its user has not opened, marked or saved, that were no task before and that are in no message.
  */
 async function bestFinds(tx: Queryable, clientId: string, most: number, now: Date): Promise<string[]> {
   const best = await tx
@@ -54,7 +54,7 @@ async function bestFinds(tx: Queryable, clientId: string, most: number, now: Dat
         eq(workspaceFinds.status, 'new'),
         isNull(workspaceFinds.savedAt),
         gte(workspaceFinds.createdAt, new Date(now.getTime() - FRESH_DAYS * DAY_MS)),
-        scoredEnough,
+        goodEnough,
         sql`not exists (select 1 from ${clientTasks} where ${clientTasks.workspaceId} = ${workspaceFinds.workspaceId} and ${clientTasks.findId} = ${workspaceFinds.findId})`,
         sql`not exists (select 1 from ${notificationFinds} where ${notificationFinds.workspaceId} = ${workspaceFinds.workspaceId} and ${notificationFinds.findId} = ${workspaceFinds.findId})`
       )

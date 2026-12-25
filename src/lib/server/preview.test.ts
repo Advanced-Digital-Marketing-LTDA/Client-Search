@@ -69,7 +69,7 @@ describe('previewSearch', () => {
     const preview = await shown(searchFor({ phrases: [one, two.toUpperCase()], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['web'] }], lookBack: '3d' }));
     const calls = engines.received().slice(before);
     expect(calls.map(call => (call.path === BRAVE ? 'brave' : (JSON.parse(call.body) as { query: string }).query)).sort()).toEqual(['brave', 'brave', one, two].sort());
-    expect(preview).toMatchObject({ found: 4, days: 3, groups: [{ found: 3, scores: [80, 80, 80] }, { found: 1, scores: [80] }] });
+    expect(preview).toMatchObject({ found: 4, days: 3, groups: [{ found: 3, scored: 3, scores: [80, 80, 80] }, { found: 1, scored: 1, scores: [80] }] });
     expect([...preview.titles].sort()).toEqual(['Post both', 'Post one', 'Post two', 'Quora one']);
     // The left-out phrases go for its posts as they do for a saved search's.
     engines.respond(PERPLEXITY, () => found([{ id: 'is FOR HIRE' }, { id: 'buyer', snippet: 'Who can build one? Reply: I am for hire' }]));
@@ -110,7 +110,7 @@ describe('previewSearch', () => {
         for (const [at, site] of sites.entries()) if (shares[at]! < posted[site]) expect(shares[at]).toBeGreaterThanOrEqual(Math.max(...shares) - 1);
         expect(titles).toEqual(['upwork', 'reddit', 'forums'].flatMap(site => titles.filter(title => title === site)));
         expect(found).toBe(total);
-        expect(groups).toEqual(sites.flatMap((site, at) => (posted[site] > 0 ? [{ found: posted[site], scores: Array(shares[at]).fill(80) }] : [])));
+        expect(groups).toEqual(sites.flatMap((site, at) => (posted[site] > 0 ? [{ found: posted[site], scored: shares[at], scores: Array(shares[at]).fill(80) }] : [])));
       }),
       { numRuns: 15 }
     );
@@ -123,7 +123,7 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => claudeAnswer(score));
     const logs = captureLogs();
     const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
-    expect(shownFinds).toEqual([{ ...score, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
+    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
     expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ context: { offer: 'Custom pools', examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }, input: { title: `Post ${id}`, text: 'Call [name] at [phone]' } });
     expect(claudeRequest(claude.received().at(-1)!).context.business).toBeNull();
     for (const table of [searches, queries, workspaceFinds, findScores, creditEntries, usageDays]) expect(await db.select().from(table).where(eq(table.workspaceId, workspaceId))).toEqual([]);
@@ -137,6 +137,14 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
     await shown(searchFor({ sells: 'product' }));
     expect(claudeRequest(claude.received().at(-1)!).system).toContain('how likely the writer is to buy');
+  });
+
+  it('marks the finds that pay under the search’s smallest budget, and leaves their scores out of its estimate', async () => {
+    engines.respond(PERPLEXITY, () => found([{ id: 'low', date: '2026-12-21' }, { id: 'enough', date: '2026-12-20' }]));
+    claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, priced: { unit: 1, amount: claudeRequest(request).input.title === 'Post low' ? 49 : 50 } }));
+    const { finds: marked, groups } = await shown(searchFor({ minBudgets: [{ amount: 50, unit: 'design' }] }));
+    expect(marked.map(({ title, low }) => [title, low])).toEqual([['Post low', true], ['Post enough', false]]);
+    expect(groups).toEqual([{ found: 2, scored: 2, scores: [80] }]);
   });
 
   it('leaves out, logged, only the post Claude refuses to score', async () => {
@@ -157,7 +165,7 @@ describe('previewSearch', () => {
     });
     engines.respond(PERPLEXITY, () => ({ body: { results: posts.map(([url, date]) => ({ title: 'Pool', url, snippet: Object.keys(intents).find(end => url!.endsWith(end)) ?? 'refused', date })) } }));
     const { groups, found } = await shown(searchFor({ routes: [{ provider: 'perplexity', sites: ['reddit', 'upwork', 'forums'] }] }));
-    expect({ groups, found }).toEqual({ found: 5, groups: [{ found: 2, scores: [90] }, { found: 2, scores: [10, 20] }, { found: 1, scores: [] }] });
+    expect({ groups, found }).toEqual({ found: 5, groups: [{ found: 2, scored: 1, scores: [90] }, { found: 2, scored: 2, scores: [10, 20] }, { found: 1, scored: 0, scores: [] }] });
   });
 
   it('gives a workspace on the app’s keys one, however many it asks for at once, and spends nothing on the next', async () => {

@@ -2,7 +2,8 @@ import { fail, type ActionFailure } from '@sveltejs/kit';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
-import { DEFAULT_OFFER_KIND, OFFER_KINDS, type OfferKind } from '../search/offers.js';
+import { MINIMUM_LIMITS, minimumIn, minimumText, type Minimum } from '../search/budgets.js';
+import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS, type ChargeKind, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
 import { SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
@@ -41,6 +42,7 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 
 const OFFER_LABELS: Record<OfferKind, string> = { service: 'A service people hire you for', product: 'A product people buy' };
+const CHARGE_LABELS: Record<ChargeKind, string> = { job: 'For each job or sale', monthly: 'Every month', free_build: 'Every month, with the build free' };
 
 const PROVIDER_IDS = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -49,6 +51,9 @@ export interface SearchValues {
   name: string;
   sells: string;
   offer: string;
+  charges: string;
+  /** One on each line, such as "$50 per design". */
+  minBudgets: string;
   phrases: string;
   exclusions: string;
   sites: string[];
@@ -80,6 +85,8 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
     name: '',
     sells: DEFAULT_OFFER_KIND,
     offer: '',
+    charges: DEFAULT_CHARGE_KIND,
+    minBudgets: '',
     phrases: '',
     exclusions: '',
     sites: [...(first?.sites ?? ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'])],
@@ -99,6 +106,8 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   name: search.name,
   sells: search.sells,
   offer: search.offer ?? '',
+  charges: search.charges ?? DEFAULT_CHARGE_KIND,
+  minBudgets: lines((search.minBudgets ?? []).map(minimumText)),
   phrases: lines(search.phrases),
   exclusions: lines(search.exclusions),
   sites: [...new Set(search.routes.flatMap(route => route.sites))],
@@ -173,6 +182,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     providers,
     claudeOn: isOn('anthropic'),
     offerKinds: OFFER_KINDS.map(id => ({ id, label: OFFER_LABELS[id] })),
+    chargeKinds: CHARGE_KINDS.map(id => ({ id, label: CHARGE_LABELS[id] })),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
@@ -196,6 +206,28 @@ const BAD_MARKS = 'Your marks could not be read, so they were cleared. Mark the 
 
 const atMost = (max: number, what: string) => ({ error: `Use at most ${max} ${what}.` });
 const picked = <const Id extends string>(ids: readonly [Id, ...Id[]], none: string) => z.array(z.enum(ids, 'Pick from the list.')).min(1, none);
+
+/** The smallest budgets as they are typed, one on each line, adding an issue for the first line that is not right. */
+const smallestBudgets = z
+  .array(z.string())
+  .max(MINIMUM_LIMITS.minimums, atMost(MINIMUM_LIMITS.minimums, 'budgets, one on each line'))
+  .transform((list, context): Minimum[] => {
+    const read: Minimum[] = [];
+    for (const line of list) {
+      const minimum = minimumIn(line);
+      const again = read.some(({ unit }) => unit === minimum?.unit);
+      if (minimum !== null && !again) {
+        read.push(minimum);
+        continue;
+      }
+      context.addIssue({ code: 'custom', message: again ? `“${line}” names a unit you gave above. Keep one amount for each.` : `Write “${line}” as an amount and its unit, such as $50 per design.` });
+      return z.NEVER;
+    }
+    return read;
+  });
+
+/** The smallest budgets of fields whose budgets are right. */
+export const minimumsIn = ({ minBudgets }: Pick<SearchValues, 'minBudgets'>) => smallestBudgets.parse(phrasesIn(minBudgets));
 
 /** Marked finds as the page sends them. No one types them, so what does not fit is not theirs to put right. */
 const markedFinds = z.string().transform((text, context) => {
@@ -227,6 +259,8 @@ const searchForm = z
     name: z.string().trim().min(1, 'Name this search.').max(100, atMost(100, 'characters')),
     sells: z.enum(OFFER_KINDS, 'Pick a service or a product.'),
     offer: z.string().trim().min(1, 'Say what you sell, to whom and where.').max(OFFER_LIMIT, atMost(OFFER_LIMIT, 'characters')),
+    charges: z.enum(CHARGE_KINDS, 'Pick how you charge.'),
+    minBudgets: smallestBudgets,
     phrases: z
       .array(z.string())
       .min(1, 'Write at least one phrase a buyer would use.')
@@ -274,7 +308,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), sells: text('sells'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), sells: text('sells'), offer: text('offer'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;
@@ -284,7 +318,7 @@ export const builderError = (status: number, field: string, message: string, val
 
 /** The search the fields describe, or a 400 failure that names each bad field and keeps what was typed. Marks that cannot be read are logged with why. */
 export function searchIn(values: SearchValues, log: Logger): { ok: true; search: ValidSearch } | { ok: false; failure: BuilderFailure } {
-  const parsed = searchForm.safeParse({ ...values, phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
+  const parsed = searchForm.safeParse({ ...values, minBudgets: phrasesIn(values.minBudgets), phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
   if (parsed.success) return { ok: true, search: parsed.data };
   const errors: FieldErrors = {};
   for (const issue of parsed.error.issues) {

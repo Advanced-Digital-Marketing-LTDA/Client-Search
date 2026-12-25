@@ -82,7 +82,7 @@ describe('Perplexity', () => {
 });
 
 describe('Brave', () => {
-  it('gets 20 results for one site through site: and minus phrases, past the recency or between days', () => {
+  it('gets 20 results for one site through site:, past the recency or between days', () => {
     const request = brave.request(call(recency('pd'), [groups], ['for hire']), { apiKey: key }, SEARCH_ENDPOINTS);
     expect(request).toEqual({ url: request.url, method: 'GET', headers: { accept: 'application/json', 'x-subscription-token': key }, body: null });
     expect(`${request.url.origin}${request.url.pathname}`).toBe('https://api.search.brave.com/res/v1/web/search');

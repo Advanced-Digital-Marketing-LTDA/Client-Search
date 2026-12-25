@@ -59,7 +59,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', sells: 'service', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', sells: 'service', offer: 'Custom pools in Austin', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -123,7 +123,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '40', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.
@@ -154,6 +154,16 @@ describe('building a new search', () => {
     const values = fields({ name: ' Pools ', sites: ['reddit', 'x'], providers: ['perplexity', 'xai'] });
     const row = await saved(user, values);
     expect(row).toMatchObject({ name: 'Pools', offer: 'Custom pools in Austin', phrases: values.phrases.split('\n'), exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }], lookBack: '3d', frequency: '1h', minScore: 80, pausedAt: null });
+  });
+
+  it('saves how it charges and its smallest budgets, and shows them again as they may be typed', async () => {
+    const user = await newUser();
+    const row = await saved(user, fields({ charges: 'free_build', minBudgets: '100/month\n$1000 a Project' }));
+    expect(row).toMatchObject({ charges: 'free_build', minBudgets: [{ amount: 100, unit: 'month' }, { amount: 1000, unit: 'project' }] });
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'free_build', minBudgets: '$100 per month\n$1,000 per project' });
+    // A search saved before there was either.
+    await db().update(searches).set({ charges: null, minBudgets: null }).where(eq(searches.id, row.id));
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'job', minBudgets: '' });
   });
 
   it('refuses bad fields, logging their names but not what was typed, and saves nothing', async () => {
@@ -206,6 +216,17 @@ describe('drafting phrases', () => {
     expect(claude.received()).toHaveLength(before);
   });
 
+  it('drafts by how the search charges and its smallest budgets, which must be right', async () => {
+    const user = await newUser();
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    await draft(user, fields({ name: '', charges: 'free_build', minBudgets: '$50 per design' }));
+    expect(claudeRequest(single(claude.received().slice(-1))).system).toMatch(/instead of upfront[^]*turns down low budgets/);
+    const before = claude.received().length;
+    const bad = fields({ minBudgets: 'fifty' });
+    expect(await draft(user, bad)).toEqual(refusedDraft(400, 'Write “fifty” as an amount and its unit, such as $50 per design.', bad, 'minBudgets'));
+    expect(claude.received()).toHaveLength(before);
+  });
+
   it('asks Claude for nothing without an offer or a key', async () => {
     const before = claude.received().length;
     const empty = fields({ offer: ' ' });
@@ -255,7 +276,7 @@ describe('previewing a search', () => {
     await saveBusiness(app.connection.db, captureLogs().logger, await workspaceIdOf(user), { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, new Date());
     const { type, intent, summary, location, budget } = PLAIN_SCORE;
     expect(await preview(user, values)).toEqual({
-      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z') }], found: 1, days: 3, groups: [{ found: 1, scores: [intent] }] }, values }
+      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z'), budgetAmount: null, budgetUnit: null, low: false }], found: 1, days: 3, groups: [{ found: 1, scored: 1, scores: [intent] }] }, values }
     });
     expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
@@ -332,10 +353,12 @@ describe('editing a search', () => {
     const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'], examples: JSON.stringify([{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }]) });
     const row = await saved(user, values);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(values);
-    const changed = fields({ name: 'Spas', sells: 'product', offer: 'Hot tubs', minScore: '55', exclusions: '' });
+    const changed = fields({ name: 'Spas', sells: 'product', offer: 'Hot tubs', charges: 'monthly', minBudgets: '$9 per month', minScore: '55', exclusions: '' });
     expect(await ask(editActions.save, user, { id: row.id, form: pairs(changed) })).toEqual(TO_LIST);
-    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, name: 'Spas', sells: 'product', offer: 'Hot tubs', minScore: 55, exclusions: [] })]);
+    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, name: 'Spas', sells: 'product', offer: 'Hot tubs', charges: 'monthly', minBudgets: [{ amount: 9, unit: 'month' }], minScore: 55, exclusions: [] })]);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(changed);
+    await ask(editActions.save, user, { id: row.id, form: pairs({ ...changed, minBudgets: '' }) });
+    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, minBudgets: [] })]);
   });
 
   it('answers 404 to a search that is another workspace’s, unknown or not an id, and changes nothing', async () => {

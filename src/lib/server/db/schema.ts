@@ -4,13 +4,14 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { ClaudeModels } from '../ai/models.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
-import { DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
+import type { Minimum } from '../../search/budgets.js';
+import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, date, doublePrecision, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -162,12 +163,16 @@ export const findScores = pgTable(
     summary: text('summary').notNull(),
     location: text('location'),
     budget: text('budget'),
+    /** The budget in dollars for one of `budgetUnit`, which is one of the units its search had a smallest budget for; both null when it is in none of them. */
+    budgetAmount: doublePrecision('budget_amount'),
+    budgetUnit: text('budget_unit'),
     scoredAt: timestamp('scored_at', { withTimezone: true }).notNull()
   },
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     foreignKey({ name: 'find_scores_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
-    check('find_scores_intent_in_range', sql`${table.intent} between 0 and 100`)
+    check('find_scores_intent_in_range', sql`${table.intent} between 0 and 100`),
+    check('find_scores_priced', sql`(${table.budgetAmount} is null) = (${table.budgetUnit} is null)`)
   ]
 );
 
@@ -577,12 +582,13 @@ export const providerKeys = pgTable(
 );
 
 export const offerKind = pgEnum('offer_kind', OFFER_KINDS);
+export const chargeKind = pgEnum('charge_kind', CHARGE_KINDS);
 export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
 
 /** The lowest score a search shows until its user picks another. */
-export const DEFAULT_MIN_SCORE = 70;
+export const DEFAULT_MIN_SCORE = 40;
 
 /** The most sales tasks a client may get a day. */
 export const MOST_TASKS = 10;
@@ -723,6 +729,10 @@ export const searches = pgTable(
     sells: offerKind('sells').notNull().default(DEFAULT_OFFER_KIND),
     /** What the search is for, in the user's words: what they sell, to whom and where. Null for a search saved before searches had one. */
     offer: text('offer'),
+    /** How its user charges, which its finds are scored, its phrases drafted and its reply ideas written by. Null for a search saved before there was a choice. */
+    charges: chargeKind('charges').default(DEFAULT_CHARGE_KIND),
+    /** The smallest budgets its user takes, each in a unit of their own: a find under the one for its unit is left out. Null for a search saved before searches had them. */
+    minBudgets: jsonb('min_budgets').$type<Minimum[]>(),
     phrases: text('phrases').array().notNull(),
     exclusions: text('exclusions').array().notNull(),
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),

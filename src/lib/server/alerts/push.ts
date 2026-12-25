@@ -28,7 +28,7 @@ const PUSH_TIMEOUT_MS = 15_000;
 /** The longest title or summary a notification carries; phones show less, and a push service takes at most 4 KB. */
 const LONGEST_TEXT = 200;
 /** The longest title of a task in a list of up to 10. */
-const LISTED_TEXT = 80;
+const LISTED_TEXT = 70;
 
 export interface PushSettings {
   /** The key browsers know the app by, and the one that signs its notifications, in base64url. */

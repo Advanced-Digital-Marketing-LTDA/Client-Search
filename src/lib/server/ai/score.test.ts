@@ -14,9 +14,13 @@ beforeAll(async () => {
 afterAll(() => standIn.close());
 
 const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
+/** What is returned for a post whose budget is in none of the search's units. */
+const unpriced = { budgetAmount: null, budgetUnit: null };
 const brief: ScoringBrief = {
   sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
+  charges: 'job',
+  minBudgets: [],
   business: { industry: 'Pools', services: 'Gunite pools. Regards, John Smith', rates: '$150 an hour, call 512-555-0147', area: 'Austin', portfolio: ['https://pools.example/work'] },
   phrases: ['need a pool builder'],
   examples: [
@@ -33,7 +37,7 @@ const scored = (output: unknown, tries = 1, asked = brief) => {
 
 describe('scorePost', () => {
   it('sends the search and the post with every contact detail and name taken out, and returns the score', async () => {
-    expect(await scored(good)).toEqual(good);
+    expect(await scored(good)).toEqual({ ...good, ...unpriced });
     const asked = claudeRequest(standIn.received().at(-1)!);
     expect(asked.model).toBe('claude-haiku-5-5');
     expect(asked.context).toEqual({
@@ -60,8 +64,59 @@ describe('scorePost', () => {
     expect(await rulesMistold(toldFor, rules)).toEqual([]);
   });
 
-  it('takes the ends of the scale and a post that gives no place or budget', async () => {
-    for (const intent of [0, 100]) expect(await scored({ ...good, intent, location: null, budget: null })).toEqual({ ...good, intent, location: null, budget: null });
+  it('takes the ends of the scale and a post that gives no place', async () => {
+    for (const intent of [0, 100]) expect(await scored({ ...good, intent, location: null })).toEqual({ ...good, ...unpriced, intent, location: null });
+  });
+
+  it.each([[100, 80], [60, 40], [20, 0], [19, 0], [0, 0]])('scores a post Claude gives %i that names no budget %i', async (intent, lowered) => {
+    expect(await scored({ ...good, intent, budget: null })).toEqual({ ...good, ...unpriced, intent: lowered, budget: null });
+  });
+
+  const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design' }, { amount: 700, unit: 'month' }] };
+
+  it('asks which of the search’s units a budget is in, without telling the minimums, and keeps the amount', async () => {
+    const answer = { ...good, budget: '$120 for 4 designs', priced: { unit: 1, amount: 30 } };
+    expect(await scored(answer, 1, priced)).toEqual({ ...good, budget: '$120 for 4 designs', budgetAmount: 30, budgetUnit: 'design' });
+    const asked = claudeRequest(standIn.received().at(-1)!);
+    expect(asked.context.units).toEqual([{ number: 1, unit: 'design' }, { number: 2, unit: 'month' }]);
+    expect(JSON.stringify(asked.context)).not.toContain('700');
+    expect(asked.system).toMatch(/- priced: the budget in one of the units/);
+    expect(asked.output_config.format.schema.required).toContain('priced');
+    expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month' });
+  });
+
+  it('keeps a budget that is in none of the units as the post writes it, and asks for none without units', async () => {
+    expect(await scored({ ...good, priced: null }, 1, priced)).toEqual({ ...good, ...unpriced });
+    await scored(good);
+    const asked = claudeRequest(standIn.received().at(-1)!);
+    expect(asked.context).not.toHaveProperty('units');
+    expect(asked.system).not.toMatch(/priced/);
+    expect(asked.output_config.format.schema.required).not.toContain('priced');
+  });
+
+  it.each([
+    ['a unit the search does not have', { ...good, priced: { unit: 3, amount: 30 } }],
+    ['a unit before the first', { ...good, priced: { unit: 0, amount: 30 } }],
+    ['an amount below nothing', { ...good, priced: { unit: 1, amount: -1 } }],
+    ['an amount for a post that gives no budget', { ...good, budget: null, priced: { unit: 1, amount: 30 } }],
+    ['an answer that leaves the unit out', good]
+  ])('never takes %s', async (_what, output) => {
+    await expect(scored(output, 3, priced)).rejects.toBeInstanceOf(ClaudeDeclined);
+  });
+
+  it('judges by how the seller charges', async () => {
+    const toldFor = async (charges: ScoringBrief['charges']) => {
+      await scored(good, 1, { ...brief, charges });
+      return claudeRequest(standIn.received().at(-1)!).system;
+    };
+    const [job, monthly, freeBuild, unsaid] = [await toldFor('job'), await toldFor('monthly'), await toldFor('free_build'), await toldFor(null)];
+    expect(unsaid).toBe(job);
+    expect(job).not.toMatch(/every month/);
+    expect(monthly).toMatch(/charges every month/);
+    expect(monthly).not.toMatch(/for free/);
+    expect(freeBuild).toMatch(/builds for free and charges every month[^.]*take nothing off for a small one-off budget/);
+    // The app takes the points off itself, so Claude must not do it too.
+    expect(job).toMatch(/Take nothing off because the post gives no budget/);
   });
 
   it.each([

@@ -6,6 +6,7 @@ import { ClaudeKeyRefused } from '#lib/server/ai/claude.js';
 import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import type { Minimum } from '#lib/search/budgets.js';
 import { actionForm, LINK_LIMIT } from '#lib/server/actions.js';
 import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
@@ -51,13 +52,15 @@ async function memberOf(owner: User) {
   return member;
 }
 
-const addSearch = async (user: User, name = 'Pools', minScore = 70) =>
-  (await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name, minScore, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() }).returning({ id: searches.id }))[0]!.id;
+const addSearch = async (user: User, name = 'Pools', minScore = 70, minBudgets: Minimum[] | null = null) =>
+  single(await db().insert(searches).values({ workspaceId: await workspaceIdOf(user), name, minScore, minBudgets, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: new Date() }).returning({ id: searches.id })).id;
 
 interface Given {
   title?: string | null;
   kind?: FindType;
   score?: number;
+  /** What it pays for one of a unit of its search. */
+  pays?: [amount: number, unit: string];
   status?: FindStatus;
   savedAt?: Date | null;
   searchId?: string | null;
@@ -67,12 +70,12 @@ interface Given {
   foundAt?: Date;
 }
 /** Adds a scored find to the user's workspace and returns its id. */
-async function addFind(user: User, { title = 'Need a pool builder', kind = 'request', score = 90, status = 'new', savedAt = null, searchId = null, publishedAt = null, firstSeenAt, foundAt }: Given = {}) {
+async function addFind(user: User, { title = 'Need a pool builder', kind = 'request', score = 90, pays, status = 'new', savedAt = null, searchId = null, publishedAt = null, firstSeenAt, foundAt }: Given = {}) {
   const workspaceId = await workspaceIdOf(user);
   const { id } = await newFind(db(), { firstSeenAt });
   await db().update(finds).set({ title, publishedAt }).where(eq(finds.id, id));
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, status, statusBeforeHidden: status === 'hidden' ? 'opened' : null, savedAt, searchId, createdAt: foundAt });
-  await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', scoredAt: new Date() });
+  await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: pays?.[0], budgetUnit: pays?.[1], scoredAt: new Date() });
   return id;
 }
 /** Gives a find of one user to another too, with a score and place of its own. */
@@ -99,7 +102,7 @@ async function ask(handler: unknown, user: User | undefined, { id, form, logs = 
 
 interface Listed {
   email: string;
-  inbox: { workspace: string; toDo: string | null; searches: { id: string; name: string }[]; finds: { id: string; status: string; saved: boolean }[]; more: boolean; lower: number } | null;
+  inbox: { workspace: string; toDo: string | null; searches: { id: string; name: string }[]; finds: { id: string; status: string; saved: boolean }[]; more: boolean; lower: number; lowBudget: number; neither: number } | null;
 }
 const listOf = async (user: User, query = '') => ((await ask(loadList, user, {}, `/app?${query}`)) as { data: Listed }).data;
 const idsOf = async (user: User, query = '') => (await listOf(user, query)).inbox!.finds.map(find => find.id);
@@ -140,7 +143,7 @@ describe('the list of finds', () => {
     const { email, inbox } = await listOf(user);
     expect(email).toBe(user.email);
     expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
-    expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0 });
+    expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0, lowBudget: 0 });
     const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
     expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
     expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
@@ -151,18 +154,57 @@ describe('the list of finds', () => {
     const user = await newUser();
     const [strict, loose] = [await addSearch(user, 'Strict', 80), await addSearch(user, 'Loose', 0)];
     const under = await addFind(user, { searchId: strict, score: 79 });
-    const orphan = await addFind(user, { score: 69, status: 'opened' });
+    const orphan = await addFind(user, { score: 39, status: 'opened' });
     expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 2 });
     expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
-    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 70 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
+    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 40 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
     expect(new Set(await idsOf(user))).toEqual(new Set(kept));
     // Hiding is an action too, so the list of hidden finds holds each of them, whatever it scored.
     const hidden = await addFind(user, { score: 1, status: 'hidden' });
     expect(await idsOf(user, 'show=hidden')).toEqual([hidden]);
     // A score the user picks holds for every find.
-    expect(new Set(await idsOf(user, 'score=70'))).toEqual(new Set([under, kept[0], kept[2]]));
+    expect(new Set(await idsOf(user, 'score=70'))).toEqual(new Set([under, kept[0]]));
     expect(await idsOf(user, 'score=0')).toHaveLength(7);
     expect(await idsOf(user, 'score=0')).toContain(orphan);
+  });
+
+  it('leaves out, and counts, finds that pay under the smallest budget of their search in the same unit, and shows them when asked', async () => {
+    const user = await newUser();
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }, { amount: 100, unit: 'month' }]);
+    const low = [await addFind(user, { searchId, pays: [49.99, 'design'] }), await addFind(user, { searchId, pays: [99, 'month'], kind: 'gig' })];
+    const enough = [await addFind(user, { searchId, pays: [50, 'design'] }), await addFind(user, { searchId, pays: [60, 'design'] }), await addFind(user, { searchId, pays: [1, 'hour'] }), await addFind(user, { searchId }), await addFind(user, { pays: [1, 'design'] })];
+    const kept = [await addFind(user, { searchId, pays: [1, 'design'], savedAt: new Date() }), await addFind(user, { searchId, pays: [1, 'design'], status: 'won' })];
+    // It scores too low as well, so showing what pays too little does not bring it.
+    await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
+    expect(new Set(await idsOf(user))).toEqual(new Set([...enough, ...kept]));
+    expect((await listOf(user)).inbox).toMatchObject({ lower: 0, lowBudget: 2 });
+    expect((await listOf(user, 'kind=gig')).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 1 });
+    expect((await listOf(user, 'score=0')).inbox).toMatchObject({ lowBudget: 3 });
+    expect(new Set(await idsOf(user, 'budget=low'))).toEqual(new Set(low));
+    expect((await listOf(user, 'budget=low')).inbox).toMatchObject({ lowBudget: 0 });
+    // A changed minimum counts for the finds that are there.
+    await db().update(searches).set({ minBudgets: [{ amount: 60, unit: 'design' }] }).where(eq(searches.id, searchId));
+    expect((await idsOf(user, 'budget=low')).sort()).toEqual([low[0], enough[0]].sort());
+  });
+
+  it('counts finds that both score and pay too little when that is all there is', async () => {
+    const user = await newUser();
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }]);
+    const both = await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
+    expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 0, neither: 1 });
+    expect(await idsOf(user, 'score=0&budget=low')).toEqual([both]);
+    await addFind(user, { searchId });
+    expect((await listOf(user)).inbox).toMatchObject({ neither: 0 });
+  });
+
+  it('lists the highest scores first when asked, the newest first of those that score the same', async () => {
+    const user = await newUser();
+    const at = (day: number) => new Date(Date.UTC(2026, 11, day));
+    const [older, best, newer] = [await addFind(user, { score: 80, publishedAt: at(1) }), await addFind(user, { score: 95, publishedAt: at(2) }), await addFind(user, { score: 80, publishedAt: at(3) })];
+    expect(await idsOf(user)).toEqual([newer, best, older]);
+    expect(await idsOf(user, 'order=score')).toEqual([best, newer, older]);
+    for (const [id, day] of [[older, 9], [newer, 8], [best, 7]] as const) await db().update(workspaceFinds).set({ savedAt: at(day) }).where(eq(workspaceFinds.findId, id));
+    expect(await idsOf(user, 'show=saved&order=score')).toEqual([best, older, newer]);
   });
 
   it('keeps hidden finds out of the inbox, and lists the finds of each status and the saved ones, the last saved first', async () => {
@@ -198,7 +240,7 @@ describe('the list of finds', () => {
     expect([...first.finds, ...second.finds].map(find => find.id)).toEqual(all.toSorted().toReversed());
   });
 
-  it.each(['show=everything', 'kind=lead', 'score=65', 'search=1', 'page=0', 'page=1.5', 'page=10001'])('refuses %s in its address, logged', async query => {
+  it.each(['show=everything', 'kind=lead', 'score=65', 'budget=high', 'order=oldest', 'search=1', 'page=0', 'page=1.5', 'page=10001'])('refuses %s in its address, logged', async query => {
     const user = await newUser();
     const logs = captureLogs();
     expect(await ask(loadList, user, { logs }, `/app?${query}`)).toEqual({ error: { status: 400, message: 'This address asks for a list of finds that does not exist.' } });

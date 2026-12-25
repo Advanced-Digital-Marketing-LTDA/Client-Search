@@ -62,7 +62,7 @@ const messagesOf = (tx: Queryable, workspaceId: string) => tx.select().from(noti
 // Dispatching reaches every client whose tasks are due, so each test runs in a transaction that is undone.
 describe('dispatchTasks', () => {
   it('never picks a find twice, nor more a day than asked for, nor a worse one before a better one', async () => {
-    const step = fc.record({ scores: fc.array(fc.integer({ min: 60, max: 100 }), { maxLength: 8 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: MOST_TASKS }), runs: fc.integer({ min: 1, max: 2 }) });
+    const step = fc.record({ scores: fc.array(fc.integer({ min: 30, max: 100 }), { maxLength: 8 }), second: fc.boolean(), tasksPerDay: fc.integer({ min: 1, max: MOST_TASKS }), runs: fc.integer({ min: 1, max: 2 }) });
     await fc.assert(
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), steps =>
         unseen(db, async tx => {
@@ -74,7 +74,7 @@ describe('dispatchTasks', () => {
             const now = after(NINE, at * DAY_MS);
             for (const score of scores) {
               const id = await found(tx, both[Number(second)]!, after(now, -HOUR_MS), { score });
-              if (score >= 70) left.set(id, score);
+              if (score >= 40) left.set(id, score);
             }
             await tx.update(clients).set({ tasksPerDay }).where(eq(clients.id, client.id));
             for (let run = 0; run < runs; run += 1) expect((await dispatchTasks(tx, quiet(), after(now, run * 60_000))).failures).toEqual([]);
@@ -95,9 +95,10 @@ describe('dispatchTasks', () => {
       const owner = await newOwner(tx);
       const client = await newClient(tx, owner, { tasksPerDay: 10 });
       const other = await newClient(tx, owner, { name: 'Best', nextAt: after(NINE, DAY_MS) });
-      const search = await searchFor(tx, client, { minScore: 80 });
+      const search = await searchFor(tx, client, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
       const oldest = after(NINE, -FRESH_DAYS * DAY_MS);
-      const good = [await found(tx, search, oldest, { score: 80 }), await found(tx, search, after(NINE, -1), { score: 95 })].sort();
+      const good = [await found(tx, search, oldest, { score: 80 }), await found(tx, search, after(NINE, -1), { score: 95, pays: [50, 'design'] })].sort();
+      await found(tx, search, oldest, { pays: [49, 'design'] });
       await found(tx, search, after(oldest, -1));
       await found(tx, search, oldest, { score: 79 });
       for (const status of findStatus.enumValues.filter(each => each !== 'new')) await found(tx, search, oldest, { status });

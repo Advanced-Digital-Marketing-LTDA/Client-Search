@@ -13,7 +13,7 @@ import { creditBalance } from './billing/credits.js';
 import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
-import type { OfferKind } from '../search/offers.js';
+import type { ChargeKind, OfferKind } from '../search/offers.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesMistold } from './testing/claude-stand-in.js';
 import { connectionCutAfter } from './testing/cut-connection.js';
 import { appConnection } from './testing/database.js';
@@ -43,10 +43,10 @@ const POOLS = { offer: 'Custom pools', sells: 'service' } as const;
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */
-async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string; sells?: OfferKind } = {}) {
+async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string; sells?: OfferKind; charges?: ChargeKind } = {}) {
   const workspaceId = given.workspaceId ?? (await newWorkspace(db)).id;
   if (credits > 0) await db.insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', sells: given.sells, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
+  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', sells: given.sells, charges: given.charges, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
   const findId = given.findId ?? (await newFind(db)).id;
   await db.insert(workspaceFinds).values({ workspaceId, findId, searchId: search!.id });
   await db.insert(findScores).values({ workspaceId, findId, type: 'request', intent: 90, summary: 'Wants a pool, call 512-555-0147.', location: 'Austin, Texas', budget: '$50,000', scoredAt: NOW });
@@ -119,6 +119,17 @@ describe('replyIdea', () => {
     };
     expect(await rulesMistold(async sells => (await toldFor(sells)).system, rules)).toEqual([]);
     expect([(await toldFor('product')).location, (await toldFor('service')).location]).toEqual(['The writer is in Austin, Texas', 'The work is in Austin, Texas']);
+  });
+
+  it('may say the build is free with a monthly plan, for a search that charges so', async () => {
+    const toldFor = async (charges?: ChargeKind) => {
+      const { workspaceId, findId } = await scoredFind(5, { charges });
+      answerReply();
+      await replyIdea(contextOf(), workspaceId, findId);
+      return claudeRequest(claude.received().at(-1)!).system;
+    };
+    expect(await toldFor('free_build')).toMatch(/build is free with a monthly plan/);
+    for (const charges of ['job', 'monthly', undefined] as const) expect(await toldFor(charges)).not.toMatch(/build is free/);
   });
 
   it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {
@@ -493,6 +504,13 @@ describe('draftFor', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
     await draftFor(contextOf(), workspaceId, { ...POOLS, sells: 'product' });
     expect(claudeRequest(claude.received().at(-1)!).system).toContain('someone who sells a product');
+  });
+
+  it('drafts by how the search charges and whether it has a smallest budget', async () => {
+    const { workspaceId } = await scoredFind(0);
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    await draftFor(contextOf(), workspaceId, { ...POOLS, charges: 'free_build', minBudgets: [{ amount: 50, unit: 'design' }] });
+    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/instead of upfront[^]*turns down low budgets/);
   });
 
   it('drafts by the workspace’s business', async () => {

@@ -332,8 +332,12 @@ describe('pushMessage', () => {
         const message: PushMessage = pushMessage('tag', { id: 'search', name, client, first: client ? LONG_FIRST : [] }, told);
         expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(3_900);
       }),
-      // Such long texts take minutes to shrink.
-      { endOnFailure: true }
+      {
+        // Such long texts take minutes to shrink.
+        endOnFailure: true,
+        // The longest there is: a day's most tasks, with nothing but characters of four bytes, and a name of ones that JSON escapes.
+        examples: [[Array.from({ length: MOST_TASKS }, () => ({ id: '00000000-0000-4000-8000-000000000000', title: '😀'.repeat(200), summary: 'A pool', site: 'reddit.com', score: 90 })), '\u0001'.repeat(100), true]]
+      }
     );
   });
 });
