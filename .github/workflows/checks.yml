@@ -182,12 +182,13 @@ jobs:
           STRIPE_WEBHOOK_SECRET: whsec_clientsearch
           # The engines the search builder offers there. Nothing in the suite searches on them.
           PERPLEXITY_API_KEY: e2e
+          XAI_API_KEY: e2e
           DATAFORSEO_LOGIN: e2e
           DATAFORSEO_PASSWORD: e2e
           ANDROID_CERT_SHA256: 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F
           ANDROID_APP_URL: https://downloads.example/clientsearch.apk
         run: |
-          docker run -d --name clientsearch-hosted --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4333 --env-file "$APP_ENV" -e STRIPE_SECRET_KEY -e STRIPE_WEBHOOK_SECRET -e ANDROID_CERT_SHA256 -e ANDROID_APP_URL -e FREE_ACCOUNT_EMAILS -e PERPLEXITY_API_KEY -e DATAFORSEO_LOGIN -e DATAFORSEO_PASSWORD clientsearch
+          docker run -d --name clientsearch-hosted --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4333 --env-file "$APP_ENV" -e STRIPE_SECRET_KEY -e STRIPE_WEBHOOK_SECRET -e ANDROID_CERT_SHA256 -e ANDROID_APP_URL -e FREE_ACCOUNT_EMAILS -e PERPLEXITY_API_KEY -e XAI_API_KEY -e DATAFORSEO_LOGIN -e DATAFORSEO_PASSWORD clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4333/healthz
       - name: Log a refused cross-site form post
         run: |

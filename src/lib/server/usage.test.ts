@@ -73,6 +73,10 @@ describe('usageOf', () => {
       paused: 1
     });
     expect(await read(id)).toMatchObject({ searches: { expected: 465 }, credits: { expected: 1_333 } });
+    // Each phrase is a search of Reddit, at 12 credits, and one of the open web, at 4.
+    const { id: open } = await newWorkspace(db);
+    await search(open, { routes: [{ provider: 'dataforseo', sites: ['reddit', 'web'] }] });
+    expect(await read(open, new Date('2026-06-02T00:00:00.000Z'))).toMatchObject({ searches: { expected: 120 }, credits: { expected: 30 * 2 * (12 + 4) } });
     // A weekly search runs 4.29 times in 30 days: 8.57 searches of two phrases, 42.86 credits.
     const { id: weekly } = await newWorkspace(db);
     await search(weekly, { routes: [{ provider: 'brave', sites: ['reddit'] }], frequency: '7d' });
