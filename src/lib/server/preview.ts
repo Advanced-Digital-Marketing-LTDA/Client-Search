@@ -1,7 +1,8 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { normalPhrase } from '../search/phrases.js';
-import { SITES } from '../search/sites.js';
+import type { GroupFound } from '../search/estimate.js';
+import { SITE_GROUP_IDS, SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
 import { ClaudeDeclined, ClaudeTooSlow } from './ai/claude.js';
 import { scorePost, sharedBrief, type Score } from './ai/score.js';
@@ -45,16 +46,28 @@ export interface PreviewFind extends Score {
 }
 
 export interface Preview {
-  /** The newest finds, scored. */
+  /** Some of the newest finds of each platform group, scored, the newest first. */
   finds: PreviewFind[];
   /** How many posts the search found in all. */
   found: number;
   /** The days its look-back covers. */
   days: number;
+  /** What it found on each platform group that has any. */
+  groups: GroupFound[];
 }
 
 /** Newest first, then those with no date. */
 const newestFirst = (a: Find, b: Find) => (b.published?.at.getTime() ?? -Infinity) - (a.published?.at.getTime() ?? -Infinity) || 0;
+
+/** The posts of each platform group, in the groups' order. */
+const byGroup = (posts: readonly Find[]) => SITE_GROUP_IDS.map(group => posts.filter(post => SITES[post.site].group === group));
+
+/** The posts to score: the newest of each platform group in turn, so one group's many new posts leave room for the others'. Newest first. */
+function sampleOf(posts: readonly Find[]): Find[] {
+  const groups = byGroup(posts.toSorted(newestFirst));
+  const inTurn = Array.from({ length: PREVIEW_FINDS }, (_, at) => groups.flatMap(group => group.slice(at, at + 1))).flat();
+  return inTurn.slice(0, PREVIEW_FINDS).toSorted(newestFirst);
+}
 
 /** Searches every phrase on every engine over the look-back. */
 async function searchAll(context: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch): Promise<Find[]> {
@@ -78,7 +91,7 @@ function notMade({ logger, signal }: PreviewContext, workspaceId: string, at: { 
   return scoring ? new ClaudeTooSlow('Claude took too long to score a preview', { cause: err }) : new PreviewTooLate('The preview’s searches took too long', { cause: err });
 }
 
-/** Searches, and scores the newest of what it finds, within the time a preview may take. */
+/** Searches, and scores some of what it finds, within the time a preview may take. */
 async function makePreview(context: PreviewContext, workspaceId: string, search: ValidSearch): Promise<Preview> {
   const timeout = AbortSignal.timeout(context.timeoutMs);
   const signal = AbortSignal.any([context.signal, timeout]);
@@ -86,17 +99,18 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
   try {
     const posts = [...distinct(await searchAll(context, signal, workspaceId, search)).values()];
     scoring = true;
-    const finds = await scoreNewest(context, signal, workspaceId, search, posts);
-    if (posts.length > 0 && finds.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
+    const scored = await scoreEach(context, signal, workspaceId, search, sampleOf(posts));
+    if (posts.length > 0 && scored.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
     signal.throwIfAborted();
-    return { finds, found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS };
+    const groups = byGroup(posts).map(inGroup => ({ found: inGroup.length, scores: scored.filter(({ post }) => inGroup.includes(post)).map(({ find }) => find.intent) }));
+    return { finds: scored.map(({ find }) => find), found: posts.length, days: LOOK_BACK_MS[search.lookBack] / DAY_MS, groups: groups.filter(({ found }) => found > 0) };
   } catch (err) {
     throw notMade(context, workspaceId, { timeout, scoring }, err);
   }
 }
 
 /**
- * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds. It stores nothing
+ * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds on each platform group. It stores nothing
  * and takes no credits. On the app's keys a workspace gets one, which counts only once it has finds to show;
  * after that the answer is `used`. The free sources are left out. Throws, after logging, a NoProviderKey when a key is
  * missing, a SearchStopped when a provider fails, a PreviewTooLate when its searches take
@@ -122,16 +136,15 @@ export async function previewSearch(context: PreviewContext, workspaceId: string
   return preview;
 }
 
-/** Has Claude score the newest posts, newest first. One it gives no usable answer for is left out, logged. */
-async function scoreNewest(context: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch, posts: readonly Find[]): Promise<PreviewFind[]> {
+/** Has Claude score the posts, in their order. One it gives no usable answer for is left out, logged. */
+async function scoreEach(context: PreviewContext, signal: AbortSignal, workspaceId: string, search: ValidSearch, posts: readonly Find[]): Promise<{ post: Find; find: PreviewFind }[]> {
   const { db, logger } = context;
   const claude = await claudeOf(context, workspaceId);
   // Removed while the engines searched.
   if (claude === null) throw new NoProviderKey(workspaceId, [PROVIDERS.anthropic.name]);
   const brief = sharedBrief({ ...search, business: await businessOf(db, logger, workspaceId) });
-  const newest = posts.toSorted(newestFirst).slice(0, PREVIEW_FINDS);
   const scored = new Map<Find, PreviewFind>();
-  await eachAtOnce(newest, SCORING_AT_ONCE, signal, async (post, stopping) => {
+  await eachAtOnce(posts, SCORING_AT_ONCE, signal, async (post, stopping) => {
     const { url, site, title, snippet, published } = post;
     try {
       const score = await scorePost(claude.reading, logger, stopping, brief, { title, snippet });
@@ -141,5 +154,8 @@ async function scoreNewest(context: PreviewContext, signal: AbortSignal, workspa
       logger.warn({ workspaceId, site, err }, 'Find left out of the preview: Claude could not score it');
     }
   });
-  return newest.flatMap(post => scored.get(post) ?? []);
+  return posts.flatMap(post => {
+    const find = scored.get(post);
+    return find === undefined ? [] : [{ post, find }];
+  });
 }

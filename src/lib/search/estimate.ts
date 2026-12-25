@@ -41,10 +41,21 @@ export interface Estimate {
   providers: ProviderEstimate[];
 }
 
-/** About how many finds a month a search brings at a lowest score, from a preview of its look-back that found `found` posts and scored some of them. Null when it scored none. */
-export function expectedFinds({ found, days, scores }: { found: number; days: number; scores: readonly number[] }, minScore: number): number | null {
-  if (scores.length === 0) return null;
-  return Math.round(((found * scores.filter(score => score >= minScore).length) / scores.length / days) * MONTH_DAYS);
+/** What a preview found on the sites of one group: how many posts, and the scores of those it scored. */
+export interface GroupFound {
+  found: number;
+  scores: readonly number[];
+}
+
+/**
+ * About how many finds a month a search brings at a lowest score, from a preview of its look-back. A preview scores
+ * about as many posts of each group however many it found there, so each group counts by its own share. Null when it
+ * found none, or scored none of a group's.
+ */
+export function expectedFinds({ groups, days }: { groups: readonly GroupFound[]; days: number }, minScore: number): number | null {
+  if (groups.length === 0 || groups.some(({ scores }) => scores.length === 0)) return null;
+  const reaching = groups.reduce((sum, { found, scores }) => sum + (found * scores.filter(score => score >= minScore).length) / scores.length, 0);
+  return Math.round((reaching / days) * MONTH_DAYS);
 }
 
 /** What a search asks its engines for and what its finds are scored against, as the builder's fields hold it. */

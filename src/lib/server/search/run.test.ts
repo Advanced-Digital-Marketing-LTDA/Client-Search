@@ -9,7 +9,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import type { SearchAdapter, SearchProviderId } from './adapter.js';
 import { ADAPTERS, planCalls, searchCommunity, searchProvider, SearchStopped, type SearchContext, type SearchQuery } from './run.js';
-import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
+import { SITE_IDS, SITES, type SiteFilter, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from './window.js';
 
 const { db, pool } = appConnection();
@@ -71,8 +71,11 @@ describe('searchCommunity', () => {
   });
 });
 
+/** What the log says of finds that could not be checked for the phrases to leave out. */
+const UNCHECKED = 'Search results not checked for phrases to leave out';
+
 describe('searchProvider', () => {
-  it('searches on the workspace’s own key and keeps each find once, on a picked site, inside the span and free of left-out phrases', async () => {
+  it('searches on the workspace’s own key and keeps each find once, on a picked site, inside the span and with no left-out phrase in its title', async () => {
     const apiKey = randomUUID();
     const workspaceId = await withKey('perplexity', { apiKey });
     standIn.answer(pathOf('perplexity'), {
@@ -84,7 +87,8 @@ describe('searchProvider', () => {
           result('https://www.facebook.com/groups/1/posts/2/'),
           result('https://www.reddit.com/r/pools/comments/old/', { date: '2026-12-19' }),
           result('https://www.reddit.com/r/forhire/comments/b/', { title: 'Pool builder FOR HIRE' }),
-          result('https://www.reddit.com/r/pools/comments/c/', { snippet: 'My Agency builds pools' }),
+          result('https://www.reddit.com/r/pools/comments/c/', { title: 'My Agency builds pools' }),
+          result('https://www.reddit.com/r/pools/comments/replied/', { snippet: 'Who can build one? Reply: my agency is for hire' }),
           result('https://old.reddit.com/r/pools/comments/d/'),
           { title: 'Malformed', url: 'nope', snippet: '', date: null }
         ]
@@ -96,6 +100,7 @@ describe('searchProvider', () => {
     expect(outcome).toEqual({
       finds: [
         { url: 'https://www.reddit.com/r/pools/comments/a/', title: 'Need a pool builder', snippet: 'Who can build one?', published: { at: new Date('2026-12-21T00:00:00Z'), precision: 'day' }, site: 'reddit' },
+        { url: 'https://www.reddit.com/r/pools/comments/replied/', title: 'Need a pool builder', snippet: 'Who can build one? Reply: my agency is for hire', published: null, site: 'reddit' },
         { url: 'https://old.reddit.com/r/pools/comments/d/', title: 'Need a pool builder', snippet: 'Who can build one?', published: null, site: 'reddit' }
       ],
       calls: 1,
@@ -113,7 +118,7 @@ describe('searchProvider', () => {
       source: 'workspace',
       window: { kind: 'recency', value: 'hour' },
       calls: 1,
-      finds: 2,
+      finds: 3,
       postsFetched: 0,
       skipped: 1,
       offSite: 1,
@@ -216,9 +221,42 @@ describe('searchProvider', () => {
       }
     });
     const logs = captureLogs();
-    const outcome = await searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x'], exclusions: ['agency'], since: new Date('2025-01-01T00:00:00Z') }));
+    const outcome = await searchProvider(contextOf(logs), workspaceId, 'xai', query({ sites: ['x'], since: new Date('2025-01-01T00:00:00Z') }));
     expect(outcome).toMatchObject({ calls: 1, postsFetched: 9, finds: [{ url: 'https://x.com/i/status/2002000000000000000', site: 'x', snippet: 'Wants a pool builder' }] });
     expect(logs.lines().at(-1)).toMatchObject({ msg: 'Search finished', undated: 0 });
+  });
+
+  it('looks for a left-out phrase in what an engine says of a post it gives no title for', async () => {
+    const workspaceId = await withKey('gemini', { apiKey: randomUUID() });
+    const says = ['Wants a pool.', 'A pool builder For Hire.'];
+    for (const at of says.keys()) standIn.answer(`/grounding-api-redirect/said${at}`, { status: 302, headers: { location: `https://www.reddit.com/r/pools/comments/said${at}/` }, body: '' });
+    const groundingChunks = says.map((_, at) => ({ web: { uri: `${standIn.origin}/grounding-api-redirect/said${at}`, title: 'reddit.com' } }));
+    const groundingSupports = says.map((text, at) => ({ segment: { text }, groundingChunkIndices: [at] }));
+    standIn.answer(pathOf('gemini'), { body: { candidates: [{ finishReason: 'STOP', groundingMetadata: { groundingChunks, groundingSupports } }] } });
+    const { finds } = await searchProvider(contextOf(), workspaceId, 'gemini', query({ exclusions: ['for hire'], since: ago(2 * DAY_MS) }));
+    expect(finds.map(find => find.url)).toEqual(['https://www.reddit.com/r/pools/comments/said0/']);
+  });
+
+  it.each([[null, 'exa'], ['', 'perplexity'], [' ', 'perplexity']] as const)('looks for a left-out phrase in the text of a post whose title is %j, from %s', async (title, provider) => {
+    const workspaceId = await withKey(provider, { apiKey: randomUUID() });
+    const says = ['Wants a pool.', 'A pool builder For Hire.'];
+    const urls = says.map((_, at) => `https://www.reddit.com/r/pools/comments/bare${at}/`);
+    standIn.answer(pathOf(provider), { body: { results: says.map((text, at) => ({ title, url: urls[at], snippet: text, date: null, highlights: [text] })) } });
+    const logs = captureLogs();
+    const { finds } = await searchProvider(contextOf(logs), workspaceId, provider, query({ exclusions: ['for hire'] }));
+    expect(finds.map(find => find.url)).toEqual([urls[0]]);
+    expect(logs.lines().filter(line => line.msg === UNCHECKED)).toEqual([]);
+  });
+
+  it.each([[['for hire'], [1]], [[], []]])('with %j to leave out, warns of the finds that have no words to check: %j', async (exclusions, counts) => {
+    const workspaceId = await withKey('perplexity', { apiKey: randomUUID() });
+    const results = [['', ' '], ['', 'Wants a pool.'], ['Wants a pool', '']].map(([title, snippet], at) => ({ title, snippet, url: `https://www.reddit.com/r/pools/comments/words${at}/`, date: null }));
+    standIn.answer(pathOf('perplexity'), { body: { results } });
+    const logs = captureLogs();
+    const { finds } = await searchProvider(contextOf(logs), workspaceId, 'perplexity', query({ exclusions }));
+    expect(finds).toHaveLength(3);
+    const warned = logs.lines().filter(line => line.msg === UNCHECKED);
+    expect(warned).toEqual(counts.map(unchecked => expect.objectContaining({ level: 40, workspaceId, provider: 'perplexity', unchecked })));
   });
 
   it('reads each Gemini link through Google’s redirect', async () => {
@@ -336,8 +374,21 @@ describe('planCalls', () => {
     expect(plan(20, false, ['linkedin', 'reddit'])).toEqual([[{ domain: 'linkedin.com', path: null }, { domain: 'reddit.com', path: null }]]);
     expect(plan(1, true, ['linkedin', 'web'])).toEqual([[linkedin[0]], [linkedin[1]], []]);
     expect(plan(null, true, ['threads', 'x'])).toEqual([[...SITES.threads.filters, ...SITES.x.filters]]);
+    // Job listings never share a call's results with social posts or forums, unless one call takes every site.
+    const [reddit, upwork, quora, hackers] = ['reddit.com', 'upwork.com', 'quora.com', 'indiehackers.com'].map(domain => ({ domain, path: null }));
+    expect(plan(20, true, ['forums', 'upwork', 'web', 'reddit'])).toEqual([[reddit], [upwork], [quora, hackers], []]);
+    expect(plan(null, true, ['forums', 'upwork', 'reddit'])).toEqual([[quora, hackers, upwork, reddit]]);
     expect(plan(null, true, ['web'])).toEqual([[]]);
     expect(planCalls(adapter(2, false), { text: 't', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+  });
+
+  it('asks for social, job and forum sites apart, whichever are picked', () => {
+    expect(plan(20, false, SITE_IDS).map(filters => filters.map(({ domain }) => domain).toSorted())).toEqual([
+      ['facebook.com', 'instagram.com', 'linkedin.com', 'reddit.com', 'threads.com', 'threads.net', 'x.com'],
+      ['freelancer.com', 'peopleperhour.com', 'remoteok.com', 'remotive.com', 'upwork.com', 'weworkremotely.com'],
+      ['indiehackers.com', 'quora.com'],
+      []
+    ]);
   });
 
   it('asks for every picked filter exactly once, in calls no larger than the provider takes', async () => {
@@ -348,6 +399,8 @@ describe('planCalls', () => {
         const wanted = new Set(sites.flatMap(id => SITES[id].filters).map(filter => `${filter.domain}${paths && filter.path ? filter.path : ''}`));
         expect(asked.toSorted()).toEqual([...wanted].toSorted());
         for (const filters of calls) expect(filters.length).toBeLessThanOrEqual(sitesPerCall ?? Infinity);
+        const groupsIn = (filters: readonly SiteFilter[]) => new Set(sites.filter(id => SITES[id].filters.some(filter => filters.some(({ domain }) => domain === filter.domain))).map(id => SITES[id].group));
+        if (sitesPerCall !== null) for (const filters of calls) expect(groupsIn(filters).size).toBeLessThanOrEqual(1);
         expect(calls.filter(filters => filters.length === 0)).toHaveLength(sites.includes('web') ? 1 : 0);
       })
     );

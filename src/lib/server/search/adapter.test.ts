@@ -7,13 +7,13 @@ const window = { kind: 'recency', value: 'day' } as const;
 const call = (filters: ProviderCall['filters'], exclusions: string[] = []): ProviderCall => ({ text: 'need a pool builder', exclusions, filters, window });
 
 describe('operatorQuery', () => {
-  it('adds one site, or several joined with OR, and a minus phrase for each exclusion', () => {
+  it('adds one site, or several joined with OR, and never the phrases to leave out, which a reply on a buyer’s page may hold', () => {
     expect(operatorQuery(call([]), true)).toBe('need a pool builder');
     expect(operatorQuery(call([{ domain: 'reddit.com', path: null }]), true)).toBe('need a pool builder site:reddit.com');
     expect(operatorQuery(call([{ domain: 'facebook.com', path: '/groups/' }]), true)).toBe('need a pool builder site:facebook.com/groups/');
     expect(operatorQuery(call([{ domain: 'facebook.com', path: '/groups/' }]), false)).toBe('need a pool builder site:facebook.com');
     expect(operatorQuery(call([{ domain: 'quora.com', path: null }, { domain: 'indiehackers.com', path: null }], ['for hire', 'my agency']), true)).toBe(
-      'need a pool builder (site:quora.com OR site:indiehackers.com) -"for hire" -"my agency"'
+      'need a pool builder (site:quora.com OR site:indiehackers.com)'
     );
   });
 });

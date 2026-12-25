@@ -99,12 +99,14 @@ export function credential(credentials: Credentials, field: string): string {
   return value;
 }
 
-/** A search-engine query with site: and minus operators, for the providers that read Google-style syntax. */
+/**
+ * A search-engine query with site: operators, for the providers that read Google-style syntax. The phrases to leave out
+ * stay out of it: a minus phrase drops a page for any words on it, such as a seller's reply to a buyer's post.
+ */
 export function operatorQuery(call: ProviderCall, withPaths: boolean): string {
   const sites = call.filters.map(filter => siteOperator(filter, withPaths));
   const scope = sites.length > 1 ? [`(${sites.join(' OR ')})`] : sites;
-  const left = call.exclusions.map(phrase => `-"${phrase}"`);
-  return [call.text, ...scope, ...left].join(' ');
+  return [call.text, ...scope].join(' ');
 }
 
 /** A site: operator for a filter, with its path when the provider reads paths. */

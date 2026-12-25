@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
 import { DEFAULT_OFFER_KIND, OFFER_KINDS, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
-import { SITE_IDS, SITES, type SiteId } from '../search/sites.js';
+import { SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
 import { emailScheduleOf } from './alerts/settings.js';
 import { waitForCredits } from './billing/accounts.js';
@@ -41,14 +41,6 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 
 const OFFER_LABELS: Record<OfferKind, string> = { service: 'A service people hire you for', product: 'A product people buy' };
-
-/** The platforms the builder shows, by group. */
-const SITE_GROUPS: readonly { name: string; sites: readonly SiteId[] }[] = [
-  { name: 'Social', sites: ['reddit', 'x', 'linkedin', 'facebookGroups', 'instagram', 'threads'] },
-  { name: 'Jobs and gigs', sites: ['upwork', 'jobBoards'] },
-  { name: 'Forums and Q&A', sites: ['forums'] },
-  { name: 'Open web', sites: ['web'] }
-];
 
 const PROVIDER_IDS = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -181,7 +173,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     providers,
     claudeOn: isOn('anthropic'),
     offerKinds: OFFER_KINDS.map(id => ({ id, label: OFFER_LABELS[id] })),
-    siteGroups: SITE_GROUPS.map(group => ({ name: group.name, sites: group.sites.map(id => ({ id, name: SITES[id].name })) })),
+    siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
     emailFrequencies: EMAIL_FREQUENCIES.map(id => ({ id, label: EMAIL_LABELS[id] })),

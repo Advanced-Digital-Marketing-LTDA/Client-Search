@@ -164,7 +164,7 @@ describe('withDraft', () => {
 
 describe('creditsOf', () => {
   it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
-    // Perplexity: 2 phrases, 1 call, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 2 credits. xAI charges by the post.
+    // Perplexity: 2 phrases, a call for social sites and one for job sites, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 2 credits. xAI charges by the post.
     const routes = [
       { provider: 'perplexity' as const, sites: ['reddit' as const, 'upwork' as const] },
       { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
@@ -172,9 +172,9 @@ describe('creditsOf', () => {
     ];
     const daily = { phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
     const often = { phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
-    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (2 + 8), perPost: 1 });
-    expect(creditsOf([often])).toMatchObject({ credits: 5_760, perPost: 0 });
-    expect(creditsOf([daily, often])).toMatchObject({ credits: 6_060, perPost: 1 });
+    expect(creditsOf([daily])).toMatchObject({ credits: 30 * (4 + 8), perPost: 1 });
+    expect(creditsOf([often])).toMatchObject({ credits: 11_520, perPost: 0 });
+    expect(creditsOf([daily, often])).toMatchObject({ credits: 11_880, perPost: 1 });
     expect(creditsOf([])).toEqual({ credits: 0, perPost: 0, queries: {} });
   });
 

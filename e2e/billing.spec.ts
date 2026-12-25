@@ -87,7 +87,7 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await page.goto('/');
   await page.getByRole('link', { name: 'See the pricing' }).click();
   await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'Exa 3 credits a search', exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Exa 3 credits a search, and social, job and forum sites and the open web are each a search of their own', exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'xAI 1 credit for each X post read' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Create your account' }).click();

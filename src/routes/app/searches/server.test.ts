@@ -126,8 +126,8 @@ describe('building a new search', () => {
     expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
-    // Two phrases in one call each, once an hour, for the one search that is not paused.
-    expect(builder).toMatchObject({ saved: false, claudeOn: true, takesCredits: true, others: { credits: 1_440, perPost: 0 }, canPreview: true, mostMarks: 20 });
+    // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.
+    expect(builder).toMatchObject({ saved: false, claudeOn: true, takesCredits: true, others: { credits: 2_880, perPost: 0 }, canPreview: true, mostMarks: 20 });
     // Every platform has its box, or an edit would drop it from a search that has it.
     expect(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).sort()).toEqual([...SITE_IDS].sort());
     expect(builderIn(await ask(loadEdit, user, { id: running.id }))).toMatchObject({ saved: true, others: { credits: 0 } });
@@ -255,7 +255,7 @@ describe('previewing a search', () => {
     await saveBusiness(app.connection.db, captureLogs().logger, await workspaceIdOf(user), { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, new Date());
     const { type, intent, summary, location, budget } = PLAIN_SCORE;
     expect(await preview(user, values)).toEqual({
-      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z') }], found: 1, days: 3 }, values }
+      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z') }], found: 1, days: 3, groups: [{ found: 1, scores: [intent] }] }, values }
     });
     expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
@@ -392,8 +392,8 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 1_440, perPost: 0 }, ...noEmails },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 30, perPost: 0 }, ...noEmails }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);

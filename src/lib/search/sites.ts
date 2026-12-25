@@ -4,8 +4,14 @@ export interface SiteFilter {
   path: string | null;
 }
 
+/** The kinds of site a search can pick, in the order the builder shows them. */
+export const SITE_GROUPS = { social: 'Social', jobs: 'Jobs and gigs', forums: 'Forums and Q&A', web: 'Open web' } as const;
+export type SiteGroup = keyof typeof SITE_GROUPS;
+export const SITE_GROUP_IDS = Object.keys(SITE_GROUPS) as SiteGroup[];
+
 export interface Site {
   name: string;
+  group: SiteGroup;
   /** Where the site's posts live. None means the whole web. */
   filters: readonly SiteFilter[];
 }
@@ -15,19 +21,20 @@ const under = (name: string, path: string): SiteFilter => ({ domain: name, path 
 
 /** Each site a search can pick, as the scope's sites table lists them. Bluesky and Hacker News are free sources with their own readers. */
 export const SITES = {
-  web: { name: 'Open web', filters: [] },
-  reddit: { name: 'Reddit', filters: [domain('reddit.com')] },
-  x: { name: 'X', filters: [domain('x.com')] },
-  upwork: { name: 'Upwork', filters: [domain('upwork.com')] },
+  web: { name: 'Open web', group: 'web', filters: [] },
+  reddit: { name: 'Reddit', group: 'social', filters: [domain('reddit.com')] },
+  x: { name: 'X', group: 'social', filters: [domain('x.com')] },
+  upwork: { name: 'Upwork', group: 'jobs', filters: [domain('upwork.com')] },
   jobBoards: {
     name: 'Job and gig boards',
+    group: 'jobs',
     filters: [domain('weworkremotely.com'), domain('remoteok.com'), domain('remotive.com'), domain('freelancer.com'), domain('peopleperhour.com')]
   },
-  forums: { name: 'Forums and Q&A sites', filters: [domain('quora.com'), domain('indiehackers.com')] },
-  facebookGroups: { name: 'Public Facebook groups', filters: [under('facebook.com', '/groups/')] },
-  linkedin: { name: 'LinkedIn posts', filters: [under('linkedin.com', '/posts/'), under('linkedin.com', '/feed/update/')] },
-  instagram: { name: 'Instagram', filters: [domain('instagram.com')] },
-  threads: { name: 'Threads', filters: [domain('threads.com'), domain('threads.net')] }
+  forums: { name: 'Forums and Q&A sites', group: 'forums', filters: [domain('quora.com'), domain('indiehackers.com')] },
+  facebookGroups: { name: 'Public Facebook groups', group: 'social', filters: [under('facebook.com', '/groups/')] },
+  linkedin: { name: 'LinkedIn posts', group: 'social', filters: [under('linkedin.com', '/posts/'), under('linkedin.com', '/feed/update/')] },
+  instagram: { name: 'Instagram', group: 'social', filters: [domain('instagram.com')] },
+  threads: { name: 'Threads', group: 'social', filters: [domain('threads.com'), domain('threads.net')] }
 } as const satisfies Record<string, Site>;
 
 export type SiteId = keyof typeof SITES;
@@ -47,6 +54,9 @@ export function siteOf(url: URL, picked: readonly SiteId[]): SiteId | null {
   return picked.includes('web') ? 'web' : null;
 }
 
+/** The sites that are in a group. */
+export const sitesIn = (group: SiteGroup, sites: readonly SiteId[] = SITE_IDS) => sites.filter(id => SITES[id].group === group);
+
 /** How much one call to a provider can be limited to. */
 export interface SiteLimits {
   /** How many site filters one call takes; null when one call takes them all. */
@@ -55,23 +65,37 @@ export interface SiteLimits {
   paths: boolean;
 }
 
+/** The sites' filters once each, by domain where the provider takes no paths. */
+function filtersOf({ paths }: SiteLimits, sites: readonly SiteId[]): SiteFilter[] {
+  const filters = new Map<string, SiteFilter>();
+  for (const filter of sites.flatMap(id => SITES[id].filters)) {
+    const kept = paths ? filter : { domain: filter.domain, path: null };
+    const key = JSON.stringify([kept.domain, kept.path]);
+    if (!filters.has(key)) filters.set(key, kept);
+  }
+  return [...filters.values()];
+}
+
+/** The filters in groups of at most `size`. */
+function inGroups(filters: readonly SiteFilter[], size: number): SiteFilter[][] {
+  return Array.from({ length: Math.ceil(filters.length / size) }, (_, at) => filters.slice(at * size, (at + 1) * size));
+}
+
+/** What each call a provider is asked for covers: one site, one group of sites, or all of them. The open web is always a call of its own. */
+export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'group' | 'all' {
+  if (sitesPerCall === null) return 'all';
+  return sitesPerCall === 1 ? 'site' : 'group';
+}
+
 /**
  * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
- * by domain where the provider takes no paths, and one call with no site filter when the open web is picked.
+ * by domain where the provider takes no paths, and one call with no site filter when the open web is picked. A call
+ * returns only so many results, so social, job and forum sites each get calls of their own, unless the provider takes
+ * every site but the open web in one.
  */
 export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[]): SiteFilter[][] {
-  const filters: SiteFilter[] = [];
-  const seen = new Set<string>();
-  for (const filter of sites.flatMap(id => SITES[id].filters)) {
-    const kept = adapter.paths ? filter : { domain: filter.domain, path: null };
-    const key = JSON.stringify([kept.domain, kept.path]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    filters.push(kept);
-  }
-  const size = adapter.sitesPerCall ?? filters.length;
-  const groups: SiteFilter[][] = [];
-  for (let start = 0; start < filters.length; start += size) groups.push(filters.slice(start, start + size));
-  if (sites.includes('web')) groups.push([]);
-  return groups;
+  const { sitesPerCall } = adapter;
+  const all = filtersOf(adapter, sites);
+  const limited = sitesPerCall === null ? inGroups(all, Math.max(1, all.length)) : SITE_GROUP_IDS.flatMap(group => inGroups(filtersOf(adapter, sitesIn(group, sites)), sitesPerCall));
+  return sites.includes('web') ? [...limited, []] : limited;
 }

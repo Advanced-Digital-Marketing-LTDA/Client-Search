@@ -93,9 +93,14 @@ export function unsearchedSites(provider: SearchProviderId, sites: readonly Site
   return only === null ? [] : sites.filter(site => !only.includes(site));
 }
 
-/** Whether the result's title or snippet holds any of the phrases, in any case. */
-export const mentions = (found: Pick<Found, 'title' | 'snippet'>, phrases: readonly string[]) =>
-  phrases.some(phrase => [found.title, found.snippet].some(text => text?.toLowerCase().includes(phrase.toLowerCase())));
+/** The words a result is checked by for phrases to leave out: its title, since its text may quote a reply, or its text when it has no title. */
+const checkedWords = ({ title, snippet }: Pick<Found, 'title' | 'snippet'>) => (title?.trim() || snippet.trim()).toLowerCase();
+
+/** Whether what a result says of the post itself holds any of the phrases, in any case. */
+function postHolds(found: Found, phrases: readonly string[]): boolean {
+  const ofPost = checkedWords(found);
+  return phrases.some(phrase => ofPost.includes(phrase.toLowerCase()));
+}
 
 type ValidQuery = z.output<typeof searchQuery>;
 
@@ -119,7 +124,7 @@ function keptAs<Site extends string>(found: Found, { query, siteOf }: Scope<Site
   const site = siteOf(found.url);
   if (site === null) return { dropped: 'offSite' };
   if (!inSpan(found.published, { since: query.since, until: query.until ?? now })) return { dropped: 'outsideSpan' };
-  if (mentions(found, query.exclusions)) return { dropped: 'leftOut' };
+  if (postHolds(found, query.exclusions)) return { dropped: 'leftOut' };
   return finds.has(found.url) ? { dropped: 'repeated' } : { site };
 }
 
@@ -212,6 +217,15 @@ const failing =
     throw new Error(`${PROVIDERS[provider].name} search for workspace ${workspaceId} refused: ${reason}`);
   };
 
+/** How many finds have no words to check for the phrases to leave out. */
+const uncheckedIn = (finds: Iterable<Found>, exclusions: readonly string[]) => (exclusions.length > 0 ? [...finds].filter(find => checkedWords(find) === '').length : 0);
+
+/** Warns of results that could not be read, and of finds that could not be checked for the phrases to leave out. */
+function warnOfGaps(logger: Logger, skipped: number, unchecked: number): void {
+  if (skipped > 0) logger.warn({ skipped }, 'Search results left out');
+  if (unchecked > 0) logger.warn({ unchecked }, 'Search results not checked for phrases to leave out');
+}
+
 /** Runs a search that may be asked, on the key the workspace's plan uses, and returns each find once. */
 async function runSearch<Site extends string>(context: SearchContext, workspaceId: string, provider: SearchProviderId, scope: Scope<Site>): Promise<SearchOutcome<Site>> {
   const { logger } = context;
@@ -229,7 +243,7 @@ async function runSearch<Site extends string>(context: SearchContext, workspaceI
     throw err;
   }
   const { calls, finds, dropped, postsFetched } = await makeCalls(context, { workspaceId, provider, credentials: key.credentials, scope, window });
-  if (dropped.skipped > 0) logger.warn({ workspaceId, provider, skipped: dropped.skipped }, 'Search results left out');
+  warnOfGaps(logger.child({ workspaceId, provider }), dropped.skipped, uncheckedIn(finds.values(), query.exclusions));
   const undated = [...finds.values()].filter(find => find.published === null).length;
   logger.debug({ workspaceId, provider, source: key.source, window, calls, finds: finds.size, undated, postsFetched, ...dropped }, 'Search finished');
   return { finds: [...finds.values()], calls, postsFetched };

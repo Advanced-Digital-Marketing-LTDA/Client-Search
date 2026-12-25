@@ -1,9 +1,15 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { onFilter, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
+import { callFor, onFilter, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
 
 const everySite = SITE_IDS.filter(id => id !== 'web');
 const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
+
+describe('callFor', () => {
+  it.each([[1, 'site'], [2, 'group'], [20, 'group'], [null, 'all']] as const)('of a provider that takes %s sites in one call, says a call covers: %s', (sitesPerCall, covers) => {
+    expect(callFor({ sitesPerCall, paths: true })).toBe(covers);
+  });
+});
 
 describe('siteOf', () => {
   it('puts a link from each row of the scope’s sites table on that row', () => {
