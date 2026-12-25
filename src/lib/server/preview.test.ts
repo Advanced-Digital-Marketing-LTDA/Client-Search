@@ -6,6 +6,7 @@ import { saveModels } from './ai/models.js';
 import { creditEntries, finds, findScores, queries, searches, usageDays, workspaceFinds, workspaces } from './db/schema.js';
 import { removeProviderKey, saveProviderKey } from './providers/keys.js';
 import { PREVIEW_FINDS, previewSearch, PreviewTooLate, type PreviewContext } from './preview.js';
+import { findLink } from './runner/plan.js';
 import { SearchStopped } from './search/run.js';
 import { NoProviderKey, type NewSearch } from './runner/searches.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from './testing/claude-stand-in.js';
@@ -153,7 +154,10 @@ describe('previewSearch', () => {
     const logs = captureLogs();
     const preview = await shown(searchFor(), {}, logs);
     expect(preview).toMatchObject({ titles: ['Post good'], found: 2 });
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out of the preview: Claude could not score it', workspaceId: preview.workspaceId, site: 'reddit', err: expect.anything() }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out of the preview: Claude could not score it', workspaceId: preview.workspaceId, site: 'reddit', urlHash: expect.any(String), err: expect.anything() }));
+    const [left, kept] = ['Find left out of the preview: Claude could not score it', 'Post scored'].map(msg => logs.lines().filter(line => line.msg === msg));
+    expect(kept).toEqual([expect.objectContaining({ workspaceId: preview.workspaceId, site: 'reddit', urlHash: findLink(preview.finds[0]!.url).urlHash })]);
+    expect(left?.[0]?.urlHash).not.toBe(kept?.[0]?.urlHash);
   });
 
   it('counts each post and score on the platform group it is from, and a group Claude scored none of', async () => {

@@ -1,0 +1,1 @@
+ALTER TABLE "searches" ALTER COLUMN "charges" SET NOT NULL;

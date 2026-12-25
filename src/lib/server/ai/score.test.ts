@@ -111,7 +111,7 @@ describe('scorePost', () => {
   it.each([
     [{ budget: null, priced: null }, { given: 85, intent: 65, budget: false, unit: null }],
     [{ priced: null }, { given: 85, intent: 85, budget: true, unit: null }],
-    [{ priced: { unit: 1, amount: 30 } }, { given: 85, intent: 85, budget: true, unit: 'design' }]
+    [{ priced: { unit: 2, amount: 30 } }, { given: 85, intent: 85, budget: true, unit: 2 }]
   ])('logs what became of the score and the budget of %j', async (answer, told) => {
     const logs = captureLogs();
     await scored({ ...good, ...answer }, 1, priced, logs);
@@ -133,8 +133,7 @@ describe('scorePost', () => {
       await scored(good, 1, { ...brief, charges });
       return claudeRequest(standIn.received().at(-1)!).system;
     };
-    const [job, monthly, freeBuild, unsaid] = [await toldFor('job'), await toldFor('monthly'), await toldFor('free_build'), await toldFor(null)];
-    expect(unsaid).toBe(job);
+    const [job, monthly, freeBuild] = [await toldFor('job'), await toldFor('monthly'), await toldFor('free_build')];
     expect(job).not.toMatch(/every month/);
     expect(monthly).toMatch(/charges every month/);
     expect(monthly).not.toMatch(/for free/);

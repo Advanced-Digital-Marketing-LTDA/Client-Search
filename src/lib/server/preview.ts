@@ -13,7 +13,7 @@ import type { Database } from './db/client.js';
 import { workspaces } from './db/schema.js';
 import type { KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
-import { LOOK_BACK_MS } from './runner/plan.js';
+import { findLink, LOOK_BACK_MS } from './runner/plan.js';
 import { CALL_TIMEOUT_MS } from './runner/runs.js';
 import { distinct, eachAtOnce, SCORING_AT_ONCE } from './runner/scoring.js';
 import { checkKeys, NoProviderKey, validSearch, type NewSearch, type ValidSearch } from './runner/searches.js';
@@ -152,12 +152,13 @@ async function scoreEach(context: PreviewContext, signal: AbortSignal, workspace
   const scored = new Map<Find, PreviewFind>();
   await eachAtOnce(posts, SCORING_AT_ONCE, signal, async (post, stopping) => {
     const { url, site, title, snippet, published } = post;
+    const postLogger = logger.child({ workspaceId, site, urlHash: findLink(url).urlHash });
     try {
-      const score = await scorePost(claude.reading, logger, stopping, brief, { title, snippet });
+      const score = await scorePost(claude.reading, postLogger, stopping, brief, { title, snippet });
       scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null, low: isLow(search.minBudgets, score) });
     } catch (err) {
       if (!(err instanceof ClaudeDeclined)) throw err;
-      logger.warn({ workspaceId, site, err }, 'Find left out of the preview: Claude could not score it');
+      postLogger.warn({ err }, 'Find left out of the preview: Claude could not score it');
     }
   });
   return posts.flatMap(post => {
