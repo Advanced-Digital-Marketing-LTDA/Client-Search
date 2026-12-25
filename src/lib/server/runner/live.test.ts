@@ -38,7 +38,7 @@ const settingsOf = (overrides: Partial<LiveSettings> = {}): LiveSettings => ({ e
 const SAVED_AT = new Date('2500-01-01T00:00:00.000Z');
 /** Words no other test's search asks for, since the listener matches every search on Bluesky. */
 const newPhrase = () => `need a deck builder ${randomWord()}`;
-const search = (phrase: string): NewSearch => ({ name: 'Deck leads', sells: 'service', offer: 'Decks in Denver', phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
+const search = (phrase: string): NewSearch => ({ name: 'Deck leads', sells: 'service', offer: 'Decks in Denver', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: [phrase], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h' });
 /** A workspace whose searches the free sources run for: one with a paid plan, or on the lifetime plan since `lifetimeAt`. */
 const newWorkspace = async (lifetimeAt: Date | null = null) => {
   const [{ id }] = (await db.insert(workspaces).values({ name: 'Live test', lifetimeAt }).returning({ id: workspaces.id })) as [{ id: string }];

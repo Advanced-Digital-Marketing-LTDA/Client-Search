@@ -35,7 +35,7 @@ const newSearch = async (workspaceId: string) =>
   (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
 const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId), asks: { sells: 'service', offer, charges: null, minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { sells: 'service', offer, audience: null, painPoints: null, charges: null, minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -260,7 +260,7 @@ describe('rateFind', () => {
 
   it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
     const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
-    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, charges: null, minBudgets: null, phrases: [], examples: previewed } });
+    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, audience: null, painPoints: null, charges: null, minBudgets: null, phrases: [], examples: previewed } });
     const examplesSent = async () => {
       await run([newPost()], [recipient]).done;
       return claudeRequest(claude.received().at(-1)!).context.examples;

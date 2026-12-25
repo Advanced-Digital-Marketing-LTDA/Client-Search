@@ -1,8 +1,9 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { phrasesIn } from '../search/phrases.js';
 import { ClaudeDeclined } from './ai/claude.js';
 import type { Tried } from './ai/draft.js';
 import { appServices } from './app.js';
-import { draftFor } from './assistant.js';
+import { draftFor, painPointsFor, type AssistantContext } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys, stoppedMessage } from './claude-requests.js';
 import { webDatabase } from './db/web.js';
@@ -10,7 +11,7 @@ import { httpError } from './http-error.js';
 import { LIMITS, refusal, waitMessage } from './limits.js';
 import { previewSearch, PreviewTooLate } from './preview.js';
 import { NoProviderKey, NoSuchClient, saveSearch, updateSearch, type NewSearch } from './runner/searches.js';
-import { builderError, builderFor, minimumsIn, searchIn, valuesIn, withDraft, type BuilderFailure, type SearchValues } from './search-builder.js';
+import { builderError, builderFor, minimumsIn, searchIn, valuesIn, withDraft, withPainPoints, type BuilderFailure, type SearchValues } from './search-builder.js';
 import { SearchStopped } from './search/run.js';
 import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
@@ -27,35 +28,73 @@ export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId:
   return { builder };
 }
 
-/** What Claude drafts from besides the offer: the phrases tried and the finds marked for them, or null when none are marked. Or the failure, when the fields it needs are not valid. */
+/** The failure that names the bad ones among the fields a draft is made from, or null when they are all valid. */
+function unfit(errors: BuilderFailure['data']['errors'], values: SearchValues, fields: readonly string[]): BuilderFailure | null {
+  const bad = Object.entries(errors).filter(([field]) => fields.includes(field));
+  return bad.length > 0 ? fail(400, { errors: Object.fromEntries(bad), values }) : null;
+}
+
+/** What Claude drafts phrases from besides the offer: the phrases tried and the finds marked for them, or null when none are marked. Or the failure, when the fields it needs are not valid. */
 function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } | BuilderFailure {
   const checked = searchIn(values, event.locals.log);
   const marked = values.examples !== '[]';
   if (checked.ok) return { tried: marked ? { phrases: checked.search.phrases, examples: checked.search.examples } : null };
   const { errors, values: kept } = checked.failure.data;
-  const unsold = Object.entries(errors).filter(([field]) => ['sells', 'offer', 'charges', 'minBudgets'].includes(field));
-  if (unsold.length > 0) return fail(400, { errors: Object.fromEntries(unsold), values: kept });
   // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
-  return marked ? checked.failure : { tried: null };
+  return unfit(errors, kept, ['sells', 'offer', 'audience', 'painPoints', 'charges', 'minBudgets']) ?? (marked ? checked.failure : { tried: null });
 }
 
-/** Fills the builder's phrases and exclusions with ones Claude drafts from the offer, for the user to edit. Saves nothing. */
+/** One thing Claude drafts for the builder: the field its errors show at, what it is called, how it is asked for and how it fills the form. */
+interface Drafting<D> {
+  field: 'draft' | 'draftPainPoints';
+  what: 'phrases' | 'pain points';
+  ask: (context: AssistantContext, workspaceId: string) => Promise<D | 'no-key' | 'declined'>;
+  fill: (draft: D) => SearchValues;
+}
+
+/** Asks Claude for a draft and fills the form with it, or says what the user can do when there is none. */
+async function draftInto<D>(event: Event, workspace: OwnedWorkspace, values: SearchValues, { field, what, ask, fill }: Drafting<D>) {
+  const wait = await refusal(event, [[LIMITS.drafts, signedIn(event).user.id]]);
+  if (wait !== undefined) return builderError(429, field, waitMessage(wait), values);
+  try {
+    const draft = await ask(assistantContext(event), workspace.id);
+    if (draft === 'no-key') return builderError(409, field, missingKeys(workspace, ['Claude']), values);
+    if (draft === 'declined') return builderError(422, field, `Claude could not draft ${what} for this offer. Reword it or your business profile, or write the ${what} yourself.`, values);
+    return { drafted: what, values: fill(draft) };
+  } catch (err) {
+    return claudeFailure(event, err, workspace, values, { field, whenDown: `Try again in a minute, or write the ${what} yourself.` });
+  }
+}
+
+/** Fills the builder's phrases and exclusions with ones Claude drafts from all that the first step says, for the user to edit. Saves nothing. */
 export async function draftAction(event: Event) {
-  const { user } = signedIn(event);
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
   const from = draftFrom(event, values);
   if (!('tried' in from)) return from;
-  const wait = await refusal(event, [[LIMITS.drafts, user.id]]);
-  if (wait !== undefined) return builderError(429, 'draft', waitMessage(wait), values);
-  try {
-    const draft = await draftFor(assistantContext(event), workspace.id, { sells: values.sells, offer: values.offer, charges: values.charges, minBudgets: minimumsIn(values) }, from.tried);
-    if (draft === 'no-key') return builderError(409, 'draft', missingKeys(workspace, ['Claude']), values);
-    if (draft === 'declined') return builderError(422, 'draft', 'Claude could not draft phrases for this offer. Reword it or your business profile, or write the phrases yourself.', values);
-    return { drafted: true, values: withDraft(values, draft) };
-  } catch (err) {
-    return claudeFailure(event, err, workspace, values, { field: 'draft', whenDown: 'Try again in a minute, or write the phrases yourself.' });
-  }
+  const { sells, offer, audience, charges } = values;
+  return draftInto(event, workspace, values, {
+    field: 'draft',
+    what: 'phrases',
+    ask: (context, workspaceId) => draftFor(context, workspaceId, { sells, offer, audience, painPoints: phrasesIn(values.painPoints), charges, minBudgets: minimumsIn(values) }, from.tried),
+    fill: draft => withDraft(values, draft)
+  });
+}
+
+/** Fills the builder's pain points with ones Claude drafts from the offer and its audience, for the user to edit. Saves nothing. */
+export async function painPointsAction(event: Event) {
+  const workspace = await searchWorkspace(event);
+  const values = valuesIn(await event.request.formData());
+  const checked = searchIn(values, event.locals.log);
+  const refused = checked.ok ? null : unfit(checked.failure.data.errors, values, ['sells', 'offer', 'audience']);
+  if (refused !== null) return refused;
+  const { sells, offer, audience } = values;
+  return draftInto(event, workspace, values, {
+    field: 'draftPainPoints',
+    what: 'pain points',
+    ask: (context, workspaceId) => painPointsFor(context, workspaceId, { sells, offer, audience }),
+    fill: painPoints => withPainPoints(values, painPoints)
+  });
 }
 
 /** The builder's failure for a failed ask of Claude the user can do something about; any other error is thrown on. */

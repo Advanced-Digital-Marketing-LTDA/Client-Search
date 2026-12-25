@@ -129,11 +129,11 @@ describe('hasUnscored', () => {
 });
 
 describe('asksTheSame', () => {
-  const search = { sells: 'service', offer: 'Custom pools', charges: 'job', minBudgets: '$50 per design\n$100 per month', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+  const search = { sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: 'no one calls back\nprices keep changing', charges: 'job', minBudgets: '$50 per design\n$100 per month', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
 
   it('is so however the lists are ordered, spaced or repeated, and not once the offer or anything asked for changes', () => {
-    expect(asksTheSame(search, { sells: 'service', offer: ' Custom pools\n', charges: 'job', minBudgets: '$100 per  month\n$50 PER design', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
-    for (const change of [{ sells: 'product' }, { charges: 'monthly' }, { minBudgets: '$51 per design\n$100 per month' }, { minBudgets: '' }, { offer: 'Pool repairs' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+    expect(asksTheSame(search, { sells: 'service', offer: ' Custom pools\n', audience: 'Homeowners ', painPoints: 'Prices keep  changing\nno one calls back', charges: 'job', minBudgets: '$100 per  month\n$50 PER design', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ sells: 'product' }, { charges: 'monthly' }, { minBudgets: '$51 per design\n$100 per month' }, { minBudgets: '' }, { offer: 'Pool repairs' }, { audience: 'Hotels' }, { painPoints: 'no one calls back' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
   });
 });
 

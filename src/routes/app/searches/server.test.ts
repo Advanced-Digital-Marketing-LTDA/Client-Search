@@ -59,7 +59,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', sells: 'service', offer: 'Custom pools in Austin', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', sells: 'service', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: 'no builder calls back', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -79,6 +79,7 @@ async function ask(handler: unknown, user: User | undefined, { id, form, logs }:
 }
 const builderIn = (outcome: Outcome) => (outcome as { data: { builder: Builder } }).data.builder;
 const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string }[] } }).data.searches);
+const draftPains = (user: User, values: SearchValues) => ask(newActions.painPoints, user, { form: pairs(values) });
 const draft = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.draft, user, { form: pairs(values), logs });
 /** Saves a search through the page and returns its row. */
 async function saved(user: User, values = fields()) {
@@ -123,7 +124,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '40', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '40', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.
@@ -189,6 +190,31 @@ describe('building a new search', () => {
   });
 });
 
+describe('drafting pain points', () => {
+  const painPoints = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
+
+  it('fills them from the offer and its audience, leaving the other fields as typed, and saves nothing', async () => {
+    const user = await newUser();
+    const values = fields({ name: '', painPoints: '', phrases: '', sites: [] });
+    claude.answer(MESSAGES_PATH, claudeAnswer({ painPoints }));
+    expect(await draftPains(user, values)).toEqual({ data: { drafted: 'pain points', values: { ...values, painPoints: painPoints.join('\n') } } });
+    expect(claude.received().slice(-1).map(call => claudeRequest(call).input)).toEqual([{ offer: 'Custom pools in Austin', audience: 'Homeowners' }]);
+    expect(await storedSearches(user)).toEqual([]);
+  });
+
+  it('asks Claude for nothing without an offer, an audience or a key, and says so when Claude declines', async () => {
+    const before = claude.received().length;
+    const empty = fields({ offer: ' ', audience: '', painPoints: '' });
+    expect(await draftPains(await newUser(), empty)).toEqual({ failure: { status: 400, data: { errors: { offer: 'Say what you sell and where.', audience: 'Say whose posts count.' }, values: empty } } });
+    const values = fields();
+    const refusedPains = (status: number, message: string) => ({ failure: { status, data: { errors: { draftPainPoints: message }, values } } });
+    expect(await draftPains(await lifetimeUser(), values)).toEqual(refusedPains(409, 'Save your Claude key in Provider keys first.'));
+    expect(claude.received()).toHaveLength(before);
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    expect(await draftPains(await newUser(), values)).toEqual(refusedPains(422, 'Claude could not draft pain points for this offer. Reword it or your business profile, or write the pain points yourself.'));
+  });
+});
+
 describe('drafting phrases', () => {
   const drafted = { phrases: Array.from({ length: 10 }, (_, n) => `need a pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire', 'my services'] };
   const refusedDraft = (status: number, message: string, values: SearchValues, field = 'draft') => ({ failure: { status, data: { errors: { [field]: message }, values } } });
@@ -198,21 +224,21 @@ describe('drafting phrases', () => {
     // The other fields need not be right yet.
     const values = fields({ name: '', phrases: 'old', sites: [], minScore: '' });
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    expect(await draft(user, values)).toEqual({ data: { drafted: true, values: { ...values, phrases: drafted.phrases.join('\n'), exclusions: 'for hire\nmy services' } } });
-    expect(claudeRequest(claude.received().at(-1)!).input).toEqual({ offer: 'Custom pools in Austin' });
+    expect(await draft(user, values)).toEqual({ data: { drafted: 'phrases', values: { ...values, phrases: drafted.phrases.join('\n'), exclusions: 'for hire\nmy services' } } });
+    expect(claudeRequest(claude.received().at(-1)!).input).toEqual({ offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: ['no builder calls back'] });
     expect(await storedSearches(user)).toEqual([]);
   });
 
   it('drafts for what the search sells, and asks Claude for nothing when that is neither a product nor a service', async () => {
     const user = await newUser();
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    expect(await draft(user, fields({ sells: 'product' }))).toMatchObject({ data: { drafted: true, values: { sells: 'product' } } });
+    expect(await draft(user, fields({ sells: 'product' }))).toMatchObject({ data: { drafted: 'phrases', values: { sells: 'product' } } });
     expect(claude.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringContaining('someone who sells a product')]);
     const before = claude.received().length;
     const neither = fields({ sells: 'both' });
     expect(await draft(user, neither)).toEqual(refusedDraft(400, 'Pick a service or a product.', neither, 'sells'));
     const unsaid = fields({ sells: 'both', offer: ' ', name: '' });
-    expect(await draft(user, unsaid)).toEqual({ failure: { status: 400, data: { errors: { sells: 'Pick a service or a product.', offer: 'Say what you sell, to whom and where.' }, values: unsaid } } });
+    expect(await draft(user, unsaid)).toEqual({ failure: { status: 400, data: { errors: { sells: 'Pick a service or a product.', offer: 'Say what you sell and where.' }, values: unsaid } } });
     expect(claude.received()).toHaveLength(before);
   });
 
@@ -227,10 +253,17 @@ describe('drafting phrases', () => {
     expect(claude.received()).toHaveLength(before);
   });
 
+  it('asks Claude for nothing without an audience or pain points', async () => {
+    const before = claude.received().length;
+    const values = fields({ audience: '', painPoints: '' });
+    expect(await draft(await newUser(), values)).toEqual({ failure: { status: 400, data: { errors: { audience: 'Say whose posts count.', painPoints: 'Write at least one pain point.' }, values } } });
+    expect(claude.received()).toHaveLength(before);
+  });
+
   it('asks Claude for nothing without an offer or a key', async () => {
     const before = claude.received().length;
     const empty = fields({ offer: ' ' });
-    expect(await draft(await newUser(), empty)).toEqual(refusedDraft(400, 'Say what you sell, to whom and where.', empty, 'offer'));
+    expect(await draft(await newUser(), empty)).toEqual(refusedDraft(400, 'Say what you sell and where.', empty, 'offer'));
     const values = fields();
     expect(await draft(await lifetimeUser(), values)).toEqual(refusedDraft(409, 'Save your Claude key in Provider keys first.', values));
     expect(claude.received()).toHaveLength(before);
@@ -335,7 +368,7 @@ describe('previewing a search', () => {
     const values = onePhrase({ examples: JSON.stringify(marks) });
     const contextOf = async (sent: SearchValues) => {
       claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-      expect(await draft(user, sent)).toMatchObject({ data: { drafted: true, values: { examples: sent.examples } } });
+      expect(await draft(user, sent)).toMatchObject({ data: { drafted: 'phrases', values: { examples: sent.examples } } });
       return claudeRequest(claude.received().at(-1)!).context;
     };
     expect(await contextOf(values)).toEqual({ business: null, tried: { phrases: [values.phrases], examples: marks } });
@@ -415,7 +448,7 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
       { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');
@@ -510,6 +543,7 @@ describe('who may see and change searches', () => {
     [listActions.resumeEmails, { form: { search: id } }],
     [listActions.delete, { form: { search: id } }],
     [newActions.draft, { form: pairs(fields()) }],
+    [newActions.painPoints, { form: pairs(fields()) }],
     [newActions.preview, { form: pairs(fields()) }],
     [newActions.save, { form: pairs(fields()) }],
     [editActions.draft, { id, form: pairs(fields()) }],

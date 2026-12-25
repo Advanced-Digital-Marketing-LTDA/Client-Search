@@ -7,14 +7,14 @@ Claude reads each new find on the worker, for each workspace whose search it mat
 One row per workspace and find in `find_scores`, deleted with the workspace's find:
 
 - **type**: `request` (someone asks for the work done, or for a product), `job`, `gig`, `discussion` or `seller`.
-- **intent**: 0 to 100, how likely the writer is to hire for the service, or buy the product, the search offers.
+- **intent**: 0 to 100, how likely the writer is to hire for the service the search offers, or to buy or be helped by its product.
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
 - **budget_amount** and **budget_unit**: what the budget comes to for one of the units of the search's [smallest budgets](#budgets), or both null.
 
 `intent` is kept 20 points lower than Claude scored it, and never below 0, when the post gives no budget. Claude is told not to take anything off for that itself.
 
-A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
 
 ## A service or a product
 
@@ -22,12 +22,19 @@ A find is scored for each workspace by that workspace's first search on the quer
 
 | | Service | Product |
 | --- | --- | --- |
-| 70 or more | The writer wants to hire for the work | The writer looks for such a product, wants to replace one, or asks how to solve the problem it solves |
-| 40 to 69 | They may hire, or the work is close | They have the problem but do not ask for a way to solve it, or want to hire a person for it |
+| 85 or more | The writer wants to hire for the work | The writer looks for such a product, wants to replace one, or asks how to solve the problem it solves |
+| 70 to 84 | The same | They have the problem or are bothered by it, even when they ask for nothing or would not be the one to buy, such as a viewer who complains of a channel's comments |
+| 40 to 69 | They may hire, or the work is close | They only touch on the problem, or want to hire a person for it |
 | Drafted phrases | Ways to ask for the work | Ways to ask for the product, and to tell of the problem |
 | Reply idea | Says the seller does this work | Says the seller makes or sells the product |
 
 A search saved before there was a choice sells a service. Once a find's search is deleted, a reply idea to it says neither.
+
+## Audience and pain points
+
+`searches.audience` says whose posts count, also when someone else pays, and `searches.pain_points` holds 1 to 10 problems the offer solves for them. For a service and a product alike, a writer in the audience who tells of one of the pain points scores at least 70, even when they ask for nothing, unless they sell something themselves. One plainly outside the audience scores up to 30 points lower. The 20 points off for a post without a budget come after.
+
+`painPointsFor()` in `src/lib/server/assistant.ts` drafts 3 to 10 pain points from the offer, its audience and the business profile, on the same model and hourly limit as drafted phrases. A search saved before searches had an audience is scored without one, and asks for both when it is next edited.
 
 ## Budgets
 
@@ -91,7 +98,7 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product), [how the user charges](#how-the-user-charges), whether it has a smallest budget and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product), its [audience and pain points](#audience-and-pain-points), [how the user charges](#how-the-user-charges), whether it has a smallest budget and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 

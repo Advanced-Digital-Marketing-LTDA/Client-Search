@@ -69,6 +69,8 @@ const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   name: 'Pool leads',
   sells: 'service',
   offer: 'Custom pools in Austin, Texas',
+  audience: 'Homeowners',
+  painPoints: ['no builder calls back'],
   phrases: [newPhrase()],
   exclusions: ['for hire'],
   routes: [{ provider: 'perplexity', sites: ['reddit'] }],
@@ -1369,7 +1371,7 @@ describe('scoring in runs', () => {
     expect(await runOnce(runnerOf('hosted'), runId, now, logs)).toMatchObject({ status: 'done', finds: 1, error: null });
     const [call] = claude.received().slice(before);
     expect(call!.headers.authorization).toBe('Bearer claude-app');
-    expect(claudeRequest(call!)).toMatchObject({ context: { offer: 'Custom pools in Austin, Texas' }, input: { title: 'Need a pool', text: `Budget is $50,000 ${secret}` } });
+    expect(claudeRequest(call!)).toMatchObject({ context: { offer: 'Custom pools in Austin, Texas', audience: 'Homeowners', painPoints: ['no builder calls back'] }, input: { title: 'Need a pool', text: `Budget is $50,000 ${secret}` } });
     expect(await scoresOf(workspaceId)).toEqual([{ url, ...score }]);
     expect(await findsOf(workspaceId)).toMatchObject([{ url, snippet: null }]);
     expect(logs.raw()).not.toContain(secret);

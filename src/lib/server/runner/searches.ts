@@ -30,10 +30,20 @@ const route = z
 /** The longest offer a search may give, in characters. */
 export const OFFER_LIMIT = 500;
 const minimum = z.object({ amount: z.number().positive().max(MINIMUM_LIMITS.amount), unit: z.string().refine(isUnit, { message: 'is not a unit' }) });
-/** What a search is for, as its user writes it, whether that is a service or a product, how they charge and the smallest budgets they take. */
-export const soldOffer = z.object({
+/** The longest audience a search may give, in characters. */
+export const AUDIENCE_LIMIT = 300;
+/** The most pain points a search may give, and the longest one, in characters. */
+export const PAIN_POINT_LIMITS = { points: 10, characters: 200 } as const;
+export const painPoint = z.string().trim().min(1).max(PAIN_POINT_LIMITS.characters);
+/** What a search is for, as its user writes it, whether that is a service or a product, and whose posts count. */
+export const aimedOffer = z.object({
   sells: z.enum(OFFER_KINDS),
   offer: z.string().trim().min(1).max(OFFER_LIMIT),
+  audience: z.string().trim().min(1).max(AUDIENCE_LIMIT)
+});
+/** An offer with the problems it solves, how its user charges and the smallest budgets they take. */
+export const soldOffer = aimedOffer.extend({
+  painPoints: z.array(painPoint).min(1).max(PAIN_POINT_LIMITS.points),
   charges: z.enum(CHARGE_KINDS).default(DEFAULT_CHARGE_KIND),
   minBudgets: z
     .array(minimum)
