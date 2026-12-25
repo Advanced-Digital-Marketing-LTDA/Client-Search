@@ -12,7 +12,7 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 - **location** and **budget**, as the post gives them, or null.
 - **budget_amount** and **budget_unit**: what the budget comes to for one of the units of the search's [smallest budgets](#budgets), or both null.
 
-`intent` is kept 20 points lower than Claude scored it, and never below 0, when the post gives no budget. Claude is told not to take anything off for that itself.
+`intent` is kept 20 points lower than Claude scored it, and never below 0, when the search sells a service and the post gives no budget. People who would buy a product rarely name one, so their score stays as it is. Claude is told not to take anything off for that itself.
 
 A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
 
@@ -32,7 +32,7 @@ A search saved before there was a choice sells a service. Once a find's search i
 
 ## Audience and pain points
 
-`searches.audience` says whose posts count, also when someone else pays, and `searches.pain_points` holds 1 to 10 problems the offer solves for them. For a service and a product alike, a writer in the audience who tells of one of the pain points scores at least 70, even when they ask for nothing, unless they sell something themselves. One plainly outside the audience scores up to 30 points lower. The 20 points off for a post without a budget come after.
+`searches.audience` says whose posts count, also when someone else pays, and `searches.pain_points` holds 1 to 10 problems the offer solves for them. For a service and a product alike, a writer in the audience who tells of one of the pain points scores at least 70, even when they ask for nothing, unless they sell something themselves. Both go by what they mean, not by their words. When only the site, app or place differs from the offer's, such as cluttered comments on Instagram for an offer about YouTube, the writer scores 50 to 69. One plainly outside the audience scores up to 30 points lower. For a service, the 20 points off for a post without a budget come after.
 
 `painPointsFor()` in `src/lib/server/assistant.ts` drafts 3 to 10 pain points from the offer, its audience and the business profile, on the same model and hourly limit as drafted phrases. A search saved before searches had an audience is scored without one, and asks for both when it is next edited.
 

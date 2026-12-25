@@ -32,8 +32,8 @@ const judgedIn = (units: number) =>
 /** What is kept of what Claude says about a post, for one search. */
 export type Score = Judged & PricedBudget;
 
-/** The points a post that gives no budget scores lower. */
-const NO_BUDGET_POINTS = 20;
+/** The points a post that gives no budget scores lower, by what the search sells. Someone who would buy a product rarely names one. */
+const NO_BUDGET_POINTS = { service: 20, product: 0 } as const satisfies Record<OfferKind, number>;
 
 /** The most rated examples a search's posts are scored by: the latest ones. */
 export const EXAMPLES_LIMIT = 20;
@@ -97,7 +97,7 @@ const PRICED = `
 - priced: the budget in one of the units the seller prices by, which "units" in the first JSON object numbers, or null when the post gives no budget or it fits none of them. "unit" is the unit's number, and "amount" is what the writer pays for one of it, in US dollars. Work it out where the post gives the numbers, such as 30 for a design when it pays $120 for 4 designs, but never guess how many hours, months or pieces a job takes. Take the highest amount of a range, and convert other currencies.`;
 
 /** Whose posts count, and that telling of a problem is enough. It comes after the ranges for each kind of offer, which it goes before. */
-const AIMED = ' When "audience" and "painPoints" are not null, they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points as a problem they have or are bothered by, even when they ask for nothing, only complain or would not be the one to pay, unless they sell or promote something themselves. Take off up to 30 for a writer who is plainly outside that audience.';
+const AIMED = ' When "audience" and "painPoints" are not null, they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points as a problem they have or are bothered by, even when they ask for nothing, only complain or would not be the one to pay, unless they sell or promote something themselves. Judge the audience and the pain points by what they mean, not by their words: a smaller or everyday form of a pain point counts as that pain point, and a venting post counts as much as a question. When the writer would be in that audience with that pain point and only the site, app or place differs from the one the offer names, give 50 to 69 and take nothing off for it. Otherwise, take off up to 30 for a writer who is plainly outside that audience.';
 
 const instructionsFor = ({ sells, charges, units }: SharedBrief) => {
   const { reader, request, discussion, seller, intent, place } = JUDGED[sells];
@@ -150,9 +150,9 @@ export function sharedBrief({ sells, charges, minBudgets, offer, audience, painP
   };
 }
 
-/** Scores one post for one search, lower when it gives no budget. The post's text is stripped of contact details and names before it is sent. */
+/** Scores one post for one search, lower when it gives no budget for a service. The post's text is stripped of contact details and names before it is sent. */
 export async function scorePost(claude: Claude, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Score> {
-  const { units } = brief;
+  const { sells, units } = brief;
   const task = {
     name: 'score a find',
     maxTokens: 2_000,
@@ -161,5 +161,5 @@ export async function scorePost(claude: Claude, logger: Logger, signal: AbortSig
     input: { title: titleOf(post.title), text: forClaude(post.snippet) }
   };
   const { priced, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
-  return { ...answer, intent: answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS) : answer.intent, budgetAmount: priced?.amount ?? null, budgetUnit: priced === null ? null : units[priced.unit - 1]! };
+  return { ...answer, intent: answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS[sells]) : answer.intent, budgetAmount: priced?.amount ?? null, budgetUnit: priced === null ? null : units[priced.unit - 1]! };
 }

@@ -70,7 +70,7 @@ describe('scorePost', () => {
 
   it.each(['service', 'product'] as const)('counts a writer in the audience who tells of a pain point, asking for nothing, for a %s', async sells => {
     await scored(good, 1, { ...brief, sells });
-    expect(standIn.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringMatching(/they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points[^.]*even when they ask for nothing[^.]*would not be the one to pay[^.]*unless they sell/)]);
+    expect(standIn.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringMatching(/they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points[^.]*even when they ask for nothing[^.]*would not be the one to pay[^.]*unless they sell[^]*by what they mean, not by their words[^]*only the site, app or place differs[^.]*give 50 to 69[^.]*take nothing off for it/)]);
   });
 
   it('scores for a search saved without an audience or pain points', async () => {
@@ -82,8 +82,9 @@ describe('scorePost', () => {
     for (const intent of [0, 100]) expect(await scored({ ...good, intent, location: null })).toEqual({ ...good, ...unpriced, intent, location: null });
   });
 
-  it.each([[100, 80], [60, 40], [20, 0], [19, 0], [0, 0]])('scores a post Claude gives %i that names no budget %i', async (intent, lowered) => {
-    expect(await scored({ ...good, intent, budget: null })).toEqual({ ...good, ...unpriced, intent: lowered, budget: null });
+  it.each([[100, 80], [60, 40], [20, 0], [19, 0], [0, 0]])('scores a post Claude gives %i that names no budget %i for a service, and leaves it for a product', async (intent, lowered) => {
+    const scoreFor = async (sells: OfferKind) => (await scored({ ...good, intent, budget: null }, 1, { ...brief, sells })).intent;
+    expect([await scoreFor('service'), await scoreFor('product')]).toEqual([lowered, intent]);
   });
 
   const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design' }, { amount: 700, unit: 'month' }] };

@@ -198,7 +198,7 @@
     </label>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
-    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}, or how much they have a pain point it solves. A post that gives no budget scores 20 points lower.</p>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}, or how much they have a pain point it solves.{sells === 'service' ? ' A post that gives no budget scores 20 points lower.' : ''}</p>
     {@render errorOf('minScore')}
   </fieldset>
 
