@@ -184,8 +184,8 @@
       </div>
     {/each}
     {@render errorOf('sites')}
-    <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers')} class="choices">
-      <span class="muted" aria-hidden="true">Search engines{builder.takesCredits ? '. At 5×, one search takes 5 credits.' : ''}</span>
+    <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers', ...(builder.takesCredits ? ['providers-hint'] : []))} class="choices">
+      <span class="muted"><span aria-hidden="true">Search engines{builder.takesCredits ? '. ' : ''}</span>{#if builder.takesCredits}<span id="providers-hint">At 5×, one search takes 5 credits.</span>{/if}</span>
       {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
         <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. {#if builder.takesCredits}<strong>{multipleOf(provider)}</strong>.{' '}{/if}<span class="muted">{costOf(provider)}</span></span></label>
       {:else}

@@ -126,6 +126,16 @@ describe('scrub', () => {
     );
   });
 
+  it('masks a secret in escaped quotes up to the closing one, or all of the rest when the text is cut off before it', async () => {
+    const inside = fc.string({ unit: 'binary' }).filter(secret => !secret.includes('\\"'));
+    await fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), inside, (key, secret) => {
+        expect(scrub(`a ${key}=\\"${secret}\\" z`)).toBe(`a ${key}=${REDACTED} z`);
+        expect(scrub(`a ${key}=\\"${secret}`)).toBe(`a ${key}=${REDACTED}`);
+      })
+    );
+  });
+
   it('serialises errors with type, message, stack, own fields and causes, and drops HTTP client transport details', () => {
     const cause = new TypeError('socket hang up');
     const error = Object.assign(new Error('provider failed', { cause }), {

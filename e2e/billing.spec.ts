@@ -123,6 +123,7 @@ test('see the credits each engine takes, and what a search takes each run, a day
   await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool builder');
   for (const platform of ['LinkedIn posts', 'Upwork', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform }).uncheck();
   await page.getByRole('checkbox', { name: 'Open web', exact: true }).check();
+  await expect(page.getByRole('group', { name: 'Search engines' })).toHaveAccessibleDescription('At 5×, one search takes 5 credits.');
   await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);
   await expect(engine('DataForSEO: ')).toHaveAccessibleName(/ 12× credits, 4× on the open web\. 4 searches a run, 32 credits$/);
   await expect(engine('xAI: ')).toHaveAccessibleName(/ 5× credits for each X post read\. 0 searches a run$/);

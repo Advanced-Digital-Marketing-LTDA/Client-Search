@@ -45,7 +45,7 @@ export interface Estimate {
   credits: number;
   /** Credits each time the search runs, without X posts. */
   creditsPerRun: number;
-  /** Credits a day, or a week for a search that runs less than daily, without X posts. */
+  /** Credits a day, or a week for a search that runs less often than daily, without X posts. */
   period: { name: 'day' | 'week'; credits: number };
   /** Credits for each X post read; zero when no provider that has a picked site charges for them. */
   perPost: number;

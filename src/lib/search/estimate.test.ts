@@ -70,7 +70,7 @@ describe('monthlyEstimate', () => {
     expect(monthlyEstimate({ phrases: 2, everyMs: 60 * MINUTE, providers: [], sites: ['reddit'] })).toEqual({ ...none, runs: 720, creditsPerRun: 0, period: { name: 'day', credits: 0 }, perPost: 0, providers: [] });
   });
 
-  it('gives the credits of a run, of a day or, for a search that runs less than daily, of a week', () => {
+  it('gives the credits of a run, of a day or, for a search that runs less often than daily, of a week', () => {
     const of = (minutes: number) => monthlyEstimate({ phrases: 3, everyMs: minutes * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'web'] });
     // Three phrases, each a call for Reddit and one for the open web: 2 credits on one engine, 4 and 2 on the other.
     expect(of(15)).toMatchObject({ creditsPerRun: 24, period: { name: 'day', credits: 24 * 96 }, credits: 24 * 96 * 30 });
