@@ -156,7 +156,7 @@ describe('saveSearch', () => {
     expect((await db.select({ phrases: searches.phrases }).from(searches).where(eq(searches.id, id)))[0]).toEqual({ phrases });
   });
 
-  it('shows finds scored 70 or more unless the search says another lowest score, from 0 to 100', async () => {
+  it('shows finds scored 40 or more unless the search says another lowest score, from 0 to 100', async () => {
     const workspaceId = await newWorkspace();
     const saved = async (overrides: Partial<NewSearch>) => {
       const id = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(overrides), nextNow());
