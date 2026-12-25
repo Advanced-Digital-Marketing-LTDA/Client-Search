@@ -240,6 +240,49 @@ jobs:
           docker logs clientsearch 2>&1 | grep -q '"msg":"Worker health check failed: no worker is running"' || { echo 'The stale heartbeat was not logged'; exit 1; }
           curl --fail --max-time 5 http://127.0.0.1:4330/healthz
           [ "$(docker inspect --format '{{.State.Health.Status}}' clientsearch)" = healthy ] || { echo 'The web container went unhealthy without a worker'; exit 1; }
+      - name: Start compose.yaml as Coolify does, on a database with TLS, twice, and never without its setup
+        env:
+          COMPOSE_PROJECT_NAME: composed
+          SOURCE_COMMIT: ${{ github.sha }}
+          DATABASE_HOST: composed-db
+        run: |
+          DATABASE_PASSWORD=$(openssl rand -hex 32)
+          SERVICE_PASSWORD_64_OWNER=$(openssl rand -hex 32)
+          SERVICE_PASSWORD_64_APP=$(openssl rand -hex 32)
+          export DATABASE_PASSWORD SERVICE_PASSWORD_64_OWNER SERVICE_PASSWORD_64_APP
+          # Coolify gives the variables to every service through a file of its own.
+          { grep -v '^HOST=' "$APP_ENV" | while read -r name; do [ -n "${!name:-}" ] && echo "$name=${!name}"; done; echo "DATABASE_PASSWORD=$DATABASE_PASSWORD"; } > "$RUNNER_TEMP/coolify.env"
+          printf 'services:\n' > "$RUNNER_TEMP/coolify.yaml"
+          for service in setup web worker; do printf '  %s:\n    env_file: %s\n' "$service" "$RUNNER_TEMP/coolify.env" >> "$RUNNER_TEMP/coolify.yaml"; done
+          docker network create coolify
+          sudo mkdir -p /data/coolify/ssl
+          tls=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tls/server.key" -out "$tls/server.crt" -days 2 -subj /CN=composed-db -addext subjectAltName=DNS:composed-db
+          sudo cp "$tls/server.crt" /data/coolify/ssl/coolify-ca.crt
+          sudo chown -R 70:70 "$tls" && sudo chmod 700 "$tls" && sudo chmod 600 "$tls/server.key"
+          docker run -d --name composed-db --network coolify -e POSTGRES_PASSWORD="$DATABASE_PASSWORD" -v "$tls:/tls:ro" --health-cmd 'pg_isready -h 127.0.0.1 -U postgres' --health-interval 1s --health-retries 30 postgres:18-alpine -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+          for attempt in $(seq 1 30); do [ "$(docker inspect --format '{{.State.Health.Status}}' composed-db)" = healthy ] && break; sleep 1; done
+          composed() { docker compose -f compose.yaml -f "$RUNNER_TEMP/coolify.yaml" "$@"; }
+          for round in first second; do
+            composed up -d --build --force-recreate --wait web worker || { composed logs; exit 1; }
+            for path in /healthz /healthz/worker; do composed exec -T web node -e "fetch('http://127.0.0.1:3000$path').then((answer) => process.exit(answer.ok ? 0 : 1))" || { echo "$path failed in the $round round"; exit 1; }; done
+          done
+          for service in web worker; do
+            variables=$(composed exec -T "$service" env)
+            if grep -qE "$DATABASE_PASSWORD|$SERVICE_PASSWORD_64_OWNER" <<< "$variables"; then echo "$service got a password that can change the tables"; exit 1; fi
+          done
+          composed down
+          if DATABASE_PASSWORD=wrong composed up -d web worker; then echo 'The app started although its setup failed'; exit 1; fi
+          running=$(composed ps --quiet --status running web worker)
+          [ -z "$running" ] || { echo 'The app runs although its setup failed'; exit 1; }
+          composed down
+          docker rm -f composed-db
+      - name: Stop a web server at once when no request is running, so a deploy keeps the site down for as short as it can
+        run: |
+          docker stop -t 10 clientsearch-hosted
+          status=$(docker inspect --format '{{.State.ExitCode}}' clientsearch-hosted)
+          [ "$status" = 0 ] || { echo "The web server exited with status $status"; exit 1; }
+          docker logs clientsearch-hosted 2>&1 | grep -q '"msg":"Database connections closed"' || { echo 'The web server did not close its database connections'; exit 1; }
       - name: Keep the Android build's libraries from one run to the next
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:

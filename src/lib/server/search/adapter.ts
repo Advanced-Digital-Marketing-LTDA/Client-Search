@@ -46,7 +46,7 @@ export interface ProviderCall {
 
 export interface ProviderRequest {
   url: URL;
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method: 'GET' | 'POST';
   headers: Record<string, string>;
   body: string | null;
 }

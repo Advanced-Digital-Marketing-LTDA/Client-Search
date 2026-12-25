@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadProvisionEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 import type { GroupReport } from './settings.js';
 import { TEST_CERTIFICATE } from './testing/android.js';
 
@@ -404,23 +404,6 @@ describe('database URLs', () => {
     const loud = { DATABASE_SETUP_URL: verified, MIGRATION_DATABASE_URL: verified, DATABASE_URL: verified, LOG_LEVEL: 'loud' };
     for (const load of [loadRetentionEnv, loadMigrationEnv, loadSetupEnv]) expect(() => load(loud)).toThrow(/^Invalid environment: LOG_LEVEL: /);
     expect(() => loadSetupEnv({})).toThrow(/DATABASE_SETUP_URL.*MIGRATION_DATABASE_URL.*DATABASE_URL/);
-  });
-});
-
-describe('loadProvisionEnv', () => {
-  const settings = { COOLIFY_URL: 'https://coolify.clientsearch.example', COOLIFY_TOKEN: '12|aBc123', GITHUB_REPOSITORY: 'Example-Org/client.search' };
-
-  it('reads where Coolify is, its token and the repository', () => {
-    expect(loadProvisionEnv(settings)).toEqual({ ...settings, LOG_LEVEL: 'debug' });
-    expect(loadProvisionEnv({ ...settings, COOLIFY_URL: 'http://127.0.0.1:8000' }).COOLIFY_URL).toBe('http://127.0.0.1:8000');
-  });
-
-  it('never sends the token without TLS to another machine, and names every bad setting', () => {
-    expect(() => loadProvisionEnv({ ...settings, COOLIFY_URL: 'http://203.0.113.5:8000' })).toThrow(/^Invalid environment: COOLIFY_URL: must start with https:\/\/; plain http is allowed only for a Coolify on this machine$/);
-    expect(() => loadProvisionEnv({ ...settings, COOLIFY_URL: 'https://coolify.example/dashboard' })).toThrow(/COOLIFY_URL: must be a bare origin/);
-    for (const token of ['abc', 'x1|abc', '1|abc def', '1|']) expect(() => loadProvisionEnv({ ...settings, COOLIFY_TOKEN: token }), token).toThrow(/^Invalid environment: COOLIFY_TOKEN: must be an API token as Coolify shows it, such as 1\|abc\.\.\.$/);
-    for (const repository of ['client-search', 'a/b/c', 'https://github.com/a/b', '/b', 'a/']) expect(() => loadProvisionEnv({ ...settings, GITHUB_REPOSITORY: repository }), repository).toThrow(/^Invalid environment: GITHUB_REPOSITORY: must be the repository Coolify deploys, as owner\/name$/);
-    expect(() => loadProvisionEnv({})).toThrow(/COOLIFY_URL: .*COOLIFY_TOKEN: .*GITHUB_REPOSITORY: /);
   });
 });
 
