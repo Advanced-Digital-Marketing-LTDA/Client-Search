@@ -133,9 +133,9 @@
     {@render errorOf('exclusions')}
   </fieldset>
 
-  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites')}>
+  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
-    {#if sells === 'product'}<p class="muted">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
+    {#if sells === 'product'}<p class="muted" id="sites-hint">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
     {#each builder.siteGroups as group (group.name)}
       <div role="group" aria-label={group.name} class="choices">
         <span class="muted" aria-hidden="true">{group.name}</span>
