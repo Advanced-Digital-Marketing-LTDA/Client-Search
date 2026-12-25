@@ -85,7 +85,7 @@ export const actions: Actions = {
     const form = await readForm(event.request, answeredForm);
     if (!form.ok) return form.failure;
     const { post, ...fields } = form.data;
-    return markTarget(event, { workspaceId: workspace.id, postId: post }, fields, GONE);
+    return markTarget(event, { workspaceId: workspace.id, postId: post }, fields, { db: webDatabase().db, gone: GONE });
   },
   undo: async event => {
     const workspace = await ownWorkspace(event, 'communities');

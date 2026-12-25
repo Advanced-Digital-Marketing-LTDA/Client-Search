@@ -296,16 +296,16 @@ const ofAction = and(eq(actions.workspaceId, communityPosts.workspaceId), eq(act
 
 const ownPosts = (workspaceId: string, communityId: string) => and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
 
-/** Whether a workspace marked a post's link done as a find, which a search may bring after the post. */
-const doneAsFind = (db: Queryable) => exists(db.select({ id: actions.id }).from(actions).innerJoin(finds, eq(finds.id, actions.findId)).where(and(eq(actions.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
+/** Whether a workspace has a post as a find too, which a search may bring after the post. */
+const isFind = (db: Queryable) => exists(db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).where(and(eq(workspaceFinds.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
 
-/** The ordinary posts to answer in a community, without those whose link was marked done, the newest first, each with how many there are in all. */
+/** The ordinary posts to answer in a community, without those marked done and those that are finds, which are to sell to and may be locked, the newest first, each with how many there are in all. */
 const postsToAnswer = (db: Queryable, workspaceId: string, communityId: string, most: number) =>
   db
     .select({ ...shownPost, waiting: sql<number>`(count(*) over ())::int` })
     .from(communityPosts)
     .leftJoin(actions, ofAction)
-    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id), not(doneAsFind(db))))
+    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id), not(isFind(db))))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
     .limit(most);
 

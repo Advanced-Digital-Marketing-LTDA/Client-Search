@@ -8,17 +8,19 @@ import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, communities, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import type { Minimum } from '#lib/search/budgets.js';
 import { actionForm, LINK_LIMIT, markDone } from '#lib/server/actions.js';
+import type { Queryable } from '#lib/server/db/client.js';
 import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
-import { joinCommunities, setStealth } from '#lib/server/communities.js';
+import { holdCommunityOf, joinCommunities, setStealth } from '#lib/server/communities.js';
 import { deleteClient } from '#lib/server/clients.js';
 import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
-import { addPost } from '#lib/server/testing/communities.js';
+import { addPost, joinAt } from '#lib/server/testing/communities.js';
 import { newFind } from '#lib/server/testing/finds.js';
+import { whileHeld } from '#lib/server/testing/locks.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { ADMIN_EMAIL, outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -146,7 +148,7 @@ describe('the list of finds', () => {
     expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
     expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0, lowBudget: 0 });
     const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
-    expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools' });
+    expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools', place: null });
     expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
     expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
   });
@@ -665,6 +667,25 @@ describe('a find’s reply idea', () => {
     // What was said of one marked done can still change, though the next find there is locked.
     expect(await mark()).toEqual({ data: { did: 'done' } });
     expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { url, place: null } });
+  });
+
+  it('opens for one sales reply a set of ordinary interactions, also when two are marked done at once', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    const communityId = await joinAt(db(), workspaceId);
+    const [first, second] = [await addFind(user), await addFind(user)];
+    await db().update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, workspaceId));
+    await db().update(communities).set({ ratio: 1 }).where(eq(communities.id, communityId));
+    await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
+    const mark = (tx: Queryable, target: { findId: string } | { postId: string }, now: Date) => markDone({ db: tx, logger: quiet(), now }, { workspaceId, ...target }, { type: 'comment', clientId: null, ownUrl: null });
+    await mark(db(), { postId: await addPost(db(), { workspaceId, communityId }, 'one') }, new Date(1));
+    const replying = async (tx: Queryable) => {
+      await holdCommunityOf(tx, workspaceId, first);
+      await mark(tx, { findId: first }, new Date(2));
+    };
+    const outcome = await whileHeld(db(), { first: replying, waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id: second, form: { type: 'comment', client: '', link: '' } }) });
+    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions in r/pools. You have done 0.'));
+    expect(await db().$count(actions, eq(actions.workspaceId, workspaceId))).toBe(2);
   });
 
   it('takes no credits on the user’s own Claude key', async () => {

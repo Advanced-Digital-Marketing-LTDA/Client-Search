@@ -530,11 +530,11 @@ describe('what goes before sales tasks in stealth mode', () => {
     expect(tasks[0]!.posts).toHaveLength(2);
   });
 
-  it('lists no post whose link was marked done, also as a find, until that is undone', async () => {
+  it('lists no post that was marked done, nor one that is a find of the workspace too', async () => {
     const [own, other] = [await newCommunity(0), await newCommunity(0)];
-    const findId = await addFind(own);
+    const findId = await addFind(other);
     const [link] = await db.select({ urlHash: finds.urlHash }).from(finds).where(eq(finds.id, findId));
-    for (const each of [own, other]) await addPost(db, each, 'both', link);
+    for (const each of [own, other]) await addPost(db, each, 'lead', link);
     const answered = await addPost(db, own, 'answered');
     await addPost(db, own, 'left');
     const listed = async (each: Own) => {
@@ -542,14 +542,12 @@ describe('what goes before sales tasks in stealth mode', () => {
       expect(waiting).toBe(toAnswer.length);
       return toAnswer.map(({ title }) => title).sort();
     };
-    expect(await listed(own)).toEqual(['answered', 'both', 'left']);
-    const mark = (target: { postId: string } | { findId: string }) => markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, ...target }, comment);
-    await mark({ postId: answered });
-    await mark({ findId });
-    expect(await listed(own)).toEqual(['left']);
-    expect(await listed(other)).toEqual(['both']);
-    await undoDone(db, quiet(), { workspaceId: own.workspaceId, findId });
-    expect(await listed(own)).toEqual(['both', 'left']);
+    expect(await listed(own)).toEqual(['answered', 'lead', 'left']);
+    expect(await listed(other)).toEqual([]);
+    await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: answered }, comment);
+    expect(await listed(own)).toEqual(['lead', 'left']);
+    await undoDone(db, quiet(), { workspaceId: own.workspaceId, postId: answered });
+    expect(await listed(own)).toEqual(['answered', 'lead', 'left']);
   });
 
   it('is for the client whose sales tasks were in the community last', async () => {
