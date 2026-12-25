@@ -110,6 +110,16 @@ test('the inbox keeps what pays too little apart, and puts the highest scores fi
   await expect(titles(page)).toHaveCount(4);
 });
 
+test('an inbox whose only find pays too little says so', async ({ page }) => {
+  const address = email('finds-only-low');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Cheap pool wanted'], { low: ['Cheap pool wanted'] });
+  await page.reload();
+  await expect(page.getByText('Nothing here pays enough.')).toBeVisible();
+  await page.getByRole('link', { name: 'Show it' }).click();
+  await expect(titles(page)).toHaveText(['Cheap pool wanted']);
+});
+
 test('a reply idea shows on the find’s page with the links to past work, and stays there', async ({ page }) => {
   const address = email('finds-reply');
   await signInByLink(page, address, 'new account');

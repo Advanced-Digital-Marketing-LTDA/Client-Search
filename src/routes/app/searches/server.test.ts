@@ -311,7 +311,7 @@ describe('previewing a search', () => {
     expect(await preview(user, values)).toEqual({
       data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z'), budgetAmount: null, budgetUnit: null, low: false }], found: 1, days: 3, groups: [{ found: 1, scored: 1, scores: [intent] }] }, values }
     });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
+    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: values.offer, audience: 'Homeowners', painPoints: ['no builder calls back'], business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
     expect(await canPreview(user)).toBe(false);
     const before = providers.received().length;
@@ -448,7 +448,7 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
       { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');

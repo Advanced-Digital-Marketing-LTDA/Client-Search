@@ -290,7 +290,7 @@ describe('listenToBluesky', () => {
     await expect.poll(() => findsOf(workspaceId), { timeout: 5_000 }).toHaveLength(1);
     answerScores(claude);
     expect(await db.select({ type: findScores.type, intent: findScores.intent }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ type: 'gig', intent: 64 }]);
-    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', business: null, phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
+    expect(claude.received().map(claudeRequest)).toContainEqual(expect.objectContaining({ context: { offer: 'Decks in Denver', audience: 'Homeowners', painPoints: ['no builder calls back'], business: null, phrases: [phrase], examples: [] }, input: { title: null, text: `${phrase} in Denver` } }));
     listening.stop.abort();
     await listening.done;
     expect(await savedCursor()).toBe(seq + 1);

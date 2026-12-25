@@ -144,6 +144,8 @@
           <p>Nothing here scores high enough. <a href={listed({ score: '0' })}>Show {inbox.lower === 1 ? 'the 1 find' : `all ${inbox.lower.toLocaleString('en')} finds`} with a lower score</a></p>
         {:else if inbox.neither > 0}
           <p>Nothing here scores or pays enough. <a href={listed({ score: '0', budget: 'low' })}>Show {inbox.neither === 1 ? 'the 1 find' : `all ${inbox.neither.toLocaleString('en')} finds`} left out</a></p>
+        {:else if inbox.query.page === 1 && inbox.lowBudget > 0}
+          <p>Nothing here pays enough.</p>
         {:else if inbox.query.page > 1}
           <p>No more finds. <a href={listed({ page: 1 })}>Go to the first page</a></p>
         {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== '' || inbox.query.budget !== ''}
