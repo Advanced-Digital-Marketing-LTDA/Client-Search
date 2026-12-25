@@ -96,8 +96,10 @@ describe('scrub', () => {
     expect(scrub('password=token=abc next')).toBe(`password=${REDACTED} next`);
     expect(scrub('token=&next=/app')).toBe('token=&next=/app');
     expect(scrub('PUSH_PRIVATE_KEY: must be 32 bytes')).toBe('PUSH_PRIVATE_KEY: must be 32 bytes');
+    // One that starts with a quote, escaped or not, runs to the closing one instead.
+    const unquoted = fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/).filter(secret => !secret.startsWith('\\"'));
     await fc.assert(
-      fc.property(fc.constantFrom(...secretKeys), fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/), (key, secret) => {
+      fc.property(fc.constantFrom(...secretKeys), unquoted, (key, secret) => {
         expect(scrub(`a ${key}=${secret} z`)).toBe(`a ${key}=${REDACTED} z`);
       })
     );
@@ -108,6 +110,7 @@ describe('scrub', () => {
     expect(scrub('dsn="host=db password=hunter2"')).toBe(`dsn="host=db password=${REDACTED}`);
     expect(scrub('password="a\\"b c" next')).toBe(`password=${REDACTED} next`);
     expect(scrub('password=\\"a b\\" next')).toBe(`password=${REDACTED} next`);
+    expect(scrub('cut off at password=\\"a b')).toBe(`cut off at password=${REDACTED}`);
     expect(scrub('answered 400 {"password": "a b","status":400}')).toBe(`answered 400 {"password": ${REDACTED},"status":400}`);
     expect(scrub('{\\"token\\":\\"a b\\",\\"id\\":1}')).toBe(`{\\"token\\":${REDACTED},\\"id\\":1}`);
   });
