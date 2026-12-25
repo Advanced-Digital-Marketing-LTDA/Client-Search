@@ -258,7 +258,7 @@
 
   <EstimateCard {estimate} {queries} {names} takesCredits={builder.takesCredits} others={builder.others} {expected} />
 
-  <RefusedFields {errors} besides={['draft', 'preview', 'form']} refused={REFUSED[sent]} />
+  <RefusedFields {errors} besides={['draft', 'draftPainPoints', 'preview', 'form']} refused={REFUSED[sent]} />
   {@render alertOf('form')}
   {@render brokenAfter('save')}
   <div><button class="primary" disabled={busy} onclick={() => (sent = 'save')}>{busy && sent === 'save' ? 'Saving…' : saveLabel}</button></div>

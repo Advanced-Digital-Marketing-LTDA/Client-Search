@@ -23,7 +23,7 @@ import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { SCORES_AT_A_TIME } from './scoring.js';
-import { deleteSearch, moveSearches, NoProviderKey, OFFER_LIMIT, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
+import { deleteSearch, moveSearches, NoProviderKey, AUDIENCE_LIMIT, OFFER_LIMIT, PAIN_POINT_LIMITS, pauseSearch, saveSearch, searchesOf, updateSearch, type NewSearch } from './searches.js';
 
 const { db, pool } = appConnection();
 let standIn: SearchStandIn;
@@ -184,6 +184,10 @@ describe('saveSearch', () => {
       [search({ name: ' ' }), /name/],
       [search({ offer: ' ' }), /offer/],
       [search({ offer: 'a'.repeat(OFFER_LIMIT + 1) }), /offer/],
+      [search({ audience: ' ' }), /audience/],
+      [search({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }), /audience/],
+      [search({ painPoints: [] }), /painPoints/],
+      [search({ painPoints: Array.from({ length: PAIN_POINT_LIMITS.points + 1 }, newPhrase) }), /painPoints/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'tavily', sites: ['reddit'] }] }), /no key is there for Tavily$/]
     ];
     for (const [input, reason] of refusals) {

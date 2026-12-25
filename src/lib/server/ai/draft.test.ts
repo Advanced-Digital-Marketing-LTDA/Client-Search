@@ -119,7 +119,8 @@ describe('draftPainPoints', () => {
     ['one twice', [...found, 'No Builder  calls back']],
     ['a mark for what was taken out', [...found, '[name] never calls']],
     ['one longer than a search may have', [...found, 'a'.repeat(201)]],
-    ['a blank one', [...found, ' ']]
+    ['a blank one', [...found, ' ']],
+    ['two in one', [...found, 'pumps fail\npumps leak']]
   ])('never takes a draft with %s', async (_what, output) => {
     await expect(pains(output)).rejects.toBeInstanceOf(ClaudeDeclined);
   });

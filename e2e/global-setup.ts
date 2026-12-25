@@ -7,6 +7,9 @@ import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
 import { answerAsTelegram } from '../src/lib/server/testing/telegram.js';
 
+/** The offer the stand-in for Claude declines to draft for. */
+export const DECLINED_OFFER = 'an offer it declines';
+
 /** The pain points the stand-in for Claude drafts for every offer. */
 export const PAIN_POINTS = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
 
@@ -31,6 +34,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   outside.respond(MESSAGES_PATH, request => {
     const asked = claudeRequest(request);
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
+    if ((asked.input as { offer?: string } | null)?.offer === DECLINED_OFFER) return claudeAnswer('', { stop_reason: 'refusal' });
     if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
     if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] });
     const input = asked.input as { posts?: { number: number }[] } | null;

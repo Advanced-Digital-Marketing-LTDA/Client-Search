@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { email, signInByLink } from './accounts.js';
 import { expect, test } from './fixtures.js';
-import { PAIN_POINTS } from './global-setup.js';
+import { DECLINED_OFFER, PAIN_POINTS } from './global-setup.js';
 import { saveKey } from './keys.js';
 
 // A search with nothing filled in answers 400, and one with no key 409.
@@ -72,29 +72,38 @@ test('mark the finds of a preview, and the saved search keeps the marks', async 
   await expect(marked).toHaveCount(0);
 });
 
-test('draft the pain points of an offer and then its phrases, and the saved search keeps both', async ({ page }) => {
-  await signInByLink(page, email('searches-pain-points'), 'new account');
-  await page.goto('/settings/keys');
-  for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
-  await page.goto('/app/searches/new');
-  const pains = page.getByLabel('Pain points it solves');
-  const phrases = page.getByLabel('Phrases a buyer would write');
-  await page.getByLabel('Search name').fill('Pools');
-  await page.getByLabel('What you sell and where').fill('Custom pools');
-  await page.getByRole('button', { name: 'Draft pain points' }).click();
-  await expect(page.getByText('Say whose posts count.')).toBeVisible();
-  await page.getByLabel('Who it is for').fill('Homeowners');
-  await page.getByRole('button', { name: 'Draft pain points' }).click();
-  await expect(pains).toHaveValue(PAIN_POINTS.join('\n'));
-  await expect(pains).toBeFocused();
-  await expect(phrases).toHaveValue('');
-  await page.getByRole('button', { name: 'Draft phrases' }).click();
-  await expect(phrases).toHaveValue(/^who builds pools a\n/);
-  await expect(phrases).toBeFocused();
-  await page.getByRole('button', { name: 'Save search', exact: true }).click();
-  await page.getByRole('link', { name: 'Edit Pools' }).click();
-  await expect(page.getByLabel('Who it is for')).toHaveValue('Homeowners');
-  await expect(pains).toHaveValue(PAIN_POINTS.join('\n'));
+test.describe('a draft of the pain points', () => {
+  test.use({ allowedStatuses: [400, 422] });
+
+  test('comes from the offer and its audience, then with them makes the phrases, and the saved search keeps both', async ({ page }) => {
+    await signInByLink(page, email('searches-pain-points'), 'new account');
+    await page.goto('/settings/keys');
+    for (const provider of ['Perplexity', 'Anthropic (Claude)']) await saveKey(page, provider);
+    await page.goto('/app/searches/new');
+    const pains = page.getByLabel('Pain points it solves');
+    const phrases = page.getByLabel('Phrases a buyer would write');
+    await page.getByLabel('Search name').fill('Pools');
+    await page.getByLabel('What you sell and where').fill('Custom pools');
+    await page.getByRole('button', { name: 'Draft pain points' }).click();
+    await expect(page.getByText('Say whose posts count.')).toBeVisible();
+    await page.getByLabel('Who it is for').fill('Homeowners');
+    await page.getByRole('button', { name: 'Draft pain points' }).click();
+    await expect(pains).toHaveValue(PAIN_POINTS.join('\n'));
+    await expect(pains).toBeFocused();
+    await page.getByLabel('What you sell and where').fill(DECLINED_OFFER);
+    await page.getByRole('button', { name: 'Draft pain points' }).click();
+    // No field is wrong, so the page says only what Claude did.
+    await expect(page.getByRole('alert')).toHaveText([/^Claude could not draft pain points for this offer\./]);
+    await page.getByLabel('What you sell and where').fill('Custom pools');
+    await expect(phrases).toHaveValue('');
+    await page.getByRole('button', { name: 'Draft phrases' }).click();
+    await expect(phrases).toHaveValue(/^who builds pools a\n/);
+    await expect(phrases).toBeFocused();
+    await page.getByRole('button', { name: 'Save search', exact: true }).click();
+    await page.getByRole('link', { name: 'Edit Pools' }).click();
+    await expect(page.getByLabel('Who it is for')).toHaveValue('Homeowners');
+    await expect(pains).toHaveValue(PAIN_POINTS.join('\n'));
+  });
 });
 
 test('say how you charge and your smallest budgets in any unit, and the saved search keeps them', async ({ page }) => {

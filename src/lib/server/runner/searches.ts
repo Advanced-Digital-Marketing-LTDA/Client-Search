@@ -34,7 +34,8 @@ const minimum = z.object({ amount: z.number().positive().max(MINIMUM_LIMITS.amou
 export const AUDIENCE_LIMIT = 300;
 /** The most pain points a search may give, and the longest one, in characters. */
 export const PAIN_POINT_LIMITS = { points: 10, characters: 200 } as const;
-export const painPoint = z.string().trim().min(1).max(PAIN_POINT_LIMITS.characters);
+// The builder shows one on each line, so one with a line break would come back as two.
+export const painPoint = z.string().trim().min(1).max(PAIN_POINT_LIMITS.characters).refine(text => !/[\r\n]/.test(text), { message: 'holds a line break' });
 /** What a search is for, as its user writes it, whether that is a service or a product, and whose posts count. */
 export const aimedOffer = z.object({
   sells: z.enum(OFFER_KINDS),

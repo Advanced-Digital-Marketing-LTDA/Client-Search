@@ -29,9 +29,15 @@ export async function loadBuilder(event: Pick<RequestEvent, 'locals'>, searchId:
 }
 
 /** The failure that names the bad ones among the fields a draft is made from, or null when they are all valid. */
-function unfit(errors: BuilderFailure['data']['errors'], values: SearchValues, fields: readonly string[]): BuilderFailure | null {
+function unfit({ errors, values }: BuilderFailure['data'], fields: readonly string[]): BuilderFailure | null {
   const bad = Object.entries(errors).filter(([field]) => fields.includes(field));
   return bad.length > 0 ? fail(400, { errors: Object.fromEntries(bad), values }) : null;
+}
+
+/** Logs a draft refused for its fields, and returns the failure that names them. */
+function draftRefused(event: Event, workspace: OwnedWorkspace, failure: BuilderFailure): BuilderFailure {
+  event.locals.log.info({ workspaceId: workspace.id, fields: Object.keys(failure.data.errors) }, 'Draft refused: some fields are not valid');
+  return failure;
 }
 
 /** What Claude drafts phrases from besides the offer: the phrases tried and the finds marked for them, or null when none are marked. Or the failure, when the fields it needs are not valid. */
@@ -39,9 +45,8 @@ function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } 
   const checked = searchIn(values, event.locals.log);
   const marked = values.examples !== '[]';
   if (checked.ok) return { tried: marked ? { phrases: checked.search.phrases, examples: checked.search.examples } : null };
-  const { errors, values: kept } = checked.failure.data;
   // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
-  return unfit(errors, kept, ['sells', 'offer', 'audience', 'painPoints', 'charges', 'minBudgets']) ?? (marked ? checked.failure : { tried: null });
+  return unfit(checked.failure.data, ['sells', 'offer', 'audience', 'painPoints', 'charges', 'minBudgets']) ?? (marked ? checked.failure : { tried: null });
 }
 
 /** One thing Claude drafts for the builder: the field its errors show at, what it is called, how it is asked for and how it fills the form. */
@@ -71,7 +76,7 @@ export async function draftAction(event: Event) {
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
   const from = draftFrom(event, values);
-  if (!('tried' in from)) return from;
+  if (!('tried' in from)) return draftRefused(event, workspace, from);
   const { sells, offer, audience, charges } = values;
   return draftInto(event, workspace, values, {
     field: 'draft',
@@ -86,8 +91,8 @@ export async function painPointsAction(event: Event) {
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
   const checked = searchIn(values, event.locals.log);
-  const refused = checked.ok ? null : unfit(checked.failure.data.errors, values, ['sells', 'offer', 'audience']);
-  if (refused !== null) return refused;
+  const refused = checked.ok ? null : unfit(checked.failure.data, ['sells', 'offer', 'audience', 'examples']);
+  if (refused !== null) return draftRefused(event, workspace, refused);
   const { sells, offer, audience } = values;
   return draftInto(event, workspace, values, {
     field: 'draftPainPoints',
