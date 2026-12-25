@@ -93,9 +93,8 @@ export function unsearchedSites(provider: SearchProviderId, sites: readonly Site
   return only === null ? [] : sites.filter(site => !only.includes(site));
 }
 
-/** Whether the result's title or snippet holds any of the phrases, in any case. */
-export const mentions = (found: Pick<Found, 'title' | 'snippet'>, phrases: readonly string[]) =>
-  phrases.some(phrase => [found.title, found.snippet].some(text => text?.toLowerCase().includes(phrase.toLowerCase())));
+/** Whether the result's title holds any of the phrases, in any case. Its snippet may quote a reply, so what that says tells nothing of the post's own writer. */
+const titleHolds = ({ title }: Pick<Found, 'title'>, phrases: readonly string[]) => phrases.some(phrase => title?.toLowerCase().includes(phrase.toLowerCase()));
 
 type ValidQuery = z.output<typeof searchQuery>;
 
@@ -119,7 +118,7 @@ function keptAs<Site extends string>(found: Found, { query, siteOf }: Scope<Site
   const site = siteOf(found.url);
   if (site === null) return { dropped: 'offSite' };
   if (!inSpan(found.published, { since: query.since, until: query.until ?? now })) return { dropped: 'outsideSpan' };
-  if (mentions(found, query.exclusions)) return { dropped: 'leftOut' };
+  if (titleHolds(found, query.exclusions)) return { dropped: 'leftOut' };
   return finds.has(found.url) ? { dropped: 'repeated' } : { site };
 }
 

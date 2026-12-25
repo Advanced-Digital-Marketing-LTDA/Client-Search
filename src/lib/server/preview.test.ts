@@ -69,10 +69,10 @@ describe('previewSearch', () => {
     const preview = await shown(searchFor({ phrases: [one, two.toUpperCase()], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['web'] }], lookBack: '3d' }));
     const calls = engines.received().slice(before);
     expect(calls.map(call => (call.path === BRAVE ? 'brave' : (JSON.parse(call.body) as { query: string }).query)).sort()).toEqual(['brave', 'brave', one, two].sort());
-    expect(preview).toMatchObject({ found: 4, days: 3 });
+    expect(preview).toMatchObject({ found: 4, days: 3, groups: [{ found: 3, scores: [80, 80, 80] }, { found: 1, scores: [80] }] });
     expect([...preview.titles].sort()).toEqual(['Post both', 'Post one', 'Post two', 'Quora one']);
     // The left-out phrases go for its posts as they do for a saved search's.
-    engines.respond(PERPLEXITY, () => found([{ id: 'seller', snippet: 'Pool builder FOR HIRE' }, { id: 'buyer' }]));
+    engines.respond(PERPLEXITY, () => found([{ id: 'is FOR HIRE' }, { id: 'buyer', snippet: 'Who can build one? Reply: I am for hire' }]));
     expect((await shown(searchFor())).titles).toEqual(['Post buyer']);
   });
 
@@ -88,6 +88,29 @@ describe('previewSearch', () => {
         expect(preview.titles).toEqual(newest);
         expect(preview.found).toBe(posts.length);
         expect(claude.received()).toHaveLength(before + newest.length);
+      }),
+      { numRuns: 15 }
+    );
+  });
+
+  it('scores posts from every platform group in turn, however many newer ones one group has', async () => {
+    const sites = ['reddit', 'upwork', 'forums'] as const;
+    const links = { reddit: 'https://www.reddit.com/r/pools/comments/', upwork: 'https://www.upwork.com/jobs/', forums: 'https://www.quora.com/' };
+    const counts = fc.record({ reddit: fc.integer({ min: 0, max: 30 }), upwork: fc.integer({ min: 0, max: 30 }), forums: fc.integer({ min: 0, max: 30 }) });
+    await fc.assert(
+      fc.asyncProperty(counts, async posted => {
+        // Upwork's posts are the newest and the forums' the oldest.
+        const date = { upwork: '2026-12-21', reddit: '2026-12-19', forums: '2026-12-17' };
+        engines.respond(PERPLEXITY, () => ({ body: { results: sites.flatMap(site => Array.from({ length: posted[site] }, (_, n) => ({ title: site, url: `${links[site]}${n}`, snippet: 's', date: date[site] }))) } }));
+        const { titles, found, groups } = await shown(searchFor({ routes: [{ provider: 'perplexity', sites: [...sites] }] }));
+        const shares = sites.map(site => titles.filter(title => title === site).length);
+        const total = sites.reduce((sum, site) => sum + posted[site], 0);
+        expect(titles).toHaveLength(Math.min(PREVIEW_FINDS, total));
+        // A group shows fewer than another only once all of its posts are shown.
+        for (const [at, site] of sites.entries()) if (shares[at]! < posted[site]) expect(shares[at]).toBeGreaterThanOrEqual(Math.max(...shares) - 1);
+        expect(titles).toEqual(['upwork', 'reddit', 'forums'].flatMap(site => titles.filter(title => title === site)));
+        expect(found).toBe(total);
+        expect(groups).toEqual(sites.flatMap((site, at) => (posted[site] > 0 ? [{ found: posted[site], scores: Array(shares[at]).fill(80) }] : [])));
       }),
       { numRuns: 15 }
     );
@@ -143,7 +166,7 @@ describe('previewSearch', () => {
   it('leaves the free preview when it finds nothing, and fails when Claude scores none of what it finds', async () => {
     const { id } = await newWorkspace(db);
     engines.respond(PERPLEXITY, () => found([]));
-    expect(await previewSearch(contextOf(), id, searchFor())).toEqual({ finds: [], found: 0, days: 7 });
+    expect(await previewSearch(contextOf(), id, searchFor())).toEqual({ finds: [], found: 0, days: 7, groups: [] });
     engines.respond(PERPLEXITY, () => found([{ id: 'one' }, { id: 'two' }]));
     claude.respond(MESSAGES_PATH, () => claudeAnswer('', { stop_reason: 'refusal' }));
     await expect(previewSearch(contextOf(), id, searchFor())).rejects.toBeInstanceOf(ClaudeDeclined);

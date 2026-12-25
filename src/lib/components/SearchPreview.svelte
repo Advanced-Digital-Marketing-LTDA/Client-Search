@@ -13,7 +13,7 @@
 {#if preview.finds.length === 0}
   <p role="status">This search found nothing in its look-back. Try other phrases, more platforms or a longer look-back.</p>
 {:else}
-  <p role="status">Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest.` : ''}</p>
+  <p role="status">Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length}, from every kind of platform with posts.` : ''}</p>
   <ol class="finds">
     {#each preview.finds as find, at (find.url)}
       <li>

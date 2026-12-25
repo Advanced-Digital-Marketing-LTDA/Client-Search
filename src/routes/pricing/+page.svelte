@@ -4,6 +4,7 @@
   import { LIFETIME_CENTS, PACKS, placesText, PLAN_CENTS, PLAN_CREDITS } from '#lib/pricing.js';
   import { count } from '#lib/text.js';
   let { data } = $props();
+  const COVERS = { site: ', and each site is a search of its own', group: ', and social, job and forum sites and the open web are each a search of their own' };
   const credits = (value: number) => `${count(value)} ${value === 1 ? 'credit' : 'credits'}`;
   const start = $derived(data.signedIn ? { href: '/settings/billing', label: 'Go to plan and credits' } : { href: '/signup', label: 'Create your account' });
   const SOURCE = 'https://github.com/Advanced-Digital-Marketing-LTDA/Client-Search';
@@ -61,7 +62,7 @@
       <thead><tr><th scope="col">What</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each data.engines as engine (engine.id)}
-          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.eachSite ? ', and each site is a search of its own' : ''}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
+          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
         {/each}
         <tr><th scope="row">Reply idea</th><td>{credits(data.replyCredits)}</td></tr>
         <tr><th scope="row">Bluesky, Hacker News and Mastodon</th><td>Free</td></tr>

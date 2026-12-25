@@ -86,7 +86,7 @@ describe('Brave', () => {
     const request = brave.request(call(recency('pd'), [groups], ['for hire']), { apiKey: key }, SEARCH_ENDPOINTS);
     expect(request).toEqual({ url: request.url, method: 'GET', headers: { accept: 'application/json', 'x-subscription-token': key }, body: null });
     expect(`${request.url.origin}${request.url.pathname}`).toBe('https://api.search.brave.com/res/v1/web/search');
-    expect(Object.fromEntries(request.url.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com -"for hire"', count: '20', freshness: 'pd', text_decorations: 'false' });
+    expect(Object.fromEntries(request.url.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com', count: '20', freshness: 'pd', text_decorations: 'false' });
     expect(brave.request(call(past, []), { apiKey: key }, SEARCH_ENDPOINTS).url.searchParams.get('freshness')).toBe('2026-12-17to2026-12-22');
   });
 
@@ -277,7 +277,7 @@ describe('Bright Data', () => {
     expect({ ...body, url: undefined }).toEqual({ zone: 'serp_zone', format: 'json', url: undefined });
     const google = new URL(body.url);
     expect(`${google.origin}${google.pathname}`).toBe('https://www.google.com/search');
-    expect(Object.fromEntries(google.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com/groups/ -"for hire"', tbs: 'qdr:h' });
+    expect(Object.fromEntries(google.searchParams)).toEqual({ q: 'need a pool builder site:facebook.com/groups/', tbs: 'qdr:h' });
     expect(() => brightdata.request(call(toNow), { apiKey: key, zone: 'z' }, SEARCH_ENDPOINTS)).toThrow('Google SERP calls take only a recency filter');
   });
 
@@ -445,7 +445,7 @@ describe('Gemini', () => {
           role: 'user',
           parts: [
             {
-              text: 'Search Google for public posts where someone asks for or wants to hire: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages that say "for hire" or "my agency". Name each post you find in one sentence.'
+              text: 'Search Google for public posts where someone asks for or wants to hire: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages whose title says "for hire" or "my agency". Name each post you find in one sentence.'
             }
           ]
         }
@@ -546,7 +546,7 @@ describe('every provider', () => {
     const sites = SITE_IDS.filter(id => id !== 'web' && id !== 'x');
     const window = { kind: 'recency', value: 'day' } as const;
     const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', exclusions: [], sites }, window).length]));
-    expect(calls).toEqual({ perplexity: 1, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 1, youcom: 1, brave: 14, tavily: 1, exa: 1 });
+    expect(calls).toEqual({ perplexity: 3, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 3, youcom: 3, brave: 14, tavily: 3, exa: 3 });
     expect(ADAPTERS.xai.sites).toEqual(['x']);
   });
 });

@@ -1,4 +1,5 @@
 import { MONTH_DAYS } from '#lib/search/estimate.js';
+import { callFor } from '#lib/search/sites.js';
 import { appServices } from '#lib/server/app.js';
 import { REPLY_CREDITS } from '#lib/server/assistant.js';
 import { placesLeft } from '#lib/server/billing/lifetime.js';
@@ -19,7 +20,7 @@ export const load: PageServerLoad = async event => {
     places,
     signedIn: event.locals.user !== undefined,
     // Those that charge for each search first, from the fewest credits up.
-    engines: ENGINES.toSorted((one, other) => one.perPost - other.perPost || one.perCall - other.perCall).map(({ id, name, perCall, perPost, sitesPerCall }) => ({ id, name, perCall, perPost, eachSite: sitesPerCall === 1 })),
+    engines: ENGINES.toSorted((one, other) => one.perPost - other.perPost || one.perCall - other.perCall).map(({ id, name, perCall, perPost, ...limits }) => ({ id, name, perCall, perPost, callFor: perCall > 0 ? callFor(limits) : null })),
     replyCredits: REPLY_CREDITS,
     monthDays: MONTH_DAYS,
     frequencies: SCHEDULES.map(({ id, label, ms }) => ({ id, label, runs: Math.round((MONTH_DAYS * DAY_MS) / ms) }))
