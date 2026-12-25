@@ -6,12 +6,25 @@ Claude reads each new find on the worker, for each workspace whose search it mat
 
 One row per workspace and find in `find_scores`, deleted with the workspace's find:
 
-- **type**: `request` (someone asks for the work done), `job`, `gig`, `discussion` or `seller`.
-- **intent**: 0 to 100, how likely the writer is to hire for what the search offers.
+- **type**: `request` (someone asks for the work done, or for a product), `job`, `gig`, `discussion` or `seller`.
+- **intent**: 0 to 100, how likely the writer is to hire for the service, or buy the product, the search offers.
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
 
 A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
+
+## A service or a product
+
+`searches.sells` says which a search offers, and picks the instructions Claude gets when it scores the search's finds, drafts its phrases and writes reply ideas to its finds. Both kinds share one text with their own parts filled in (`JUDGED`, `SOUGHT` and `PITCHED` in `src/lib/server/ai`).
+
+| | Service | Product |
+| --- | --- | --- |
+| 70 or more | The writer wants to hire for the work | The writer looks for such a product, wants to replace one, or asks how to solve the problem it solves |
+| 40 to 69 | They may hire, or the work is close | They have the problem but do not ask for a way to solve it, or want to hire a person for it |
+| Drafted phrases | Ways to ask for the work | Ways to ask for the product, and to tell of the problem |
+| Reply idea | Says the seller does this work | Says the seller makes or sells the product |
+
+A search saved before there was a choice sells a service. Once a find's search is deleted, a reply idea to it says neither.
 
 ## What Claude is sent
 
@@ -57,7 +70,7 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product) and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 

@@ -4,7 +4,7 @@ import type { ActionType } from './server/actions.js';
 import type { FindQuery, FindStatus } from './server/finds.js';
 
 /** What each kind of find is called. */
-export const KIND_NAMES: Record<FindType, string> = { request: 'Request for work', job: 'Job', gig: 'Gig', discussion: 'Discussion', seller: 'Someone selling' };
+export const KIND_NAMES: Record<FindType, string> = { request: 'Request', job: 'Job', gig: 'Gig', discussion: 'Discussion', seller: 'Someone selling' };
 
 /** What each status is called. */
 export const STATUS_NAMES: Record<FindStatus, string> = { new: 'New', opened: 'Opened', contacted: 'Contacted', won: 'Won', lost: 'Lost', hidden: 'Hidden' };

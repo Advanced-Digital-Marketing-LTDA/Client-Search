@@ -43,7 +43,7 @@ const contextOf = (overrides: Partial<PreviewContext> = {}, logs = captureLogs()
   now: NOW,
   ...overrides
 });
-const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', offer: 'Custom pools', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
+const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', sells: 'service', offer: 'Custom pools', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
 
 interface Post {
   id: string;
@@ -130,6 +130,13 @@ describe('previewSearch', () => {
     expect(await db.select().from(finds).where(eq(finds.title, `Post ${id}`))).toEqual([]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Search previewed', workspaceId, found: 1, scored: 1 }));
     for (const secret of ['555-0147', `Post ${id}`, 'pplx']) expect(logs.raw()).not.toContain(secret);
+  });
+
+  it('scores by who would buy when the search sells a product', async () => {
+    engines.respond(PERPLEXITY, () => found([{ id: randomWord(), date: '2026-12-21' }]));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
+    await shown(searchFor({ sells: 'product' }));
+    expect(claudeRequest(claude.received().at(-1)!).system).toContain('how likely the writer is to buy');
   });
 
   it('leaves out, logged, only the post Claude refuses to score', async () => {

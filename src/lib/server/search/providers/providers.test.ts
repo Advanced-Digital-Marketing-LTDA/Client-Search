@@ -353,13 +353,13 @@ describe('xAI', () => {
       input: [
         {
           role: 'user',
-          content: 'Find X posts where someone asks for or wants to hire: need a pool builder. Leave out posts that say "for hire" or "my agency". For each post, write one line saying what it asks for, then cite the post.'
+          content: 'Find X posts where someone asks for, wants to buy or wants to hire: need a pool builder. Leave out posts that say "for hire" or "my agency". For each post, write one line saying what it asks for, then cite the post.'
         }
       ],
       tools: [{ type: 'x_search', from_date: '2026-12-18', to_date: '2026-12-22' }]
     });
     expect((bodyOf(xai.request(call(toNow, []), { apiKey: key }, SEARCH_ENDPOINTS)) as { input: { content: string }[] }).input[0]!.content).toBe(
-      'Find X posts where someone asks for or wants to hire: need a pool builder. For each post, write one line saying what it asks for, then cite the post.'
+      'Find X posts where someone asks for, wants to buy or wants to hire: need a pool builder. For each post, write one line saying what it asks for, then cite the post.'
     );
     expect(() => xai.request(call(recency('day')), { apiKey: key }, SEARCH_ENDPOINTS)).toThrow('xAI takes only a date range');
   });
@@ -445,14 +445,14 @@ describe('Gemini', () => {
           role: 'user',
           parts: [
             {
-              text: 'Search Google for public posts where someone asks for or wants to hire: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages whose title says "for hire" or "my agency". Name each post you find in one sentence.'
+              text: 'Search Google for public posts where someone asks for, wants to buy or wants to hire: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages whose title says "for hire" or "my agency". Name each post you find in one sentence.'
             }
           ]
         }
       ],
       tools: [{ google_search: {} }]
     });
-    expect(promptOf(call(toNow, []))).toBe('Search Google for public posts where someone asks for or wants to hire: need a pool builder. Only posts published from 2026-12-17 to 2026-12-22. Name each post you find in one sentence.');
+    expect(promptOf(call(toNow, []))).toBe('Search Google for public posts where someone asks for, wants to buy or wants to hire: need a pool builder. Only posts published from 2026-12-17 to 2026-12-22. Name each post you find in one sentence.');
     expect(() => promptOf(call(recency('day')))).toThrow('Gemini takes only a date range');
   });
 

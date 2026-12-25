@@ -243,7 +243,7 @@ describe('sendAlert', () => {
     const mail = await catcher.waitFor(owner.email);
     expect(mail.subject).toBe('2 new finds: Pools');
     expect(mail.text.match(/^(Best|Second)$/gm)).toEqual(['Best', 'Second']);
-    expect(mail.text).toContain('Score 90 · Request for work · example.com · posted 3 hours ago');
+    expect(mail.text).toContain('Score 90 · Request · example.com · posted 3 hours ago');
     expect(linkIn(mail, '/email-alerts').searchParams.get('token')).toBe(search.emailKey);
     expect(await one(owner)).toMatchObject({ attemptedAt: now, sentAt: now, failedAt: null });
     expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Email alert sent', notificationId: id, searchId: search.id, finds: 2 });

@@ -2,6 +2,7 @@ import { fail, type ActionFailure } from '@sveltejs/kit';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
+import { DEFAULT_OFFER_KIND, OFFER_KINDS, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
 import { SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
@@ -39,11 +40,14 @@ export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHou
 
 const LOOK_BACK_LABELS: Record<LookBack, string> = { '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 
+const OFFER_LABELS: Record<OfferKind, string> = { service: 'A service people hire you for', product: 'A product people buy' };
+
 const PROVIDER_IDS = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
 /** The builder's fields as they are typed: lists of phrases with one on each line. */
 export interface SearchValues {
   name: string;
+  sells: string;
   offer: string;
   phrases: string;
   exclusions: string;
@@ -74,6 +78,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
   const first = providers.find(provider => provider.on);
   return {
     name: '',
+    sells: DEFAULT_OFFER_KIND,
     offer: '',
     phrases: '',
     exclusions: '',
@@ -92,6 +97,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
 /** A saved search as the builder's fields. */
 const savedValues = (search: SavedSearch): SearchValues => ({
   name: search.name,
+  sells: search.sells,
   offer: search.offer ?? '',
   phrases: lines(search.phrases),
   exclusions: lines(search.exclusions),
@@ -166,6 +172,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     clients: clients.map(({ id, name }) => ({ id, name })),
     providers,
     claudeOn: isOn('anthropic'),
+    offerKinds: OFFER_KINDS.map(id => ({ id, label: OFFER_LABELS[id] })),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
@@ -218,6 +225,7 @@ function emailIn(values: Pick<SearchValues, 'emailFrequency' | 'emailHour' | 'em
 const searchForm = z
   .object({
     name: z.string().trim().min(1, 'Name this search.').max(100, atMost(100, 'characters')),
+    sells: z.enum(OFFER_KINDS, 'Pick a service or a product.'),
     offer: z.string().trim().min(1, 'Say what you sell, to whom and where.').max(OFFER_LIMIT, atMost(OFFER_LIMIT, 'characters')),
     phrases: z
       .array(z.string())
@@ -266,7 +274,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), sells: text('sells'), offer: text('offer'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;

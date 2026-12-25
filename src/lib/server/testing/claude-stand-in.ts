@@ -1,3 +1,4 @@
+import { OFFER_KINDS, type OfferKind } from '../../search/offers.js';
 import type { Answer, Received, SearchStandIn } from './search-stand-in.js';
 
 /** The path of Claude's Messages API, below the endpoint. */
@@ -37,4 +38,14 @@ export const PLAIN_SCORE = { type: 'request', intent: 80, summary: 'Wants the wo
 /** Has the stand-in give every post `PLAIN_SCORE` unless a test queued another answer. */
 export function answerScores(standIn: SearchStandIn): void {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
+}
+
+/** What is wrong with the instructions Claude is told for each kind of offer: the rules of its own kind they leave out, and those of the other kind they hold. */
+export async function rulesMistold(toldFor: (sells: OfferKind) => Promise<string>, rules: Record<OfferKind, readonly string[]>): Promise<string[]> {
+  const mistold: string[] = [];
+  for (const sells of OFFER_KINDS) {
+    const told = await toldFor(sells);
+    for (const kind of OFFER_KINDS) mistold.push(...rules[kind].filter(rule => told.includes(rule) !== (kind === sells)).map(rule => `${sells}: ${rule}`));
+  }
+  return mistold;
 }
