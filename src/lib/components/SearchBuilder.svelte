@@ -17,6 +17,7 @@
   // What the server sent back, or the search as it is saved, until the user changes a field.
   const start = $derived(form?.values ?? builder.values);
   let name = $derived(start.name);
+  let sells = $derived(start.sells);
   let offer = $derived(start.offer);
   let phrases = $derived(start.phrases);
   let exclusions = $derived(start.exclusions);
@@ -65,7 +66,7 @@
     return last;
   });
   const expected = $derived.by(() => {
-    if (!shown || !asksTheSame(shown.values, { offer, phrases, exclusions, sites, providers })) return null;
+    if (!shown || !asksTheSame(shown.values, { sells, offer, phrases, exclusions, sites, providers })) return null;
     return expectedFinds({ ...shown.preview, scores: shown.preview.finds.map(find => find.intent) }, Number(minScore));
   });
   /** What one provider takes in a run, or would take if it were picked too. */
@@ -104,8 +105,15 @@
     <legend>1. Describe the offer</legend>
     <label>Search name <input name="name" bind:value={name} maxlength="100" required aria-invalid={errors.name ? 'true' : undefined} aria-describedby={describedBy('name')} /></label>
     {@render errorOf('name')}
+    <div role="radiogroup" aria-label="This search sells" aria-describedby={describedBy('sells')} class="choices">
+      <span class="muted" aria-hidden="true">This search sells</span>
+      {#each builder.offerKinds as kind (kind.id)}
+        <label class="choice"><input type="radio" name="sells" value={kind.id} bind:group={sells} /> {kind.label}</label>
+      {/each}
+    </div>
+    {@render errorOf('sells')}
     <label>What you sell, to whom and where <textarea name="offer" rows="3" bind:value={offer} maxlength={builder.offerLimit} required aria-invalid={errors.offer ? 'true' : undefined} aria-describedby={describedBy('offer', 'offer-hint')}></textarea></label>
-    <p class="muted" id="offer-hint">One offer for each search works best. Name the city or region, or say “remote”.</p>
+    <p class="muted" id="offer-hint">{sells === 'product' ? 'One product for each search works best. Say what problem it solves, for whom, and its price.' : 'One offer for each search works best. Name the city or region, or say “remote”.'}</p>
     {@render errorOf('offer')}
   </fieldset>
 
@@ -125,8 +133,9 @@
     {@render errorOf('exclusions')}
   </fieldset>
 
-  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites')}>
+  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
+    {#if sells === 'product'}<p class="muted" id="sites-hint">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
     {#each builder.siteGroups as group (group.name)}
       <div role="group" aria-label={group.name} class="choices">
         <span class="muted" aria-hidden="true">{group.name}</span>
@@ -158,7 +167,7 @@
     </label>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
-    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to hire for your offer.</p>
+    <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}.</p>
     {@render errorOf('minScore')}
   </fieldset>
 

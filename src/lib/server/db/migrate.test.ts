@@ -49,6 +49,25 @@ describe('runMigrations', () => {
     }
   });
 
+  it('has every search saved before the choice sell a service, and refuses one that does not say', async () => {
+    const { migrationUrl, drop } = await emptyDatabase();
+    const { logger } = captureLogs('migrate');
+    try {
+      await runMigrations(migrationUrl, logger, copyWith(journal.entries.filter(({ idx }) => idx < 41), {}));
+      await withClient(migrationUrl, logger, async client => {
+        await client.query("insert into workspaces (id, name) values ('5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a11', 'Pools')");
+        await client.query("insert into searches (workspace_id, name, phrases, exclusions, routes, look_back, frequency) values ('5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a11', 'Pools', '{need a pool}', '{}', '[]', '24h', '1h')");
+      });
+      await runMigrations(migrationUrl, logger, 'drizzle');
+      await withClient(migrationUrl, logger, async client => {
+        expect((await client.query('select sells from searches')).rows).toEqual([{ sells: 'service' }]);
+        await expect(client.query('update searches set sells = null')).rejects.toMatchObject({ code: '23502', column: 'sells' });
+      });
+    } finally {
+      await drop();
+    }
+  });
+
   it('gives up, saying why, when another process keeps the migrations to itself', async () => {
     const { migrationUrl, drop } = await emptyDatabase();
     try {

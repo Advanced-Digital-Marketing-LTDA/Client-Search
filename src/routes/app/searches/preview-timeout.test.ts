@@ -21,7 +21,7 @@ it('says what to do when a preview takes too long, and leaves the free one', asy
   engines.respond('/perplexity/search', () => ({ body: { results: [] }, delayMs: 5_000 }));
   const user = await createUser(app.connection.db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
   const token = await tokenFor(app.connection, user);
-  const form = { name: 'Pools', offer: 'Custom pools', phrases: 'need a pool', exclusions: '', sites: 'reddit', providers: 'perplexity', lookBack: '3d', frequency: '1d', minScore: '70', examples: '[]' };
+  const form = { name: 'Pools', sells: 'service', offer: 'Custom pools', phrases: 'need a pool', exclusions: '', sites: 'reddit', providers: 'perplexity', lookBack: '3d', frequency: '1d', minScore: '70', examples: '[]' };
   const event = await webEvent(app.connection, '/app/searches/new', { method: 'POST', token, form });
   expect(await outcomeOf(() => actions.preview!(event as never))).toMatchObject({ failure: { status: 503, data: { errors: { preview: 'The preview took too long. Try fewer phrases or search engines.' }, values: { phrases: 'need a pool' } } } });
   const reload = await webEvent(app.connection, '/app/searches/new', { token });

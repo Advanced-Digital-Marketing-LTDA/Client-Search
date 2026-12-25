@@ -11,6 +11,7 @@ import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
+import { OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
 import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
@@ -27,8 +28,8 @@ const route = z
 
 /** The longest offer a search may give, in characters. */
 export const OFFER_LIMIT = 500;
-/** What a search is for, as its user writes it. */
-export const offer = z.string().trim().min(1).max(OFFER_LIMIT);
+/** What a search is for, as its user writes it, and whether that is a service or a product. */
+export const soldOffer = z.object({ sells: z.enum(OFFER_KINDS), offer: z.string().trim().min(1).max(OFFER_LIMIT) });
 /** The most buyer phrases a search may have. */
 export const MOST_PHRASES = 20;
 // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
@@ -38,7 +39,7 @@ export const buyerPhrase = queryFields.text.refine(holdsWord, { message: 'must h
 export const newSearch = z
   .object({
     name: z.string().trim().min(1).max(100),
-    offer,
+    ...soldOffer.shape,
     phrases: z.array(buyerPhrase).min(1).max(MOST_PHRASES),
     exclusions: queryFields.exclusions,
     routes: z.array(route).min(1).max(10),

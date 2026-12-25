@@ -13,7 +13,8 @@ import { creditBalance } from './billing/credits.js';
 import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from './testing/claude-stand-in.js';
+import type { OfferKind } from '../search/offers.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesMistold } from './testing/claude-stand-in.js';
 import { connectionCutAfter } from './testing/cut-connection.js';
 import { appConnection } from './testing/database.js';
 import { NO_EMAILS } from './testing/alerts.js';
@@ -38,13 +39,14 @@ const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings =
 const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
+const POOLS = { offer: 'Custom pools', sells: 'service' } as const;
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */
-async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string } = {}) {
+async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string; sells?: OfferKind } = {}) {
   const workspaceId = given.workspaceId ?? (await newWorkspace(db)).id;
   if (credits > 0) await db.insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
+  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', sells: given.sells, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
   const findId = given.findId ?? (await newFind(db)).id;
   await db.insert(workspaceFinds).values({ workspaceId, findId, searchId: search!.id });
   await db.insert(findScores).values({ workspaceId, findId, type: 'request', intent: 90, summary: 'Wants a pool, call 512-555-0147.', location: 'Austin, Texas', budget: '$50,000', scoredAt: NOW });
@@ -103,6 +105,22 @@ describe('replyIdea', () => {
     expect(claudeRequest(claude.received().at(-1)!).input).toMatchObject({ title: 'Need a pool, ask for [name]', location: 'The work is in Austin, Texas, call [phone]', budget: '$50,000, quotes to [email]' });
   });
 
+  it('writes for a product or a service, as the search that found the post sells', async () => {
+    const toldFor = async (sells: OfferKind) => {
+      const { workspaceId, findId } = await scoredFind(5, { sells });
+      answerReply();
+      await replyIdea(contextOf(), workspaceId, findId);
+      const { system, input } = claudeRequest(claude.received().at(-1)!);
+      return { system, location: input.location };
+    };
+    const rules = {
+      product: ['someone who sells a product.', 'what would solve it', 'the seller makes or sells a product for this', 'which part of the work the product does', 'features the offer does not name'],
+      service: ['someone who sells a service.', 'decides the work', 'the seller does this work', 'offer to show past work', 'a short answer to the listing', 'past clients']
+    };
+    expect(await rulesMistold(async sells => (await toldFor(sells)).system, rules)).toEqual([]);
+    expect([(await toldFor('product')).location, (await toldFor('service')).location]).toEqual(['The writer is in Austin, Texas', 'The work is in Austin, Texas']);
+  });
+
   it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {
     const [mine, other] = [await scoredFind(), await scoredFind()];
     const business = { industry: 'Pools', services: 'Gunite pools, call 512-555-0147', rates: '$150 an hour', area: 'Austin', portfolio: ['https://pools.example/work'] };
@@ -131,7 +149,7 @@ describe('replyIdea', () => {
       answerReply();
       await replyIdea(contextOf({ keys: keysOf(mode) }), id, findId);
       claude.answer(MESSAGES_PATH, claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `need pool ${String.fromCharCode(97 + n)}`), exclusions: ['for hire'] }));
-      await draftFor(contextOf({ keys: keysOf(mode) }), id, 'Custom pools');
+      await draftFor(contextOf({ keys: keysOf(mode) }), id, POOLS);
       return claude.received().slice(before).map(call => [claudeRequest(call).model, claudeRequest(call).output_config.effort]);
     };
     const [standard, chosen] = [['claude-sonnet-5-6', 'low'], ['claude-opus-5-6', 'high']];
@@ -423,7 +441,10 @@ describe('replyIdea', () => {
     await db.delete(searches).where(eq(searches.id, searchId));
     answerReply();
     expect(await replyIdea(contextOf(), workspaceId, findId)).toEqual({ text: REPLY });
-    expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ offer: null, business: null });
+    const asked = claudeRequest(claude.received().at(-1)!);
+    expect(asked.context).toEqual({ offer: null, business: null });
+    // What it sold went with it.
+    expect(asked.system).toContain('someone who sells services or products');
     await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await creditBalance(db, workspaceId)).toBe(4);
@@ -460,18 +481,25 @@ describe('draftFor', () => {
   it('drafts a search on the workspace’s key, for no credits', async () => {
     const { workspaceId } = await scoredFind(0);
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    expect(await draftFor(contextOf(), workspaceId, ' Custom pools ')).toEqual(drafted);
+    expect(await draftFor(contextOf(), workspaceId, { ...POOLS, offer: ' Custom pools ' })).toEqual(drafted);
     const call = claude.received().at(-1)!;
     expect(call.headers.authorization).toBe('Bearer claude-app');
     expect(claudeRequest(call).input).toEqual({ offer: 'Custom pools' });
     expect(await creditBalance(db, workspaceId)).toBe(0);
   });
 
+  it('drafts for a product when that is what the search sells', async () => {
+    const { workspaceId } = await scoredFind(0);
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    await draftFor(contextOf(), workspaceId, { ...POOLS, sells: 'product' });
+    expect(claudeRequest(claude.received().at(-1)!).system).toContain('someone who sells a product');
+  });
+
   it('drafts by the workspace’s business', async () => {
     const { workspaceId } = await scoredFind(0);
     await saveBusiness(db, captureLogs().logger, workspaceId, { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, NOW);
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    await draftFor(contextOf(), workspaceId, 'Custom pools');
+    await draftFor(contextOf(), workspaceId, POOLS);
     expect(claudeRequest(claude.received().at(-1)!).context).toEqual({ business: { industry: 'Pools', services: 'Gunite pools', area: 'Austin' }, tried: null });
   });
 
@@ -480,7 +508,7 @@ describe('draftFor', () => {
     const before = claude.received().length;
     for (const offer of [' ', 'a'.repeat(OFFER_LIMIT + 1)]) {
       const logs = captureLogs();
-      await expect(draftFor(contextOf({}, logs), workspaceId, offer)).rejects.toThrow('refused');
+      await expect(draftFor(contextOf({}, logs), workspaceId, { ...POOLS, offer })).rejects.toThrow('refused');
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not drafted: its offer is not valid', workspaceId }));
     }
     expect(claude.received()).toHaveLength(before);
@@ -488,12 +516,12 @@ describe('draftFor', () => {
 
   it('says why there is no draft, and fails, logged, when Claude is down', async () => {
     const { workspaceId } = await scoredFind();
-    expect(await draftFor(contextOf({ keys: keysOf('self-hosted') }), workspaceId, 'Custom pools')).toBe('no-key');
+    expect(await draftFor(contextOf({ keys: keysOf('self-hosted') }), workspaceId, POOLS)).toBe('no-key');
     claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
-    expect(await draftFor(contextOf(), workspaceId, 'Custom pools')).toBe('declined');
+    expect(await draftFor(contextOf(), workspaceId, POOLS)).toBe('declined');
     claude.answer(MESSAGES_PATH, down);
     const logs = captureLogs();
-    await expect(draftFor(contextOf({}, logs), workspaceId, 'Custom pools')).rejects.toBeInstanceOf(ClaudeUnavailable);
+    await expect(draftFor(contextOf({}, logs), workspaceId, POOLS)).rejects.toBeInstanceOf(ClaudeUnavailable);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search not drafted', workspaceId, err: expect.anything() }));
   });
 });

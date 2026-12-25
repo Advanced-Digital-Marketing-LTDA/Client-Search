@@ -59,7 +59,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', sells: 'service', offer: 'Custom pools in Austin', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -123,7 +123,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 2, perPost: 0, sitesPerCall: 1 });
     // Two phrases in one call each, once an hour, for the one search that is not paused.
@@ -191,6 +191,19 @@ describe('drafting phrases', () => {
     expect(await draft(user, values)).toEqual({ data: { drafted: true, values: { ...values, phrases: drafted.phrases.join('\n'), exclusions: 'for hire\nmy services' } } });
     expect(claudeRequest(claude.received().at(-1)!).input).toEqual({ offer: 'Custom pools in Austin' });
     expect(await storedSearches(user)).toEqual([]);
+  });
+
+  it('drafts for what the search sells, and asks Claude for nothing when that is neither a product nor a service', async () => {
+    const user = await newUser();
+    claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
+    expect(await draft(user, fields({ sells: 'product' }))).toMatchObject({ data: { drafted: true, values: { sells: 'product' } } });
+    expect(claude.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringContaining('someone who sells a product')]);
+    const before = claude.received().length;
+    const neither = fields({ sells: 'both' });
+    expect(await draft(user, neither)).toEqual(refusedDraft(400, 'Pick a service or a product.', neither, 'sells'));
+    const unsaid = fields({ sells: 'both', offer: ' ', name: '' });
+    expect(await draft(user, unsaid)).toEqual({ failure: { status: 400, data: { errors: { sells: 'Pick a service or a product.', offer: 'Say what you sell, to whom and where.' }, values: unsaid } } });
+    expect(claude.received()).toHaveLength(before);
   });
 
   it('asks Claude for nothing without an offer or a key', async () => {
@@ -319,9 +332,9 @@ describe('editing a search', () => {
     const values = fields({ sites: ['reddit', 'x'], providers: ['perplexity', 'xai'], examples: JSON.stringify([{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }]) });
     const row = await saved(user, values);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(values);
-    const changed = fields({ name: 'Spas', offer: 'Hot tubs', minScore: '55', exclusions: '' });
+    const changed = fields({ name: 'Spas', sells: 'product', offer: 'Hot tubs', minScore: '55', exclusions: '' });
     expect(await ask(editActions.save, user, { id: row.id, form: pairs(changed) })).toEqual(TO_LIST);
-    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, name: 'Spas', offer: 'Hot tubs', minScore: 55, exclusions: [] })]);
+    expect(await storedSearches(user)).toEqual([expect.objectContaining({ id: row.id, name: 'Spas', sells: 'product', offer: 'Hot tubs', minScore: 55, exclusions: [] })]);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toEqual(changed);
   });
 

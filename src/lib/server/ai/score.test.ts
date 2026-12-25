@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesMistold } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { claudeClient, ClaudeDeclined } from './claude.js';
 import { STANDARD_MODELS } from './models.js';
+import type { OfferKind } from '../../search/offers.js';
 import { scorePost, sharedBrief, type PostText, type ScoringBrief } from './score.js';
 
 let standIn: SearchStandIn;
@@ -14,6 +15,7 @@ afterAll(() => standIn.close());
 
 const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 const brief: ScoringBrief = {
+  sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
   business: { industry: 'Pools', services: 'Gunite pools. Regards, John Smith', rates: '$150 an hour, call 512-555-0147', area: 'Austin', portfolio: ['https://pools.example/work'] },
   phrases: ['need a pool builder'],
@@ -23,10 +25,10 @@ const brief: ScoringBrief = {
   ]
 };
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
-const scored = (output: unknown, tries = 1) => {
+const scored = (output: unknown, tries = 1, asked = brief) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
   const { logger } = captureLogs();
-  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(brief), post);
+  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
 };
 
 describe('scorePost', () => {
@@ -44,6 +46,18 @@ describe('scorePost', () => {
       ]
     });
     expect(asked.input).toEqual({ title: 'Contact [name] about a pool', text: 'Email [email] or [username]. Budget $50,000 in Austin, Texas' });
+  });
+
+  it('judges a post by who would buy a product or hire for a service, as the search says', async () => {
+    const toldFor = async (sells: OfferKind) => {
+      await scored(good, 1, { ...brief, sells });
+      return claudeRequest(standIn.received().at(-1)!).system;
+    };
+    const rules = {
+      product: ['how likely the writer is to buy', '"request" when the writer asks for a product', 'the writer is not looking for a product', '70 or more only when the writer looks for such a product', 'under 10 for people who sell or promote something themselves', 'needs what the offer says it does not do or serve', 'location: where the writer is'],
+      service: ['how likely the writer is to hire', '"request" when the writer asks for someone to do the work', 'the writer is not looking to hire', '70 or more only when the writer wants to hire', 'under 10 for sellers and people looking for work', 'names a place the seller cannot serve', 'location: where the work is']
+    };
+    expect(await rulesMistold(toldFor, rules)).toEqual([]);
   });
 
   it('takes the ends of the scale and a post that gives no place or budget', async () => {

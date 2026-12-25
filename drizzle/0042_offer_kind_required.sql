@@ -1,0 +1,1 @@
+ALTER TABLE "searches" ALTER COLUMN "sells" SET NOT NULL;

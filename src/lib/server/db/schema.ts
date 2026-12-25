@@ -4,6 +4,7 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { ClaudeModels } from '../ai/models.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
+import { DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
@@ -156,7 +157,7 @@ export const findScores = pgTable(
     workspaceId: uuid('workspace_id').notNull(),
     findId: uuid('find_id').notNull(),
     type: findType('type').notNull(),
-    /** How likely the writer is to hire for the search's offer, from 0 to 100. */
+    /** How likely the writer is to hire for or buy what the search offers, from 0 to 100. */
     intent: integer('intent').notNull(),
     summary: text('summary').notNull(),
     location: text('location'),
@@ -575,6 +576,7 @@ export const providerKeys = pgTable(
   table => [primaryKey({ columns: [table.workspaceId, table.provider] })]
 );
 
+export const offerKind = pgEnum('offer_kind', OFFER_KINDS);
 export const lookBack = pgEnum('look_back', LOOK_BACKS);
 export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
@@ -717,6 +719,8 @@ export const searches = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
+    /** Whether it sells a service or a product, which decides how its phrases are drafted and its finds scored and replied to. */
+    sells: offerKind('sells').notNull().default(DEFAULT_OFFER_KIND),
     /** What the search is for, in the user's words: what they sell, to whom and where. Null for a search saved before searches had one. */
     offer: text('offer'),
     phrases: text('phrases').array().notNull(),
