@@ -102,6 +102,11 @@ describe('askClaude', () => {
     expect(logs.lines().filter(line => line.msg === 'Claude turned a request down')).toEqual(kind === ClaudeDeclined ? [expect.objectContaining({ level: 50, task: 'mood reading', status })] : []);
   });
 
+  it('does not blame the model for a 404 that is not Claude’s own', async () => {
+    standIn.answer(MESSAGES_PATH, busy(404, 'some_error'));
+    await expect(ask().done).rejects.toMatchObject({ constructor: ClaudeUnavailable });
+  });
+
   it('names the model a key’s account does not have, at once', async () => {
     standIn.answer(MESSAGES_PATH, busy(404, 'not_found_error'));
     const { done, sent, logs } = ask(undefined, undefined, undefined, { model: 'claude-fable-5-2', effort: 'high' });

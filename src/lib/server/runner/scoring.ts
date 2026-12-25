@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeTooSlow, type Claude } from '../ai/claude.js';
+import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeModelRefused, ClaudeTooSlow, type Claude } from '../ai/claude.js';
 import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
 import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
@@ -43,6 +43,8 @@ export interface Scored extends Given {
   skipped: number;
   /** Workspaces left out because Claude turned down their own key, each logged. */
   turnedDown: string[];
+  /** Workspaces left out because their own Claude account does not have the model picked, each logged. */
+  noModel: string[];
   /** Workspaces left out because Claude takes no more calls on their own key for now, each logged. */
   limited: string[];
   /** Workspaces left out because Claude takes too long with the model picked for their own key, each logged. */
@@ -168,10 +170,11 @@ async function toScore(db: Database, found: readonly FoundPost[], recipients: re
   return { posts: posts.size, expired: expired.length, repeated: each.length - tasks.length, tasks };
 }
 
-/** Why a workspace is left out: Claude turned its own key down, takes no more calls on it for now, or is too slow with the model picked for it. */
-type KeyFault = 'turnedDown' | 'limited' | 'tooSlow';
+/** Why a workspace is left out: Claude turned its own key down, has no such model as the one picked for it, takes no more calls on it for now, or is too slow with the model picked for it. */
+type KeyFault = 'turnedDown' | 'noModel' | 'limited' | 'tooSlow';
 const LEFT_OUT: Record<KeyFault, string> = {
   turnedDown: 'Workspace left out: Claude turned down its own key',
+  noModel: 'Workspace left out: its Claude account does not have its picked model',
   limited: 'Workspace left out: Claude limits its own key',
   tooSlow: 'Workspace left out: Claude takes too long with its picked model'
 };
@@ -179,6 +182,7 @@ const LEFT_OUT: Record<KeyFault, string> = {
 /** What is wrong with a workspace's own key, or the model picked for it, when Claude did not work on it, or null when the failure is not that. */
 function keyFault(err: unknown): KeyFault | null {
   if (err instanceof ClaudeKeyRefused) return 'turnedDown';
+  if (err instanceof ClaudeModelRefused) return 'noModel';
   if (err instanceof ClaudeTooSlow) return 'tooSlow';
   return err instanceof ClaudeLimited ? 'limited' : null;
 }
@@ -220,7 +224,7 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
  * Has Claude score each post for each workspace that does not have it yet, by that workspace's search and on the key
  * its plan uses, and hands the scored finds to the context's `store` a group at a time, so what was scored before a failure is kept
  * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a
- * workspace whose own key Claude turns down or limits, or is too slow on, so it never holds up the others. When Claude is down, or limits
+ * workspace whose own key Claude turns down or limits, or whose picked model is too slow or not on its account, so it never holds up the others. When Claude is down, or limits
  * or turns down the app's key, it throws, so the caller tries again.
  */
 export async function scoreFound(db: Database, context: ScoringContext, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<Scored> {
@@ -246,7 +250,7 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   }
   const leftOutFor = (fault: KeyFault) => [...scoring.leftOut].filter(([, why]) => why === fault).map(([workspaceId]) => workspaceId);
   const { scored, declined, skipped } = scoring.counts;
-  const result: Scored = { ...given, repeated, declined, skipped, turnedDown: leftOutFor('turnedDown'), limited: leftOutFor('limited'), tooSlow: leftOutFor('tooSlow') };
-  logger.debug({ posts, scored, ...result, turnedDown: result.turnedDown.length, limited: result.limited.length, tooSlow: result.tooSlow.length }, 'Finds scored');
+  const result: Scored = { ...given, repeated, declined, skipped, turnedDown: leftOutFor('turnedDown'), noModel: leftOutFor('noModel'), limited: leftOutFor('limited'), tooSlow: leftOutFor('tooSlow') };
+  logger.debug({ posts, scored, ...result, turnedDown: result.turnedDown.length, noModel: result.noModel.length, limited: result.limited.length, tooSlow: result.tooSlow.length }, 'Finds scored');
   return result;
 }

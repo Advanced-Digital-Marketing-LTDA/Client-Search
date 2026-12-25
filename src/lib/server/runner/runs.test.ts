@@ -1521,7 +1521,10 @@ describe('scoring in runs', () => {
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls: 1, credits: 0 }]);
   });
 
-  it('fails a run when Claude turns down the key of everyone it is for, so its span is searched again', async () => {
+  it.each([
+    ['turns down the key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }],
+    ['has no such model for the account', { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } }]
+  ])('fails a run when Claude %s of everyone it is for, so its span is searched again', async (_what, answer) => {
     const saved = nextNow();
     const workspaceId = await newWorkspace(saved);
     await saveOwnKey(workspaceId);
@@ -1533,8 +1536,8 @@ describe('scoring in runs', () => {
     const [run] = await runsOf(query!.id);
     const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
     standIn.answer(pathOf('perplexity'), perplexityAnswer(url));
-    claude.answer(MESSAGES_PATH, { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } });
-    await expect(runOnce(runnerOf('hosted'), run!.id, due)).rejects.toThrow('Claude turned down the key of every workspace the run is for');
+    claude.answer(MESSAGES_PATH, answer);
+    await expect(runOnce(runnerOf('hosted'), run!.id, due)).rejects.toThrow('Claude turned down the key or the picked model of every workspace the run is for');
     expect(await findsOf(workspaceId)).toEqual([]);
     expect((await db.select().from(queries).where(eq(queries.id, query!.id)))[0]!.coveredUntil).toEqual(saved);
     standIn.answer(pathOf('perplexity'), perplexityAnswer(url));

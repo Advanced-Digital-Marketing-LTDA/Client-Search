@@ -207,13 +207,18 @@ describe('Claude’s models, on the provider keys page', () => {
     const tried = claude.received().slice(before);
     expect(tried.map(call => claudeRequest(call).model)).toEqual([typed.writingModel, typed.readingModel]);
     expect(tried.map(call => call.headers.authorization)).toEqual(Array(2).fill(`Bearer claude-${user.id}`));
-    // A model picked for both is tried once.
-    const once = claude.received().length;
-    await save(user, { ...typed, writingModel: typed.readingModel });
-    expect(claude.received()).toHaveLength(once + 1);
+    expect(tried.map(call => claudeRequest(call).output_config.effort)).toEqual([typed.writingEffort, typed.readingEffort]);
+    // The same pick for both is tried once, and one model at two efforts at each.
+    const triesOf = async (form: typeof typed) => {
+      const start = claude.received().length;
+      await save(user, form);
+      return claude.received().slice(start).map(call => claudeRequest(call).output_config.effort);
+    };
+    expect(await triesOf({ ...typed, writingModel: typed.readingModel, writingEffort: typed.readingEffort })).toEqual(['medium']);
+    expect(await triesOf({ ...typed, writingModel: typed.readingModel })).toEqual(['high', 'medium']);
   });
 
-  const refusing = (status: number) => ({ status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'some_error', message: 'No' } } });
+  const refusing = (status: number) => ({ status, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: status === 404 ? 'not_found_error' : 'some_error', message: 'No' } } });
   it.each([
     ['whose account has no such model', 404, 400, { writingModel: 'Claude Haiku 5.5 did not answer on your Claude key. Pick another model.' }],
     ['that may not be used with it', 400, 400, { writingModel: 'Claude Haiku 5.5 did not answer on your Claude key. Pick another model.' }],

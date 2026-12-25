@@ -52,6 +52,7 @@ const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) 
 const callsOn = (recipient: Recipient, before: number) => claude.received().slice(before).filter(request => keyOf(request) === recipient.claudeKey).length;
 const keyOf = (request: Received) => String(request.headers.authorization).replace('Bearer ', '');
 const refusedKey = { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } };
+const noModel = { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } };
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const limitedKey = { ...down, status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
 const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind => {
@@ -116,7 +117,7 @@ describe('scoreFound', () => {
 
   it.each([
     ['turns down', refusedKey, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
-    ['has no picked model for', { ...refusedKey, status: 404 }, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
+    ['has no picked model for', noModel, 'noModel', 'Workspace left out: its Claude account does not have its picked model'],
     ['limits', limitedKey, 'limited', 'Workspace left out: Claude limits its own key']
   ] as const)('leaves out of a shared search a workspace whose own key Claude %s, logged once, and scores for the rest', async (_what, answer, reason, message) => {
     const [refused, fine] = [await newRecipient({ ownClaudeKey: true }), await newRecipient()];
@@ -125,7 +126,7 @@ describe('scoreFound', () => {
     const before = claude.received().length;
     const { done, logs } = run(posts, [refused, fine]);
     const scored = await done;
-    expect(scored).toMatchObject({ turnedDown: [], limited: [], [reason]: [refused.workspaceId], skipped: posts.length });
+    expect(scored).toMatchObject({ turnedDown: [], noModel: [], limited: [], tooSlow: [], [reason]: [refused.workspaceId], skipped: posts.length });
     expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual(posts.map(() => [fine.workspaceId]));
     expect(logs.lines().filter(line => line.msg === message)).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
     // Once a key is turned down, no further call is made on it.

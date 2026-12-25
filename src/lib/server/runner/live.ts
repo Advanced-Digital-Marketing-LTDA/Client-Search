@@ -4,7 +4,7 @@ import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
 import { queries, searches, searchQueries, streamCursors } from '../db/schema.js';
 import type { KeySettings } from '../providers/keys.js';
-import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
+import { ClaudeKeyRefused, ClaudeModelRefused, ClaudeUnavailable } from '../ai/claude.js';
 import { blueskyFind, JetstreamStopped, listenToJetstream, waitFor, type BlueskyPost } from '../sources/jetstream.js';
 import { LIVE_SOURCE } from './plan.js';
 import { deliver, recipientsOf } from './runs.js';
@@ -244,7 +244,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
         logger.warn({ err, seq: first.post.seq }, 'Bluesky listener stopped while it gave out a post, which it reads again when it next starts');
         return failures;
       }
-      const claudeAway = err instanceof ClaudeUnavailable || err instanceof ClaudeKeyRefused;
+      const claudeAway = [ClaudeUnavailable, ClaudeKeyRefused, ClaudeModelRefused].some(kind => err instanceof kind);
       const inARow = claudeAway ? failures : failures + 1;
       if (inARow < settings.giveUpAfter) {
         logger.error({ err, seq: first.post.seq, waiting: waiting.length, failures: inARow, restartMs: settings.restartMs }, 'Bluesky post not given out; it is tried again after a wait');

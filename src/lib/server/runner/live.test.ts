@@ -267,7 +267,8 @@ describe('listenToBluesky', () => {
 
   it.each([
     ['is down', { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }],
-    ['turns down the app’s key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }]
+    ['turns down the app’s key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }],
+    ['has no such model for the app’s key', { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'model: claude-haiku-5-5' } } }]
   ])('keeps a post waiting while Claude %s, however long, its place before it, and gives it with its score once Claude answers', async (_what, away) => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();

@@ -26,7 +26,7 @@ A workspace on its own Claude key picks a model and an effort (low, medium or hi
 - **Reading posts**: scoring finds and previews, and picking [ordinary posts](COMMUNITIES.md#ordinary-posts). Claude Haiku 5.5 at low effort until its owner picks.
 - **Writing**: drafting searches and writing reply ideas. Claude Sonnet 5.6 at low effort until its owner picks.
 
-A pick counts from the next call on, and from the next run for finds. The app's own key always uses these two, so a hosted plan has nothing to pick. A higher effort gets more room to think, on top of what the task's answer may take. Saving tries each model once on the workspace's key, so one its account does not have is refused then. The API's `xhigh` and `max` are not offered, since they can take longer than the minute a call has.
+A pick counts from the next call on, and from the next run for finds. The app's own key always uses these two, so a hosted plan has nothing to pick. A higher effort gets more room to think, on top of what the task's answer may take. Saving tries each pick once on the workspace's key, with one short call at its effort, so a model its account does not have is refused then. The API's `xhigh` and `max` are not offered, since they can take longer than the minute a call has.
 
 ## Business profile
 
@@ -47,13 +47,13 @@ Where the profile and a search's offer differ, Claude is told to go by the offer
 | Claude is down (5xx) or cannot be reached, or limits the app's key (429) | The call is sent 4 more times (2 at medium or high effort) after growing waits, each logged at `warn`. Then the run's attempt fails, takes no credits, and the queue tries it again. On Bluesky the post waits, with those after it, until Claude answers. |
 | Claude turns down the app's key (401, 402 or 403) | The same, without sending the call again. |
 | Claude turns down a workspace's own key | That workspace is left out, logged at `error` as `Workspace left out: Claude turned down its own key`. When that leaves a run with nobody, the run fails, so its span is searched again. |
-| A workspace's own account no longer has the model it picked (404) | As when its key is turned down. |
+| A workspace's own account does not have the model it picked (404) | As when its key is turned down, but logged as `Workspace left out: its Claude account does not have its picked model`. |
 | Claude takes over a minute to answer | The call is sent again as above. On the app's key it then counts as Claude being down. On a workspace's own key it goes as when Claude limits that key, but is logged as `Workspace left out: Claude takes too long with its picked model`, since a lighter model or effort may work. |
 | Claude limits a workspace's own key (429) | The call is sent 4 more times as above, then that workspace is left out, logged at `error` as `Workspace left out: Claude limits its own key`, and the others get their finds. The run's attempt then fails, so the queue tries it again for the rest; its last attempt finishes without that workspace, or fails when that leaves nobody. On Bluesky the post is tried again for it every 30 seconds, behind the others, and after 5 tries is left out for it, logged at `error` as `Bluesky posts left out for the workspaces Claude limits or is too slow for`. |
 | Claude refuses a post, turns the request down (400, 413 or 422), or gives no usable answer in 3 tries | That find is left out for that workspace, logged at `warn` as `Find left out: Claude could not score it`; a request turned down is also logged at `error`. A run whose every new find was left out this way takes no credits. |
 | A workspace has no Claude key, or one that cannot be read | It is left out of the run before any provider is called, logged at `warn` or `error` as `Run left out a workspace`. |
 
-A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:`, `Claude limits the key of:` or `Claude takes too long for:` with the workspaces.
+A run that left finds or workspaces out still finishes, and says so in its `error`: `Left unscored:` with how many, and `Claude turned down the key of:`, `No picked model on the Claude account of:`, `Claude limits the key of:` or `Claude takes too long for:` with the workspaces.
 
 ## Drafting a search
 

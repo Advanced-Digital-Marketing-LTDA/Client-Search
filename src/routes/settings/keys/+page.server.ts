@@ -84,7 +84,15 @@ async function target(event: Event) {
   return { ok: true as const, provider, workspace, values };
 }
 
-/** Tries each model picked on the workspace's key, and returns the failure to show for the first it does not take, or null. */
+/** The picks to try, each with the field it was made in; the same pick for both kinds of work is one. */
+function picksOf({ readingModel, readingEffort, writingModel, writingEffort }: z.infer<typeof modelsForm>) {
+  const reading = { field: 'readingModel', model: readingModel, effort: readingEffort } as const;
+  const writing = { field: 'writingModel', model: writingModel, effort: writingEffort } as const;
+  const same = readingModel === writingModel && readingEffort === writingEffort;
+  return same ? [reading] : [writing, reading];
+}
+
+/** Tries each model picked, at its effort, on the workspace's key, and returns the failure to show for the first it does not take, or null. */
 async function tryPicked(event: Event, workspace: OwnedWorkspace, picked: z.infer<typeof modelsForm>) {
   const context = { workspaceId: workspace.id };
   const asking = assistantContext(event);
@@ -92,11 +100,9 @@ async function tryPicked(event: Event, workspace: OwnedWorkspace, picked: z.infe
     const claude = await claudeOf(asking, workspace.id);
     if (claude === null) return refused(event, 'no Claude key', context, formError(409, missingKeys(workspace, ['Claude']), picked));
     const { client } = claude.reading;
-    // A model picked for both is tried once.
-    const fields = new Map([[picked.writingModel, 'writingModel'], [picked.readingModel, 'readingModel']] as const);
-    for (const [model, field] of fields) {
-      if (await inTime(asking, signal => takesModel({ client, model, effort: 'low' }, event.locals.log, signal))) continue;
-      return refused(event, 'the key does not take the model', { ...context, model }, fieldError(400, field, `${modelName(model)} did not answer on your Claude key. Pick another model.`, picked));
+    for (const { field, model, effort } of picksOf(picked)) {
+      if (await inTime(asking, signal => takesModel({ client, model, effort }, event.locals.log, signal))) continue;
+      return refused(event, 'the key does not take the model', { ...context, model, effort }, fieldError(400, field, `${modelName(model)} did not answer on your Claude key. Pick another model.`, picked));
     }
     return null;
   } catch (err) {

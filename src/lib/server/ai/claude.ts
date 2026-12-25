@@ -27,7 +27,7 @@ export class ClaudeKeyRefused extends Error {}
 export class ClaudeTooSlow extends ClaudeUnavailable {}
 
 /** The key's account has no such model: no task works on it with this model. */
-export class ClaudeModelRefused extends ClaudeKeyRefused {}
+export class ClaudeModelRefused extends Error {}
 
 /** Claude did not do this one task: it refused it, turned the request down or gave no usable answer. Asking again would not help. */
 export class ClaudeDeclined extends Error {}
@@ -166,9 +166,10 @@ function failureOf(logger: Logger, asked: Asked, err: unknown, signal: AbortSign
 function kindOf(err: APIError, { model }: Asked): Error {
   if (err instanceof APIConnectionTimeoutError) return new ClaudeTooSlow('Claude took too long to answer', { cause: err });
   if (err instanceof APIConnectionError) return new ClaudeUnavailable('Claude could not be reached', { cause: err });
-  const { status } = err;
+  const { status, type } = err;
   const said = `Claude answered ${status}`;
-  if (status === 404) return new ClaudeModelRefused(`${said}: the key’s account has no ${model}`, { cause: err });
+  // A 404 of another type is not Claude's own, such as a proxy's.
+  if (type === 'not_found_error') return new ClaudeModelRefused(`${said}: the key’s account has no ${model}`, { cause: err });
   if (KEY_REFUSED.has(status)) return new ClaudeKeyRefused(said, { cause: err });
   if (status === 429) return new ClaudeLimited(said, { cause: err });
   // Claude read the request and would not take it, so asking again would not help.
