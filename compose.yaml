@@ -36,6 +36,8 @@ services:
     healthcheck:
       disable: true
     environment:
+      # Named here because Coolify lets nobody edit a variable that the services above only replace with a word.
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?}
       DATABASE_URL: *app-url
       DATABASE_SETUP_URL: postgres://postgres:${DATABASE_PASSWORD:?}@${DATABASE_HOST:?}:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
       MIGRATION_DATABASE_URL: postgres://clientsearch_owner:${SERVICE_PASSWORD_64_OWNER:?}@${DATABASE_HOST:?}:5432/clientsearch?sslmode=verify-full&sslrootcert=/etc/ssl/certs/coolify-ca.crt
