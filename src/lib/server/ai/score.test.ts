@@ -29,9 +29,8 @@ const brief: ScoringBrief = {
   ]
 };
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
-const scored = (output: unknown, tries = 1, asked = brief) => {
+const scored = (output: unknown, tries = 1, asked = brief, { logger } = captureLogs()) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
-  const { logger } = captureLogs();
   return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
 };
 
@@ -92,6 +91,16 @@ describe('scorePost', () => {
     expect(asked.context).not.toHaveProperty('units');
     expect(asked.system).not.toMatch(/priced/);
     expect(asked.output_config.format.schema.required).not.toContain('priced');
+  });
+
+  it.each([
+    [{ budget: null, priced: null }, { given: 85, intent: 65, budget: false, unit: null }],
+    [{ priced: null }, { given: 85, intent: 85, budget: true, unit: null }],
+    [{ priced: { unit: 1, amount: 30 } }, { given: 85, intent: 85, budget: true, unit: 'design' }]
+  ])('logs what became of the score and the budget of %j', async (answer, told) => {
+    const logs = captureLogs();
+    await scored({ ...good, ...answer }, 1, priced, logs);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Post scored', ...told }));
   });
 
   it.each([

@@ -152,5 +152,9 @@ export async function scorePost(claude: Claude, logger: Logger, signal: AbortSig
     input: { title: titleOf(post.title), text: forClaude(post.snippet) }
   };
   const { priced, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
-  return { ...answer, intent: answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS) : answer.intent, budgetAmount: priced?.amount ?? null, budgetUnit: priced === null ? null : units[priced.unit - 1]! };
+  const intent = answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS) : answer.intent;
+  const unit = priced === null ? null : units[priced.unit - 1]!;
+  // A find whose budget is in none of the units is never left out for it, so the log tells it from one that pays enough.
+  logger.debug({ given: answer.intent, intent, budget: answer.budget !== null, unit }, 'Post scored');
+  return { ...answer, intent, budgetAmount: priced?.amount ?? null, budgetUnit: unit };
 }
