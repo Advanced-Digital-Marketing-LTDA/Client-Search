@@ -253,12 +253,14 @@ describe('refreshPosts', () => {
   it('keeps no posts of a lost search once another was refused for too few credits', async () => {
     const own = await newCommunity(1);
     const before = outside.received().length;
-    outside.answer(PERPLEXITY, { ...found('slow'), delayMs: 800 });
+    const held = Promise.withResolvers<void>();
+    outside.answer(PERPLEXITY, { ...found('slow'), after: held.promise });
     outside.answer(MESSAGES_PATH, pick(1));
     const first = refresh(contextOf(), own);
     await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
     const brave = { ...hosted, appKeys: { brave: { apiKey: 'brave' }, anthropic: { apiKey: 'claude' } } };
     expect(await refresh(contextOf({ keys: brave, clock: () => after(REFRESH_LOST_MS) }), own)).toBe('no-credits');
+    held.resolve();
     expect(await first).toBe('lost');
     expect(await titles(own)).toEqual([]);
     expect(await creditBalance(db, own.workspaceId)).toBe(1);

@@ -43,7 +43,7 @@ afterAll(async () => {
 // never reaches another test's rows; this file's rows are in the 2300s, which no other file's sweeps reach.
 const nextNow = earlierEachTime(new Date('2399-12-01T00:00:00.000Z'));
 const sealKey = randomBytes(32);
-const appKeys: KeySettings['appKeys'] = { dataforseo: { login: 'app', password: 'app-dataforseo' }, perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, anthropic: { apiKey: 'claude-app' } };
+const appKeys: KeySettings['appKeys'] = { dataforseo: { login: 'app', password: randomUUID() }, perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, anthropic: { apiKey: 'claude-app' } };
 const HN_PATH = '/api/v1/search_by_date';
 const keysOf = (mode: KeySettings['mode']): KeySettings => ({ mode, appKeys: mode === 'hosted' ? appKeys : {}, sealKey });
 const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({

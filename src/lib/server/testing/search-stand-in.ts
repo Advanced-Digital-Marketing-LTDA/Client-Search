@@ -19,6 +19,8 @@ export interface Answer {
   headers?: Record<string, string>;
   /** Milliseconds to wait before answering. */
   delayMs?: number;
+  /** Holds the answer back until this settles, for a test that does something else meanwhile. */
+  after?: Promise<void>;
   /** Sends the status and headers, then never finishes the body. */
   stallBody?: boolean;
   /** Sends the status and headers, then breaks the connection off within the body. */
@@ -60,13 +62,16 @@ export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
         return;
       }
       const text = typeof next.body === 'string' ? next.body : JSON.stringify(next.body ?? null);
-      setTimeout(() => {
+      const send = () => {
         if (response.destroyed) return;
         response.writeHead(next.status ?? 200, { 'content-type': 'application/json', ...next.headers });
         if (next.stallBody) response.write(text.slice(0, 1));
         else if (next.cutBody) response.write(text.slice(0, 1), () => response.destroy());
         else response.end(text);
-      }, next.delayMs ?? 0);
+      };
+      const sendLater = () => setTimeout(send, next.delayMs ?? 0);
+      if (next.after) void next.after.finally(sendLater);
+      else sendLater();
     });
   });
   await new Promise<void>((resolve, reject) => {
