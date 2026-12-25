@@ -24,7 +24,7 @@ export class ClaudeLimited extends ClaudeUnavailable {}
 export class ClaudeKeyRefused extends Error {}
 
 /** Claude took longer than a call may, so a lighter model or effort may work where this one does not. */
-export class ClaudeTooSlow extends ClaudeLimited {}
+export class ClaudeTooSlow extends ClaudeUnavailable {}
 
 /** The key's account has no such model: no task works on it with this model. */
 export class ClaudeModelRefused extends ClaudeKeyRefused {}

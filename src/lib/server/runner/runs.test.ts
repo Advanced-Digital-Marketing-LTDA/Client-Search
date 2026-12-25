@@ -14,9 +14,10 @@ import { appConnection } from '../testing/database.js';
 import { NO_EMAILS } from '../testing/alerts.js';
 import { givePlan, randomWord } from '../testing/finds.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
+import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { earlierEachTime } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
-import { saveModels, type ModelChoice } from '../ai/models.js';
+import { saveModels, STANDARD_MODELS, type ModelChoice } from '../ai/models.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
@@ -1465,7 +1466,7 @@ describe('scoring in runs', () => {
     limit();
     const id = String(Date.now());
     finding(id, first);
-    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Claude limits the key of 1 of the 2 workspaces the run is for');
+    await expect(runOnce(runnerOf('hosted'), firstRun, first)).rejects.toThrow('Of the 2 workspaces the run is for, Claude limits the key of 1 and takes too long for 0');
     expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([1, 0]);
     answerScores(claude);
     finding(id, first);
@@ -1482,6 +1483,33 @@ describe('scoring in runs', () => {
     expect((await runsOf(query.id)).find(run => run.id === secondRun)).toMatchObject({ status: 'done', finds: 1, error: expect.stringMatching(new RegExp(`; Claude limits the key of: ${limited}$`)) });
     expect([await findsOf(hosted), await findsOf(limited)].map(list => list.length)).toEqual([2, 1]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude limits its own key', workspaceId: limited }));
+  });
+
+  it('tries a run again for a workspace whose picked model is too slow, and leaves it out only on the last attempt, by name', async () => {
+    const saved = nextNow();
+    const phrase = newPhrase();
+    const [hosted, slow] = [await newWorkspace(), await newWorkspace(saved)];
+    await givePlan(db, hosted);
+    await saveOwnKey(slow);
+    await db.update(workspaces).set({ claudeModels: { ...STANDARD_MODELS, reading: { model: 'claude-opus-5-6', effort: 'high' } } }).where(eq(workspaces.id, slow));
+    const ids = [];
+    for (const workspaceId of [hosted, slow]) ids.push(await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ phrases: [phrase] }), saved));
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, ids));
+    const query = (await freeQueriesOf(ids[0]!)).find(each => each.provider === 'hackernews')!;
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), query.nextRunAt);
+    const runId = (await runsOf(query.id)).at(-1)!.id;
+    claude.respond(MESSAGES_PATH, request => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: request.headers.authorization === `Bearer claude-${slow}` ? TOO_SLOW_MS : 0 }));
+    const id = String(Date.now());
+    const attempt = (n: number) => {
+      standIn.answer(HN_PATH, hackerNewsAnswer([story(id, new Date(query.nextRunAt.getTime() - 60_000), `Ask HN: ${phrase}`)]));
+      standIn.answer(HN_PATH, hackerNewsAnswer([]));
+      return impatient(() => runQuery(db, runnerOf('hosted'), { runId }, { job: { ...jobOf(query.nextRunAt), attempt: n }, logger: captureLogs().logger, now: query.nextRunAt, signal: new AbortController().signal }));
+    };
+    await expect(attempt(1)).rejects.toThrow('Of the 2 workspaces the run is for, Claude limits the key of 0 and takes too long for 1');
+    await attempt(RUN_ATTEMPTS);
+    answerScores(claude);
+    expect((await runsOf(query.id)).find(run => run.id === runId)).toMatchObject({ status: 'done', error: expect.stringMatching(new RegExp(`; Claude takes too long for: ${slow}$`)) });
+    expect([await findsOf(hosted), await findsOf(slow)].map(list => list.length)).toEqual([1, 0]);
   });
 
   it('charges nothing for a run whose every find Claude left unscored', async () => {

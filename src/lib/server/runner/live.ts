@@ -8,7 +8,7 @@ import { ClaudeKeyRefused, ClaudeUnavailable } from '../ai/claude.js';
 import { blueskyFind, JetstreamStopped, listenToJetstream, waitFor, type BlueskyPost } from '../sources/jetstream.js';
 import { LIVE_SOURCE } from './plan.js';
 import { deliver, recipientsOf } from './runs.js';
-import { scoreFound, SCORING_AT_ONCE, type FoundPost } from './scoring.js';
+import { scoreFound, SCORING_AT_ONCE, type FoundPost, type Scored } from './scoring.js';
 
 /** The name Bluesky's cursor is kept under in `stream_cursors`. */
 export const BLUESKY_STREAM = 'bluesky';
@@ -69,6 +69,9 @@ async function savePlace(db: Database, logger: Logger, cursor: number, now: Date
   await saveCursor(db, cursor, now);
   logger.debug({ cursor }, 'Bluesky place saved');
 }
+
+/** The workspaces a post still waits for, and why. */
+type Unscored = Pick<Scored, 'limited' | 'tooSlow'>;
 
 /** A post that holds a search's phrase, waiting to be scored and given out. It is kept in memory only. */
 interface Match {
@@ -185,18 +188,18 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
     }
   };
 
-  /** Scores and gives out posts of one query, and returns the workspaces that go without for now, since Claude limits their own key. */
-  const give = async (matches: readonly Match[]): Promise<string[]> => {
+  /** Scores and gives out posts of one query, and returns the workspaces that go without for now, since Claude limits their own key or is too slow for them. */
+  const give = async (matches: readonly Match[]): Promise<Unscored> => {
     const { query } = matches[0]!;
     const uris = matches.map(match => match.post.uri);
     const recipients = await recipientsOf(db, logger, settings.keys, query, null);
     if (recipients.length === 0) {
       logger.warn({ queryId: query.id, uris }, 'Bluesky posts dropped: no search on their query can take them');
-      return [];
+      return { limited: [], tooSlow: [] };
     }
-    const { stored, given, expired, limited } = await scoreFound(db, { logger, signal: stop, claude: settings.claude, store: finds => db.transaction(tx => deliver(tx, logger, finds, clock())) }, matches.map(match => match.found), recipients);
-    logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired, limited }, 'Bluesky posts given out');
-    return limited;
+    const { stored, given, expired, limited, tooSlow } = await scoreFound(db, { logger, signal: stop, claude: settings.claude, store: finds => db.transaction(tx => deliver(tx, logger, finds, clock())) }, matches.map(match => match.found), recipients);
+    logger.debug({ queryId: query.id, uris, recipients: recipients.length, stored, given, expired, limited, tooSlow }, 'Bluesky posts given out');
+    return { limited, tooSlow };
   };
   const leaveOut = async (match: Match, err: unknown, failures: number) => {
     const { seq, uri } = match.post;
@@ -213,16 +216,16 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
     for (const match of matches) waiting.splice(waiting.indexOf(match), 1);
     changed.emit('room');
   };
-  /** Has posts wait `restartMs`, behind the others, for the workspaces Claude limits, or leaves them out for those after `giveUpAfter` tries. */
-  const rest = (matches: readonly Match[], limited: readonly string[]) => {
+  /** Has posts wait `restartMs`, behind the others, for the workspaces Claude limits or is too slow for, or leaves them out for those after `giveUpAfter` tries. */
+  const rest = (matches: readonly Match[], unscored: Unscored) => {
     const uris = (of: readonly Match[]) => of.map(match => match.post.uri);
     for (const match of matches) match.tries += 1;
     const over = matches.filter(match => match.tries >= settings.giveUpAfter);
-    if (over.length > 0) logger.error({ limited, uris: uris(over), tries: settings.giveUpAfter }, 'Bluesky posts left out for the workspaces whose own key Claude limits');
+    if (over.length > 0) logger.error({ ...unscored, uris: uris(over), tries: settings.giveUpAfter }, 'Bluesky posts left out for the workspaces Claude limits or is too slow for');
     finish(over);
     const again = matches.filter(match => match.tries < settings.giveUpAfter);
     if (again.length === 0) return;
-    logger.warn({ limited, uris: uris(again), restartMs: settings.restartMs }, 'Bluesky posts wait for the workspaces whose own key Claude limits');
+    logger.warn({ ...unscored, uris: uris(again), restartMs: settings.restartMs }, 'Bluesky posts wait for the workspaces Claude limits or is too slow for');
     for (const match of again) match.resting = true;
     // It never fails, and a stop ends it.
     void waitFor(settings.restartMs, stop).then(() => {
@@ -233,9 +236,9 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
   /** Gives out a batch after `failures` in a row, and returns how many there are now: none once its posts, or the one at fault, are done with. */
   const giveBatch = async (batch: readonly Match[], failures: number): Promise<number> => {
     const first = batch[0]!;
-    let limited: string[];
+    let unscored: Unscored;
     try {
-      limited = await give(batch);
+      unscored = await give(batch);
     } catch (err) {
       if (stop.aborted) {
         logger.warn({ err, seq: first.post.seq }, 'Bluesky listener stopped while it gave out a post, which it reads again when it next starts');
@@ -252,7 +255,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       finish([first]);
       return 0;
     }
-    if (limited.length > 0) rest(batch, limited);
+    if (unscored.limited.length + unscored.tooSlow.length > 0) rest(batch, unscored);
     else finish(batch);
     return 0;
   };

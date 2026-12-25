@@ -577,12 +577,13 @@ async function giveGroup(tx: Queryable, attempt: Attempt, recipients: readonly R
   return group;
 }
 
-/** Throws when a run has to be made again for the workspaces it left out: with nobody it could be scored for, or while there are attempts left for those Claude limits. */
-function checkLeftOut({ turnedDown, limited }: Scored, recipients: number, last: boolean): void {
+/** Throws when a run has to be made again for the workspaces it left out: with nobody it could be scored for, or while there are attempts left for those Claude limits or is too slow for. */
+function checkLeftOut({ turnedDown, limited, tooSlow }: Scored, recipients: number, last: boolean): void {
   if (turnedDown.length === recipients) throw new Error('Claude turned down the key of every workspace the run is for');
-  if (limited.length === 0) return;
-  const nobody = turnedDown.length + limited.length === recipients;
-  if (nobody || !last) throw new Error(`Claude limits the key of ${limited.length} of the ${recipients} workspaces the run is for`);
+  const waiting = limited.length + tooSlow.length;
+  if (waiting === 0) return;
+  const nobody = turnedDown.length + waiting === recipients;
+  if (nobody || !last) throw new Error(`Of the ${recipients} workspaces the run is for, Claude limits the key of ${limited.length} and takes too long for ${tooSlow.length}`);
 }
 
 /** What a search on an engine took. */
@@ -639,7 +640,8 @@ function leftOut({ scored, unread }: Results): string | null {
     ...(unread.length > 0 ? [`Left unread: ${unread.join(', ')}`] : []),
     ...(scored.declined > 0 ? [`Left unscored: ${scored.declined}`] : []),
     ...(scored.turnedDown.length > 0 ? [`Claude turned down the key of: ${scored.turnedDown.join(', ')}`] : []),
-    ...(scored.limited.length > 0 ? [`Claude limits the key of: ${scored.limited.join(', ')}`] : [])
+    ...(scored.limited.length > 0 ? [`Claude limits the key of: ${scored.limited.join(', ')}`] : []),
+    ...(scored.tooSlow.length > 0 ? [`Claude takes too long for: ${scored.tooSlow.join(', ')}`] : [])
   ];
   return gaps.length > 0 ? gaps.join('; ').slice(0, RUN_ERROR_LIMIT) : null;
 }
@@ -659,6 +661,6 @@ async function endRun(tx: Queryable, results: Results): Promise<void> {
   const finds = scored.stored + scored.repeated;
   await tx.update(queryRuns).set({ status: 'done', until: now, calls, postsFetched, finds, error, finishedAt: now }).where(eq(queryRuns.id, run.id));
   if (run.searchId === null) await tx.update(queries).set({ coveredUntil: sql`greatest(${queries.coveredUntil}, ${now})` }).where(eq(queries.id, query.id));
-  if (error !== null) logger.warn({ runId: run.id, queryId: query.id, unread, unscored: scored.declined, turnedDown: scored.turnedDown, limited: scored.limited }, 'Run finished with part of what it found left out');
+  if (error !== null) logger.warn({ runId: run.id, queryId: query.id, unread, unscored: scored.declined, turnedDown: scored.turnedDown, limited: scored.limited, tooSlow: scored.tooSlow }, 'Run finished with part of what it found left out');
   logger.debug({ runId: run.id, queryId: query.id, recipients: recipients.length, calls, postsFetched, credits, finds, expired: scored.expired, given: scored.given }, 'Run finished');
 }

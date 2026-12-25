@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeKeyRefused, ClaudeLimited, ClaudeUnavailable } from '../ai/claude.js';
+import { ClaudeKeyRefused, ClaudeLimited, ClaudeTooSlow, ClaudeUnavailable } from '../ai/claude.js';
 import { STANDARD_MODELS } from '../ai/models.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
 import { joinCommunities } from '../communities.js';
 import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
+import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
 import { whileHeld } from '../testing/locks.js';
@@ -129,6 +130,23 @@ describe('scoreFound', () => {
     expect(logs.lines().filter(line => line.msg === message)).toEqual([expect.objectContaining({ level: 50, workspaceId: refused.workspaceId, searchId: refused.searchId, err: expect.anything() })]);
     // Once a key is turned down, no further call is made on it.
     expect(callsOn(refused, before)).toBeLessThan(SCORING_AT_ONCE);
+  });
+
+  it('leaves out of a shared search a workspace whose picked model is too slow, without blaming its key, and scores for the rest', async () => {
+    const [slow, fine] = [await newRecipient({ ownClaudeKey: true, scoredBy: { model: 'claude-opus-5-6', effort: 'high' } }), await newRecipient()];
+    claude.respond(MESSAGES_PATH, request => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: keyOf(request) === slow.claudeKey ? TOO_SLOW_MS : 0 }));
+    const post = newPost();
+    const logs = captureLogs();
+    const scored = await impatient(() => run([post], [slow, fine], logs).done);
+    expect(scored).toMatchObject({ turnedDown: [], limited: [], tooSlow: [slow.workspaceId], skipped: 1 });
+    expect(scored.finds.map(find => find.scores.map(each => each.recipient.workspaceId))).toEqual([[fine.workspaceId]]);
+    expect(logs.lines().filter(line => String(line.msg).startsWith('Workspace left out'))).toEqual([expect.objectContaining({ level: 50, msg: 'Workspace left out: Claude takes too long with its picked model', workspaceId: slow.workspaceId })]);
+  });
+
+  it('fails when Claude is too slow on the app’s key', async () => {
+    const recipient = await newRecipient({ scoredBy: { model: 'claude-haiku-5-5', effort: 'high' } });
+    claude.respond(MESSAGES_PATH, () => ({ ...claudeAnswer(PLAIN_SCORE), delayMs: TOO_SLOW_MS }));
+    await impatient(() => expect(run([newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeTooSlow));
   });
 
   it.each([
