@@ -6,7 +6,7 @@ import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
-import { lockOf } from './communities.js';
+import { lockOf, type Place } from './communities.js';
 import type { Database } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import { fieldError, formError, readForm } from './forms.js';
@@ -51,11 +51,20 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
 
 const FINAL = 'This is in a report that is final, so it stays as it is.';
 
-/** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. */
+/** Why something is not done about a locked find. */
+const lockedText = ({ name, ratio, ordinary }: Place) => `This find is locked until you have done ${ratio} ordinary interactions in ${name}. You have done ${ordinary}.`;
+
+/** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. A locked one is refused, since marking it done would open its link. */
 export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
   const workspace = await ownWorkspace(event, 'finds');
   const form = await readForm(event.request, actionForm);
-  return form.ok ? markTarget(event, { workspaceId: workspace.id, findId }, form.data, GONE) : form.failure;
+  if (!form.ok) return form.failure;
+  const lock = await lockOf(webDatabase().db, event.locals.log, workspace.id, findId);
+  if (lock) {
+    event.locals.log.warn({ workspaceId: workspace.id, findId, communityId: lock.id }, 'Find not marked done: it is locked');
+    return formError(409, lockedText(lock));
+  }
+  return markTarget(event, { workspaceId: workspace.id, findId }, form.data, GONE);
 }
 
 /** Marks a find or an ordinary post of a workspace done as a form said, or tells why not; `gone` says that it is not there. */
@@ -111,7 +120,7 @@ export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' |
   const { user } = signedIn(event);
   const workspace = await ownWorkspace(event, 'finds');
   const lock = await lockOf(webDatabase().db, event.locals.log, workspace.id, findId);
-  if (lock) return formError(409, `This find is locked until you have done ${lock.ratio} ordinary interactions in ${lock.name}. You have done ${lock.ordinary}.`);
+  if (lock) return formError(409, lockedText(lock));
   const limited = await limitForm(event, [[LIMITS.replies, user.id]]);
   if (limited) return limited;
   try {

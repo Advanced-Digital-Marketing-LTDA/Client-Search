@@ -5,9 +5,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ClaudeKeyRefused } from '#lib/server/ai/claude.js';
 import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
-import { actions, clientDays, clients, clientTasks, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import { actions, clientDays, clients, clientTasks, communities, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import type { Minimum } from '#lib/search/budgets.js';
-import { actionForm, LINK_LIMIT } from '#lib/server/actions.js';
+import { actionForm, LINK_LIMIT, markDone } from '#lib/server/actions.js';
 import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
@@ -17,6 +17,7 @@ import { deleteClient } from '#lib/server/clients.js';
 import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
+import { addPost } from '#lib/server/testing/communities.js';
 import { newFind } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
@@ -633,7 +634,7 @@ describe('a find’s reply idea', () => {
     expect(await pageOf(other, id)).toMatchObject({ find: { reply: null }, pastWork: null });
   });
 
-  it('is held back, also one written before, while stealth mode locks the find', async () => {
+  it('is held back with the link and marking it done, also one written before, while stealth mode locks the find', async () => {
     const user = await newUser();
     const workspaceId = await workspaceIdOf(user);
     const id = await addFind(user);
@@ -645,12 +646,25 @@ describe('a find’s reply idea', () => {
     expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
     await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
     const before = claude.received().length;
-    expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null } });
-    expect(await reply(user, id)).toEqual(refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.'));
+    const LOCKED = refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.');
+    expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null, url: null } });
+    const listed = async () => ((await ask(loadList, user, {})) as { data: { inbox: { finds: unknown[] } } }).data.inbox.finds;
+    expect(await listed()).toMatchObject([{ id, url: null, place: { name: 'r/pools', ratio: 9, ordinary: 0 } }]);
+    const mark = () => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } });
+    expect(await mark()).toEqual(LOCKED);
+    expect(await pageOf(user, id)).toMatchObject({ find: { done: false } });
+    expect(await reply(user, id)).toEqual(LOCKED);
     expect(claude.received()).toHaveLength(before);
-    // Done all the same, it is not held back any more.
-    expect(await ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } })).toEqual({ data: { did: 'done' } });
-    expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
+    await db().update(communities).set({ ratio: 1 }).where(eq(communities.workspaceId, workspaceId));
+    const communityId = single(await db().select({ id: communities.id }).from(communities).where(eq(communities.workspaceId, workspaceId))).id;
+    await markDone({ db: db(), logger: quiet(), now: new Date() }, { workspaceId, postId: await addPost(db(), { workspaceId, communityId }, 'green') }, { type: 'comment', clientId: null, ownUrl: null });
+    const url = expect.stringMatching(/^https:/) as string;
+    expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY, url, place: { ordinary: 1, ratio: 1 } } });
+    expect(await listed()).toMatchObject([{ id, url }]);
+    expect(await mark()).toEqual({ data: { did: 'done' } });
+    // What was said of one marked done can still change, though the next find there is locked.
+    expect(await mark()).toEqual({ data: { did: 'done' } });
+    expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { url, place: null } });
   });
 
   it('takes no credits on the user’s own Claude key', async () => {

@@ -3,10 +3,10 @@ import { and, eq, isNull } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
-import { markDone } from './actions.js';
+import { markDone, undoDone } from './actions.js';
 import { ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude.js';
 import { creditBalance } from './billing/credits.js';
-import { communityWith, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
+import { communityWith, guarded, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
 import { clientDays, clients, clientTasks, communities, communityPosts, creditEntries, expiredFinds, usageDays, workspaceFinds, workspaces, finds } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
 import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, LOOK_AGAIN_MS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext } from './ordinary.js';
@@ -424,6 +424,24 @@ describe('the lock of a find in stealth mode', () => {
     );
   });
 
+  it('takes the link away from exactly the finds it holds, and says how many ordinary interactions each community has', async () => {
+    const own = await newCommunity(0);
+    const elsewhere = { workspaceId: own.workspaceId, communityId: await joinAt(db, own.workspaceId, 'https://x.com/ana/status/1') };
+    await setRatio(db, quiet(), { ...own, ratio: 1 });
+    await setRatio(db, quiet(), { ...elsewhere, ratio: 1 });
+    const ids = { pools: await addFind(own), x: await addFind(elsewhere), loose: await addFind({ ...own, communityId: null }) };
+    const listed = Object.entries(ids).map(([title, id]) => ({ id, title, url: `https://example.com/${title}` }));
+    const shown = async () => (await guarded(db, quiet(), own.workspaceId, listed)).map(({ title, url, place }) => [title, url, place && `${place.name} ${place.ordinary}/${place.ratio}`]);
+    const open = (title: string) => [title, `https://example.com/${title}`, null];
+    expect(await shown()).toEqual([open('pools'), open('x'), open('loose')]);
+    await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
+    expect(await shown()).toEqual([['pools', null, 'r/pools 0/1'], ['x', null, 'X 0/1'], open('loose')]);
+    await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: await addPost(db, own, 'one') }, comment);
+    expect(await shown()).toEqual([['pools', 'https://example.com/pools', 'r/pools 1/1'], ['x', null, 'X 0/1'], open('loose')]);
+    await markDone({ db, logger: quiet(), now: after(1) }, { workspaceId: own.workspaceId, findId: ids.pools }, comment);
+    expect((await shown())[0]).toEqual(open('pools'));
+  });
+
   it('counts no post twice, and none taken off the list', async () => {
     const own = await newCommunity(0);
     const [first, second] = [await addPost(db, own, 'first'), await addPost(db, own, 'second')];
@@ -510,6 +528,28 @@ describe('what goes before sales tasks in stealth mode', () => {
     const tasks = await ordinaryTasks(db, quiet(), own.workspaceId, (await locksOf(db, quiet(), own.workspaceId, locked)).values());
     expect(tasks).toMatchObject([{ id: own.communityId, name: 'r/pools', ratio: 3, ordinary: 1, posts: [{ title: 'new' }, { title: 'mid' }] }]);
     expect(tasks[0]!.posts).toHaveLength(2);
+  });
+
+  it('lists no post whose link was marked done, also as a find, until that is undone', async () => {
+    const [own, other] = [await newCommunity(0), await newCommunity(0)];
+    const findId = await addFind(own);
+    const [link] = await db.select({ urlHash: finds.urlHash }).from(finds).where(eq(finds.id, findId));
+    for (const each of [own, other]) await addPost(db, each, 'both', link);
+    const answered = await addPost(db, own, 'answered');
+    await addPost(db, own, 'left');
+    const listed = async (each: Own) => {
+      const { toAnswer, waiting } = await postsOf(db, quiet(), each.workspaceId, each.communityId);
+      expect(waiting).toBe(toAnswer.length);
+      return toAnswer.map(({ title }) => title).sort();
+    };
+    expect(await listed(own)).toEqual(['answered', 'both', 'left']);
+    const mark = (target: { postId: string } | { findId: string }) => markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, ...target }, comment);
+    await mark({ postId: answered });
+    await mark({ findId });
+    expect(await listed(own)).toEqual(['left']);
+    expect(await listed(other)).toEqual(['both']);
+    await undoDone(db, quiet(), { workspaceId: own.workspaceId, findId });
+    expect(await listed(own)).toEqual(['both', 'left']);
   });
 
   it('is for the client whose sales tasks were in the community last', async () => {

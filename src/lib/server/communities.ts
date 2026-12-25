@@ -122,15 +122,32 @@ async function toReply(db: Queryable, workspaceId: string, findIds: readonly str
   });
 }
 
+/** Whether finds in a community wait for more ordinary interactions there. */
+const isLocked = ({ ordinary, ratio }: Place) => ordinary < ratio;
+
 /** The locks of those of a workspace's finds that are locked: stealth mode is on, they are not marked done, and its user did fewer ordinary interactions in their community than go before a sales reply there. */
 export async function locksOf(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<Map<string, Place>> {
-  const locks = new Map((await toReply(db, workspaceId, findIds)).filter(({ place }) => place.ordinary < place.ratio).map(({ findId, place }) => [findId, place]));
+  const locks = new Map((await toReply(db, workspaceId, findIds)).filter(({ place }) => isLocked(place)).map(({ findId, place }) => [findId, place]));
   logger.debug({ workspaceId, finds: findIds.length, locked: locks.size }, 'Locks of finds read');
   return locks;
 }
 
 /** Why a workspace's find is locked, or null for one that is not. */
 export const lockOf = async (db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<Place | null> => (await locksOf(db, logger, workspaceId, [findId])).get(findId) ?? null;
+
+/** A find as its user may see it: in stealth mode with the community it is in until it is marked done, and without its link while it is locked. */
+export type Guarded<F> = Omit<F, 'url'> & { url: string | null; place: Place | null };
+
+/** A workspace's finds as its user may see them. A locked one goes without its link, so no page or message can open it. */
+export async function guarded<F extends { id: string; url: string }>(db: Queryable, logger: Logger, workspaceId: string, finds: readonly F[]): Promise<Guarded<F>[]> {
+  const places = new Map((await toReply(db, workspaceId, finds.map(({ id }) => id))).map(({ findId, place }) => [findId, place]));
+  const shown = finds.map(({ url, ...find }) => {
+    const place = places.get(find.id as string) ?? null;
+    return { ...find, url: place && isLocked(place) ? null : url, place };
+  });
+  logger.debug({ workspaceId, finds: finds.length, locked: shown.filter(({ url }) => url === null).length }, 'Links of locked finds held back');
+  return shown;
+}
 
 /** Each of these communities once. */
 export const placesIn = (places: Iterable<Place>): Place[] => [...new Map([...places].map(place => [place.id, place])).values()];

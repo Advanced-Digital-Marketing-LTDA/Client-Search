@@ -254,13 +254,16 @@ describe('sendAlert', () => {
     expect(mailsTo(member)).toEqual([]);
   });
 
-  it('says nothing of stealth mode in the email of a search', async () => {
+  it('leaves out the links of locked finds in the email of a search, and says nothing else of stealth mode', async () => {
     const { owner, now, id } = await queued(['Best']);
     const communityId = await joinAt(db, owner.workspaceId);
     await db.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, owner.workspaceId));
     await setStealth({ db, logger: quiet(), now }, owner.workspaceId, true);
     await send(id, now);
-    expect((await catcher.waitFor(owner.email)).text).not.toContain('Stealth mode');
+    const { text } = await catcher.waitFor(owner.email);
+    expect(text).not.toContain('Stealth mode');
+    expect(text).toContain('Locked: 0 of 9 ordinary interactions done in r/pools');
+    expect(text).not.toContain('The post:');
   });
 
   it('tries again after the mail server refused it', async () => {

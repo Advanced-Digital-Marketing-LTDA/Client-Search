@@ -15,6 +15,9 @@ export interface OrdinaryFirst {
   name: string;
   left: number;
 }
+/** How far its user is with the ordinary interactions that go before a sales reply in a community. */
+export const progressText = ({ name, ratio, ordinary }: { name: string; ratio: number; ordinary: number }) => `${ordinary.toLocaleString('en')} of ${ratio} ordinary interactions done in ${name}`;
+
 /** The line of a message that says what goes before a client's tasks in stealth mode; no line when nothing does. */
 export function ordinaryLines(first: readonly OrdinaryFirst[]): string[] {
   const sum = first.reduce((total, { left }) => total + left, 0);

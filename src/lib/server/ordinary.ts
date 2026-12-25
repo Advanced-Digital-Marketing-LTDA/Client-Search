@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lte, not, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
@@ -296,13 +296,16 @@ const ofAction = and(eq(actions.workspaceId, communityPosts.workspaceId), eq(act
 
 const ownPosts = (workspaceId: string, communityId: string) => and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
 
-/** The ordinary posts to answer in a community, the newest first, each with how many there are in all. */
+/** Whether a workspace marked a post's link done as a find, which a search may bring after the post. */
+const doneAsFind = (db: Queryable) => exists(db.select({ id: actions.id }).from(actions).innerJoin(finds, eq(finds.id, actions.findId)).where(and(eq(actions.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
+
+/** The ordinary posts to answer in a community, without those whose link was marked done, the newest first, each with how many there are in all. */
 const postsToAnswer = (db: Queryable, workspaceId: string, communityId: string, most: number) =>
   db
     .select({ ...shownPost, waiting: sql<number>`(count(*) over ())::int` })
     .from(communityPosts)
     .leftJoin(actions, ofAction)
-    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id)))
+    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id), not(doneAsFind(db))))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
     .limit(most);
 
