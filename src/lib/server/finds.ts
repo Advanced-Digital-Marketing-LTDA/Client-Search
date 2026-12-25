@@ -84,31 +84,39 @@ function orderOf({ show, order }: FindQuery): SQL[] {
   return [...(order === 'score' ? [desc(findScores.intent)] : []), newest, desc(finds.id)];
 }
 
+/** The finds of a list narrowed to a kind and a search, whatever they score or pay. */
+const narrowedTo = (workspaceId: string, query: FindQuery) =>
+  and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), query.kind === '' ? undefined : eq(findScores.type, query.kind), query.search === '' ? undefined : eq(workspaceFinds.searchId, query.search));
+
+/** How many finds a list leaves out: for their score, counted only for an empty list, for their budget, and for both, counted only when nothing else is. */
+async function leftOutOf(db: Queryable, { budget }: FindQuery, { narrowed, scores }: { narrowed: SQL | undefined; scores: SQL }, empty: boolean) {
+  const countOf = async (which: SQL | undefined) => single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).leftJoin(searches, eq(searches.id, workspaceFinds.searchId)).where(and(narrowed, which))).count;
+  if (budget === 'low') return { lower: empty ? await countOf(not(paysEnough)) : 0, lowBudget: 0, neither: 0 };
+  const lower = empty ? await countOf(paysEnough) : 0;
+  const lowBudget = await countOf(and(scores, not(paysEnough)));
+  const none = empty && lower + lowBudget === 0;
+  return { lower, lowBudget, neither: none ? await countOf(and(not(scores), not(paysEnough))) : 0 };
+}
+
 /** One page of a workspace's finds, with how many more only score or pay too little to be in it. */
 export async function findsOf(db: Queryable, logger: Logger, workspaceId: string, query: FindQuery) {
-  const { kind, score, search, budget, page } = query;
-  const narrowed = and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), kind === '' ? undefined : eq(findScores.type, kind), search === '' ? undefined : eq(workspaceFinds.searchId, search));
+  const { score, budget, page } = query;
+  const narrowed = narrowedTo(workspaceId, query);
   const scores = score === '' ? scoredEnough : sql`${findScores.intent} >= ${Number(score)}`;
-  const pays = budget === 'low' ? not(paysEnough) : paysEnough;
   const rows = await db
     .select(shown)
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
     .innerJoin(findScores, ofScore)
     .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))
-    .where(and(narrowed, scores, pays))
+    .where(and(narrowed, scores, budget === 'low' ? not(paysEnough) : paysEnough))
     .orderBy(...orderOf(query))
     .limit(FINDS_PAGE + 1)
     .offset((page - 1) * FINDS_PAGE);
   const found = rows.slice(0, FINDS_PAGE);
-  const countOf = async (which: SQL | undefined) => single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).leftJoin(searches, eq(searches.id, workspaceFinds.searchId)).where(and(narrowed, which))).count;
-  // An empty list says so when there are finds that only score too low for it.
-  const lower = found.length > 0 || page > 1 ? 0 : await countOf(pays);
-  const lowBudget = budget === 'low' ? 0 : await countOf(and(scores, not(paysEnough)));
-  // Those that miss both are in neither count, so a list with nothing else says so.
-  const neither = found.length + lower + lowBudget > 0 || page > 1 || budget === 'low' ? 0 : await countOf(and(not(scores), not(paysEnough)));
-  logger.debug({ workspaceId, ...query, found: found.length, lower, lowBudget, neither }, 'Finds listed');
-  return { finds: found, more: rows.length > FINDS_PAGE, lower, lowBudget, neither };
+  const leftOut = await leftOutOf(db, query, { narrowed, scores }, found.length === 0 && page === 1);
+  logger.debug({ workspaceId, ...query, found: found.length, ...leftOut }, 'Finds listed');
+  return { finds: found, more: rows.length > FINDS_PAGE, ...leftOut };
 }
 export type ListedFind = Awaited<ReturnType<typeof findsOf>>['finds'][number];
 
