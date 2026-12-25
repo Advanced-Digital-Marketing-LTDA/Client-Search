@@ -1,4 +1,4 @@
-import type { OfferKind } from '../../search/offers.js';
+import { OFFER_KINDS, type OfferKind } from '../../search/offers.js';
 import type { Answer, Received, SearchStandIn } from './search-stand-in.js';
 
 /** The path of Claude's Messages API, below the endpoint. */
@@ -40,8 +40,12 @@ export function answerScores(standIn: SearchStandIn): void {
   standIn.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
 }
 
-/** Which of each kind of offer's rules an instruction holds. */
-export function rulesTold(instructions: string, rules: Record<OfferKind, readonly string[]>): Record<OfferKind, string[]> {
-  const held = (kind: OfferKind) => rules[kind].filter(rule => instructions.includes(rule));
-  return { service: held('service'), product: held('product') };
+/** What is wrong with the instructions Claude is told for each kind of offer: the rules of its own kind they leave out, and those of the other kind they hold. */
+export async function rulesMistold(toldFor: (sells: OfferKind) => Promise<string>, rules: Record<OfferKind, readonly string[]>): Promise<string[]> {
+  const mistold: string[] = [];
+  for (const sells of OFFER_KINDS) {
+    const told = await toldFor(sells);
+    for (const kind of OFFER_KINDS) mistold.push(...rules[kind].filter(rule => told.includes(rule) !== (kind === sells)).map(rule => `${sells}: ${rule}`));
+  }
+  return mistold;
 }
