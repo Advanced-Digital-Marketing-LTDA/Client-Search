@@ -33,3 +33,9 @@ export function sample<T>(items: readonly T[], most: number): T[] {
   const left = [...items];
   return Array.from({ length: Math.min(most, left.length) }, () => left.splice(randomInt(left.length), 1)[0]!);
 }
+
+/** What to look for posts by, each once: a keyword alone and then with random ways to start talk, or, without one, only those ways. */
+export function looksFor(keyword: string | null, most: number): string[] {
+  if (keyword === null) return sample(OPENERS, most);
+  return [keyword, ...sample(OPENERS, most - 1).map(opener => `${keyword} ${opener}`)];
+}

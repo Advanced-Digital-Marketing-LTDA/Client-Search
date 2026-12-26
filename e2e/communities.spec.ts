@@ -1,5 +1,5 @@
 import { email, signInByLink } from './accounts.js';
-import { giveFinds } from './finds.js';
+import { giveFinds, givePosts } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { saveKey } from './keys.js';
 
@@ -70,6 +70,21 @@ test('the communities finds come from show their rules, the replies made there a
   await expect(pools).toContainText('1 sales reply, the last just now.');
 });
 
+test('a keyword typed for one community is not used in the next one', async ({ page }) => {
+  const user = email('keyword');
+  await signInByLink(page, user, 'new account');
+  const [first] = await givePosts(user, ['https://www.linkedin.com/groups/1', 'https://www.linkedin.com/groups/2']);
+  await page.goto(`/app/communities/${first}`);
+  const keyword = page.getByLabel('Keyword (optional)');
+  await keyword.fill('tiles');
+  await page.getByRole('button', { name: /^Not for me/ }).click();
+  await expect(page.getByRole('status')).toHaveText('Taken off your list.');
+  await expect(keyword).toHaveValue('tiles');
+  await page.getByRole('link', { name: '1 in LinkedIn group 2' }).click();
+  await expect(page.getByRole('heading', { name: 'Take part in LinkedIn group 2' })).toBeVisible();
+  await expect(keyword).toHaveValue('');
+});
+
 test('in stealth mode a find is locked until its user took part in the community', async ({ page }) => {
   const user = email('stealth');
   await signInByLink(page, user, 'new account');
@@ -101,8 +116,12 @@ test('in stealth mode a find is locked until its user took part in the community
   const find = page.url();
   await instead.click();
   await expect(page.getByText('No posts yet.')).toBeVisible();
-  await page.getByRole('button', { name: 'Get random posts' }).click();
-  await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
+  await page.getByLabel('Keyword (optional)').fill('tiles');
+  await page.getByRole('button', { name: 'Get posts' }).click();
+  await expect(page.getByRole('status')).toHaveText('2 new posts about “tiles” to answer.');
+  // The same posts are found again.
+  await page.getByRole('button', { name: 'Get posts' }).click();
+  await expect(page.getByRole('status')).toHaveText('No new posts about “tiles” to answer this time. Try another keyword, or leave it empty for random posts.');
 
   const [first, second] = [page.getByRole('article', { name: 'Pool wanted in Austin' }), page.getByRole('article', { name: 'Pool tiles for sale' })];
   await expect(first.getByRole('link', { name: 'Open post Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
@@ -117,6 +136,8 @@ test('in stealth mode a find is locked until its user took part in the community
   await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
   await expect(page.getByRole('status')).toContainText('Marked done.');
   await expect(page.getByText('1 of 2 ordinary interactions done in r/pools.')).toBeVisible();
+  // The keyword stays for the next search, which would be a random one without it.
+  await expect(page.getByLabel('Keyword (optional)')).toHaveValue('tiles');
   await expect(page.getByRole('link', { name: 'Open yours on Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/mine');
   await second.getByRole('button', { name: 'Mark done: Pool tiles for sale' }).click();
   await expect(page.getByText('2 of 2 ordinary interactions done in r/pools. You can reply to sell there now.')).toBeVisible();

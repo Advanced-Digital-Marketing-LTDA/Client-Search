@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { addressOf } from '#lib/address.js';
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
@@ -10,10 +11,18 @@
   let looking = $state(false);
   let broken = $state<App.Error | null>(null);
   const community = $derived(data.community);
+  const id = $derived(data.community.id);
+  /** What is typed stays while the page of this community is open, also when a button of a post is pressed. */
+  let keyword = $derived.by(() => {
+    void id;
+    return untrack(() => form?.values?.keyword ?? form?.keyword ?? '');
+  });
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
   const DID = $derived({ done: `Marked done. It counts towards your next sales reply ${whereText(community.platform)}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
-  const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try once more, or again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
+  const about = $derived(form?.keyword ? ` about “${form.keyword}”` : '');
+  const none = $derived(`No new posts${about} to answer this time. ${about ? 'Try another keyword, or leave it empty for random posts.' : 'Try once more, or again in a few days.'}`);
+  const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? none : `${form.added} new ${form.added === 1 ? 'post' : 'posts'}${about} to answer.`);
   const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
   const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
   const submitted = submitting(on => (busy = on), error => (broken = error));
@@ -29,9 +38,14 @@
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Get posts to answer</h2>
-    <p class="muted">ClientSearch gives you up to {data.most} random posts of the last 7 days here to choose from. Claude leaves out ads, jobs and people who want to hire.{data.credits > 0 ? ` Each time takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have done this here, ClientSearch also does it by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
-    <form method="POST" action="?/refresh" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
-      <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get random posts'}</button>
+    <p class="muted">ClientSearch gives you up to {data.most} posts of the last 7 days here to choose from: random ones, or ones about your keyword. Claude leaves out ads, jobs and people who want to hire.{data.credits > 0 ? ` Each time takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have done this here, ClientSearch also gets random posts by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
+    <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
+      <label>
+        Keyword (optional)
+        <input name="keyword" maxlength="100" placeholder="Leave empty for random posts" bind:value={keyword} aria-invalid={form?.errors?.keyword ? 'true' : undefined} aria-describedby={form?.errors?.keyword ? 'keyword-error' : undefined} />
+      </label>
+      {#if form?.errors?.keyword}<p class="error" id="keyword-error" role="alert">{form.errors.keyword}</p>{/if}
+      <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get posts'}</button>
     </form>
     {#if community.refreshedAt}<p class="muted">Last looked {ago(community.refreshedAt, data.now)}.</p>{/if}
   </section>
