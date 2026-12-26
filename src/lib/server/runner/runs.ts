@@ -21,7 +21,7 @@ import { isoDay } from '../search/window.js';
 import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
-import { isWanted, noteFound, slowDown, type Brought } from './pace.js';
+import { isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
 import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot, type LookBack } from './plan.js';
 import { expiredAmong, languageUntried, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
@@ -415,8 +415,8 @@ async function giveAgain(tx: Queryable, { workspaceId, findId, searchId, languag
 }
 
 /** Gives a stored find with its score to the workspaces it was scored for that still exist and do not have it yet, or only as one in another language, and returns the search each got it from, or null for one deleted meanwhile, with the others that asked the same. */
-async function giveFind(tx: Queryable, { findId, scores, communityIn }: { findId: string; scores: ScoredFind['scores']; communityIn: (workspaceId: string) => string | null }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<{ searchId: string | null; alongside: string[] }[]> {
-  const given: { searchId: string | null; alongside: string[] }[] = [];
+async function giveFind(tx: Queryable, { findId, scores, communityIn }: { findId: string; scores: ScoredFind['scores']; communityIn: (workspaceId: string) => string | null }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<Bringer[]> {
+  const given: Bringer[] = [];
   for (const { recipient: { workspaceId, searchId, alongside, asks: { language } }, ...scoring } of scores) {
     if (!kept.workspaces.has(workspaceId)) continue;
     const theirs = { workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null };
@@ -439,7 +439,6 @@ export async function deliver(tx: Queryable, logger: Logger, scored: readonly Sc
   const kept = await keep(tx, scored.flatMap(find => find.scores.map(({ recipient }) => recipient)));
   const lasting = scored.filter(find => !expired.has(find.urlHash));
   const communityIn = await joinCommunities(tx, logger, lasting.map(({ url, site, scores }) => ({ url, site, workspaceIds: scores.map(({ recipient }) => recipient.workspaceId).filter(id => kept.workspaces.has(id)) })));
-  let given = 0;
   const brought: Brought[] = [];
   for (const { url, urlHash, site, title, published, scores } of lasting) {
     await tx
@@ -449,11 +448,10 @@ export async function deliver(tx: Queryable, logger: Logger, scored: readonly Sc
     const [stored] = await tx.select({ id: finds.id }).from(finds).where(eq(finds.urlHash, urlHash));
     if (!stored) throw new Error(`find ${urlHash} is missing after its insert`);
     const from = await giveFind(tx, { findId: stored.id, scores, communityIn: workspaceId => communityIn(workspaceId, { url, site }) }, kept, now);
-    given += from.length;
-    for (const { searchId, alongside } of from) if (searchId !== null) brought.push({ findId: stored.id, searchId, alongside });
+    brought.push(...from.map(each => ({ ...each, findId: stored.id })));
   }
   await noteFound(tx, logger, brought, now);
-  return { stored: scored.length - expired.size, given, expired: expired.size };
+  return { stored: scored.length - expired.size, given: brought.length, expired: expired.size };
 }
 
 const runPayload = z.object({ runId: z.uuid() });

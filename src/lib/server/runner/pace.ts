@@ -27,25 +27,29 @@ export async function isWanted(tx: Queryable, { id, provider, coveredUntil }: ty
   return running.some(search => wants(search, coveredUntil, now));
 }
 
-/** A new find given to a workspace, by the search that brought it and the others of the workspace that asked the same. */
-export interface Brought {
-  findId: string;
-  searchId: string;
+/** The search that brought a workspace a find, or null once it is deleted, and the others of the workspace that asked the same. */
+export interface Bringer {
+  searchId: string | null;
   alongside: readonly string[];
+}
+
+/** A new find given to a workspace. */
+export interface Brought extends Bringer {
+  findId: string;
 }
 
 /** Has the searches these new finds are news for run at their chosen frequency: those that brought one that scores and pays enough to be shown. */
 export async function noteFound(tx: Queryable, logger: Logger, brought: readonly Brought[], now: Date): Promise<void> {
-  if (brought.length === 0) return;
+  const bySearch = brought.flatMap(({ searchId, findId }) => (searchId === null ? [] : [and(eq(workspaceFinds.searchId, searchId), eq(workspaceFinds.findId, findId))]));
+  if (bySearch.length === 0) return;
   const shown = await tx
     .selectDistinct({ searchId: workspaceFinds.searchId })
     .from(workspaceFinds)
     .innerJoin(findScores, ofScore)
     .innerJoin(searches, eq(searches.id, workspaceFinds.searchId))
-    .where(and(goodEnough, or(...brought.map(({ searchId, findId }) => and(eq(workspaceFinds.searchId, searchId), eq(workspaceFinds.findId, findId))))));
-  const telling = new Set(shown.map(({ searchId }) => searchId));
-  const news = brought.filter(({ searchId }) => telling.has(searchId));
-  const found = await lockSearches(tx, news.flatMap(({ searchId, alongside }) => [searchId, ...alongside]));
+    .where(and(goodEnough, or(...bySearch)));
+  const news = new Set(shown.map(({ searchId }) => searchId));
+  const found = await lockSearches(tx, brought.flatMap(({ searchId, alongside }) => (searchId !== null && news.has(searchId) ? [searchId, ...alongside] : [])));
   if (found.length === 0) return;
   await tx.update(searches).set({ ...CHOSEN_PACE, notEmptyAt: now }).where(inArray(searches.id, found));
   logger.debug({ searches: found }, 'Searches run at their chosen frequency: they found something');
@@ -73,6 +77,19 @@ async function allDone(tx: Queryable, searchId: string, startedAt: Date): Promis
   return (await tx.select({ id: queryRuns.id }).from(queryRuns).innerJoin(queries, eq(queries.id, queryRuns.queryId)).innerJoin(searchQueries, eq(searchQueries.queryId, queries.id)).where(left).limit(1)).length === 0;
 }
 
+/** Notes the searches some of whose finds went unscored: they may have found something. */
+async function noteUnscored(tx: Queryable, logger: Logger, unsure: readonly string[], now: Date): Promise<void> {
+  if (unsure.length === 0) return;
+  await tx.update(searches).set({ notEmptyAt: now }).where(inArray(searches.id, [...unsure]));
+  logger.debug({ searches: unsure }, 'Searches not slowed down: some of what they found went unscored');
+}
+
+/** Whether a search was due when the runs of this time were made, and nothing was found for it since. */
+function cameBackEmpty({ slowedUntil, notEmptyAt }: Pick<Search, 'slowedUntil' | 'notEmptyAt'>, startedAt: Date): boolean {
+  if (slowedUntil !== null && slowedUntil > startedAt) return false;
+  return notEmptyAt === null || notEmptyAt < startedAt;
+}
+
 /**
  * Doubles the wait of each search on the query that was due, when the runs made for it at this time are all done and
  * found nothing for it. A search whose finds went unscored may have found something, so it does not slow down.
@@ -80,18 +97,13 @@ async function allDone(tx: Queryable, searchId: string, startedAt: Date): Promis
 export async function slowDown(tx: Queryable, logger: Logger, { queryId, startedAt, workspaceIds, unscoredFor }: Ended, now: Date): Promise<void> {
   // Locked, so of two runs that end at once the later one sees that the other is done.
   const running = await tx.select().from(searches).where(runningOn(tx, queryId, workspaceIds)).orderBy(asc(searches.id)).for('no key update');
-  const unsure = running.filter(({ workspaceId }) => unscoredFor.has(workspaceId)).map(({ id }) => id);
-  if (unsure.length > 0) {
-    await tx.update(searches).set({ notEmptyAt: now }).where(inArray(searches.id, unsure));
-    logger.debug({ queryId, searches: unsure }, 'Searches not slowed down: some of what they found went unscored');
-  }
-  for (const { id, frequency, emptyRuns, slowedUntil, notEmptyAt } of running) {
-    const empty = !unsure.includes(id) && (notEmptyAt === null || notEmptyAt < startedAt);
-    const due = slowedUntil === null || slowedUntil <= startedAt;
-    if (!empty || !due || !(await allDone(tx, id, startedAt))) continue;
-    const inARow = (emptyRuns ?? 0) + 1;
-    const until = slotAfterEmpty(startedAt, frequency, inARow);
-    await tx.update(searches).set({ emptyRuns: inARow, slowedUntil: until }).where(eq(searches.id, id));
-    logger.debug({ searchId: id, frequency, emptyRuns: inARow, until }, 'Search slowed down: it found nothing');
+  await noteUnscored(tx, logger, running.filter(({ workspaceId }) => unscoredFor.has(workspaceId)).map(({ id }) => id), now);
+  for (const search of running.filter(({ workspaceId }) => !unscoredFor.has(workspaceId))) {
+    if (!cameBackEmpty(search, startedAt)) continue;
+    if (!(await allDone(tx, search.id, startedAt))) continue;
+    const emptyRuns = (search.emptyRuns ?? 0) + 1;
+    const slowedUntil = slotAfterEmpty(startedAt, search.frequency, emptyRuns);
+    await tx.update(searches).set({ emptyRuns, slowedUntil }).where(eq(searches.id, search.id));
+    logger.debug({ searchId: search.id, frequency: search.frequency, emptyRuns, slowedUntil }, 'Search slowed down: it found nothing');
   }
 }
