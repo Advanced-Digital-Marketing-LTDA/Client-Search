@@ -40,9 +40,15 @@ describe('findCompanies', () => {
     const endless = await searched(['estamparia'], (_, start) => ({ handles: [`shop${start}`], more: true }));
     expect((await endless.outcome).calls).toBe(MOST_PAGES);
     expect(endless.asked().map(({ start }) => start)).toEqual([0, 10, 20]);
+    const mixed = await searched(['estamparia', 'silk', 'dtf'], (query, start) => ({ handles: [`shop${start}`], more: !query.includes('silk') }));
+    expect((await mixed.outcome).calls).toBe(2 * MOST_PAGES + 1);
+    const cut = ({ logs }: typeof endless) => logs.lines().filter(({ msg }) => msg === 'Google has more results for some words than are read');
+    expect(cut(two)).toEqual([]);
+    expect(cut(endless)).toMatchObject([{ level: 30, words: 1, cut: 1, pages: MOST_PAGES }]);
+    expect(cut(mixed)).toMatchObject([{ words: 3, cut: 2 }]);
   });
 
-  it('warns when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
+  it('fails when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
     const { outcome, logs } = await searched(['estamparia'], () => ({ handles: [], more: false }));
     expect(await outcome).toEqual({ companies: [], calls: 1 });
     expect(logs.lines().filter(({ level }) => level === 40)).toEqual([]);

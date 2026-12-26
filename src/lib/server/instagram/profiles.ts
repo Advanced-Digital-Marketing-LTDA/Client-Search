@@ -48,10 +48,10 @@ export function companyIn({ url, title, snippet }: GoogleResult): InstagramCompa
   return { ...account, name: account.isProfile ? nameIn(title) : null, title, text: snippet, phone: phoneIn(snippet) ?? phoneIn(title), email: emailIn(snippet) ?? emailIn(title) };
 }
 
-/** One account's two results as one company: told by its profile, with the contacts either shows. */
+/** One account's two results as one company: told by its profile, with the name and contacts either shows. */
 function merged(known: InstagramCompany, next: InstagramCompany): InstagramCompany {
   const told = !known.isProfile && next.isProfile ? next : known;
-  return { ...told, phone: known.phone ?? next.phone, email: known.email ?? next.email };
+  return { ...told, name: told.name ?? next.name, phone: known.phone ?? next.phone, email: known.email ?? next.email };
 }
 
 /** The companies search results show, each account once, in the order they were first found. */
