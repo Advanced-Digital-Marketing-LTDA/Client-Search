@@ -44,7 +44,7 @@ export function money(cents: number, currency: Currency): string {
 /** An amount of cents as dollars, such as $1,200 or $99.50. */
 export const dollars = (cents: number) => money(cents, 'USD');
 
-const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', score: '', search: '', budget: '', order: '', page: 1 };
+const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', platform: '', score: '', search: '', budget: '', order: '', page: 1 };
 
 /** The address of a list of finds, without what the first page of the inbox leaves out, or of one of its finds' buttons, which comes back to it. */
 export function listAddress(query: FindQuery, button?: FindButton): string {

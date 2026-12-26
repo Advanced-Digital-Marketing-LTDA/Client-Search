@@ -50,15 +50,15 @@ it('has the home page tell a visitor, who can sign up, from a user who is signed
 it('names the credits each engine takes, and what each of its searches covers, as a run is charged them', async () => {
   const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perOpenCall: number; perPost: number; callFor: string | null }[]; replyCredits: number } }).data;
   expect(Object.fromEntries(engines.map(({ id, perCall, perOpenCall, perPost, callFor }) => [id, [perCall, perOpenCall, perPost, callFor]]))).toEqual({
-    perplexity: [1, 1, 0, 'group'],
+    perplexity: [1, 1, 0, 'platform'],
     brightdata: [2, 2, 0, 'site'],
     dataforseo: [12, 4, 0, 'site'],
-    parallel: [11, 11, 0, 'group'],
+    parallel: [11, 11, 0, 'platform'],
     brave: [5, 5, 0, 'site'],
-    tavily: [8, 8, 0, 'group'],
-    youcom: [5, 5, 0, 'group'],
+    tavily: [8, 8, 0, 'platform'],
+    youcom: [5, 5, 0, 'platform'],
     gemini: [14, 14, 0, 'all'],
-    exa: [14, 14, 0, 'group'],
+    exa: [14, 14, 0, 'platform'],
     xai: [0, 0, 5, null]
   });
   expect(replyCredits).toBe(1);

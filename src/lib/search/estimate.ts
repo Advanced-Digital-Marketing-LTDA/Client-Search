@@ -52,20 +52,20 @@ export interface Estimate {
   providers: ProviderEstimate[];
 }
 
-/** What a preview found on the sites of one group: how many posts, how many of them it scored, and the scores of those that pay enough. */
+/** What a preview found on one platform: how many posts, how many of them it scored, and the scores of those that pay enough. */
 export interface GroupFound {
   found: number;
   scored: number;
   scores: readonly number[];
 }
 
-/** Whether Claude scored none of the posts of some group, which leaves nothing to estimate by. */
+/** Whether Claude scored none of the posts of some platform, which leaves nothing to estimate by. */
 export const hasUnscored = (groups: readonly GroupFound[]) => groups.some(({ scored }) => scored === 0);
 
 /**
  * About how many finds a month a search brings at a lowest score, from a preview of its look-back. A preview scores
- * about as many posts of each group however many it found there, so each group counts by its own share. Null when it
- * found none, or scored none of a group's.
+ * about as many posts of each platform however many it found there, so each counts by its own share. Null when it
+ * found none, or scored none of a platform's.
  */
 export function expectedFinds({ groups, days }: { groups: readonly GroupFound[]; days: number }, minScore: number): number | null {
   if (groups.length === 0 || hasUnscored(groups)) return null;

@@ -1,12 +1,12 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
+import { COSEALG, isoCBOR } from '@simplewebauthn/server/helpers';
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest();
 const b64url = (data: Uint8Array) => Buffer.from(data).toString('base64url');
 
 /**
- * A software passkey: a real P-256 key that makes the same registration and sign-in responses a browser authenticator
+ * A software passkey: a real key that makes the same registration and sign-in responses a browser authenticator
  * would, so the server's WebAuthn checks run unchanged in tests.
  */
 export class SoftwareAuthenticator {
@@ -17,13 +17,15 @@ export class SoftwareAuthenticator {
 
   /**
    * `userVerified` says whether the person proved who they are to the device (a PIN or fingerprint) or only touched it;
-   * `transports` are the ways the browser says it can reach the device, which some browsers leave out (an empty list here).
+   * `transports` are the ways the browser says it can reach the device, which some browsers leave out (an empty list here);
+   * `algorithm` is the COSE algorithm its public key names, whatever the server asked for: RS256 gets an RSA key and
+   * any other a P-256 one, so only ES256 and RS256 devices can go on to sign in.
    */
   constructor(
     private readonly origin: string,
-    private readonly device: { userVerified?: boolean; transports?: string[] } = {}
+    private readonly device: { userVerified?: boolean; transports?: string[]; algorithm?: number } = {}
   ) {
-    const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const pair = device.algorithm === COSEALG.RS256 ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : generateKeyPairSync('ec', { namedCurve: 'P-256' });
     this.privateKey = pair.privateKey;
     this.publicKey = pair.publicKey;
   }
@@ -48,14 +50,12 @@ export class SoftwareAuthenticator {
 
   create(options: PublicKeyCredentialCreationOptionsJSON, origin = this.origin): RegistrationResponseJSON {
     const jwk = this.publicKey.export({ format: 'jwk' });
+    const part = (value: string | undefined) => Buffer.from(String(value), 'base64url');
+    const algorithm = this.device.algorithm ?? COSEALG.ES256;
     const cose = isoCBOR.encode(
-      new Map<number, number | Uint8Array>([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, Buffer.from(String(jwk.x), 'base64url')],
-        [-3, Buffer.from(String(jwk.y), 'base64url')]
-      ])
+      new Map<number, number | Uint8Array>(
+        algorithm === COSEALG.RS256 ? [[1, 3], [3, algorithm], [-1, part(jwk.n)], [-2, part(jwk.e)]] : [[1, 2], [3, algorithm], [-1, 1], [-2, part(jwk.x)], [-3, part(jwk.y)]]
+      )
     );
     const idLength = Buffer.alloc(2);
     idLength.writeUInt16BE(this.id.length);

@@ -56,7 +56,7 @@ test('work through the inbox: narrow it, save and hide finds, open one and its p
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Deck builder wanted');
   // The post opens in a tab of its own, straight from the browser.
   await context.route(postLink!, route => route.fulfill({ contentType: 'text/html', body: '<title>The post</title>' }));
-  const [post] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: 'Open post on example.com' }).click()]);
+  const [post] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: 'Open post Deck builder wanted' }).click()]);
   await expect(post).toHaveURL(postLink!);
   await post.close();
 
@@ -108,6 +108,39 @@ test('the inbox keeps what pays too little apart, and puts the highest scores fi
   await expect(page.getByText('Nothing here matches.')).toBeVisible();
   await page.getByRole('link', { name: 'Back to the others' }).click();
   await expect(titles(page)).toHaveCount(4);
+});
+
+test('the list shows every platform’s finds together, and one platform’s alone when picked', async ({ page }) => {
+  const address = email('finds-platforms');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted'], { platform: 'reddit' });
+  await giveFinds(address, ['Deck builder wanted'], { platform: 'linkedin' });
+  await giveFinds(address, ['Fence builder wanted'], { platform: 'bluesky' });
+  await page.reload();
+  await expect(titles(page)).toHaveCount(3);
+  for (const [platform, title] of [['LinkedIn posts', 'Deck builder wanted'], ['Bluesky', 'Fence builder wanted'], ['Reddit', 'Pool builder wanted']] as const) {
+    await page.getByLabel('Platform').selectOption(platform);
+    await page.getByRole('button', { name: 'Show finds' }).click();
+    await expect(titles(page)).toHaveText([title]);
+  }
+  await page.getByLabel('Platform').selectOption('Threads');
+  await page.getByRole('button', { name: 'Show finds' }).click();
+  await expect(page.getByText('Nothing here matches.')).toBeVisible();
+  await page.getByRole('link', { name: 'Show every find in this list' }).click();
+  await expect(titles(page)).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('a find names its platform as the filter does, in the list and on its own page', async ({ page }) => {
+  const address = email('finds-platform-name');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Logo designer wanted'], { platform: 'jobBoards' });
+  await page.reload();
+  await expect(page.getByText(/^Score 90 · Request · Job and gig boards · posted/)).toBeVisible();
+  await page.getByRole('link', { name: 'Logo designer wanted', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Logo designer wanted');
+  await expect(page.getByText(/^Score 90 · Request · Job and gig boards · posted/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open post Logo designer wanted' })).toHaveText('Open post');
 });
 
 test('an inbox whose only find pays too little says so', async ({ page }) => {

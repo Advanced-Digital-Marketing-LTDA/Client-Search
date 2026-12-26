@@ -16,8 +16,8 @@
   <p role="status">This search found nothing in its look-back. Try other phrases, more platforms or a longer look-back.</p>
 {:else}
   <div role="status">
-    <p>Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest, spread over the kinds of platform.` : ''}</p>
-    {#if hasUnscored(preview.groups)}<p>Claude could not score any post from one kind of platform, so there is no estimate of finds a month.</p>{/if}
+    <p>Found {preview.found} {preview.found === 1 ? 'post' : 'posts'}. {preview.found > preview.finds.length ? `Here are ${preview.finds.length} of the newest, spread over the platforms.` : ''}</p>
+    {#if hasUnscored(preview.groups)}<p>Claude could not score any post from at least one platform, so there is no estimate of finds a month.</p>{/if}
   </div>
   <ol class="finds">
     {#each preview.finds as find, at (find.url)}

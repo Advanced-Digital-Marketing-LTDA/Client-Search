@@ -94,27 +94,42 @@ describe('previewSearch', () => {
     );
   });
 
-  it('scores posts from every platform group in turn, however many newer ones one group has', async () => {
-    const sites = ['reddit', 'upwork', 'forums'] as const;
-    const links = { reddit: 'https://www.reddit.com/r/pools/comments/', upwork: 'https://www.upwork.com/jobs/', forums: 'https://www.quora.com/' };
-    const counts = fc.record({ reddit: fc.integer({ min: 0, max: 30 }), upwork: fc.integer({ min: 0, max: 30 }), forums: fc.integer({ min: 0, max: 30 }) });
+  it('scores posts from every platform in turn, however many newer ones one platform has', async () => {
+    const sites = ['reddit', 'forums', 'linkedin'] as const;
+    const links = { reddit: 'https://www.reddit.com/r/pools/comments/', linkedin: 'https://www.linkedin.com/posts/', forums: 'https://www.quora.com/' };
+    const counts = fc.record({ reddit: fc.integer({ min: 0, max: 30 }), linkedin: fc.integer({ min: 0, max: 30 }), forums: fc.integer({ min: 0, max: 30 }) });
     await fc.assert(
       fc.asyncProperty(counts, async posted => {
-        // Upwork's posts are the newest and the forums' the oldest.
-        const date = { upwork: '2026-12-21', reddit: '2026-12-19', forums: '2026-12-17' };
+        // LinkedIn's posts are the newest and the forums' the oldest.
+        const date = { linkedin: '2026-12-21', reddit: '2026-12-19', forums: '2026-12-17' };
         engines.respond(PERPLEXITY, () => ({ body: { results: sites.flatMap(site => Array.from({ length: posted[site] }, (_, n) => ({ title: site, url: `${links[site]}${n}`, snippet: 's', date: date[site] }))) } }));
         const { titles, found, groups } = await shown(searchFor({ routes: [{ provider: 'perplexity', sites: [...sites] }] }));
         const shares = sites.map(site => titles.filter(title => title === site).length);
         const total = sites.reduce((sum, site) => sum + posted[site], 0);
         expect(titles).toHaveLength(Math.min(PREVIEW_FINDS, total));
-        // A group shows fewer than another only once all of its posts are shown.
+        // A platform shows fewer than another only once all of its posts are shown, and with a place too few for each, the newest post gets it.
+        if (sites.every(site => posted[site] >= PREVIEW_FINDS)) expect(shares).toEqual([7, 6, 7]);
         for (const [at, site] of sites.entries()) if (shares[at]! < posted[site]) expect(shares[at]).toBeGreaterThanOrEqual(Math.max(...shares) - 1);
-        expect(titles).toEqual(['upwork', 'reddit', 'forums'].flatMap(site => titles.filter(title => title === site)));
+        expect(titles).toEqual(['linkedin', 'reddit', 'forums'].flatMap(site => titles.filter(title => title === site)));
         expect(found).toBe(total);
         expect(groups).toEqual(sites.flatMap((site, at) => (posted[site] > 0 ? [{ found: posted[site], scored: shares[at], scores: Array(shares[at]).fill(80) }] : [])));
       }),
-      { numRuns: 15 }
+      { numRuns: 15, examples: [[{ reddit: 30, forums: 30, linkedin: 30 }]] }
     );
+  });
+
+  it('gives the last places to no platform more than another when no post is newer', async () => {
+    const sites = ['reddit', 'forums', 'linkedin'] as const;
+    const links = { reddit: 'https://www.reddit.com/r/pools/comments/', linkedin: 'https://www.linkedin.com/posts/', forums: 'https://www.quora.com/' };
+    const shortest = new Set<string>();
+    for (let at = 0; at < 12; at += 1) {
+      engines.respond(PERPLEXITY, () => ({ body: { results: sites.flatMap(site => Array.from({ length: 20 }, (_, n) => ({ title: site, url: `${links[site]}${at}-${n}`, snippet: 's', date: null }))) } }));
+      const { titles } = await shown(searchFor({ routes: [{ provider: 'perplexity', sites: [...sites] }] }));
+      const shares = sites.map(site => titles.filter(title => title === site).length);
+      expect(shares.toSorted()).toEqual([6, 7, 7]);
+      shortest.add(sites[shares.indexOf(6)]!);
+    }
+    expect(shortest).toEqual(new Set(sites));
   });
 
   it('shows each post with its score but not its text, stores none of it, and logs no words of it', async () => {
@@ -168,7 +183,7 @@ describe('previewSearch', () => {
     expect(left?.[0]?.urlHash).not.toBe(kept?.[0]?.urlHash);
   });
 
-  it('counts each post and score on the platform group it is from, and a group Claude scored none of', async () => {
+  it('counts each post and score on the platform it is from, and a platform Claude scored none of', async () => {
     const posts = [['https://www.upwork.com/jobs/1', '2026-12-21'], ['https://www.reddit.com/r/pools/comments/refused/', '2026-12-20'], ['https://www.quora.com/refused', '2026-12-19'], ['https://www.reddit.com/r/pools/comments/1/', '2026-12-18'], ['https://www.upwork.com/jobs/2', '2026-12-17']];
     const intents: Record<string, number> = { 'jobs/1': 10, 'jobs/2': 20, 'comments/1/': 90 };
     claude.respond(MESSAGES_PATH, request => {

@@ -5,6 +5,7 @@
   import PostLink from '#lib/components/PostLink.svelte';
   import { DONE, KIND_NAMES, listAddress, STATUS_NAMES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
+  import { PLATFORMS } from '#lib/search/sites.js';
   import type { FindButton } from '#lib/server/find-actions.js';
   import type { FindQuery, ListedFind } from '#lib/server/finds.js';
 
@@ -88,6 +89,13 @@
         </select>
       </label>
       <label>
+        Platform
+        <select name="platform" value={inbox.query.platform}>
+          <option value="">Every platform</option>
+          {#each PLATFORMS as platform (platform.id)}<option value={platform.id}>{platform.name}</option>{/each}
+        </select>
+      </label>
+      <label>
         Lowest score
         <select name="score" value={inbox.query.score}>
           <option value="">Each search’s own</option>
@@ -150,8 +158,8 @@
           <p>Nothing here pays enough.</p>
         {:else if inbox.query.page > 1}
           <p>No more finds. <a href={listed({ page: 1 })}>Go to the first page</a></p>
-        {:else if inbox.query.kind !== '' || inbox.query.search !== '' || inbox.query.score !== '' || inbox.query.budget !== ''}
-          <p>Nothing here matches. <a href={listed({ kind: '', search: '', score: '', budget: '' })}>Show every find in this list</a></p>
+        {:else if inbox.query.kind !== '' || inbox.query.platform !== '' || inbox.query.search !== '' || inbox.query.score !== '' || inbox.query.budget !== ''}
+          <p>Nothing here matches. <a href={listed({ kind: '', platform: '', search: '', score: '', budget: '' })}>Show every find in this list</a></p>
         {:else}
           <p>{EMPTY[inbox.query.show]}</p>
         {/if}

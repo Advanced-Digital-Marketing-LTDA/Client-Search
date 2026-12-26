@@ -122,7 +122,7 @@ function readSearch(event: Event, workspace: OwnedWorkspace, form: FormData, wha
 function previewFailure(event: Event, err: unknown, workspace: OwnedWorkspace, values: SearchValues): BuilderFailure {
   if (err instanceof NoProviderKey) return builderError(409, 'preview', missingKeys(workspace, err.providers), values);
   if (err instanceof ClaudeDeclined) return builderError(422, 'preview', 'Claude could not score what this search found. Reword the offer, or try other phrases.', values);
-  if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases or search engines.', values);
+  if (err instanceof PreviewTooLate) return builderError(503, 'preview', 'The preview took too long. Try fewer phrases, platforms or search engines.', values);
   if (err instanceof SearchStopped) return builderError(503, 'preview', stoppedMessage(err, workspace, 'A preview that fails does not use up your free one.'), values);
   return claudeFailure(event, err, workspace, values, { field: 'preview', whenDown: 'Try the preview again in a minute.' });
 }

@@ -2,6 +2,7 @@ import { and, count, desc, eq, not, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { FIND_TYPES } from './ai/find-types.js';
+import { PLATFORM_IDS } from '../search/sites.js';
 import type { Database, Queryable } from './db/client.js';
 import { single } from './db/rows.js';
 import { actions, clientReports, clientTasks, DEFAULT_MIN_SCORE, findRatings, finds, findScores, findStatus, replyIdeas, searches, workspaceFinds } from './db/schema.js';
@@ -22,6 +23,7 @@ export const FINDS_PAGE = 25;
 export const findQuery = z.object({
   show: z.enum(LISTS).default('inbox'),
   kind: z.enum(['', ...FIND_TYPES]).default(''),
+  platform: z.enum(['', ...PLATFORM_IDS]).default(''),
   /** Empty for each search's own lowest score. */
   score: z.enum(['', ...SCORES]).default(''),
   search: z.union([z.literal(''), z.uuid()]).default(''),
@@ -86,13 +88,13 @@ function orderOf({ show, order }: FindQuery): SQL[] {
   return [...(order === 'score' ? [desc(findScores.intent)] : []), newest, desc(finds.id)];
 }
 
-/** The finds of a list narrowed to a kind and a search, whatever they score or pay. */
+/** The finds of a list narrowed to a kind, a platform and a search, whatever they score or pay. */
 const narrowedTo = (workspaceId: string, query: FindQuery) =>
-  and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), query.kind === '' ? undefined : eq(findScores.type, query.kind), query.search === '' ? undefined : eq(workspaceFinds.searchId, query.search));
+  and(eq(workspaceFinds.workspaceId, workspaceId), listed(query), query.kind === '' ? undefined : eq(findScores.type, query.kind), query.platform === '' ? undefined : eq(finds.site, query.platform), query.search === '' ? undefined : eq(workspaceFinds.searchId, query.search));
 
 /** How many finds a list leaves out: for their score, counted only for an empty list, for their budget, and for both, counted only when nothing else is. */
 async function leftOutOf(db: Queryable, { budget }: FindQuery, { narrowed, scores }: { narrowed: SQL | undefined; scores: SQL }, empty: boolean) {
-  const countOf = async (which: SQL | undefined) => single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(findScores, ofScore).leftJoin(searches, eq(searches.id, workspaceFinds.searchId)).where(and(narrowed, which))).count;
+  const countOf = async (which: SQL | undefined) => single(await db.select({ count: count() }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).innerJoin(findScores, ofScore).leftJoin(searches, eq(searches.id, workspaceFinds.searchId)).where(and(narrowed, which))).count;
   if (budget === 'low') return { lower: empty ? await countOf(not(paysEnough)) : 0, lowBudget: 0, neither: 0 };
   const lower = empty ? await countOf(paysEnough) : 0;
   const lowBudget = await countOf(and(scores, not(paysEnough)));
