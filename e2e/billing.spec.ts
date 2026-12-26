@@ -87,7 +87,7 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await page.goto('/');
   await page.getByRole('link', { name: 'See the pricing' }).click();
   await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
-  await expect(page.getByRole('row', { name: 'Exa 14 credits a search, and social, job and forum sites and the open web are each a search of their own', exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Exa 14 credits a search, and each platform is a search of its own', exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'DataForSEO 12 credits a search, 4 on the open web, and each site is a search of its own', exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'xAI 5 credits for each X post read' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -121,7 +121,7 @@ test('see the credits each engine takes, and what a search takes each run, a day
   const figure = (label: string) => estimate.locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
   const engine = (name: string) => page.getByRole('checkbox', { name });
   await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool builder');
-  for (const platform of ['LinkedIn posts', 'Upwork', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform }).uncheck();
+  for (const platform of ['X', 'LinkedIn posts', 'Public Facebook groups', 'Instagram', 'Threads', 'Upwork', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform, exact: true }).uncheck();
   await page.getByRole('checkbox', { name: 'Open web', exact: true }).check();
   await expect(page.getByRole('group', { name: 'Search engines' })).toHaveAccessibleDescription('At 5×, one search takes 5 credits.');
   await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);

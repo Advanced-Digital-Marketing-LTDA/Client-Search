@@ -165,15 +165,16 @@
     <legend>2. Review buyer phrases</legend>
     {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
-    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Each phrase is a search of its own on every run.</p>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Every run searches each phrase on the platforms you pick.</p>
     {@render errorOf('phrases')}
     <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions', 'exclusions-hint')}></textarea></label>
     <p class="muted" id="exclusions-hint">Search engines’ results are checked by their title, since their text may quote a seller’s reply to a buyer. One without a title is checked by its text. Claude scores sellers low either way.</p>
     {@render errorOf('exclusions')}
   </fieldset>
 
-  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', ...(sells === 'product' ? ['sites-hint'] : []))}>
+  <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', 'platforms-hint', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
+    <p class="muted" id="platforms-hint">With most search engines, each platform adds at least one search for each phrase on every run{builder.takesCredits ? ', and searches take credits' : ''}.</p>
     {#if sells === 'product'}<p class="muted" id="sites-hint">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
     {#each builder.siteGroups as group (group.name)}
       <div role="group" aria-label={group.name} class="choices">

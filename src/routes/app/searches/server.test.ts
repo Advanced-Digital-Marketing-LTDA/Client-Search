@@ -124,7 +124,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'linkedin', 'upwork', 'jobBoards', 'forums'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '40', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: SITE_IDS.filter(id => id !== 'web'), providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '40', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 5, perOpenCall: 5, perPost: 0, sitesPerCall: 1 });
     // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.

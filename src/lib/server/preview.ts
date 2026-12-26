@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { normalPhrase } from '../search/phrases.js';
 import { isLow } from '../search/budgets.js';
 import type { GroupFound } from '../search/estimate.js';
-import { SITE_GROUP_IDS, SITES } from '../search/sites.js';
+import { SITE_IDS, SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
 import { ClaudeDeclined, ClaudeTooSlow } from './ai/claude.js';
 import { scorePost, sharedBrief, type Score } from './ai/score.js';
@@ -49,26 +49,29 @@ export interface PreviewFind extends Score {
 }
 
 export interface Preview {
-  /** Some of the newest finds of each platform group, scored, the newest first. */
+  /** Some of the newest finds of each platform, scored, the newest first. */
   finds: PreviewFind[];
   /** How many posts the search found in all. */
   found: number;
   /** The days its look-back covers. */
   days: number;
-  /** What it found on each platform group that has any. */
+  /** What it found on each platform that has any. */
   groups: GroupFound[];
 }
 
 /** Newest first, then those with no date. */
 const newestFirst = (a: Find, b: Find) => (b.published?.at.getTime() ?? -Infinity) - (a.published?.at.getTime() ?? -Infinity) || 0;
 
-/** The posts of each platform group, in the groups' order. */
-const byGroup = (posts: readonly Find[]) => SITE_GROUP_IDS.map(group => posts.filter(post => SITES[post.site].group === group));
+/** The posts of each platform. */
+const byPlatform = (posts: readonly Find[]) => SITE_IDS.map(id => posts.filter(post => post.site === id));
 
-/** The posts to score: the newest of each platform group in turn, so one group's many new posts leave room for the others'. Newest first. */
+/** Newest first, with those as new as each other by the hash of their link, which puts no platform before another. */
+const fairly = (posts: readonly Find[]) => posts.map(post => ({ post, urlHash: findLink(post.url).urlHash })).sort((a, b) => newestFirst(a.post, b.post) || (a.urlHash < b.urlHash ? -1 : 1)).map(({ post }) => post);
+
+/** The posts to score: the newest of each platform in turn, so one platform's many new posts leave room for the others'. The places left in the last turn go to its newest posts. Newest first. */
 function sampleOf(posts: readonly Find[]): Find[] {
-  const groups = byGroup(posts.toSorted(newestFirst));
-  const inTurn = Array.from({ length: PREVIEW_FINDS }, (_, at) => groups.flatMap(group => group.slice(at, at + 1))).flat();
+  const platforms = byPlatform(posts.toSorted(newestFirst));
+  const inTurn = Array.from({ length: PREVIEW_FINDS }, (_, at) => fairly(platforms.flatMap(ofPlatform => ofPlatform.slice(at, at + 1)))).flat();
   return inTurn.slice(0, PREVIEW_FINDS).toSorted(newestFirst);
 }
 
@@ -105,7 +108,7 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
     const scored = await scoreEach(context, signal, workspaceId, search, sampleOf(posts));
     if (posts.length > 0 && scored.length === 0) throw new ClaudeDeclined('Claude scored none of the posts the preview found');
     signal.throwIfAborted();
-    const groups = byGroup(posts).map(inGroup => {
+    const groups = byPlatform(posts).map(inGroup => {
       const ofGroup = scored.filter(({ post }) => inGroup.includes(post)).map(({ find }) => find);
       return { found: inGroup.length, scored: ofGroup.length, scores: ofGroup.filter(find => !find.low).map(find => find.intent) };
     });
@@ -116,7 +119,7 @@ async function makePreview(context: PreviewContext, workspaceId: string, search:
 }
 
 /**
- * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds on each platform group. It stores nothing
+ * Runs a search once over its look-back, before it is saved, and scores the newest of what it finds on each platform. It stores nothing
  * and takes no credits. On the app's keys a workspace gets one, which counts only once it has finds to show;
  * after that the answer is `used`. The free sources are left out. Throws, after logging, a NoProviderKey when a key is
  * missing, a SearchStopped when a provider fails, a PreviewTooLate when its searches take

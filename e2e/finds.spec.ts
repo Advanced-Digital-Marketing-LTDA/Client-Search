@@ -110,6 +110,27 @@ test('the inbox keeps what pays too little apart, and puts the highest scores fi
   await expect(titles(page)).toHaveCount(4);
 });
 
+test('the list shows every platform’s finds together, and one platform’s alone when picked', async ({ page }) => {
+  const address = email('finds-platforms');
+  await signInByLink(page, address, 'new account');
+  await giveFinds(address, ['Pool builder wanted'], { platform: 'reddit' });
+  await giveFinds(address, ['Deck builder wanted'], { platform: 'linkedin' });
+  await giveFinds(address, ['Fence builder wanted'], { platform: 'bluesky' });
+  await page.reload();
+  await expect(titles(page)).toHaveCount(3);
+  for (const [platform, title] of [['LinkedIn posts', 'Deck builder wanted'], ['Bluesky', 'Fence builder wanted'], ['Reddit', 'Pool builder wanted']] as const) {
+    await page.getByLabel('Platform').selectOption(platform);
+    await page.getByRole('button', { name: 'Show finds' }).click();
+    await expect(titles(page)).toHaveText([title]);
+  }
+  await page.getByLabel('Platform').selectOption('Threads');
+  await page.getByRole('button', { name: 'Show finds' }).click();
+  await expect(page.getByText('Nothing here matches.')).toBeVisible();
+  await page.getByRole('link', { name: 'Show every find in this list' }).click();
+  await expect(titles(page)).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('an inbox whose only find pays too little says so', async ({ page }) => {
   const address = email('finds-only-low');
   await signInByLink(page, address, 'new account');

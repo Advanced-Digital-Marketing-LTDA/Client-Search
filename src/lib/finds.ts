@@ -40,7 +40,7 @@ export function dollars(cents: number): string {
   return (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', trailingZeroDisplay: 'stripIfInteger' });
 }
 
-const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', score: '', search: '', budget: '', order: '', page: 1 };
+const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', platform: '', score: '', search: '', budget: '', order: '', page: 1 };
 
 /** The address of a list of finds, without what the first page of the inbox leaves out, or of one of its finds' buttons, which comes back to it. */
 export function listAddress(query: FindQuery, button?: FindButton): string {

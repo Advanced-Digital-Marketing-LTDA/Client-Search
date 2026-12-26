@@ -179,13 +179,13 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await describeSearch(page, { phrases: 'looking for a pool builder\nneed a pool builder\n\nNeed a  pool builder' });
   await expect(page.getByText('2 of at most 20.')).toBeVisible();
 
-  // Two phrases once a day, on one engine that searches social, job and forum sites in a call each.
+  // Two phrases once a day, on one engine that searches each of the nine platforms in a call of its own.
   await expect(figure(page, 'Runs a month')).toHaveText('30');
-  await expect(figure(page, 'On your Perplexity key')).toHaveText('180');
+  await expect(figure(page, 'On your Perplexity key')).toHaveText('540');
   await page.getByLabel('Search again').selectOption('Every hour');
-  await expect(figure(page, 'On your Perplexity key')).toHaveText('4,320');
+  await expect(figure(page, 'On your Perplexity key')).toHaveText('12,960');
   // Brave takes a call for each of the two platforms' sites.
-  for (const platform of ['LinkedIn posts', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform }).uncheck();
+  for (const platform of ['X', 'LinkedIn posts', 'Public Facebook groups', 'Instagram', 'Threads', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform, exact: true }).uncheck();
   await page.getByRole('checkbox', { name: /^Brave/ }).check();
   await expect(figure(page, 'On your Brave key')).toHaveText('2,880');
   await expect(figure(page, 'Paid searches a month')).toHaveText('5,760');

@@ -6,7 +6,7 @@ const everySite = SITE_IDS.filter(id => id !== 'web');
 const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
 
 describe('callFor', () => {
-  it.each([[1, 'site'], [2, 'group'], [20, 'group'], [null, 'all']] as const)('of a provider that takes %s sites in one call, says a call covers: %s', (sitesPerCall, covers) => {
+  it.each([[1, 'site'], [2, 'platform'], [20, 'platform'], [null, 'all']] as const)('of a provider that takes %s sites in one call, says a call covers: %s', (sitesPerCall, covers) => {
     expect(callFor({ sitesPerCall, paths: true })).toBe(covers);
   });
 });
@@ -42,9 +42,11 @@ describe('siteOf', () => {
     expect(siteOf(new URL('https://www.linkedin.com/jobs/view/1'), ['linkedin'])).toBeNull();
   });
 
-  it('gives the first picked site a link is on, the open web for any other link when it is picked, and null otherwise', () => {
+  it('names the platform a link is on when it or the open web is picked, the open web for a link on none, and null otherwise', () => {
     const link = new URL('https://www.reddit.com/r/forhire/');
     expect(siteOf(link, ['web', 'reddit'])).toBe('reddit');
+    expect(siteOf(link, ['web'])).toBe('reddit');
+    expect(siteOf(new URL('https://www.facebook.com/somepage/posts/1'), ['web'])).toBe('web');
     expect(siteOf(link, ['x'])).toBeNull();
     expect(siteOf(new URL('https://example.com/'), ['x', 'web'])).toBe('web');
     expect(siteOf(new URL('https://example.com/'), ['x'])).toBeNull();

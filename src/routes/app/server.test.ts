@@ -7,6 +7,7 @@ import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.j
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, communities, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import type { Minimum } from '#lib/search/budgets.js';
+import { PLATFORM_IDS, type PlatformId } from '#lib/search/sites.js';
 import { actionForm, LINK_LIMIT, markDone, undoDone } from '#lib/server/actions.js';
 import type { Queryable } from '#lib/server/db/client.js';
 import { single } from '#lib/server/db/rows.js';
@@ -60,6 +61,7 @@ const addSearch = async (user: User, name = 'Pools', minScore = 70, minBudgets: 
 
 interface Given {
   title?: string | null;
+  platform?: PlatformId;
   kind?: FindType;
   score?: number;
   /** What it pays for one of a unit of its search. */
@@ -73,10 +75,10 @@ interface Given {
   foundAt?: Date;
 }
 /** Adds a scored find to the user's workspace and returns its id. */
-async function addFind(user: User, { title = 'Need a pool builder', kind = 'request', score = 90, pays, status = 'new', savedAt = null, searchId = null, publishedAt = null, firstSeenAt, foundAt }: Given = {}) {
+async function addFind(user: User, { title = 'Need a pool builder', platform, kind = 'request', score = 90, pays, status = 'new', savedAt = null, searchId = null, publishedAt = null, firstSeenAt, foundAt }: Given = {}) {
   const workspaceId = await workspaceIdOf(user);
   const { id } = await newFind(db(), { firstSeenAt });
-  await db().update(finds).set({ title, publishedAt }).where(eq(finds.id, id));
+  await db().update(finds).set({ title, publishedAt, site: platform }).where(eq(finds.id, id));
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, status, statusBeforeHidden: status === 'hidden' ? 'opened' : null, savedAt, searchId, createdAt: foundAt });
   await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: pays?.[0], budgetUnit: pays?.[1], scoredAt: new Date() });
   return id;
@@ -231,6 +233,24 @@ describe('the list of finds', () => {
     expect((await listOf(user, `search=${decks}&kind=job`)).inbox).toMatchObject({ finds: [], lower: 0 });
   });
 
+  it('shows the finds of every platform together, and of each one alone', async () => {
+    const user = await newUser();
+    const byPlatform = Object.fromEntries(await Promise.all(PLATFORM_IDS.map(async platform => [platform, await addFind(user, { platform })])));
+    expect((await idsOf(user)).toSorted()).toEqual(Object.values(byPlatform).toSorted());
+    for (const platform of PLATFORM_IDS) expect([platform, await idsOf(user, `platform=${platform}`)]).toEqual([platform, [byPlatform[platform]]]);
+  });
+
+  it('counts only the picked platform’s finds that score or pay too little', async () => {
+    const user = await newUser();
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }]);
+    await addFind(user, { searchId, platform: 'linkedin', score: 39 });
+    await addFind(user, { searchId, platform: 'linkedin', pays: [1, 'design'] });
+    for (const score of [38, 39]) await addFind(user, { searchId, platform: 'reddit', score });
+    expect((await listOf(user, 'platform=linkedin')).inbox).toMatchObject({ finds: [], lower: 1, lowBudget: 1 });
+    expect((await listOf(user, 'platform=reddit')).inbox).toMatchObject({ finds: [], lower: 2, lowBudget: 0 });
+    expect((await listOf(user, 'platform=x')).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 0, neither: 0 });
+  });
+
   it('pages through every find once', async () => {
     const user = await newUser();
     const all = [];
@@ -243,7 +263,7 @@ describe('the list of finds', () => {
     expect([...first.finds, ...second.finds].map(find => find.id)).toEqual(all.toSorted().toReversed());
   });
 
-  it.each(['show=everything', 'kind=lead', 'score=65', 'budget=high', 'order=oldest', 'search=1', 'page=0', 'page=1.5', 'page=10001'])('refuses %s in its address, logged', async query => {
+  it.each(['show=everything', 'kind=lead', 'platform=myspace', 'score=65', 'budget=high', 'order=oldest', 'search=1', 'page=0', 'page=1.5', 'page=10001'])('refuses %s in its address, logged', async query => {
     const user = await newUser();
     const logs = captureLogs();
     expect(await ask(loadList, user, { logs }, `/app?${query}`)).toEqual({ error: { status: 400, message: 'This address asks for a list of finds that does not exist.' } });
