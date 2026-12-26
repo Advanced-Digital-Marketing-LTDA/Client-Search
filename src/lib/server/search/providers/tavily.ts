@@ -24,6 +24,7 @@ export const tavily: SearchAdapter = {
       search_depth: 'basic',
       max_results: 20,
       include_published_date: true,
+      ...(call.language !== null && { language: call.language, filter_by_language: true }),
       ...(domains.length > 0 && { include_domains: domains }),
       ...timeFilter(call.window)
     });

@@ -1,11 +1,12 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeModelRefused, ClaudeTooSlow, type Claude } from '../ai/claude.js';
-import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Score, type SharedBrief } from '../ai/score.js';
+import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Scoring as PostScoring, type SharedBrief } from '../ai/score.js';
 import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
 import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
 import type { Found } from '../search/adapter.js';
+import type { Language } from '../../search/languages.js';
 import type { SiteId } from '../../search/sites.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { findLink } from './plan.js';
@@ -24,7 +25,7 @@ export interface FoundPost extends Found {
 /** A find to store: a post without its text, and its score for each workspace that gets it. */
 export interface ScoredFind extends Omit<FoundPost, 'snippet'> {
   urlHash: string;
-  scores: { recipient: Recipient; score: Score }[];
+  scores: (PostScoring & { recipient: Recipient })[];
 }
 
 /** What was given out: how many finds were stored, how many the workspaces were given in all, and how many posts were left out since a retention sweep expired their link. */
@@ -35,7 +36,7 @@ export interface Given {
 }
 
 export interface Scored extends Given {
-  /** Posts every workspace the run is for already had, which are not scored again. */
+  /** Posts every workspace the run is for already had, scored for a search in the same language or in the post's own, which are not scored again. */
   repeated: number;
   /** Scores Claude gave no usable answer for, each logged; their finds are left out for that workspace. */
   declined: number;
@@ -149,7 +150,10 @@ function grouped(posts: readonly (readonly Task[])[]): Task[][] {
   return groups;
 }
 
-/** What there is to score: each post's tasks, for the workspaces that do not have it yet, and how many posts there are and are not scored. */
+/** Of a stored score: whether its post was found to be in none of the languages it was scored for so far, and a search in this one has not scored it. */
+export const languageUntried = (language: Language) => sql<boolean>`(${findScores.notIn} is not null and ${language} <> all(${findScores.notIn}))`;
+
+/** What there is to score: each post's tasks, for the workspaces that do not have it yet or have it only as one in another language than their search's, and how many posts there are and are not scored. */
 async function toScore(db: Database, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<{ posts: number; expired: number; repeated: number; tasks: Task[][] }> {
   const posts = distinct(found);
   const hashes = [...posts.keys()];
@@ -157,11 +161,14 @@ async function toScore(db: Database, found: readonly FoundPost[], recipients: re
   for (const urlHash of expired) posts.delete(urlHash);
   const workspaceIds = recipients.map(recipient => recipient.workspaceId);
   const held = await db
-    .select({ urlHash: finds.urlHash, workspaceId: workspaceFinds.workspaceId })
+    .select({ urlHash: finds.urlHash, workspaceId: workspaceFinds.workspaceId, notIn: findScores.notIn })
     .from(workspaceFinds)
     .innerJoin(finds, eq(finds.id, workspaceFinds.findId))
+    .leftJoin(findScores, and(eq(findScores.workspaceId, workspaceFinds.workspaceId), eq(findScores.findId, workspaceFinds.findId)))
     .where(and(inArray(finds.urlHash, hashes), inArray(workspaceFinds.workspaceId, workspaceIds)));
-  const has = new Set(held.map(({ urlHash, workspaceId }) => `${workspaceId} ${urlHash}`));
+  const languages = new Map(recipients.map(({ workspaceId, asks }) => [workspaceId, asks.language]));
+  const settled = held.filter(({ workspaceId, notIn }) => notIn === null || notIn.includes(languages.get(workspaceId)!));
+  const has = new Set(settled.map(({ urlHash, workspaceId }) => `${workspaceId} ${urlHash}`));
   const each = [...posts].map(([urlHash, { snippet, ...post }]) => {
     const find: ScoredFind = { ...post, urlHash, scores: [] };
     return recipients.filter(recipient => !has.has(`${recipient.workspaceId} ${urlHash}`)).map((recipient): Task => ({ find, snippet, recipient }));
@@ -205,7 +212,7 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
   const { claude, brief } = scorers.get(workspaceId)!;
   const postLogger = logger.child({ workspaceId, searchId, site: find.site, urlHash: find.urlHash });
   try {
-    find.scores.push({ recipient, score: await scorePost(claude, postLogger, signal, brief, { title: find.title, snippet }) });
+    find.scores.push({ recipient, ...(await scorePost(claude, postLogger, signal, brief, { title: find.title, snippet })) });
     counts.scored += 1;
   } catch (err) {
     if (err instanceof ClaudeDeclined) {
@@ -222,7 +229,7 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
 }
 
 /**
- * Has Claude score each post for each workspace that does not have it yet, by that workspace's search and on the key
+ * Has Claude score each post for each workspace that does not have it yet, or not in its search's language, by that workspace's search and on the key
  * its plan uses, and hands the scored finds to the context's `store` a group at a time, so what was scored before a failure is kept
  * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a
  * workspace whose own key Claude turns down or limits, or whose picked model is too slow or not on its account, so it never holds up the others. When Claude is down, or limits

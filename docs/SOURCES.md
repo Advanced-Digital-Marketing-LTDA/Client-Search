@@ -5,7 +5,7 @@ Hacker News, Mastodon and Bluesky need no key and cost no credits, so every sear
 | Source | How it is read | What counts as a find |
 | --- | --- | --- |
 | Hacker News | Algolia's free HN Search API, `search_by_date`, one call for up to 1,000 hits | Stories and comments in the span that Algolia matches and that hold every word of the buyer phrase in their title or text |
-| Hacker News freelancer thread | The monthly "Ask HN: Freelancer? Seeking freelancer?" thread of each month the span touches, through the same API | Every top-level comment in it that starts "SEEKING FREELANCER", whatever its words, since each is someone hiring |
+| Hacker News freelancer thread | The monthly "Ask HN: Freelancer? Seeking freelancer?" thread of each month the span touches, through the same API | Every top-level comment in it that starts "SEEKING FREELANCER", whatever its words, since each is someone hiring. Only for searches in English, the thread's language |
 | Mastodon | The public hashtag timeline of `#hiring`, `#freelance` and `#getfedihired` on each instance in `SOURCE_ENDPOINTS` | Posts in the span that hold every word of the buyer phrase |
 | Bluesky | Jetstream's live tail of new posts, over one WebSocket | Posts that hold every word of the buyer phrase |
 

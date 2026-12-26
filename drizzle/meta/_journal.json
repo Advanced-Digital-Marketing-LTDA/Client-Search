@@ -323,6 +323,27 @@
       "when": 1798238416656,
       "tag": "0045_charge_kind_required",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1798291921135,
+      "tag": "0046_search_language",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798291939024,
+      "tag": "0047_search_language_required",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1798294268386,
+      "tag": "0048_find_languages",
+      "breakpoints": true
     }
   ]
 }

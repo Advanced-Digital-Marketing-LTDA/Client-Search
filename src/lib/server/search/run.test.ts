@@ -30,7 +30,7 @@ const settings = (mode: KeySettings['mode'], appKeys: KeySettings['appKeys'] = {
 const contextOf = (logs = captureLogs(), keys = settings('self-hosted')): SearchContext => ({ db, logger: logs.logger, keys, endpoints: standIn.endpoints, signal: new AbortController().signal, timeoutMs: 2_000, now });
 const pathOf = (provider: SearchProviderId) => new URL(standIn.endpoints[provider]).pathname;
 const requestsTo = (provider: SearchProviderId, after: number) => standIn.received().slice(after).filter(request => request.path === pathOf(provider));
-const query = (overrides: Partial<SearchQuery> = {}): SearchQuery => ({ text: 'need a pool builder', exclusions: [], sites: ['reddit'], since: ago(HOUR_MS), until: null, ...overrides });
+const query = (overrides: Partial<SearchQuery> = {}): SearchQuery => ({ text: 'need a pool builder', language: 'en', exclusions: [], sites: ['reddit'], since: ago(HOUR_MS), until: null, ...overrides });
 /** A workspace with its own key for the provider, on a self-hosted server. */
 const withKey = async (provider: SearchProviderId, values: Record<string, string>) => {
   const workspaceId = await newWorkspace();
@@ -62,6 +62,8 @@ describe('searchCommunity', () => {
     const before = standIn.received().length;
     const { finds } = await searchCommunity(contextOf(), workspaceId, 'perplexity', { key, texts: ['any tips', 'why does'] });
     expect(finds.map(find => find.url)).toEqual([url]);
+    // A community's posts are read in whatever language they are in.
+    for (const { body } of requestsTo('perplexity', before)) expect(JSON.parse(body)).not.toHaveProperty('search_language_filter');
     for (const [at, text] of ['any tips', 'why does'].entries()) expect(JSON.parse(requestsTo('perplexity', before)[at]!.body)).toMatchObject({ query: `${within}${text}`, search_domain_filter: [domain], search_recency_filter: 'week' });
   });
 
@@ -110,7 +112,7 @@ describe('searchProvider', () => {
     });
     const [sent] = requestsTo('perplexity', before);
     expect(sent?.headers.authorization).toBe(`Bearer ${apiKey}`);
-    expect(JSON.parse(sent!.body)).toEqual({ query: 'need a pool builder', max_results: 20, search_type: 'fast', search_domain_filter: ['reddit.com'], search_recency_filter: 'hour' });
+    expect(JSON.parse(sent!.body)).toEqual({ query: 'need a pool builder', max_results: 20, search_type: 'fast', search_language_filter: ['en'], search_domain_filter: ['reddit.com'], search_recency_filter: 'hour' });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search results left out', workspaceId, provider: 'perplexity', skipped: 1 }));
     expect(logs.lines().at(-1)).toMatchObject({
       level: 20,
@@ -368,7 +370,7 @@ describe('searchProvider', () => {
 describe('planCalls', () => {
   const window = { kind: 'recency', value: 'day' } as const;
   const adapter = (sitesPerCall: number | null, paths: boolean): SearchAdapter => ({ ...ADAPTERS.perplexity, sitesPerCall, paths });
-  const plan = (sitesPerCall: number | null, paths: boolean, sites: SiteId[]) => planCalls(adapter(sitesPerCall, paths), { text: 't', exclusions: ['e'], sites }, window).map(call => call.filters);
+  const plan = (sitesPerCall: number | null, paths: boolean, sites: SiteId[]) => planCalls(adapter(sitesPerCall, paths), { text: 't', language: 'pt', exclusions: ['e'], sites }, window).map(call => call.filters);
 
   it('groups the sites’ filters as the provider takes them, and adds an unfiltered call for the open web', () => {
     const linkedin = SITES.linkedin.filters;
@@ -381,7 +383,7 @@ describe('planCalls', () => {
     expect(plan(20, true, ['forums', 'upwork', 'web', 'reddit'])).toEqual([[reddit], [upwork], [quora, hackers], []]);
     expect(plan(null, true, ['forums', 'upwork', 'reddit'])).toEqual([[quora, hackers, upwork, reddit]]);
     expect(plan(null, true, ['web'])).toEqual([[]]);
-    expect(planCalls(adapter(2, false), { text: 't', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+    expect(planCalls(adapter(2, false), { text: 't', language: 'pt', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', language: 'pt', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
   });
 
   it('asks for social, job and forum sites apart, whichever are picked', () => {

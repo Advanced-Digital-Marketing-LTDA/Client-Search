@@ -76,7 +76,7 @@ describe('dispatchAlerts', () => {
   it('queues one digest of a due search’s new finds that score enough, came since its emails were turned on and were not opened or saved, and moves on to its next slot', async () => {
     const now = nextNow();
     const owner = await newOwner();
-    const search = await emailing(owner, { frequency: '1h' }, now, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
+    const search = await emailing(owner, { frequency: '1h' }, now, { minScore: 80, minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] });
     await found(search, after(now, -1));
     const [atStart, atScore] = [await found(search, now), await found(search, after(now, 1), { score: 80, pays: [50, 'design'] })];
     await found(search, after(now, 1), { pays: [49, 'design'] });

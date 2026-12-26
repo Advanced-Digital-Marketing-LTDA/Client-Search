@@ -23,7 +23,7 @@ const contextOf = (logs: CapturedLogs = captureLogs(), instances = [first.origin
   timeoutMs: 2_000,
   now
 });
-const query = (overrides: Partial<SourceQuery> = {}): SourceQuery => ({ text: 'need a pool builder', exclusions: [], since: ago(6 * HOUR_MS), until: null, ...overrides });
+const query = (overrides: Partial<SourceQuery> = {}): SourceQuery => ({ text: 'need a pool builder', language: 'en', exclusions: [], since: ago(6 * HOUR_MS), until: null, ...overrides });
 const status = (id: string, at: Date, content: string, extra: object = {}) => ({
   id,
   uri: `https://origin.test/users/a/statuses/${id}`,

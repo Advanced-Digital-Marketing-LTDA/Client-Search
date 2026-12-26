@@ -24,7 +24,7 @@ const contextOf = (logs: CapturedLogs = captureLogs(), at = now): SourceContext 
   timeoutMs: 2_000,
   now: at
 });
-const query = (overrides: Partial<SourceQuery> = {}): SourceQuery => ({ text: 'need a pool builder', exclusions: [], since: ago(6 * HOUR_MS), until: null, ...overrides });
+const query = (overrides: Partial<SourceQuery> = {}): SourceQuery => ({ text: 'need a pool builder', language: 'en', exclusions: [], since: ago(6 * HOUR_MS), until: null, ...overrides });
 const answer = (hits: unknown[], nbHits = hits.length) => standIn.answer(PATH, { body: { hits, nbHits, page: 0, nbPages: 1, hitsPerPage: 1000 } });
 const sent = (from: number) => standIn.received().slice(from).map(request => Object.fromEntries(request.query));
 const DECEMBER = 'Ask HN: Freelancer? Seeking freelancer? (December 2026)';
@@ -109,6 +109,14 @@ describe('searchHackerNews', () => {
       { tags: 'comment,story_400', numericFilters: span, hitsPerPage: '1000' },
       { tags: 'comment,story_500', numericFilters: span, hitsPerPage: '1000' }
     ]);
+  });
+
+  it.each(['es', 'pt'] as const)('leaves the freelancer threads, which are in English, out of a search in %s', async language => {
+    const before = standIn.received().length;
+    answer([comment('901', ago(HOUR_MS), 'Preciso de pool builder', {})]);
+    const outcome = await searchHackerNews(contextOf(), query({ language, text: 'pool builder' }));
+    expect(outcome).toMatchObject({ finds: [{ url: 'https://news.ycombinator.com/item?id=901' }], failures: [] });
+    expect(sent(before)).toEqual([{ query: 'pool builder', tags: '(story,comment)', numericFilters: `created_at_i>=${seconds(ago(6 * HOUR_MS))},created_at_i<=${seconds(now)}`, hitsPerPage: '1000' }]);
   });
 
   it('keeps a find once when the search and the thread both bring it', async () => {

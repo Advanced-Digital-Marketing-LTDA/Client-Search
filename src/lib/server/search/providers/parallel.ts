@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { credential, domainsOf, envelope, parseItems, postJson, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
+import { LANGUAGE_NAMES } from '../../../search/languages.js';
 import { dayBounds, isoDay } from '../window.js';
 
 const item = z.object({ url: webUrl, title: z.string().nullable(), publish_date: publishedField, excerpts: z.array(z.string()) });
@@ -15,7 +16,7 @@ export const parallel: SearchAdapter = {
     if (call.window.kind !== 'range') throw new Error('Parallel takes only a first day');
     const domains = domainsOf(call);
     return postJson(endpoints.parallel, { 'x-api-key': credential(credentials, 'apiKey') }, {
-      objective: call.text,
+      objective: call.language === null ? call.text : `${call.text}. Only posts written in ${LANGUAGE_NAMES[call.language]}.`,
       search_queries: [call.text],
       mode: 'turbo',
       advanced_settings: {

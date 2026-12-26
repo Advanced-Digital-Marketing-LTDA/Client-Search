@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { modelsOn, type ModelChoice } from '../ai/models.js';
+import type { Scoring } from '../ai/score.js';
 import { z } from 'zod';
 import { waitForCredits } from '../billing/accounts.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
@@ -13,6 +14,7 @@ import type { JobContext } from '../jobs/worker.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
 import { keySourceFor, type ProviderId } from '../providers/registry.js';
 import type { SearchEndpoints, SearchProviderId } from '../search/adapter.js';
+import type { Language } from '../../search/languages.js';
 import { siteGroups } from '../../search/sites.js';
 import { ADAPTERS, searchProvider } from '../search/run.js';
 import { isoDay } from '../search/window.js';
@@ -20,7 +22,7 @@ import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
 import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot, type LookBack } from './plan.js';
-import { expiredAmong, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
+import { expiredAmong, languageUntried, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
 export const RUN_JOB = 'search-run';
@@ -100,7 +102,7 @@ export interface Recipient {
   workspaceId: string;
   searchId: string;
   /** What the search is for, its phrases and the finds marked in its previews as the run started, since its user may delete it before its finds are scored. */
-  asks: Pick<typeof searches.$inferSelect, 'sells' | 'offer' | 'audience' | 'painPoints' | 'charges' | 'minBudgets' | 'phrases' | 'examples'>;
+  asks: Pick<typeof searches.$inferSelect, 'language' | 'sells' | 'offer' | 'audience' | 'painPoints' | 'charges' | 'minBudgets' | 'phrases' | 'examples'>;
   charged: boolean;
   /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
   claudeKey: string;
@@ -156,7 +158,7 @@ interface Taking {
 /** The searches on the query that are not paused, or only `searchId`, oldest first, with whose they are. */
 const linkedTo = (db: Queryable, query: Query, searchId: string | null) =>
   db
-    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, examples: searches.examples } })
+    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { language: searches.language, sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, examples: searches.examples } })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))
@@ -384,14 +386,31 @@ export async function dispatchRuns(db: Database, logger: Logger, keys: KeySettin
   return counts;
 }
 
-/** Gives a stored find with its score to the workspaces it was scored for that still exist and do not have it yet, and returns how many got it. */
+/**
+ * Keeps the later score of a find its workspace has only as one in another language: a search that is in the post's
+ * language gets it as its own new find, and otherwise that language is kept as one the post is not in. Whether the search got it.
+ */
+async function giveAgain(tx: Queryable, { workspaceId, findId, searchId, language }: { workspaceId: string; findId: string; searchId: string | null; language: Language }, { inLanguage, score }: Scoring, now: Date): Promise<boolean> {
+  const theirs = and(eq(findScores.workspaceId, workspaceId), eq(findScores.findId, findId), languageUntried(language));
+  if (!inLanguage) {
+    await tx.update(findScores).set({ notIn: sql`array_append(${findScores.notIn}, ${language})` }).where(theirs);
+    return false;
+  }
+  const scored = await tx.update(findScores).set({ ...score, notIn: null, scoredAt: now }).where(theirs).returning({ findId: findScores.findId });
+  if (scored.length === 0) return false;
+  await tx.update(workspaceFinds).set({ searchId, createdAt: sql`now()`, updatedAt: sql`now()` }).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
+  return true;
+}
+
+/** Gives a stored find with its score to the workspaces it was scored for that still exist and do not have it yet, or only as one in another language, and returns how many got it. */
 async function giveFind(tx: Queryable, { findId, scores, communityIn }: { findId: string; scores: ScoredFind['scores']; communityIn: (workspaceId: string) => string | null }, kept: Awaited<ReturnType<typeof keep>>, now: Date): Promise<number> {
   let given = 0;
-  for (const { recipient: { workspaceId, searchId }, score } of scores) {
+  for (const { recipient: { workspaceId, searchId, asks: { language } }, ...scoring } of scores) {
     if (!kept.workspaces.has(workspaceId)) continue;
-    const added = await tx.insert(workspaceFinds).values({ workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null, communityId: communityIn(workspaceId) }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
-    if (added.length === 0) continue;
-    await tx.insert(findScores).values({ workspaceId, findId, ...score, scoredAt: now });
+    const theirs = { workspaceId, findId, searchId: kept.searches.has(searchId) ? searchId : null };
+    const added = await tx.insert(workspaceFinds).values({ ...theirs, communityId: communityIn(workspaceId) }).onConflictDoNothing().returning({ findId: workspaceFinds.findId });
+    if (added.length > 0) await tx.insert(findScores).values({ workspaceId, findId, ...scoring.score, notIn: scoring.inLanguage ? null : [language], scoredAt: now });
+    else if (!(await giveAgain(tx, { ...theirs, language }, scoring, now))) continue;
     given += 1;
   }
   return given;
@@ -529,7 +548,7 @@ const FREE_SEARCHES = { hackernews: searchHackerNews, mastodon: searchMastodon }
 /** Calls the query's provider or free source from the run's start up to now. */
 async function callQuery(db: Database, settings: RunnerSettings, { logger, signal, now }: Pick<JobContext, 'logger' | 'signal' | 'now'>, query: Query, run: typeof queryRuns.$inferSelect, firstWorkspaceId: string): Promise<Called> {
   // Up to now, which every provider's filters can reach: Google's and Parallel's take no end time.
-  const span = { text: query.text, exclusions: query.exclusions, since: run.since, until: null };
+  const span = { text: query.text, language: query.language, exclusions: query.exclusions, since: run.since, until: null };
   const { provider } = query;
   if (isFreeSource(provider)) {
     if (provider === LIVE_SOURCE) throw new Error(`Query ${query.id} is on ${provider}, which is read live, not in runs`);

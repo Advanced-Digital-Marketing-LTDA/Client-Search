@@ -59,7 +59,7 @@ describe('dispatchPushes', () => {
   it('queues one notification of all a search’s new finds for each device its owner is signed in on, once', async () => {
     const now = nextNow();
     const owner = await newOwner(db);
-    const search = await notifying(owner, now, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
+    const search = await notifying(owner, now, { minScore: 80, minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] });
     const [phone, laptop] = [await device(owner, now), await device(owner, after(now, 1))];
     // One that ended, one whose sign-in is over by then, and one of a member who owns another workspace.
     const [ended, member] = [await device(owner, now), await newOwner(db)];

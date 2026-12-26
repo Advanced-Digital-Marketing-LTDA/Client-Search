@@ -75,6 +75,7 @@ export function expectedFinds({ groups, days }: { groups: readonly GroupFound[];
 
 /** What a search asks its engines for and what its finds are scored against, as the builder's fields hold it. */
 interface Asked {
+  language: string;
   sells: string;
   offer: string;
   audience: string;
@@ -87,11 +88,11 @@ interface Asked {
   providers: readonly string[];
 }
 
-/** Whether two searches ask their engines for the same posts and score them against the same offer of the same kind, for the same audience and pain points, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
+/** Whether two searches ask their engines for the same posts in the same language and score them against the same offer of the same kind, for the same audience and pain points, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
   const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
-  const texts = ['sells', 'offer', 'audience', 'charges'] as const;
+  const texts = ['language', 'sells', 'offer', 'audience', 'charges'] as const;
   return texts.every(field => one[field].trim() === other[field].trim()) && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
@@ -125,13 +126,13 @@ export type QueryCredits = Record<string, number>;
  * What a search's queries take in a month, each under what it asks. A workspace's searches that ask the same thing of
  * the same provider as often share one query, which takes its credits once.
  */
-export function queryCredits(search: { phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): QueryCredits {
-  const { phrases, everyMs, providers } = search;
+export function queryCredits(search: { language: string; phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): QueryCredits {
+  const { language, phrases, everyMs, providers } = search;
   const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
   return Object.fromEntries(
     routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
       const credits = (MONTH_MS / everyMs) * callCredits(provider, siteGroups(provider, sites));
-      return phrases.map(phrase => [JSON.stringify([provider.id, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
+      return phrases.map(phrase => [JSON.stringify([provider.id, language, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
     })
   );
 }

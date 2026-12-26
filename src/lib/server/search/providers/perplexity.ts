@@ -39,6 +39,7 @@ export const perplexity: SearchAdapter = {
       query: call.text,
       max_results: 20,
       search_type: 'fast',
+      ...(call.language !== null && { search_language_filter: [call.language] }),
       ...(domains.length > 0 && { search_domain_filter: domains }),
       ...timeFilter(call.window)
     });

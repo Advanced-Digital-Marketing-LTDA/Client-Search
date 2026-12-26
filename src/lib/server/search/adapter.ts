@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Credentials } from '../providers/registry.js';
+import { LANGUAGE_NAMES, type Language } from '../../search/languages.js';
 import type { SiteFilter, SiteId, SiteLimits } from '../../search/sites.js';
 import type { Published, Window, WindowSupport } from './window.js';
 
@@ -36,9 +37,10 @@ export const SEARCH_ENDPOINTS: SearchEndpoints = {
   exa: 'https://api.exa.ai/search'
 };
 
-/** One call's share of a search: the buyer phrases, words to leave out, the sites it is limited to (none for the whole web) and its time filter. */
+/** One call's share of a search: the buyer phrases, the language of the posts it looks for (null for any), words to leave out, the sites it is limited to (none for the whole web) and its time filter. */
 export interface ProviderCall {
   text: string;
+  language: Language | null;
   exclusions: readonly string[];
   filters: readonly SiteFilter[];
   window: Window;
@@ -118,6 +120,13 @@ export function siteOperator(filter: SiteFilter, withPaths: boolean): string {
 /** Phrases in quotes, joined with "or", for a request written in words. */
 export function quotedList(phrases: readonly string[]): string {
   return phrases.map(phrase => `"${phrase}"`).join(' or ');
+}
+
+/** " written in Spanish" and " in Spanish" for a request written in words, both empty for posts in any language. */
+export function inLanguage({ language }: ProviderCall): { written: string; told: string } {
+  if (language === null) return { written: '', told: '' };
+  const told = ` in ${LANGUAGE_NAMES[language]}`;
+  return { written: ` written${told}`, told };
 }
 
 /** The distinct domains of a call's filters, for providers whose filter takes domains only. */

@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
 import { MINIMUM_LIMITS, minimumIn, minimumText, type Minimum } from '../search/budgets.js';
+import { LANGUAGE_OPTIONS, type Language } from '../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS, type ChargeKind, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
 import { SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
@@ -21,7 +22,7 @@ import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
 import { whyUnread } from './unread.js';
-import type { OwnedWorkspace } from './workspaces.js';
+import { languageField, type OwnedWorkspace } from './workspaces.js';
 
 export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '1d': 'Every day', '7d': 'Every week' };
 /** How often a search can run, as the user picks it. */
@@ -49,12 +50,13 @@ const PROVIDER_IDS = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProvid
 /** The builder's fields as they are typed: lists of phrases with one on each line. */
 export interface SearchValues {
   name: string;
+  language: string;
   sells: string;
   offer: string;
   audience: string;
   painPoints: string;
   charges: string;
-  /** One on each line, such as "$50 per design". */
+  /** One on each line, such as "$50 per design" or "R$250 por design". */
   minBudgets: string;
   phrases: string;
   exclusions: string;
@@ -80,11 +82,12 @@ const lines = (values: readonly string[]) => values.join('\n');
 /** What the hour, day and time zone show until the user picks others: Monday at 9; the page fills in the time zone of its browser. */
 const NO_EMAIL = { emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '' };
 
-/** A new search before its user changes anything: a week of look-back, one run a day, on the first provider that is on, and on the sites it searches when it searches only some. */
-const blankSearch = (providers: readonly { id: string; on: boolean; sites: readonly SiteId[] | null }[]): SearchValues => {
+/** A new search before its user changes anything: the workspace's language, a week of look-back, one run a day, on the first provider that is on, and on the sites it searches when it searches only some. */
+const blankSearch = (language: Language, providers: readonly { id: string; on: boolean; sites: readonly SiteId[] | null }[]): SearchValues => {
   const first = providers.find(provider => provider.on);
   return {
     name: '',
+    language,
     sells: DEFAULT_OFFER_KIND,
     offer: '',
     audience: '',
@@ -108,6 +111,7 @@ const blankSearch = (providers: readonly { id: string; on: boolean; sites: reado
 /** A saved search as the builder's fields. */
 const savedValues = (search: SavedSearch): SearchValues => ({
   name: search.name,
+  language: search.language,
   sells: search.sells,
   offer: search.offer ?? '',
   audience: search.audience ?? '',
@@ -135,12 +139,12 @@ const estimated = (id: SearchProviderId): EstimatedProvider & { id: SearchProvid
 export const ENGINES = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks }));
 
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
-export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
+export function creditsOf(saved: readonly Pick<SavedSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
   // Each engine on its own, since a search may look on other platforms with each.
-  const estimates = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
+  const estimates = saved.flatMap(({ language, phrases, exclusions, routes, frequency }) =>
     routes.map(({ provider, sites }) => {
       const search = { everyMs: FREQUENCY_MS[frequency], providers: [estimated(provider)], sites };
-      return { queries: queryCredits({ ...search, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
+      return { queries: queryCredits({ ...search, language, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
     })
   );
   const queries: QueryCredits = Object.assign({}, ...estimates.map(each => each.queries));
@@ -148,9 +152,9 @@ export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusi
 }
 
 /** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
-export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
-  const queries = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
-    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
+export function searchesOn(saved: readonly Pick<SavedSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
+  const queries = saved.flatMap(({ language, phrases, exclusions, routes, frequency }) =>
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ language, phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
   );
   return creditsTogether(...queries);
 }
@@ -183,10 +187,11 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
   const others = saved.filter(each => each.id !== searchId && each.pausedAt === null);
   return {
     saved: search !== undefined,
-    values: search ? savedValues(search) : { ...blankSearch(providers), client: forClient ?? '' },
+    values: search ? savedValues(search) : { ...blankSearch(workspace.searchLanguage, providers), client: forClient ?? '' },
     clients: clients.map(({ id, name }) => ({ id, name })),
     providers,
     claudeOn: isOn('anthropic'),
+    languages: LANGUAGE_OPTIONS,
     offerKinds: OFFER_KINDS.map(id => ({ id, label: OFFER_LABELS[id] })),
     chargeKinds: CHARGE_KINDS.map(id => ({ id, label: CHARGE_LABELS[id] })),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
@@ -227,7 +232,7 @@ const smallestBudgets = z
         read.push(minimum);
         continue;
       }
-      context.addIssue({ code: 'custom', message: again ? `“${line}” names a unit you gave above. Keep one amount for each.` : `Write “${line}” as an amount and its unit, such as $50 per design.` });
+      context.addIssue({ code: 'custom', message: again ? `“${line}” names a unit you gave above. Keep one amount for each.` : `Write “${line}” as an amount in $, R$ or € and its unit, such as $50 per design.` });
       return z.NEVER;
     }
     return read;
@@ -264,6 +269,7 @@ function emailIn(values: Pick<SearchValues, 'emailFrequency' | 'emailHour' | 'em
 const searchForm = z
   .object({
     name: z.string().trim().min(1, 'Name this search.').max(100, atMost(100, 'characters')),
+    language: languageField,
     sells: z.enum(OFFER_KINDS, 'Pick a service or a product.'),
     offer: z.string().trim().min(1, 'Say what you sell and where.').max(OFFER_LIMIT, atMost(OFFER_LIMIT, 'characters')),
     audience: z.string().trim().min(1, 'Say whose posts count.').max(AUDIENCE_LIMIT, atMost(AUDIENCE_LIMIT, 'characters')),
@@ -321,7 +327,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), language: text('language'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;

@@ -11,7 +11,8 @@ import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
-import { isUnit, MINIMUM_LIMITS } from '../../search/budgets.js';
+import { CURRENCIES, isUnit, MINIMUM_LIMITS } from '../../search/budgets.js';
+import { LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
@@ -29,7 +30,7 @@ const route = z
 
 /** The longest offer a search may give, in characters. */
 export const OFFER_LIMIT = 500;
-const minimum = z.object({ amount: z.number().positive().max(MINIMUM_LIMITS.amount), unit: z.string().refine(isUnit, { message: 'is not a unit' }) });
+const minimum = z.object({ amount: z.number().positive().max(MINIMUM_LIMITS.amount), currency: z.enum(CURRENCIES), unit: z.string().refine(isUnit, { message: 'is not a unit' }) });
 /** The longest audience a search may give, in characters. */
 export const AUDIENCE_LIMIT = 300;
 /** The most pain points a search may give, and the longest one, in characters. */
@@ -42,8 +43,9 @@ export const aimedOffer = z.object({
   offer: z.string().trim().min(1).max(OFFER_LIMIT),
   audience: z.string().trim().min(1).max(AUDIENCE_LIMIT)
 });
-/** An offer with the problems it solves, how its user charges and the smallest budgets they take. */
+/** An offer with the problems it solves, how its user charges, the smallest budgets they take and the language of the posts to look for. */
 export const soldOffer = aimedOffer.extend({
+  language: z.enum(LANGUAGES),
   painPoints: z.array(painPoint).min(1).max(PAIN_POINT_LIMITS.points),
   charges: z.enum(CHARGE_KINDS),
   minBudgets: z
@@ -151,7 +153,7 @@ async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPla
 }
 
 /** What of a search its queries are made from. */
-type Asking = Pick<ValidSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'> & { id: string };
+type Asking = Pick<ValidSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'> & { id: string };
 
 /** A query that searches ask, whose keys it runs on, or null for the app's, and those searches. */
 interface Asked {
@@ -168,10 +170,10 @@ function askedBy(mode: DeploymentMode, workspaceId: string, lifetime: boolean, s
     const { searchIds } = asked.get(hash) ?? { searchIds: new Set<string>() };
     asked.set(hash, { plan, owner, searchIds: searchIds.add(searchId) });
   };
-  for (const { id, phrases, exclusions, routes, frequency } of saved)
+  for (const { id, phrases, routes, frequency, ...wanted } of saved)
     for (const phrase of phrases) {
-      for (const each of routes) ask(queryPlan(phrase, exclusions, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId, id);
-      for (const source of FREE_SOURCES) ask(freeQueryPlan(phrase, exclusions, source), null, id);
+      for (const each of routes) ask(queryPlan(wanted, phrase, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId, id);
+      for (const source of FREE_SOURCES) ask(freeQueryPlan(wanted, phrase, source), null, id);
     }
   return asked;
 }

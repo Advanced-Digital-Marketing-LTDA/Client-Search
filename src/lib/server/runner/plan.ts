@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { FreeSourceId } from '../sources/source.js';
+import { DEFAULT_LANGUAGE, type Language } from '../../search/languages.js';
 import { normalPhrase, sortedUnique } from '../../search/phrases.js';
 import { callCredits, type EstimatedProvider } from '../../search/estimate.js';
 import { siteOf, type SiteFilter, type SiteId } from '../../search/sites.js';
@@ -76,26 +77,34 @@ export function nextSlot(now: Date, frequency: Frequency): Date {
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {
   provider: QueryProvider;
+  language: Language;
   text: string;
   exclusions: string[];
   sites: SiteId[];
   frequency: Frequency;
 }
 
+/** What every query of a search shares: the language of the posts it looks for and the phrases to leave out. */
+export interface Wanted {
+  language: Language;
+  exclusions: readonly string[];
+}
+
 /** The query one buyer phrase of a search runs on one route, or on a free source, which has no sites to pick. */
-export function queryPlan(phrase: string, exclusions: readonly string[], route: { provider: QueryProvider; sites: readonly SiteId[] }, frequency: Frequency): QueryPlan {
-  return { provider: route.provider, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), frequency };
+export function queryPlan({ language, exclusions }: Wanted, phrase: string, route: { provider: QueryProvider; sites: readonly SiteId[] }, frequency: Frequency): QueryPlan {
+  return { provider: route.provider, language, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), frequency };
 }
 
 /** The query one buyer phrase of a search runs on a free source, every `FREE_FREQUENCY`. */
-export const freeQueryPlan = (phrase: string, exclusions: readonly string[], source: FreeSourceId): QueryPlan => queryPlan(phrase, exclusions, { provider: source, sites: [] }, FREE_FREQUENCY);
+export const freeQueryPlan = (wanted: Wanted, phrase: string, source: FreeSourceId): QueryPlan => queryPlan(wanted, phrase, { provider: source, sites: [] }, FREE_FREQUENCY);
 
 /**
  * The key a query is shared by. Searches on the app's keys (`owner` null) share a query when they ask the same thing as
- * often; a workspace on its own keys keeps its own.
+ * often; a workspace on its own keys keeps its own. An English query has the key it had before searches had a language.
  */
 export function queryHash(plan: QueryPlan, owner: string | null): string {
-  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency])).digest('hex');
+  const language = plan.language === DEFAULT_LANGUAGE ? [] : [plan.language];
+  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency, ...language])).digest('hex');
 }
 
 /** Query parameters that only say where a click came from, dropped so one post is stored once. */
