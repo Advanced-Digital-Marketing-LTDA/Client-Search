@@ -259,6 +259,21 @@ describe('the ordinary posts of a community', () => {
     expect(await ask(postActions.undo, user, { post }, id)).toEqual(refused({ status: 409, message: 'This is in a report that is final, so it stays as it is.' }));
   });
 
+  it('start with the client whose page the user came from, unless the workspace has no such client', async () => {
+    const [{ user, workspaceId, id }, other] = [await newCommunity(), await newOwner()];
+    const client = { name: 'Acme', tasksPerDay: 1, hour: 9, timeZone: 'UTC', notify: false, email: false, nextAt: new Date('2460-01-01T00:00:00Z') };
+    const [acme, best, theirs] = (await db().insert(clients).values([{ ...client, workspaceId }, { ...client, workspaceId, name: 'Best' }, { ...client, workspaceId: other.workspaceId }]).returning({ id: clients.id })).map(row => row.id) as [string, string, string];
+    await db().insert(clientDays).values({ clientId: best, day: '2026-12-01', wanted: 1, picked: 1 });
+    await db().insert(clientTasks).values({ workspaceId, findId: await addFind({ workspaceId, url: 'https://www.reddit.com/r/pools/comments/8' }), clientId: best, day: '2026-12-01' });
+    const from = async (query: string) => {
+      const event = await webEvent(app.connection, `/app/communities/${id}${query}`, { method: 'GET', token: await tokenFor(app.connection, user) });
+      Object.assign(event, { params: { id } });
+      return ((await outcomeOf(() => (loadPosts as (event: never) => unknown)(event as never))) as { data: { forClient: string | null } }).data.forClient;
+    };
+    expect(await from(`?client=${acme}`)).toBe(acme);
+    for (const query of ['', `?client=${theirs}`, '?client=x']) expect(await from(query)).toBe(best);
+  });
+
   it('refuse what the form may not hold', async () => {
     const { user, id } = await newCommunity();
     const before = outside.received().length;

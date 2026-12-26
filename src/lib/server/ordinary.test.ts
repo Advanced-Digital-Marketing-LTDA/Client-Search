@@ -9,7 +9,7 @@ import { creditBalance } from './billing/credits.js';
 import { communityWith, guarded, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
 import { clientDays, clients, clientTasks, communities, communityPosts, creditEntries, expiredFinds, usageDays, workspaceFinds, workspaces, finds } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
-import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, LOOK_AGAIN_MS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext } from './ordinary.js';
+import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, LOOK_AGAIN_MS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext, waitingElsewhere } from './ordinary.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
 import type { ProviderId } from './providers/registry.js';
 import { CREDITS, findLink } from './runner/plan.js';
@@ -687,6 +687,21 @@ describe('findTaskPosts', () => {
     await run({ ...own, needed: 1 });
     expect(await titles(own)).toEqual(['Post a']);
     await expect(run({ ...own, needed: 0 })).rejects.toThrow(ZodError);
+  });
+});
+
+describe('waitingElsewhere', () => {
+  it('counts the posts to answer in the other communities of the platform alone, the most first', async () => {
+    const own = await newCommunity(0);
+    const at = async (url: string) => ({ ...own, communityId: await joinAt(db, own.workspaceId, url) });
+    const [spas, tiles, empty, onX] = [await at('https://www.reddit.com/r/spas'), await at('https://www.reddit.com/r/tiles'), await at('https://www.reddit.com/r/empty'), await at('https://x.com/ana/status/1')];
+    for (const [place, name] of [[own, 'own'], [spas, 'one'], [tiles, 'two'], [tiles, 'three'], [onX, 'x'], [await newCommunity(0), 'theirs']] as const) await addPost(db, place, name);
+    const [done, gone] = [await addPost(db, spas, 'done'), await addPost(db, empty, 'gone')];
+    await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: done }, comment);
+    await dismissPost({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: gone });
+    const elsewhere = (from: Own, platform: string) => waitingElsewhere(db, quiet(), { ...from, platform });
+    expect(await elsewhere(own, 'reddit.com')).toEqual([{ id: tiles.communityId, name: 'r/tiles', waiting: 2 }, { id: spas.communityId, name: 'r/spas', waiting: 1 }]);
+    expect(await elsewhere(onX, 'x.com')).toEqual([]);
   });
 });
 

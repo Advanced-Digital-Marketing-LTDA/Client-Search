@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lte, not, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, lte, ne, not, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
@@ -302,13 +302,16 @@ const onPlatform = (db: Queryable, workspaceId: string, platform: string) => and
 /** Whether a workspace has a post as a find too, which a search may bring after the post. */
 const isFind = (db: Queryable) => exists(db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).where(and(eq(workspaceFinds.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
 
+/** Whether a post of these is one to answer: not marked done, not taken off the list, and no find, which is to sell to and may be locked. Its query joins what was done. */
+const waits = (db: Queryable, these: SQL | undefined) => and(these, isNull(communityPosts.dismissedAt), isNull(actions.id), not(isFind(db)));
+
 /** Those of a workspace's ordinary posts to answer, without those marked done and those that are finds, which are to sell to and may be locked, the newest first, each with how many there are in all. */
 const postsToAnswer = (db: Queryable, these: SQL | undefined, most: number) =>
   db
     .select({ ...shownPost, communityId: communityPosts.communityId, waiting: sql<number>`(count(*) over ())::int` })
     .from(communityPosts)
     .leftJoin(actions, ofAction)
-    .where(and(these, isNull(communityPosts.dismissedAt), isNull(actions.id), not(isFind(db))))
+    .where(waits(db, these))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
     .limit(most);
 
@@ -363,6 +366,20 @@ export async function postsOf(db: Queryable, logger: Logger, workspaceId: string
   const answered = done.map(({ findId, url, ...post }) => ({ ...post, url: findId !== null && locks.has(findId) ? null : url }));
   logger.debug({ workspaceId, communityId, toAnswer: toAnswer.length, answered: answered.length }, 'Ordinary posts read');
   return { toAnswer: toAnswer.map(({ waiting: _waiting, communityId: _communityId, ...post }) => post), waiting: toAnswer[0]?.waiting ?? 0, answered };
+}
+
+/** The other communities on a community's platform with posts to answer, which count for it just as well, and how many each has, the most first. */
+export async function waitingElsewhere(db: Queryable, logger: Logger, { workspaceId, communityId, platform }: { workspaceId: string; communityId: string; platform: string }) {
+  const rows = await db
+    .select({ id: communities.id, key: communities.key, waiting: count() })
+    .from(communityPosts)
+    .innerJoin(communities, eq(communities.id, communityPosts.communityId))
+    .leftJoin(actions, ofAction)
+    .where(and(waits(db, onPlatform(db, workspaceId, platform)), ne(communities.id, communityId)))
+    .groupBy(communities.id)
+    .orderBy(desc(count()), asc(communities.key));
+  logger.debug({ workspaceId, communityId, platform, communities: rows.length }, 'Posts to answer elsewhere on the platform read');
+  return rows.map(({ key, ...row }) => ({ ...row, name: communityOf(key).name }));
 }
 
 /** Takes an ordinary post its user has no answer for off their list for good. False when the workspace has no such post to answer. */

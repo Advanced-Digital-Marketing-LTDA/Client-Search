@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { addressOf } from '#lib/address.js';
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
@@ -27,7 +28,7 @@
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ' Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer, once a day at most.' : ''}</p>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer on ${community.platform.name}, once a day at most.` : ''}</p>
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         What you can talk about here
@@ -88,6 +89,14 @@
   {:else}
     <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>
   {/each}
+
+  {#if data.elsewhere.length > 0}
+    <h2>More to answer on {community.platform.name}</h2>
+    <p>These count towards your next sales reply just as well.</p>
+    <ul class="stack">
+      {#each data.elsewhere as { id, name, waiting } (id)}<li><a href={addressOf(['app', 'communities', id], data.from ? { client: data.from } : {})}>{waiting.toLocaleString('en')} in {name}</a></li>{/each}
+    </ul>
+  {/if}
 
   {#if data.answered.length > 0}
     <h2>Done here</h2>
