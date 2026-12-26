@@ -1,9 +1,17 @@
+import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { email, signInByLink } from './accounts.js';
 import { giveFinds, makeTasksDue, sendAlerts } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { saveKey } from './keys.js';
 import { linkPath, waitForMail } from './mail.js';
+
+/** Opens the inbox and checks that it holds one find and, when given, not another. */
+async function openInbox(page: Page, { holding, without }: { holding: string; without?: string }) {
+  await page.goto('/app');
+  await expect(page.getByRole('link', { name: holding, exact: true })).toBeVisible();
+  if (without) await expect(page.getByRole('link', { name: without, exact: true })).toBeHidden();
+}
 
 test('a client gets its number of sales tasks a day, the best finds of its searches, in the app and in one email', async ({ page }) => {
   const user = email('clients');
@@ -56,17 +64,14 @@ test('a client gets its number of sales tasks a day, the best finds of its searc
   await page.goto(clientPage);
   await expect(page.getByRole('link', { name: `Mark done ${second}` })).toBeVisible();
   await expect(page.getByRole('link', { name: `Mark done ${best}` })).toBeHidden();
-  await page.goto('/app');
-  await expect(page.getByRole('link', { name: second, exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: best, exact: true })).toBeHidden();
+  await openInbox(page, { holding: second, without: best });
   await page.getByRole('navigation', { name: 'Lists of finds' }).getByRole('link', { name: 'Done', exact: true }).click();
   await page.getByRole('link', { name: best, exact: true }).click();
   await page.getByRole('button', { name: 'Undo: this is not done' }).click();
   await expect(page.getByRole('status')).toContainText('Not done any more.');
   await page.goto('/app?show=done');
   await expect(page.getByText('None done yet.')).toBeVisible();
-  await page.goto('/app');
-  await expect(page.getByRole('link', { name: best, exact: true })).toBeVisible();
+  await openInbox(page, { holding: best });
 
   // The next picks take what is left, and say when that is too little.
   await page.goto('/app/clients');
