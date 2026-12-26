@@ -1,6 +1,6 @@
 import { onFilter, SITES } from '../../search/sites.js';
-import { emailIn, phoneIn } from '../ai/strip.js';
 import type { GoogleResult } from '../search/providers/prismcrawl.js';
+import { emailIn, phoneIn } from './contacts.js';
 
 /** A company's Instagram account, as search results show it. */
 export interface InstagramCompany {

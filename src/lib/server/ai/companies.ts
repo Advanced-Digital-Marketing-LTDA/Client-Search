@@ -57,7 +57,7 @@ export interface CheckedCompany<C> {
 }
 
 /** Has Claude tell which of the companies are of the kind looked for and not in another place. Each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
-export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 'text'>>(claude: Claude, logger: Logger, signal: AbortSignal, sought: Sought, companies: readonly C[]): Promise<CheckedCompany<C>[]> {
+export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 'text'>>(claude: Claude, logger: Logger, signal: AbortSignal, { companies, ...sought }: Sought & { companies: readonly C[] }): Promise<CheckedCompany<C>[]> {
   const kept: CheckedCompany<C>[] = [];
   for (let from = 0; from < companies.length; from += CHECKED_AT_ONCE) {
     const part = companies.slice(from, from + CHECKED_AT_ONCE);

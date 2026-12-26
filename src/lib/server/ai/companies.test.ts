@@ -21,7 +21,7 @@ const company = (title: string, text = 'Camisetas') => ({ title, text });
 const verdict = (number: number, over = {}) => ({ number, rightKind: true, place: 'there', city: 'Campinas', ...over });
 
 describe('checkCompanies', () => {
-  const check = (companies: ReturnType<typeof company>[]) => checkCompanies(claude(), logs.logger, signal, sought, companies);
+  const check = (companies: ReturnType<typeof company>[]) => checkCompanies(claude(), logs.logger, signal, { ...sought, companies });
 
   it('keeps the companies of the right kind that are not somewhere else, with the town each says', async () => {
     const [here, unsaid, away, other] = [company('A'), company('B'), company('C'), company('D')];
@@ -40,7 +40,7 @@ describe('checkCompanies', () => {
   it('tells Claude whether an account names the place, since a town that is also a first name is taken out of its text', async () => {
     const named = async (place: string, title: string, text: string) => {
       standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: [verdict(1)] }));
-      await checkCompanies(claude(), logs.logger, signal, { kind: 'print shop', place }, [company(title, text)]);
+      await checkCompanies(claude(), logs.logger, signal, { kind: 'print shop', place, companies: [company(title, text)] });
       return lastAsked().input.companies;
     };
     expect(await named('Charlotte, NC', 'Kong Prints', 'Print shop in CHARLOTTE')).toMatchObject([{ namesPlace: true }]);
