@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
 import { SITE_IDS, siteGroups } from '../../search/sites.js';
 import { LANGUAGES } from '../../search/languages.js';
-import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty } from './plan.js';
+import { canRotate, creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, phraseOfTurn, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
 const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('2100-01-01T00:00:00Z'), noInvalidDate: true });
@@ -50,23 +50,80 @@ describe('waitAfterEmpty', () => {
   it('doubles with every run in a row that found nothing, as long as one run can still cover the wait and a failed try after it', async () => {
     await fc.assert(
       fc.property(fc.constantFrom(...FREQUENCIES), fc.nat(40), (frequency, empty) => {
-        const [wait, next] = [waitAfterEmpty(frequency, empty), waitAfterEmpty(frequency, empty + 1)];
+        const [wait, next] = [waitAfterEmpty(frequency, empty, 1), waitAfterEmpty(frequency, empty + 1, 1)];
         const longest = LONGEST_CATCH_UP_MS - FREQUENCY_MS[frequency];
         expect(wait).toBeLessThanOrEqual(longest);
         expect(next).toBe(wait * 2 <= longest ? wait * 2 : wait);
       })
     );
-    for (const frequency of FREQUENCIES) expect(waitAfterEmpty(frequency, 0)).toBe(FREQUENCY_MS[frequency]);
-    expect([1, 2, 3].map(empty => waitAfterEmpty('7d', empty) / FREQUENCY_MS['1d'])).toEqual([14, 14, 14]);
+    for (const frequency of FREQUENCIES) expect(waitAfterEmpty(frequency, 0, 1)).toBe(FREQUENCY_MS[frequency]);
+    expect([1, 2, 3].map(empty => waitAfterEmpty('7d', empty, 1) / FREQUENCY_MS['1d'])).toEqual([14, 14, 14]);
+  });
+
+  it('doubles for keywords that rotate only while a whole round of them still fits in what one run can cover', async () => {
+    expect([0, 1, 2, 3].map(empty => waitAfterEmpty('1d', empty, 4) / FREQUENCY_MS['1d'])).toEqual([1, 2, 4, 4]);
+    expect(waitAfterEmpty('7d', 5, 3)).toBe(FREQUENCY_MS['7d']);
+    await fc.assert(
+      fc.property(fc.constantFrom(...FREQUENCIES), fc.nat(40), fc.integer({ min: 1, max: 20 }), (frequency, empty, phrases) => {
+        fc.pre(canRotate(frequency, phrases));
+        const wait = waitAfterEmpty(frequency, empty, phrases);
+        expect(wait * phrases + FREQUENCY_MS[frequency]).toBeLessThanOrEqual(LONGEST_CATCH_UP_MS);
+        expect(wait).toBeGreaterThanOrEqual(FREQUENCY_MS[frequency]);
+      })
+    );
+  });
+
+  it('refuses a round too long for one run to cover, rather than wait less than the chosen frequency', () => {
+    expect(() => waitAfterEmpty('7d', 1, 4)).toThrow(/4 phrases/);
+    expect(() => waitAfterEmpty('1d', 1, 30)).toThrow(/30 phrases/);
   });
 
   it('counts the wait from the slot the run was due at, not from when it was made', async () => {
     await fc.assert(
-      fc.property(time, fc.constantFrom(...FREQUENCIES), fc.nat(12), (now, frequency, empty) => {
+      fc.property(time, fc.constantFrom(...FREQUENCIES), fc.nat(12), fc.integer({ min: 1, max: 3 }), (now, frequency, empty, round) => {
         const slot = Math.floor(now.getTime() / FREQUENCY_MS[frequency]) * FREQUENCY_MS[frequency];
-        expect(slotAfterEmpty(now, frequency, empty).getTime()).toBe(slot + waitAfterEmpty(frequency, empty));
+        expect(slotAfterEmpty(now, frequency, empty, round).getTime()).toBe(slot + waitAfterEmpty(frequency, empty, round));
       })
     );
+  });
+});
+
+describe('canRotate', () => {
+  it('takes only as many keywords as each can be searched within the 30 days one run can cover, with a time left to try a failed run again', () => {
+    expect([3, 4].map(phrases => canRotate('7d', phrases))).toEqual([true, false]);
+    expect([29, 30].map(phrases => canRotate('1d', phrases))).toEqual([true, false]);
+  });
+});
+
+describe('phraseOfTurn', () => {
+  const phrases = fc.uniqueArray(word, { minLength: 1, maxLength: 8 });
+
+  it('goes through the list in order and starts over, however late in its time each run is made', async () => {
+    await fc.assert(
+      fc.property(phrases, fc.constantFrom(...FREQUENCIES), time, fc.array(fc.double({ min: 0, max: 0.999, noNaN: true }), { minLength: 1, maxLength: 30 }), (list, frequency, start, delays) => {
+        const asked = new Map<string, Date>();
+        const first = nextSlot(start, frequency).getTime();
+        const order = delays.map((delay, slot) => {
+          const now = new Date(first + (slot + delay) * FREQUENCY_MS[frequency]);
+          const phrase = phraseOfTurn(list, asked, frequency, now)!;
+          asked.set(phrase, now);
+          // The other engines of the same run ask for the same phrase.
+          expect(phraseOfTurn(list, asked, frequency, now)).toBe(phrase);
+          return phrase;
+        });
+        expect(order).toEqual(delays.map((_, slot) => list[slot % list.length]));
+      })
+    );
+  });
+
+  it('takes a phrase added since before those that had their turn, and keeps the turn while nothing was searched', () => {
+    const now = new Date('2026-12-21T15:30:00Z');
+    const asked = new Map([['a', new Date('2026-12-21T13:00:00Z')], ['b', new Date('2026-12-21T14:00:00Z')]]);
+    expect(phraseOfTurn(['a', 'b'], asked, '1h', now)).toBe('a');
+    expect(phraseOfTurn(['a', 'b'], asked, '1h', new Date('2026-12-22T15:30:00Z'))).toBe('a');
+    expect(phraseOfTurn(['a', 'b', 'c'], asked, '1h', now)).toBe('c');
+    // One searched on the hour has the turn for the whole hour.
+    expect(phraseOfTurn(['a', 'b', 'c'], new Map([...asked, ['b', new Date('2026-12-21T15:00:00Z')]]), '1h', now)).toBe('b');
   });
 });
 
@@ -119,7 +176,9 @@ describe('queryPlan and queryHash', () => {
       queryHash({ ...plan, provider: 'brave' }, null),
       queryHash({ ...plan, frequency: '15m' }, null),
       queryHash(plan, '0b9f6a52-7c1c-4f39-9a57-4a3a8f0d5e11'),
-      queryHash(plan, '5d2b1c33-1e0a-4a7b-8f0e-2b6f9c4d7a10')
+      queryHash(plan, '5d2b1c33-1e0a-4a7b-8f0e-2b6f9c4d7a10'),
+      queryHash(plan, null, '0b9f6a52-7c1c-4f39-9a57-4a3a8f0d5e11'),
+      queryHash(plan, null, '5d2b1c33-1e0a-4a7b-8f0e-2b6f9c4d7a10')
     ];
     expect(new Set(hashes).size).toBe(hashes.length);
   });

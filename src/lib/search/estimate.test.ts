@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { LANGUAGES, type Language } from './languages.js';
-import { asksTheSame, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
+import { asksTheSame, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, monthlyEstimate, phrasesEachRun, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
 import { SITE_IDS, type SiteId } from './sites.js';
 
 const MINUTE = 60_000;
@@ -111,6 +111,12 @@ describe('monthlyEstimate', () => {
   });
 });
 
+describe('phrasesEachRun', () => {
+  it('is every phrase, or one while they rotate, and none without any', () => {
+    expect([phrasesEachRun(3, false), phrasesEachRun(3, true), phrasesEachRun(1, true), phrasesEachRun(0, true)]).toEqual([3, 1, 1, 0]);
+  });
+});
+
 describe('expectedFinds', () => {
   const anyGroup = fc.record({ found: fc.integer({ min: 0, max: 5_000 }), scores: fc.array(fc.integer({ min: 0, max: 100 }), { minLength: 1, maxLength: 20 }) }).map(group => ({ ...group, scored: group.scores.length }));
   const anyPreview = fc.record({ groups: fc.array(anyGroup, { minLength: 1, maxLength: 4 }), days: fc.integer({ min: 1, max: 30 }) });
@@ -173,7 +179,7 @@ describe('asksTheSame', () => {
 });
 
 describe('queryCredits', () => {
-  const daily = { language: 'en' as Language, phrases: ['Need a  pool', 'pool builder'], exclusions: ['for hire', 'DIY'], everyMs: 1_440 * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'upwork'] as SiteId[] };
+  const daily = { language: 'en' as Language, phrases: ['Need a  pool', 'pool builder'], exclusions: ['for hire', 'DIY'], everyMs: 1_440 * MINUTE, providers: [wide, oneSite], sites: ['reddit', 'upwork'] as SiteId[], rotating: null };
 
   it('counts once what two searches ask the same way as often, however it is written', () => {
     const alone = 30 * (2 * 2 + 2 * 2 * 4);
@@ -191,11 +197,19 @@ describe('queryCredits', () => {
     }
   });
 
+  it('takes one phrase a run for a search whose phrases rotate, and shares none of it with another', () => {
+    const one = queryCredits({ ...daily, rotating: 'one' });
+    expect(creditsTogether(one)).toBe(30 * (2 + 2 * 4));
+    expect(creditsTogether(one, queryCredits({ ...daily, rotating: 'two' }), queryCredits(daily))).toBe(30 * (2 + 2 * 4) * 4);
+    expect(queryCredits({ ...daily, phrases: [], rotating: 'one' })).toEqual({});
+  });
+
   it('adds up to the search’s own estimate, and together to no less than the larger and no more than the sum', async () => {
-    const anySearch = fc.record({ language: fc.constantFrom(...LANGUAGES), phrases: fc.uniqueArray(fc.constantFrom('a', 'b', 'c', 'd')), exclusions: fc.uniqueArray(fc.constantFrom('x', 'y')), everyMs: fc.constantFrom(15 * MINUTE, 60 * MINUTE), providers: anyProviders, sites: anySites });
+    const anySearch = fc.record({ language: fc.constantFrom(...LANGUAGES), phrases: fc.uniqueArray(fc.constantFrom('a', 'b', 'c', 'd')), exclusions: fc.uniqueArray(fc.constantFrom('x', 'y')), everyMs: fc.constantFrom(15 * MINUTE, 60 * MINUTE), providers: anyProviders, sites: anySites, rotating: fc.constantFrom(null, 'one', 'two') });
     await fc.assert(
       fc.property(anySearch, anySearch, (one, other) => {
-        const [first, second] = [one, other].map(search => monthlyEstimate({ ...search, phrases: search.phrases.length }).credits) as [number, number];
+        fc.pre(one.rotating === null || one.rotating !== other.rotating);
+        const [first, second] = [one, other].map(search => monthlyEstimate({ ...search, phrases: phrasesEachRun(search.phrases.length, search.rotating !== null) }).credits) as [number, number];
         const both = creditsTogether(queryCredits(one), queryCredits(other));
         expect(creditsTogether(queryCredits(one))).toBe(first);
         expect(both).toBeGreaterThanOrEqual(Math.max(first, second));

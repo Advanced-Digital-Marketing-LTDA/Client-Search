@@ -304,3 +304,22 @@ test('says to pick again when a platform on the page is no longer one, and keeps
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
   await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).toBeChecked();
 });
+
+test('rotate the keywords, which lowers the estimate, and the saved search keeps it', async ({ page }) => {
+  await newSearchWithKeys(page, 'searches-rotate');
+  await describeSearch(page, { phrases: 'need a pool\npool builder\npool repair\npool cleaner\npool cost' });
+  const searches = figure(page, 'Paid searches a month');
+  const every = Number((await searches.innerText()).replaceAll(',', ''));
+  const rotate = page.getByRole('checkbox', { name: 'Rotate keywords' });
+  await rotate.check();
+  await expect(searches).toHaveText((every / 5).toLocaleString('en'));
+  await page.getByLabel('Search again').selectOption('Every week');
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await expect(page.getByText('Searching every week, at most 3 phrases can rotate, so each is searched within 30 days.')).toBeVisible();
+  await expect(rotate).toBeChecked();
+  await page.getByLabel('Search again').selectOption('Every day');
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Pools' }).getByText('5 phrases, one each run')).toBeVisible();
+  await page.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(rotate).toBeChecked();
+});

@@ -751,6 +751,8 @@ export const searches = pgTable(
     /** The smallest budgets its user takes, each in a unit of their own: a find under the one for its unit is left out. Null for a search saved before searches had them. */
     minBudgets: jsonb('min_budgets').$type<Minimum[]>(),
     phrases: text('phrases').array().notNull(),
+    /** Whether each run asks the paid providers for one phrase, the next of the list, rather than for all of them. Null, for all, on a search saved before searches could. */
+    rotates: boolean('rotates'),
     exclusions: text('exclusions').array().notNull(),
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
     lookBack: lookBack('look_back').notNull(),
