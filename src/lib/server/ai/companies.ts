@@ -1,10 +1,10 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { normalPhrase } from '../../search/phrases.js';
+import { normalPhrase, unique } from '../../search/phrases.js';
 import { companyWord } from '../instagram/search.js';
 import type { InstagramCompany } from '../instagram/profiles.js';
 import { askClaude, type Claude } from './claude.js';
-import { unique, unmarked } from './draft.js';
+import { unmarked } from './draft.js';
 import { forClaude, withoutContacts } from './strip.js';
 
 /** How many companies one call checks. */
@@ -26,7 +26,9 @@ const wordsOf = (text: string) => ` ${normalPhrase(text.normalize('NFD').replace
 /** Whether a text names the town a place starts with, such as Campinas in "Campinas, SP". */
 const names = (text: string, place: string) => wordsOf(text).includes(wordsOf(place.split(',', 1).join()));
 
-const verdict = z.object({ number: z.int(), rightKind: z.boolean(), place: z.enum(['there', 'elsewhere', 'unsaid']), city: z.string().trim().min(1).max(80).refine(unmarked, { message: 'holds a mark' }).nullable() });
+const verdict = z.object({ number: z.int(), rightKind: z.boolean(), place: z.enum(['there', 'elsewhere', 'unsaid']), city: z.string().nullable() });
+/** The town of a verdict that can be used. One that cannot costs its own company alone, not the whole answer. */
+const town = z.string().trim().min(1).max(80).refine(unmarked).nullable();
 /** One verdict for each of this many companies. */
 const verdictsOn = (companies: number) =>
   z.object({
@@ -43,7 +45,7 @@ The first JSON object holds "kind", the kind of company they look for, and "plac
 Answer with one entry in "companies" for every account:
 - number: the account's number.
 - rightKind: true when the account is a company or a self-employed person whose own trade is that kind of company, in whatever language or words it says so. False for a job page, a news page, a directory, a fan or personal page, a school, a customer of such companies, a supplier that sells to them, and any other trade.
-- place: "there" when the account says it is in that place, in a part of it or in a town right beside it, or when "namesPlace" is true and nothing shows it only sells or ships there; "elsewhere" when it says it is only somewhere else; "unsaid" when it does not say where it is.
+- place: "there" when the account says it is in that place, in a part of it or in a town right beside it, or when "namesPlace" is true and nothing shows it only sells or ships there; "elsewhere" when it says it is only somewhere else, also in a town whose longer name holds the place's, such as Rio Claro for Rio; "unsaid" when it does not say where it is.
 - city: the town the account says it is in, in a few words, or null when it does not say.
 
 [email], [phone], [username], [link] and [name] stand for details that were taken out. Never repeat these marks.
@@ -59,6 +61,7 @@ export interface CheckedCompany<C> {
 /** Has Claude tell which of the companies are of the kind looked for and not in another place. Each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
 export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 'text'>>(claude: Claude, logger: Logger, signal: AbortSignal, { companies, ...sought }: Sought & { companies: readonly C[] }): Promise<CheckedCompany<C>[]> {
   const kept: CheckedCompany<C>[] = [];
+  let unusable = 0;
   for (let from = 0; from < companies.length; from += CHECKED_AT_ONCE) {
     const part = companies.slice(from, from + CHECKED_AT_ONCE);
     const judged = await askClaude(claude, logger, signal, {
@@ -72,14 +75,21 @@ export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 
     const verdicts = new Map(judged.companies.map(found => [found.number, found]));
     for (const [at, company] of part.entries()) {
       const found = verdicts.get(at + 1)!;
-      if (found.rightKind && found.place !== 'elsewhere') kept.push({ company, city: found.city });
+      if (!found.rightKind || found.place === 'elsewhere') continue;
+      const city = town.safeParse(found.city);
+      if (city.success) kept.push({ company, city: city.data });
+      else unusable += 1;
     }
   }
+  if (unusable > 0) logger.warn({ unusable, checked: companies.length }, 'Instagram companies left out: Claude gave a town that cannot be used');
   logger.debug({ checked: companies.length, kept: kept.length }, 'Instagram companies checked');
   return kept;
 }
 
-const suggestion = z.object({ words: z.array(companyWord.refine(unmarked, { message: 'holds a mark' })).min(1).max(MOST_SUGGESTED).refine(unique, { message: 'repeats a word' }) });
+/** The words other than the kind typed. */
+const besides = (kind: string, words: readonly string[]) => words.filter(word => normalPhrase(word) !== normalPhrase(kind));
+const suggestionFor = (kind: string) =>
+  z.object({ words: z.array(companyWord.refine(unmarked, { message: 'holds a mark' })).max(MOST_SUGGESTED).refine(unique, { message: 'repeats a word' }).refine(words => besides(kind, words).length > 0, { message: 'has no other word' }) });
 
 const SUGGEST = `You help someone find companies on Instagram with a search engine.
 
@@ -97,9 +107,9 @@ export async function suggestWords(claude: Claude, logger: Logger, signal: Abort
     instructions: SUGGEST,
     context: shared(sought),
     input: null,
-    answer: suggestion
+    answer: suggestionFor(sought.kind)
   });
-  const words = suggested.words.filter(word => normalPhrase(word) !== normalPhrase(sought.kind));
-  logger.debug({ words: words.length }, 'Words for an Instagram search suggested');
+  const words = besides(sought.kind, suggested.words);
+  logger.debug({ words: words.length, leftOut: suggested.words.length - words.length }, 'Words for an Instagram search suggested');
   return words;
 }

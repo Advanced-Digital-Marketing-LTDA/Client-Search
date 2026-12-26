@@ -66,6 +66,7 @@ describe('companiesIn', () => {
     expect(companiesIn([profile, post])).toEqual([merged]);
     const nameless = result('https://www.instagram.com/kong/', '(@kong) • Instagram', 'Prints');
     expect(companiesIn([post, nameless])).toMatchObject([{ isProfile: true, name: null, text: 'Prints' }]);
+    for (const results of [[nameless, profile], [profile, nameless]]) expect(companiesIn(results)).toMatchObject([{ isProfile: true, name: 'Kong', email: 'hi@kong.com' }]);
     expect(companiesIn([result('https://www.instagram.com/p/A1/')])).toEqual([]);
   });
 

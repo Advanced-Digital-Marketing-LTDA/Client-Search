@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -60,8 +61,24 @@ describe('checkCompanies', () => {
     expect(standIn.received()).toHaveLength(before);
   });
 
+  it('leaves out only the companies whose town cannot be used, and counts them', async () => {
+    const towns = fc.oneof(fc.constant(null), fc.constantFrom('Campinas', ' Recife '), fc.constantFrom('[name]', ' ', 'a'.repeat(81)));
+    await fc.assert(
+      fc.asyncProperty(fc.array(towns, { minLength: 1, maxLength: CHECKED_AT_ONCE }), async cities => {
+        const all = cities.map((_, at) => company(`Shop ${at}`));
+        standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: cities.map((city, at) => verdict(at + 1, { city })) }));
+        const usable = cities.flatMap((city, at) => (city === null || ['Campinas', 'Recife'].includes(city.trim()) ? [{ company: all[at], city: city === null ? null : city.trim() }] : []));
+        const before = logs.lines().length;
+        expect(await check(all)).toEqual(usable);
+        const unusable = cities.length - usable.length;
+        expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject(unusable === 0 ? [] : [{ msg: 'Instagram companies left out: Claude gave a town that cannot be used', unusable, checked: cities.length }]);
+      }),
+      { numRuns: 25 }
+    );
+  });
+
   it('takes no answer that leaves out a company, repeats one or names one that is not there', async () => {
-    for (const companies of [[verdict(1)], [verdict(1), verdict(1)], [verdict(1), verdict(3)], [verdict(1), verdict(2), verdict(2)], [verdict(1, { city: '[name]' }), verdict(2)]]) {
+    for (const companies of [[verdict(1)], [verdict(1), verdict(1)], [verdict(1), verdict(3)], [verdict(1), verdict(2), verdict(2)]]) {
       for (let n = 0; n < ANSWER_TRIES; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer({ companies }));
       await expect(check([company('A'), company('B')])).rejects.toThrow(/^Claude gave no usable answer/);
     }
@@ -86,8 +103,8 @@ describe('suggestWords', () => {
     expect(lastAsked().context).toEqual({ kind: 'print shop', place: 'Austin' });
   });
 
-  it('takes no list that repeats a word, holds a mark or is too long', async () => {
-    for (const words of [['silk', 'Silk'], ['[name]'], [], Array.from({ length: 9 }, (_, at) => `word ${at}`), ['a'.repeat(81)]]) {
+  it('takes no list that repeats a word, holds a mark, is too long or has only the word typed', async () => {
+    for (const words of [['silk', 'Silk'], ['[name]'], [], ['Estamparia '], Array.from({ length: 9 }, (_, at) => `word ${at}`), ['a'.repeat(81)]]) {
       for (let n = 1; n < ANSWER_TRIES; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer({ words }));
       await expect(suggest(words)).rejects.toThrow(/^Claude gave no usable answer/);
     }
