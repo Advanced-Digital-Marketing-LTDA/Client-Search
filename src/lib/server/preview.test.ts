@@ -44,7 +44,7 @@ const contextOf = (overrides: Partial<PreviewContext> = {}, logs = captureLogs()
   now: NOW,
   ...overrides
 });
-const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
+const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'job', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
 
 interface Post {
   id: string;

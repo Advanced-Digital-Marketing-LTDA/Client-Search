@@ -12,7 +12,7 @@ import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '.
 import type { SearchProviderId } from '../search/adapter.js';
 import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
 import { isUnit, MINIMUM_LIMITS } from '../../search/budgets.js';
-import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, OFFER_KINDS } from '../../search/offers.js';
+import { CHARGE_KINDS, OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
 import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
@@ -45,7 +45,7 @@ export const aimedOffer = z.object({
 /** An offer with the problems it solves, how its user charges and the smallest budgets they take. */
 export const soldOffer = aimedOffer.extend({
   painPoints: z.array(painPoint).min(1).max(PAIN_POINT_LIMITS.points),
-  charges: z.enum(CHARGE_KINDS).default(DEFAULT_CHARGE_KIND),
+  charges: z.enum(CHARGE_KINDS),
   minBudgets: z
     .array(minimum)
     .max(MINIMUM_LIMITS.minimums)
