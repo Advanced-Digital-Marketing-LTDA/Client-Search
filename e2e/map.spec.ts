@@ -1,14 +1,16 @@
 import { email, signInByLink } from './accounts.js';
+import { runMapNext } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { saveKey } from './keys.js';
 
 test.use({ allowedStatuses: [400, 409] });
 
-// Another test's searches, which read public feeds over the network, may be before it in the worker's queue.
-test.setTimeout(150_000);
+// The worker finishes the job it is on first, which may be another test's search of a public feed.
+test.setTimeout(90_000);
 
 test('search the map for businesses, then contact and hide those without a website', async ({ page }) => {
-  await signInByLink(page, email('map'), 'new account');
+  const user = email('map');
+  await signInByLink(page, user, 'new account');
   await page.goto('/app');
   await page.getByRole('link', { name: 'Map search', exact: true }).click();
   await page.getByRole('link', { name: 'Make your first map search' }).click();
@@ -30,9 +32,10 @@ test('search the map for businesses, then contact and hide those without a websi
   await search('plumbers');
   await expect(page.getByRole('status')).toHaveText('Searching for plumbers in Austin, TX. Businesses show up as they are found.');
 
+  await runMapNext(user);
   // The worker runs it, and the page shows that without a reload.
   const card = page.getByRole('region', { name: 'plumbers in Austin, TX' });
-  await expect(card).toContainText('Last run: 3 new businesses in Austin, TX, USA.', { timeout: 120_000 });
+  await expect(card).toContainText('Last run: 3 new businesses in Austin, TX, USA.', { timeout: 60_000 });
   await card.getByRole('link', { name: 'See businesses: plumbers in Austin, TX' }).click();
   const leads = page.getByRole('main').getByRole('listitem');
   await expect(leads.getByRole('heading')).toHaveText(['Ann’s Plumbing', 'Joe’s Plumbing']);

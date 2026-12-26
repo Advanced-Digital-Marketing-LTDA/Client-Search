@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { PlatformId } from '../src/lib/search/sites.js';
 import { joinCommunities } from '../src/lib/server/communities.js';
 import { dispatchAlerts } from '../src/lib/server/alerts/dispatch.js';
@@ -7,11 +7,12 @@ import { PUSH_JOB, sendPush } from '../src/lib/server/alerts/push.js';
 import { emailFields } from '../src/lib/server/alerts/settings.js';
 import { connect, type Database } from '../src/lib/server/db/client.js';
 import { single } from '../src/lib/server/db/rows.js';
-import { actions, clients, creditEntries, finds, findScores, memberships, pushDevices, replyIdeas, searches, searchUsageDays, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
+import { actions, clients, creditEntries, finds, findScores, jobs, mapSearches, memberships, pushDevices, replyIdeas, searches, searchUsageDays, sessions, telegramChats, usageDays, users, workspaceFinds } from '../src/lib/server/db/schema.js';
 import type { FindStatus } from '../src/lib/server/finds.js';
 import { claimJob, completeJob } from '../src/lib/server/jobs/queue.js';
 import { LEASE_MS } from '../src/lib/server/jobs/worker.js';
 import { createMailer } from '../src/lib/server/mail/mailer.js';
+import { MAP_JOB } from '../src/lib/server/map/searches.js';
 import { makeReports } from '../src/lib/server/reports.js';
 import { deleteSearch } from '../src/lib/server/runner/searches.js';
 import { TEST_PUSH } from '../src/lib/server/testing/alerts.js';
@@ -83,6 +84,14 @@ export async function givePosts(email: string, places: readonly string[]): Promi
 }
 
 const sessionsOf = (db: Database, email: string) => db.select({ id: sessions.id }).from(sessions).innerJoin(users, eq(users.id, sessions.userId)).where(eq(users.email, email));
+
+/** Puts a user's map searches before all else in the worker's queue, where searches of other tests may wait on public feeds. */
+export async function runMapNext(email: string): Promise<void> {
+  await inWorkspaceOf(email, async (db, owned) => {
+    const own = db.select({ id: sql`${mapSearches.id}::text` }).from(mapSearches).where(eq(mapSearches.workspaceId, owned.workspaceId));
+    await db.update(jobs).set({ runAt: new Date(0) }).where(and(eq(jobs.kind, MAP_JOB), eq(jobs.status, 'queued'), inArray(sql`${jobs.payload}->>'searchId'`, own)));
+  });
+}
 
 /** Ends the notifications of a user's devices, as the worker does when their push service says they are gone. */
 export async function endDevices(email: string): Promise<void> {
