@@ -99,14 +99,21 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId
   return charged && holdId === null ? null : { runId: randomUUID(), progressedAt: now, holdId, calls: 0, taken: 0, added: 0 };
 }
 
-/** Saves a map search and begins its first run, or tells why it saved none. */
-export async function addMapSearch(context: MapContext, workspaceId: string, search: NewMapSearch): Promise<{ id: string } | NotBegun> {
-  const { db, logger } = context;
+/** Does `work` in one transaction, with the workspace's credits locked and a `start` that begins a run of so many businesses at most. Tells why instead when it has no key for one. */
+async function withStart<T>(context: MapContext, workspaceId: string, work: (tx: Queryable, start: (most: number) => ReturnType<typeof begin>) => Promise<T>): Promise<T | NoKey> {
   const charged = await takesCredits(context, workspaceId);
   if (typeof charged === 'string') return charged;
-  return db.transaction(async tx => {
+  return context.db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
-    const run = await begin(tx, context, { workspaceId, most: search.most, charged });
+    return work(tx, most => begin(tx, context, { workspaceId, most, charged }));
+  });
+}
+
+/** Saves a map search and begins its first run, or tells why it saved none. */
+export async function addMapSearch(context: MapContext, workspaceId: string, search: NewMapSearch): Promise<{ id: string } | NotBegun> {
+  const { logger } = context;
+  return withStart(context, workspaceId, async (tx, start) => {
+    const run = await start(search.most);
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, source: 'google', ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
     await queueRun(tx, logger, { searchId: id, runId: run.runId, lookups: 0, crowded: false, boxes: null }, run.progressedAt);
@@ -117,16 +124,13 @@ export async function addMapSearch(context: MapContext, workspaceId: string, sea
 
 /** Begins another run of a map search and says what it looks for, or tells why it does not. */
 export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ kind: string; place: string } | 'missing' | 'busy' | NotBegun> {
-  const { db, logger } = context;
+  const { logger } = context;
   const { workspaceId, searchId } = own;
-  const charged = await takesCredits(context, workspaceId);
-  if (typeof charged === 'string') return charged;
-  return db.transaction(async tx => {
-    await lockCredits(tx, workspaceId);
+  return withStart(context, workspaceId, async (tx, start) => {
     const [search] = await tx.select({ kind: mapSearches.kind, place: mapSearches.place, most: mapSearches.most, runId: mapSearches.runId }).from(mapSearches).where(isOwn(own)).for('update');
     if (!search) return 'missing';
     if (search.runId !== null) return 'busy';
-    const run = await begin(tx, context, { workspaceId, most: search.most, charged });
+    const run = await start(search.most);
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
     await queueRun(tx, logger, { searchId, runId: run.runId, lookups: 0, crowded: false, boxes: null }, run.progressedAt);

@@ -40,6 +40,12 @@ const sealKey = Buffer.alloc(32, 7);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { googlemaps: { apiKey: 'maps' } }, sealKey };
 const contextOf = (overrides: Partial<SweepContext> = {}, logs = captureLogs()): SweepContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.origin, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 
+/** A context whose time is enough for one box. */
+const forOneBox = () => {
+  let looks = 0;
+  return contextOf({ clock: () => new Date(NOW.getTime() + (looks++ > 1 ? SLICE_MS : 0)) });
+};
+
 /** Businesses spread evenly over the city, each new to every test. */
 const spread = (count: number, fields?: Record<string, unknown>): Listed[] => {
   const side = Math.ceil(Math.sqrt(count));
@@ -193,10 +199,7 @@ describe('a map search', () => {
     const id = await begun(await funded());
     const [first] = await taken(id);
     const boxes = [AUSTIN];
-    // Time enough for one look, which finds no more than a page.
-    let looks = 0;
-    const once = contextOf({ clock: () => new Date(NOW.getTime() + (looks++ > 1 ? SLICE_MS : 0)) });
-    await runMapSearch(once, { ...(first as object), lookups: 7, boxes: [AUSTIN, AUSTIN] });
+    await runMapSearch(forOneBox(), { ...(first as object), lookups: 7, boxes: [AUSTIN, AUSTIN] });
     const [next] = await taken(id);
     expect(next).toMatchObject({ lookups: 8, boxes });
     await runMapSearch(contextOf(), { ...(next as object), lookups: MOST_LOOKUPS });
@@ -247,9 +250,7 @@ describe('a map search', () => {
     const workspaceId = await funded();
     const id = await begun(workspaceId);
     const [payload] = await taken(id);
-    let looks = 0;
-    const once = contextOf({ clock: () => new Date(NOW.getTime() + (looks++ > 1 ? SLICE_MS : 0)) });
-    await runMapSearch(once, { ...(payload as object), boxes: [tiny, rest] });
+    await runMapSearch(forOneBox(), { ...(payload as object), boxes: [tiny, rest] });
     const [next] = await taken(id);
     expect(next).toMatchObject({ crowded: true, boxes: [rest] });
     await runMapSearch(contextOf(), next);
@@ -267,14 +268,9 @@ describe('a map search', () => {
   });
 
   it('gives up on a place that takes too many looks', async () => {
-    // More than 60 in one building, everywhere.
-    const crowd = Array.from({ length: 61 }, () => randomUUID());
-    outside.respond(SEARCH_PATH, ({ body }) => {
-      const { pageToken, locationRestriction } = JSON.parse(body) as { pageToken?: string; locationRestriction?: unknown };
-      if (!locationRestriction) return { body: { places: [{ id: 'austin' }] } };
-      const from = Number(pageToken ?? 0);
-      return { body: { places: crowd.slice(from, from + 20).map(each => placeAnswer(each)), ...(from < 40 && { nextPageToken: String(from + 20) }) } };
-    });
+    // As many as Google lists in one building, everywhere.
+    const crowd = Array.from({ length: 60 }, () => randomUUID());
+    reordered(crowd, crowd);
     const workspaceId = await funded();
     const logs = captureLogs();
     const id = await begun(workspaceId);
