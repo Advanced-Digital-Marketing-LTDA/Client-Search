@@ -468,7 +468,7 @@ describe('marking a find done', () => {
 
   it('lists done finds whatever they scored, with those marked as contacted before', async () => {
     const user = await newUser();
-    const [low, contacted, won] = [await addFind(user, { score: 5, publishedAt: new Date(3) }), await addFind(user, { status: 'contacted', publishedAt: new Date(2) }), await addFind(user, { status: 'won', publishedAt: new Date(1) })];
+    const [low, contacted, won] = [await addFind(user, { score: 5, publishedAt: new Date(3) }), await addFind(user, { score: 5, status: 'contacted', publishedAt: new Date(2) }), await addFind(user, { status: 'won', publishedAt: new Date(1) })];
     await addFind(user);
     expect(await idsOf(user, 'show=done')).toEqual([contacted]);
     for (const id of [low, won]) await done(user, id);
