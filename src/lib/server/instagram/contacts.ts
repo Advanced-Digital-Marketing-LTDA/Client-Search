@@ -15,8 +15,12 @@ function isWhole([number]: RegExpExecArray): boolean {
 /** Whether digits set out like a phone number are a date, a price or a tax number. */
 const isOther = ({ 0: number, groups, input, index }: RegExpExecArray) => [groups?.known !== undefined, TAX_NUMBER.test(number), TAX_NUMBER_BEFORE.test(input.slice(0, index))].includes(true);
 
+/** A username, whose digits are no phone number. */
+const MENTION = /@[\w.]+/g;
+
 /** The first phone number a text shows with its area code, as it is written there, or null. */
-export function phoneIn(text: string): string | null {
+export function phoneIn(shown: string): string | null {
+  const text = shown.replace(MENTION, '@');
   const candidates = [...text.matchAll(PHONE)].filter(isWhole).filter(match => !isOther(match));
   return candidates.find(({ 0: number, index }) => isPhone(number, text.slice(0, index)))?.[0] ?? null;
 }
