@@ -44,7 +44,7 @@ const contextOf = (overrides: Partial<PreviewContext> = {}, logs = captureLogs()
   now: NOW,
   ...overrides
 });
-const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'job', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
+const searchFor = (overrides: Partial<NewSearch> = {}): NewSearch => ({ name: 'Pools', language: 'en', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'job', phrases: [`pool ${randomWord()}`], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '7d', frequency: '1d', ...overrides });
 
 interface Post {
   id: string;
@@ -136,10 +136,10 @@ describe('previewSearch', () => {
     const score = { type: 'gig', intent: 64, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000' } as const;
     const id = randomWord();
     engines.respond(PERPLEXITY, () => found([{ id, date: '2026-12-21', snippet: 'Call Dave at 512-555-0147' }]));
-    claude.respond(MESSAGES_PATH, () => claudeAnswer(score));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer({ inLanguage: true, ...score }));
     const logs = captureLogs();
     const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
-    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
+    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
     expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ context: { offer: 'Custom pools', examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }, input: { title: `Post ${id}`, text: 'Call [name] at [phone]' } });
     expect(claudeRequest(claude.received().at(-1)!).context.business).toBeNull();
     for (const table of [searches, queries, workspaceFinds, findScores, creditEntries, usageDays]) expect(await db.select().from(table).where(eq(table.workspaceId, workspaceId))).toEqual([]);
@@ -155,10 +155,18 @@ describe('previewSearch', () => {
     expect(claudeRequest(claude.received().at(-1)!).system).toContain('how likely the writer is to buy');
   });
 
+  it('searches in the language of the search, and scores by it', async () => {
+    engines.respond(PERPLEXITY, () => found([{ id: randomWord(), date: '2026-12-21' }]));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
+    await shown(searchFor({ language: 'es' }));
+    expect(JSON.parse(engines.received().at(-1)!.body!)).toMatchObject({ search_language_filter: ['es'] });
+    expect(claudeRequest(claude.received().at(-1)!).system).toContain('true when the post is written in Spanish');
+  });
+
   it('marks the finds that pay under the search’s smallest budget, and leaves their scores out of its estimate', async () => {
     engines.respond(PERPLEXITY, () => found([{ id: 'low', date: '2026-12-21' }, { id: 'enough', date: '2026-12-20' }]));
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, priced: { unit: 1, amount: claudeRequest(request).input.title === 'Post low' ? 49 : 50 } }));
-    const { finds: marked, groups } = await shown(searchFor({ minBudgets: [{ amount: 50, unit: 'design' }] }));
+    const { finds: marked, groups } = await shown(searchFor({ minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] }));
     expect(marked.map(({ title, low }) => [title, low])).toEqual([['Post low', true], ['Post enough', false]]);
     expect(groups).toEqual([{ found: 2, scored: 2, scores: [80] }]);
   });

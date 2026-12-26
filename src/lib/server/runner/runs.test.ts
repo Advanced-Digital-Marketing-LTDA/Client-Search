@@ -69,6 +69,7 @@ const grant = (workspaceId: string, amount: number) => db.insert(creditEntries).
 const newPhrase = () => `need a pool builder ${randomWord()}`;
 const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   name: 'Pool leads',
+  language: 'en',
   sells: 'service',
   offer: 'Custom pools in Austin, Texas',
   audience: 'Homeowners',
@@ -168,7 +169,8 @@ describe('saveSearch', () => {
       return (await db.select({ minScore: searches.minScore }).from(searches).where(eq(searches.id, id)))[0]!.minScore;
     };
     expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([40, 0, 100]);
-    for (const minBudgets of [[{ amount: 0, unit: 'design' }], [{ amount: 50, unit: 'Design' }], [{ amount: 50, unit: '' }], [{ amount: 50, unit: 'design' }, { amount: 60, unit: 'design' }]]) await expect(saved({ minBudgets })).rejects.toThrow(/minBudgets/);
+    const unfit: NewSearch['minBudgets'][] = [[{ amount: 0, currency: 'USD', unit: 'design' }], [{ amount: 50, currency: 'USD', unit: 'Design' }], [{ amount: 50, currency: 'USD', unit: '' }], [{ amount: 50, currency: 'USD', unit: 'design' }, { amount: 60, currency: 'BRL', unit: 'design' }]];
+    for (const minBudgets of unfit) await expect(saved({ minBudgets })).rejects.toThrow(/minBudgets/);
     for (const minScore of [-1, 101, 70.5]) await expect(saved({ minScore })).rejects.toThrow(/minScore/);
   });
 
@@ -191,6 +193,8 @@ describe('saveSearch', () => {
       [search({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }), /audience/],
       [search({ painPoints: [] }), /painPoints/],
       [search({ charges: undefined as never }), /charges/],
+      ...['fr', 'PT', undefined].map((language): [NewSearch, RegExp] => [search({ language: language as never }), /language/]),
+      ...['GBP', 'usd', undefined].map((currency): [NewSearch, RegExp] => [search({ minBudgets: [{ amount: 50, currency: currency as never, unit: 'design' }] }), /minBudgets/]),
       [search({ painPoints: Array.from({ length: PAIN_POINT_LIMITS.points + 1 }, newPhrase) }), /painPoints/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'tavily', sites: ['reddit'] }] }), /no key is there for Tavily$/]
     ];
@@ -1383,18 +1387,27 @@ describe('scoring in runs', () => {
     const { now, workspaceId, runId } = await queued();
     const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
     standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [{ title: ' ', url, snippet: 'Need a pool', date: null }] } });
-    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(await findsOf(workspaceId)).toMatchObject([{ url, title: null }]);
   });
 
   it('scores finds by how the search charges, and keeps what each pays in the search’s own unit', async () => {
-    const { now, workspaceId, runId } = await queued({ charges: 'free_build', minBudgets: [{ amount: 100, unit: 'month' }, { amount: 50, unit: 'design' }] });
+    const { now, workspaceId, runId } = await queued({ charges: 'free_build', minBudgets: [{ amount: 100, currency: 'USD', unit: 'month' }, { amount: 50, currency: 'BRL', unit: 'design' }] });
     standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
-    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'gig', intent: 60, summary: 'Wants 4 logos.', location: null, budget: '$120 for 4 designs', priced: { unit: 2, amount: 30 } }));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, type: 'gig', intent: 60, summary: 'Wants 4 logos.', location: null, budget: '$120 for 4 designs', priced: { unit: 2, amount: 30 } }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/builds for free/);
-    expect(await db.select({ amount: findScores.budgetAmount, unit: findScores.budgetUnit }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ amount: 30, unit: 'design' }]);
+    expect(await db.select({ amount: findScores.budgetAmount, unit: findScores.budgetUnit, currency: findScores.budgetCurrency }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ amount: 30, currency: 'BRL', unit: 'design' }]);
+  });
+
+  it('searches in the language of the search, and scores its finds by it', async () => {
+    const { now, runId } = await queued({ language: 'pt' });
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    claude.answer(MESSAGES_PATH, claudeAnswer(PLAIN_SCORE));
+    expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
+    expect(standIn.received().filter(({ body }) => body?.includes('search_language_filter')).at(-1)?.body).toContain('"search_language_filter":["pt"]');
+    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/true when the post is written in Portuguese/);
   });
 
   it('scores finds by who would buy when the search sells a product', async () => {
@@ -1411,7 +1424,7 @@ describe('scoring in runs', () => {
     const secret = randomWord();
     standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [{ title: 'Need a pool', url, snippet: `Budget is $50,000 ${secret}`, date: null }] } });
     const score = { type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: '$50,000' } as const;
-    claude.answer(MESSAGES_PATH, claudeAnswer(score));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, ...score }));
     const before = claude.received().length;
     const logs = captureLogs();
     expect(await runOnce(runnerOf('hosted'), runId, now, logs)).toMatchObject({ status: 'done', finds: 1, error: null });

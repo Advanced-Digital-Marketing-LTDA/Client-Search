@@ -13,6 +13,7 @@ import { creditBalance } from './billing/credits.js';
 import { OFFER_LIMIT } from './runner/searches.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
+import type { Language } from '../search/languages.js';
 import type { ChargeKind, OfferKind } from '../search/offers.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, rulesMistold } from './testing/claude-stand-in.js';
 import { connectionCutAfter } from './testing/cut-connection.js';
@@ -39,14 +40,14 @@ const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings =
 const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
-const POOLS = { offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], sells: 'service', charges: 'job' } as const;
+const POOLS = { offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], sells: 'service', charges: 'job', language: 'en' } as const;
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */
-async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string; sells?: OfferKind; charges?: ChargeKind } = {}) {
+async function scoredFind(credits = 5, given: { workspaceId?: string; findId?: string; offer?: string; sells?: OfferKind; charges?: ChargeKind; language?: Language } = {}) {
   const workspaceId = given.workspaceId ?? (await newWorkspace(db)).id;
   if (credits > 0) await db.insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', sells: given.sells, charges: given.charges, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
+  const [search] = await db.insert(searches).values({ workspaceId, name: 'Pools', offer: given.offer ?? 'Custom pools by John Smith', sells: given.sells, charges: given.charges, language: given.language, phrases: ['pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id });
   const findId = given.findId ?? (await newFind(db)).id;
   await db.insert(workspaceFinds).values({ workspaceId, findId, searchId: search!.id });
   await db.insert(findScores).values({ workspaceId, findId, type: 'request', intent: 90, summary: 'Wants a pool, call 512-555-0147.', location: 'Austin, Texas', budget: '$50,000', scoredAt: NOW });
@@ -130,6 +131,16 @@ describe('replyIdea', () => {
     };
     expect(await toldFor('free_build')).toMatch(/build is free with a monthly plan/);
     for (const charges of ['job', 'monthly', undefined] as const) expect(await toldFor(charges)).not.toMatch(/build is free/);
+  });
+
+  it('writes to a post with no title in the language its search looks for', async () => {
+    const toldFor = async (language: Language) => {
+      const { workspaceId, findId } = await scoredFind(5, { language });
+      answerReply();
+      await replyIdea(contextOf(), workspaceId, findId);
+      return claudeRequest(claude.received().at(-1)!).system;
+    };
+    for (const [language, name] of [['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const) expect(await toldFor(language)).toContain(`in the language of the title, or in ${name} when there is none`);
   });
 
   it('writes by the workspace’s own business, saying only whether it has past work to show', async () => {
@@ -448,6 +459,7 @@ describe('replyIdea', () => {
 
   it('goes with its workspace’s find, and the charge stays', async () => {
     const { workspaceId, findId, searchId } = await scoredFind();
+    await db.update(workspaces).set({ searchLanguage: 'pt' }).where(eq(workspaces.id, workspaceId));
     // With its search deleted, the find has no offer to write from.
     await db.delete(searches).where(eq(searches.id, searchId));
     answerReply();
@@ -456,6 +468,8 @@ describe('replyIdea', () => {
     expect(asked.context).toEqual({ offer: null, business: null });
     // What it sold went with it.
     expect(asked.system).toContain('someone who sells services or products');
+    // So did its language, which leaves the one its workspace searches in.
+    expect(asked.system).toContain('in the language of the title, or in Portuguese when there is none');
     await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await creditBalance(db, workspaceId)).toBe(4);
@@ -509,7 +523,7 @@ describe('draftFor', () => {
   it('drafts by how the search charges and whether it has a smallest budget', async () => {
     const { workspaceId } = await scoredFind(0);
     claude.answer(MESSAGES_PATH, claudeAnswer(drafted));
-    await draftFor(contextOf(), workspaceId, { ...POOLS, charges: 'free_build', minBudgets: [{ amount: 50, unit: 'design' }] });
+    await draftFor(contextOf(), workspaceId, { ...POOLS, charges: 'free_build', minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] });
     expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/instead of upfront[^]*turns down low budgets/);
   });
 

@@ -4,9 +4,10 @@ import { captureLogs } from '../../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../../testing/search-stand-in.js';
 import { resolveRedirect } from '../http.js';
 import { ADAPTERS, planCalls } from '../run.js';
+import type { Language } from '../../../search/languages.js';
 import { SITE_IDS } from '../../../search/sites.js';
 import { chooseWindow, DAY_MS, HOUR_MS } from '../window.js';
-import { SEARCH_ENDPOINTS, type ParseTools, type ProviderCall, type ProviderRequest } from '../adapter.js';
+import { SEARCH_ENDPOINTS, type ParseTools, type ProviderCall, type ProviderRequest, type SearchAdapter } from '../adapter.js';
 import type { Window } from '../window.js';
 import { brave } from './brave.js';
 import { brightdata } from './brightdata.js';
@@ -33,7 +34,7 @@ const past: Window = { kind: 'range', since, until, toNow: false };
 const recency = (value: string): Window => ({ kind: 'recency', value });
 const reddit = { domain: 'reddit.com', path: null };
 const groups = { domain: 'facebook.com', path: '/groups/' };
-const call = (window: Window, filters: ProviderCall['filters'] = [reddit, groups], exclusions: string[] = []): ProviderCall => ({ text: 'need a pool builder', exclusions, filters, window });
+const call = (window: Window, filters: ProviderCall['filters'] = [reddit, groups], exclusions: string[] = [], language: Language | null = null): ProviderCall => ({ text: 'need a pool builder', language, exclusions, filters, window });
 const bodyOf = (request: ProviderRequest) => JSON.parse(request.body ?? 'null') as unknown;
 const noRedirects: ParseTools = {
   resolveRedirect: () => {
@@ -535,7 +536,7 @@ describe('every provider', () => {
         } catch {
           return 'refused';
         }
-        adapter.request({ text: 'q', exclusions: [], filters: [], window }, { apiKey: key, zone: 'z', login: 'l', password: key }, SEARCH_ENDPOINTS);
+        adapter.request({ text: 'q', language: null, exclusions: [], filters: [], window }, { apiKey: key, zone: 'z', login: 'l', password: key }, SEARCH_ENDPOINTS);
         return window.kind === 'range' ? 'range' : window.value;
       });
       expect([provider, got]).toEqual([provider, expected]);
@@ -545,8 +546,43 @@ describe('every provider', () => {
   it('takes as many calls as its site filter needs for every site but the open web', () => {
     const sites = SITE_IDS.filter(id => id !== 'web' && id !== 'x');
     const window = { kind: 'recency', value: 'day' } as const;
-    const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', exclusions: [], sites }, window).length]));
+    const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', language: 'en', exclusions: [], sites }, window).length]));
     expect(calls).toEqual({ perplexity: 8, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 8, youcom: 8, brave: 14, tavily: 8, exa: 8 });
     expect(ADAPTERS.xai.sites).toEqual(['x']);
+  });
+});
+
+describe('the language of a call', () => {
+  const askedIn = (adapter: SearchAdapter, window: Window, language: Language | null) => adapter.request(call(window, [reddit], [], language), { apiKey: key, zone: 'serp', login: 'l', password: 'p' }, SEARCH_ENDPOINTS);
+  const added = (adapter: SearchAdapter, window: Window, language: Language) => {
+    const [without, asked] = [null, language].map(each => bodyOf(askedIn(adapter, window, each)) as Record<string, unknown>);
+    return Object.fromEntries(Object.entries(asked!).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(without![name])));
+  };
+
+  it.each(['en', 'es', 'pt'] as const)('is one Perplexity and Tavily leave out all but, in %s', language => {
+    expect(added(perplexity, recency('hour'), language)).toEqual({ search_language_filter: [language] });
+    expect(added(tavily, recency('week'), language)).toEqual({ language, filter_by_language: true });
+  });
+
+  it.each([['en', 'en', 'EN'], ['es', 'es', 'ES'], ['pt', 'pt-br', 'PT-BR']] as const)('goes to Brave and You.com by their own codes, in %s', (language, braveCode, youcomCode) => {
+    expect(askedIn(brave, recency('pd'), language).url.searchParams.get('search_lang')).toBe(braveCode);
+    expect(added(youcom, recency('month'), language)).toEqual({ language: youcomCode });
+  });
+
+  it.each([['en', 'lang_en', 'en', 2840], ['es', 'lang_es', 'es', 2724], ['pt', 'lang_pt', 'pt-BR', 2076]] as const)('goes to Google with its country where that is asked for, in %s', (language, lr, code, location) => {
+    const google = new URL((bodyOf(askedIn(brightdata, recency('qdr:h'), language)) as { url: string }).url);
+    expect(Object.fromEntries(google.searchParams)).toEqual({ q: 'need a pool builder site:reddit.com', tbs: 'qdr:h', lr, hl: code });
+    expect(bodyOf(askedIn(dataforseo, recency('qdr:d'), language))).toMatchObject([{ language_code: code, location_code: location }]);
+  });
+
+  it.each([['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const)('is asked for in words where there is no setting for it, in %s', (language, name) => {
+    expect(added(parallel, toNow, language)).toEqual({ objective: `need a pool builder. Only posts written in ${name}.` });
+    expect(askedIn(xai, toNow, language).body).toContain(`Find X posts written in ${name} where someone`);
+    expect(askedIn(xai, toNow, language).body).toContain(`write one line in ${name} saying`);
+    expect(promptOf(call(toNow, [reddit], [], language))).toMatch(new RegExp(`public posts written in ${name} where someone .* in one sentence in ${name}\\.$`));
+  });
+
+  it('is what Exa reads from the words themselves', () => {
+    expect(added(exa, toNow, 'pt')).toEqual({});
   });
 });

@@ -10,11 +10,11 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 - **intent**: 0 to 100, how likely the writer is to hire for the service the search offers, or to buy or be helped by its product.
 - **summary**: one or two sentences in English.
 - **location** and **budget**, as the post gives them, or null.
-- **budget_amount** and **budget_unit**: what the budget comes to for one of the units of the search's [smallest budgets](#budgets), or both null.
+- **budget_amount**, **budget_unit** and **budget_currency**: what the budget comes to for one of the units of the search's [smallest budgets](#budgets), in that one's currency, or all null.
 
 `intent` is kept 20 points lower than Claude scored it, and never below 0, when the search sells a service and the post gives no budget. People who would buy a product rarely name one, so their score stays as it is. Claude is told not to take anything off for that itself.
 
-A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has is not scored again, except [in another language](#language), and neither is a link that expired.
 
 ## A service or a product
 
@@ -36,11 +36,17 @@ A search saved before there was a choice sells a service. Once a find's search i
 
 `painPointsFor()` in `src/lib/server/assistant.ts` drafts 3 to 10 pain points from the offer, its audience and the business profile, on the same model and hourly limit as drafted phrases. A search saved before searches had an audience is scored without one, and asks for both when it is next edited.
 
+## Language
+
+A post that is not in the search's language (`searches.language`) scores 0, whatever it asks for: Claude tells whether it is, and the app sets the score. Phrases and exclusions are drafted in that language, whatever language the offer is written in; pain points stay in the offer's. A reply idea is written in the language of the post's title, or in the search's when there is none, or in the workspace's once that search is deleted. Summaries are in English.
+
+`find_scores.not_in` keeps the languages a post was found not to be in. When a search in a language that is not among them brings the post, it is scored again for that search. If the post is in its language, the find becomes that search's, as new as if it had just come, with what the user did with it kept, and is not scored again. So a post that a search in the wrong language met first still reaches the right one, and so do the posts that a search whose language was wrong brings again once it is changed.
+
 ## Budgets
 
-`searches.min_budgets` holds the smallest budgets the user takes, at most 10, each an amount in dollars for a unit in their own words, such as $50 per design (`src/lib/search/budgets.ts`). Claude is sent the units, numbered, but not the amounts. For a budget in one of them it answers with the unit's number and the dollars for one of it, worked out where the post gives the numbers: $120 for 4 designs is $30 per design. The app compares. A find under the smallest budget for its unit stays stored, but is left out of the list, alerts and sales tasks (`goodEnough` in `src/lib/server/finds.ts`), unless the user saved or acted on it. One whose budget is in none of the units, or that gives none, is never left out for it.
+`searches.min_budgets` holds the smallest budgets the user takes, at most 10, each an amount for a unit in their own words, such as $50 per design (`src/lib/search/budgets.ts`). The sign says the currency: `R$` for Brazilian reais, `€` for euros, and `$` or none for US dollars. Reais and euros may be written either way, as `R$1.500,50` or `R$1,500.50`; dollars only as `$1,500.50`. Each unit has one amount, in one currency. Claude is sent the units, numbered, with their currencies, but not the amounts. For a budget in one of them it answers with the unit's number and what is paid for one of it in that unit's currency, converted when the post names another, worked out where the post gives the numbers: $120 for 4 designs is $30 per design. The app compares. A find under the smallest budget for its unit in the same currency stays stored, but is left out of the list, alerts and sales tasks (`goodEnough` in `src/lib/server/finds.ts`), unless the user saved or acted on it. One whose budget is in none of the units, or that gives none, is never left out for it.
 
-Changing an amount counts at once for the finds that are there. A new unit counts for the finds scored from then on.
+Changing an amount counts at once for the finds that are there. A new unit, or another currency for one, counts for the finds scored from then on.
 
 ## How the user charges
 
@@ -98,11 +104,11 @@ A run that left finds or workspaces out still finishes, and says so in its `erro
 
 ## Drafting a search
 
-`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product), its [audience and pain points](#audience-and-pain-points), [how the user charges](#how-the-user-charges), whether it has a smallest budget and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
+`draftFor()` in `src/lib/server/assistant.ts` turns an offer, with [whether it is a service or a product](#a-service-or-a-product), its [audience and pain points](#audience-and-pain-points), [how the user charges](#how-the-user-charges), whether it has a smallest budget and the [business profile](#business-profile), into 10 to 20 buyer phrases and up to 20 exclusions in the [search's language](#language) that drop sellers and job seekers, for the user to edit in the search builder ([SEARCH.md](SEARCH.md#building-a-search)). Finds the user marked in a preview go with the phrases that brought them, so the draft keeps the phrases that worked. It uses Claude Sonnet 5.6 at low effort, unless the workspace [picked another model](#models), and takes no credits. A draft that repeats a phrase, or holds one a search would refuse, is asked for again; after 3 such drafts, or when Claude refuses the offer, the call returns `declined`. An offer a search may not have is refused before Claude is called.
 
 ## Reply ideas
 
-`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6 at low effort, or the model the workspace [picked](#models), from the find's title, summary, kind, place and budget, the search's offer, [how the user charges](#how-the-user-charges) and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
+`replyIdea()` writes a suggested reply to a find with Claude Sonnet 5.6 at low effort, or the model the workspace [picked](#models), from the find's title, summary, kind, place and budget, the search's offer and [language](#language), [how the user charges](#how-the-user-charges) and the [business profile](#business-profile); the post's text is not there to send. It is written when the user asks for it on the find's page, at most 30 times an hour for each user, and kept in `reply_ideas`, deleted with the workspace's find.
 
 - **Credits.** On the app's keys it takes 1 credit. A `reply idea hold` and the row are recorded in one transaction, with the workspace locked, before Claude is called; the hold becomes the `reply idea` charge in the transaction that stores the text, and when Claude writes none, both are deleted. Later asks take nothing.
 - **Two asks at once.** The second is told the reply is being written.

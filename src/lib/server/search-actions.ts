@@ -46,7 +46,7 @@ function draftFrom(event: Event, values: SearchValues): { tried: Tried | null } 
   const marked = values.examples !== '[]';
   if (checked.ok) return { tried: marked ? { phrases: checked.search.phrases, examples: checked.search.examples } : null };
   // The finds a preview brought say which phrases work, so a draft from them needs the search they were marked for.
-  return unfit(checked.failure.data, ['sells', 'offer', 'audience', 'painPoints', 'charges', 'minBudgets']) ?? (marked ? checked.failure : { tried: null });
+  return unfit(checked.failure.data, ['language', 'sells', 'offer', 'audience', 'painPoints', 'charges', 'minBudgets']) ?? (marked ? checked.failure : { tried: null });
 }
 
 /** One thing Claude drafts for the builder: the field its errors show at, what it is called, how it is asked for and how it fills the form. */
@@ -72,17 +72,17 @@ async function draftInto<D>(event: Event, workspace: OwnedWorkspace, values: Sea
   }
 }
 
-/** Fills the builder's phrases and exclusions with ones Claude drafts from all that the first step says, for the user to edit. Saves nothing. */
+/** Fills the builder's phrases and exclusions with ones Claude drafts from all that the first step says, in the search's language, for the user to edit. Saves nothing. */
 export async function draftAction(event: Event) {
   const workspace = await searchWorkspace(event);
   const values = valuesIn(await event.request.formData());
   const from = draftFrom(event, values);
   if (!('tried' in from)) return draftRefused(event, workspace, from);
-  const { sells, offer, audience, charges } = values;
+  const { language, sells, offer, audience, charges } = values;
   return draftInto(event, workspace, values, {
     field: 'draft',
     what: 'phrases',
-    ask: (context, workspaceId) => draftFor(context, workspaceId, { sells, offer, audience, painPoints: phrasesIn(values.painPoints), charges, minBudgets: minimumsIn(values) }, from.tried),
+    ask: (context, workspaceId) => draftFor(context, workspaceId, { language, sells, offer, audience, painPoints: phrasesIn(values.painPoints), charges, minBudgets: minimumsIn(values) }, from.tried),
     fill: draft => withDraft(values, draft)
   });
 }

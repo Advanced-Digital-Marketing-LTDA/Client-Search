@@ -15,15 +15,17 @@ import { perplexity } from './providers/perplexity.js';
 import { tavily } from './providers/tavily.js';
 import { xai } from './providers/xai.js';
 import { youcom } from './providers/youcom.js';
+import { LANGUAGES } from '../../search/languages.js';
 import { SITE_IDS, siteGroups, SITES, siteOf, type SiteId } from '../../search/sites.js';
 import { communityOf, isIn } from '../../search/communities.js';
 import { chooseWindow, DAY_MS, inSpan, spanRefusal, type Window } from './window.js';
 
 export const ADAPTERS: Record<SearchProviderId, SearchAdapter> = { perplexity, xai, brightdata, dataforseo, gemini, parallel, youcom, brave, tavily, exa };
 
-/** What every search looks for, whatever runs it: buyer phrases, phrases to leave out and the span of time. */
+/** What every search looks for, whatever runs it: buyer phrases, the language of the posts, phrases to leave out and the span of time. */
 export const queryFields = {
   text: z.string().trim().min(1).max(500),
+  language: z.enum(LANGUAGES),
   exclusions: z.array(z.string().trim().min(1).max(100)).max(20),
   since: z.date(),
   until: z.date().nullable()
@@ -83,8 +85,8 @@ export class SearchStopped extends Error {
 }
 
 /** The calls a search takes on a provider, one for each of its site groups. */
-export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
-  return siteGroups(adapter, query.sites).map(group => ({ text: query.text, exclusions: query.exclusions, filters: group, window }));
+export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'language' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
+  return siteGroups(adapter, query.sites).map(group => ({ text: query.text, language: query.language, exclusions: query.exclusions, filters: group, window }));
 }
 
 /** The picked sites a provider does not search; none when it searches all of them. */
@@ -204,7 +206,7 @@ export async function searchCommunity(context: SearchContext, workspaceId: strin
   const filters = [paths ? filter : { ...filter, path: null }];
   return runSearch(context, workspaceId, provider, {
     query: { since: new Date(context.now.getTime() - ORDINARY_SPAN_MS), until: null, exclusions: [] },
-    callsIn: window => texts.map(text => ({ text: `${within}${text}`, exclusions: [], filters, window })),
+    callsIn: window => texts.map(text => ({ text: `${within}${text}`, language: null, exclusions: [], filters, window })),
     siteOf: url => (isIn(key, url) ? key : null)
   });
 }

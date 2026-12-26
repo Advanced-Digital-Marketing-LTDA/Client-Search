@@ -6,6 +6,7 @@ import { ClaudeKeyRefused } from '#lib/server/ai/claude.js';
 import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, communities, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
+import type { Currency } from '#lib/search/budgets.js';
 import type { Minimum } from '#lib/search/budgets.js';
 import { PLATFORM_IDS, type PlatformId } from '#lib/search/sites.js';
 import { actionForm, LINK_LIMIT, markDone, undoDone } from '#lib/server/actions.js';
@@ -64,8 +65,8 @@ interface Given {
   platform?: PlatformId;
   kind?: FindType;
   score?: number;
-  /** What it pays for one of a unit of its search. */
-  pays?: [amount: number, unit: string];
+  /** What it pays for one of a unit of its search, in dollars unless another currency is given. */
+  pays?: [amount: number, unit: string, currency?: Currency];
   status?: FindStatus;
   savedAt?: Date | null;
   searchId?: string | null;
@@ -80,7 +81,7 @@ async function addFind(user: User, { title = 'Need a pool builder', platform, ki
   const { id } = await newFind(db(), { firstSeenAt });
   await db().update(finds).set({ title, publishedAt, site: platform }).where(eq(finds.id, id));
   await db().insert(workspaceFinds).values({ workspaceId, findId: id, status, statusBeforeHidden: status === 'hidden' ? 'opened' : null, savedAt, searchId, createdAt: foundAt });
-  await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: pays?.[0], budgetUnit: pays?.[1], scoredAt: new Date() });
+  await db().insert(findScores).values({ workspaceId, findId: id, type: kind, intent: score, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: pays?.[0], budgetUnit: pays?.[1], budgetCurrency: pays && (pays[2] ?? 'USD'), scoredAt: new Date() });
   return id;
 }
 /** Gives a find of one user to another too, with a score and place of its own. */
@@ -175,7 +176,7 @@ describe('the list of finds', () => {
 
   it('leaves out, and counts, finds that pay under the smallest budget of their search in the same unit, and shows them when asked', async () => {
     const user = await newUser();
-    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }, { amount: 100, unit: 'month' }]);
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, currency: 'USD', unit: 'design' }, { amount: 100, currency: 'USD', unit: 'month' }]);
     const low = [await addFind(user, { searchId, pays: [49.99, 'design'] }), await addFind(user, { searchId, pays: [99, 'month'], kind: 'gig' })];
     const enough = [await addFind(user, { searchId, pays: [50, 'design'] }), await addFind(user, { searchId, pays: [60, 'design'] }), await addFind(user, { searchId, pays: [1, 'hour'] }), await addFind(user, { searchId }), await addFind(user, { pays: [1, 'design'] })];
     const kept = [await addFind(user, { searchId, pays: [1, 'design'], savedAt: new Date() }), await addFind(user, { searchId, pays: [1, 'design'], status: 'won' })];
@@ -188,13 +189,23 @@ describe('the list of finds', () => {
     expect(new Set(await idsOf(user, 'budget=low'))).toEqual(new Set(low));
     expect((await listOf(user, 'budget=low')).inbox).toMatchObject({ lowBudget: 0 });
     // A changed minimum counts for the finds that are there.
-    await db().update(searches).set({ minBudgets: [{ amount: 60, unit: 'design' }] }).where(eq(searches.id, searchId));
+    await db().update(searches).set({ minBudgets: [{ amount: 60, currency: 'USD', unit: 'design' }] }).where(eq(searches.id, searchId));
     expect((await idsOf(user, 'budget=low')).sort()).toEqual([low[0], enough[0]].sort());
+  });
+
+  it('compares what a find pays only with a smallest budget in the same currency', async () => {
+    const user = await newUser();
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 250, currency: 'BRL', unit: 'design' }, { amount: 90, currency: 'EUR', unit: 'month' }]);
+    const low = [await addFind(user, { searchId, pays: [249, 'design', 'BRL'] }), await addFind(user, { searchId, pays: [89, 'month', 'EUR'] })];
+    // Priced in dollars, as finds stay when their search's smallest budgets change to another currency.
+    const enough = [await addFind(user, { searchId, pays: [250, 'design', 'BRL'] }), await addFind(user, { searchId, pays: [50, 'design', 'USD'] }), await addFind(user, { searchId, pays: [50, 'month', 'BRL'] })];
+    expect(new Set(await idsOf(user))).toEqual(new Set(enough));
+    expect(new Set(await idsOf(user, 'budget=low'))).toEqual(new Set(low));
   });
 
   it('counts finds that both score and pay too little when that is all there is', async () => {
     const user = await newUser();
-    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }]);
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, currency: 'USD', unit: 'design' }]);
     const both = await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
     expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 0, neither: 1 });
     expect(await idsOf(user, 'score=0&budget=low')).toEqual([both]);
@@ -242,7 +253,7 @@ describe('the list of finds', () => {
 
   it('counts only the picked platform’s finds that score or pay too little', async () => {
     const user = await newUser();
-    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, unit: 'design' }]);
+    const searchId = await addSearch(user, 'Logos', 40, [{ amount: 50, currency: 'USD', unit: 'design' }]);
     await addFind(user, { searchId, platform: 'linkedin', score: 39 });
     await addFind(user, { searchId, platform: 'linkedin', pays: [1, 'design'] });
     for (const score of [38, 39]) await addFind(user, { searchId, platform: 'reddit', score });

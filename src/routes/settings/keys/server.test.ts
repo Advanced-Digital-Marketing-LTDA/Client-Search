@@ -281,7 +281,7 @@ describe('Claude’s models, on the provider keys page', () => {
 
   it('are what an owner is told to change when their pick is too slow or gone from their account, and nobody on the app’s key is', () => {
     const { logger } = captureLogs();
-    const workspace = { id: randomUUID(), name: 'Pools', lifetime: true, previewed: false, stealth: false };
+    const workspace = { id: randomUUID(), name: 'Pools', lifetime: true, previewed: false, stealth: false, searchLanguage: 'en' as const };
     const [slow, gone] = [new ClaudeTooSlow('slow'), new ClaudeModelRefused('gone')];
     expect(claudeProblem(logger, slow, workspace, 'Try again.')).toEqual({ status: 503, message: 'Claude took too long. Try again. A lower effort or a lighter model, picked in Provider keys, answers sooner.' });
     expect(claudeProblem(logger, gone, workspace, 'Try again.')).toEqual({ status: 409, message: 'Your Claude account does not have the model you picked. Pick another in Provider keys.' });

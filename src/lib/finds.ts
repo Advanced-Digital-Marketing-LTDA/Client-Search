@@ -1,3 +1,4 @@
+import type { Currency } from './search/budgets.js';
 import type { FindType } from './server/ai/find-types.js';
 import type { FindButton } from './server/find-actions.js';
 import type { ActionType } from './server/actions.js';
@@ -35,10 +36,13 @@ export function ago(time: Date, now: Date): string {
   return unit === undefined ? 'just now' : relative.format(-Math.floor(passed / unit[1]), unit[0]);
 }
 
-/** An amount of cents as dollars, such as $1,200 or $99.50. */
-export function dollars(cents: number): string {
-  return (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', trailingZeroDisplay: 'stripIfInteger' });
+/** An amount of cents in a currency, such as $1,200, R$99.50 or €50. */
+export function money(cents: number, currency: Currency): string {
+  return (cents / 100).toLocaleString('en-US', { style: 'currency', currency, trailingZeroDisplay: 'stripIfInteger' });
 }
+
+/** An amount of cents as dollars, such as $1,200 or $99.50. */
+export const dollars = (cents: number) => money(cents, 'USD');
 
 const FIRST_LIST: FindQuery = { show: 'inbox', kind: '', platform: '', score: '', search: '', budget: '', order: '', page: 1 };
 

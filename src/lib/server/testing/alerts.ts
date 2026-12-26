@@ -1,3 +1,4 @@
+import type { Currency } from '../../search/budgets.js';
 import { eq } from 'drizzle-orm';
 import type { AlertSettings } from '../alerts/dispatch.js';
 import { pushKeys, type PushSettings } from '../alerts/push.js';
@@ -35,8 +36,8 @@ export interface FoundFields {
   status?: FindStatus;
   title?: string | null;
   savedAt?: Date | null;
-  /** What it pays for one of a unit of its search. */
-  pays?: [amount: number, unit: string];
+  /** What it pays for one of a unit of its search, in dollars unless another currency is given. */
+  pays?: [amount: number, unit: string, currency?: Currency];
   /** A find that is stored already. */
   id?: string;
 }
@@ -47,6 +48,6 @@ export async function found(db: Queryable, search: { id: string; workspaceId: st
     await db.update(finds).set({ title, publishedAt: at }).where(eq(finds.id, id));
   }
   await db.insert(workspaceFinds).values({ workspaceId: search.workspaceId, findId: id, searchId: search.id, createdAt: at, status, statusBeforeHidden: status === 'hidden' ? 'new' : null, savedAt });
-  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', budgetAmount: pays?.[0], budgetUnit: pays?.[1], scoredAt: at });
+  await db.insert(findScores).values({ workspaceId: search.workspaceId, findId: id, type: 'request', intent: score, summary: 'Wants a pool built.', budgetAmount: pays?.[0], budgetUnit: pays?.[1], budgetCurrency: pays && (pays[2] ?? 'USD'), scoredAt: at });
   return id;
 }

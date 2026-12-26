@@ -45,6 +45,7 @@
       <a href="/app/clients">Clients</a>
       <a href="/app/communities">Communities</a>
       <a href="/settings/business">Business profile</a>
+      <a href="/settings/language">Search language</a>
       <a href="/settings/notifications">Notifications</a>
       <a href="/settings/security">Security settings</a>
       <a href="/settings/privacy">Privacy settings</a>

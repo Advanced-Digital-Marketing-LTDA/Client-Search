@@ -66,7 +66,7 @@ const findOf = (found: Hit): SourceFind => ({
 /**
  * Searches Hacker News through its free Algolia API: stories and comments that match the buyer phrase, and every
  * top-level "SEEKING FREELANCER" comment in the monthly Freelancer thread of each month the span touches, whatever its
- * words, since each one is someone hiring. Throws, after logging, when the query is invalid or any call fails.
+ * words, since each one is someone hiring; those are in English, so a search in another language leaves them out. Throws, after logging, when the query is invalid or any call fails.
  */
 export async function searchHackerNews(context: SourceContext, input: SourceQuery): Promise<SourceOutcome> {
   const { logger } = context;
@@ -104,7 +104,7 @@ export async function searchHackerNews(context: SourceContext, input: SourceQuer
   };
 
   keep(await call('search', { query: query.text, tags: '(story,comment)', numericFilters: between(query.since, until) }, hit), true);
-  const { threads, failures } = await freelancerThreads(context, query, until, (params, item) => call('threads', params, item));
+  const { threads, failures } = query.language === 'en' ? await freelancerThreads(context, query, until, (params, item) => call('threads', params, item)) : { threads: [], failures: [] };
   for (const { objectID, title } of threads) {
     const comments = await call('thread', { tags: `comment,story_${objectID}`, numericFilters: between(query.since, until) }, hit, title);
     keep(comments.filter(comment => comment.parent_id === Number(objectID) && seeking(comment.comment_text)), false);

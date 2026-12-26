@@ -13,10 +13,11 @@ beforeAll(async () => {
 });
 afterAll(() => standIn.close());
 
-const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
+const good = { inLanguage: true, type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 /** What is returned for a post whose budget is in none of the search's units. */
-const unpriced = { budgetAmount: null, budgetUnit: null };
+const unpriced = { budgetAmount: null, budgetUnit: null, budgetCurrency: null };
 const brief: ScoringBrief = {
+  language: 'en',
   sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
   audience: 'Homeowners, ask dave@pools.com',
@@ -33,10 +34,19 @@ const brief: ScoringBrief = {
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
 const scored = (output: unknown, tries = 1, asked = brief, { logger } = captureLogs()) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
-  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
+  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post).then(({ inLanguage, score }) => ({ inLanguage, ...score }));
 };
 
 describe('scorePost', () => {
+  it('has Claude tell whether a post is in the language of the search, and scores one that is not 0', async () => {
+    for (const [language, name] of [['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const) {
+      expect(await scored({ ...good, inLanguage: false, intent: 95 }, 1, { ...brief, language })).toMatchObject({ inLanguage: false, intent: 0, summary: good.summary });
+      const asked = claudeRequest(standIn.received().at(-1)!);
+      expect(asked.system).toMatch(new RegExp(`- inLanguage: true when the post is written in ${name}`));
+      expect(asked.output_config.format.schema.required).toContain('inLanguage');
+    }
+  });
+
   it('sends the search and the post with every contact detail and name taken out, and returns the score', async () => {
     expect(await scored(good)).toEqual({ ...good, ...unpriced });
     const asked = claudeRequest(standIn.received().at(-1)!);
@@ -86,17 +96,18 @@ describe('scorePost', () => {
     expect([await scoreFor('service'), await scoreFor('product')]).toEqual([lowered, intent]);
   });
 
-  const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design' }, { amount: 700, unit: 'month' }] };
+  const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design', currency: 'BRL' }, { amount: 700, unit: 'month', currency: 'EUR' }] } satisfies ScoringBrief;
 
-  it('asks which of the search’s units a budget is in, without telling the minimums, and keeps the amount', async () => {
+  it('asks which of the search’s units a budget is in and for its currency, without telling the minimums, and keeps the amount', async () => {
     const answer = { ...good, budget: '$120 for 4 designs', priced: { unit: 1, amount: 30 } };
-    expect(await scored(answer, 1, priced)).toEqual({ ...good, budget: '$120 for 4 designs', budgetAmount: 30, budgetUnit: 'design' });
+    expect(await scored(answer, 1, priced)).toEqual({ ...good, budget: '$120 for 4 designs', budgetAmount: 30, budgetUnit: 'design', budgetCurrency: 'BRL' });
     const asked = claudeRequest(standIn.received().at(-1)!);
-    expect(asked.context.units).toEqual([{ number: 1, unit: 'design' }, { number: 2, unit: 'month' }]);
+    expect(asked.context.units).toEqual([{ number: 1, unit: 'design', currency: 'Brazilian reais' }, { number: 2, unit: 'month', currency: 'euros' }]);
     expect(JSON.stringify(asked.context)).not.toContain('700');
-    expect(asked.system).toMatch(/- priced: the budget in one of the units/);
+    expect(asked.system).toMatch(/- priced: .* in the "currency" of that unit.* convert a budget in another currency/);
+    expect(asked.system).not.toContain('US dollars');
     expect(asked.output_config.format.schema.required).toContain('priced');
-    expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month' });
+    expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month', budgetCurrency: 'EUR' });
   });
 
   it('keeps a budget that is in none of the units as the post writes it, and asks for none without units', async () => {
