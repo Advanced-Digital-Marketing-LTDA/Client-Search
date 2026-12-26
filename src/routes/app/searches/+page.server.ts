@@ -8,7 +8,7 @@ import { formError, readForm } from '#lib/server/forms.js';
 import { clientsOf } from '#lib/server/clients.js';
 import { deleteSearch, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
 import { searchWorkspace } from '#lib/server/search-actions.js';
-import { creditsOf, emailText, FREQUENCY_LABELS, takesCredits, waitsOf } from '#lib/server/search-builder.js';
+import { creditsOf, emailText, FREQUENCY_LABELS, slowedText, takesCredits, waitsOf } from '#lib/server/search-builder.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
@@ -31,6 +31,7 @@ export const load: PageServerLoad = async event => {
       offer: search.offer,
       phrases: search.phrases.length,
       frequency: FREQUENCY_LABELS[search.frequency],
+      slowed: slowedText(search),
       paused: search.pausedAt !== null,
       keyless: keylessFor(search),
       estimate: credits ? estimateOf(search) : null,
@@ -58,8 +59,8 @@ async function change(event: RequestEvent, make: (workspaceId: string, searchId:
 const changeEmails = (event: RequestEvent, pause: boolean) => change(event, (workspaceId, searchId) => pauseEmails(webDatabase().db, event.locals.log, workspaceId, searchId, pause, new Date()), 'That search does not email its finds any more.');
 
 export const actions: Actions = {
-  pause: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, new Date())),
-  resume: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, null)),
+  pause: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, { paused: true, now: new Date() })),
+  resume: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, { paused: false, now: new Date() })),
   pauseEmails: event => changeEmails(event, true),
   resumeEmails: event => changeEmails(event, false),
   delete: event => change(event, (workspaceId, searchId) => deleteSearch(webDatabase().db, event.locals.log, workspaceId, searchId))

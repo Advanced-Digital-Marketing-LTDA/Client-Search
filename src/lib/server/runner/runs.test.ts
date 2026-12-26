@@ -226,7 +226,7 @@ describe('updateSearch', () => {
     const [kept, dropped, added] = [newPhrase(), newPhrase(), newPhrase()];
     const searchId = await save(workspaceId, search({ phrases: [kept, dropped] }), savedAt);
     await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
-    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, savedAt);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now: savedAt });
     const input = search({ name: 'Spas', offer: 'Hot tubs', phrases: [kept, added], lookBack: '3d', minScore: 85 });
     const logs = captureLogs();
     expect(await update(workspaceId, searchId, input, updatedAt, logs)).toBe(true);
@@ -370,7 +370,7 @@ describe('moveSearches', () => {
     const { workspaceId, searchId } = await paidFor(search({ phrases: [shared, own] }), now);
     const save = (input: NewSearch) => saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now);
     const [second, paused] = [await save(search({ phrases: [shared] })), await save(search({ phrases: [other] }))];
-    await pauseSearch(db, captureLogs().logger, workspaceId, paused, now);
+    await pauseSearch(db, captureLogs().logger, workspaceId, paused, { paused: true, now });
     for (const lifetimeAt of [now, null]) {
       await move(db, workspaceId, lifetimeAt, now);
       const asked = await Promise.all([searchId, second, paused].map(async id => (await queriesOf(id)).map(query => [query.text, query.workspaceId])));
@@ -418,12 +418,12 @@ describe('pauseSearch and deleteSearch', () => {
     await db.insert(workspaceFinds).values({ workspaceId, findId: find!.id, searchId });
     const paused = async () => new Map((await searchesOf(db, captureLogs().logger, workspaceId)).map(each => [each.id, each.pausedAt]));
     const { logger, lines } = captureLogs();
-    expect(await pauseSearch(db, logger, stranger, searchId, now)).toBe(false);
+    expect(await pauseSearch(db, logger, stranger, searchId, { paused: true, now })).toBe(false);
     expect(await deleteSearch(db, logger, stranger, searchId)).toBe(false);
     expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
-    expect(await pauseSearch(db, logger, workspaceId, searchId, now)).toBe(true);
+    expect(await pauseSearch(db, logger, workspaceId, searchId, { paused: true, now })).toBe(true);
     expect(await paused()).toEqual(new Map([[searchId, now], [other, null]]));
-    expect(await pauseSearch(db, logger, workspaceId, searchId, null)).toBe(true);
+    expect(await pauseSearch(db, logger, workspaceId, searchId, { paused: false, now })).toBe(true);
     expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
     expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(true);
     expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(false);
@@ -1636,5 +1636,268 @@ describe('scoring in runs', () => {
   it('refuses to save a search when there is no Claude key to score its finds with', async () => {
     const { anthropic: _anthropic, ...others } = appKeys;
     await expect(saveSearch(db, captureLogs().logger, { ...keysOf('hosted'), appKeys: others }, await newWorkspace(), search(), nextNow())).rejects.toThrow(/no key is there for Anthropic \(Claude\)$/);
+  });
+});
+
+describe('searches that find nothing', () => {
+  const link = () => `https://www.reddit.com/r/pools/comments/${randomWord()}`;
+  /** A search past its first runs in a workspace with credits, with its queries on Perplexity and the first time they are due. */
+  const running = async (overrides: Partial<NewSearch> = {}, now = nextNow()) => {
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 1_000);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(overrides), now);
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, searchId));
+    return { workspaceId, searchId, ids: (await queriesOf(searchId)).map(query => query.id), due: nextSlot(now, overrides.frequency ?? '1h') };
+  };
+  const plus = (at: Date, hours: number) => new Date(at.getTime() + hours * HOUR_MS);
+  /** The runs of these queries that wait to be made. */
+  const waiting = (ids: readonly string[]) => db.select().from(queryRuns).where(and(inArray(queryRuns.queryId, [...ids]), eq(queryRuns.status, 'started'))).orderBy(asc(queryRuns.id));
+  /** Makes the runs of these queries that are due, a minute after they are queued, each answering with the next of these posts, and returns how many there were. */
+  const round = async (ids: readonly string[], at: Date, ...posts: string[][]) => {
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+    const runs = await waiting(ids);
+    for (const [index, run] of runs.entries()) {
+      standIn.answer(pathOf('perplexity'), perplexityAnswer(...(posts[index] ?? [])));
+      await runOnce(runnerOf('hosted'), run.id, new Date(at.getTime() + 60_000));
+    }
+    return runs.length;
+  };
+  /** Makes a round at each of these hours after `at`, with these posts found at some, and returns the hours at which any run was made. */
+  const hoursRun = async (ids: readonly string[], at: Date, hours: readonly number[], found: Record<number, string[][]> = {}) => {
+    const run: number[] = [];
+    for (const hour of hours) if ((await round(ids, plus(at, hour), ...(found[hour] ?? []))) > 0) run.push(hour);
+    return run;
+  };
+  const upTo = (last: number, from = 0) => Array.from({ length: last - from + 1 }, (_, index) => from + index);
+  const emptyRuns = async (searchId: string) => (await db.select({ empty: searches.emptyRuns }).from(searches).where(eq(searches.id, searchId)))[0]!.empty;
+  /** Gives the stand-in Hacker News one post that matches the phrase, and makes the free run that finds it. */
+  const findOnHackerNews = async (searchId: string, phrase: string, at: Date) => {
+    const query = (await freeQueriesOf(searchId)).find(each => each.provider === 'hackernews')!;
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+    const [run] = await waiting([query.id]);
+    standIn.answer(HN_PATH, hackerNewsAnswer([story(String(Date.now()), new Date(at.getTime() - 60_000), `Ask HN: ${phrase}`)]));
+    standIn.answer(HN_PATH, hackerNewsAnswer([]));
+    expect(await runOnce(runnerOf('hosted'), run!.id, at)).toMatchObject({ status: 'done', finds: 1 });
+  };
+
+  it('waits twice as long after every empty run, searching the whole wait, and goes back to the chosen frequency at a find', async () => {
+    const { workspaceId, ids, due } = await running();
+    const post = link();
+    // The post found again at 7 is nothing new, so the wait doubles from the chosen frequency.
+    expect(await hoursRun(ids, due, upTo(12), { 6: [[post]], 7: [[post]] })).toEqual([0, 2, 6, 7, 9]);
+    expect((await runsOf(ids[0]!))[2]!.since).toEqual(new Date(plus(due, 2).getTime() + 60_000));
+    expect((await findsOf(workspaceId)).map(find => find.url)).toEqual([post]);
+  });
+
+  it('counts a find the search does not show, for its low score, as nothing found', async () => {
+    const { workspaceId, ids, due } = await running({ minScore: 81 });
+    expect(await hoursRun(ids, due, upTo(2), { 0: [[link()]] })).toEqual([0, 2]);
+    expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
+  it('slows all of a search’s queries together, once every one of a time came back empty', async () => {
+    const { ids, due } = await running({ phrases: [newPhrase(), newPhrase(), newPhrase()] });
+    expect(await hoursRun(ids, due, upTo(4), { 0: [[link()], [], []], 1: [[], [], [link()]] })).toEqual([0, 1, 2, 4]);
+    for (const id of ids) expect(await runsOf(id)).toHaveLength(4);
+  });
+
+  /** Fails a run for good. */
+  const failRun = async (runId: string, now: Date) => {
+    standIn.answer(pathOf('perplexity'), { status: 500, body: {} });
+    await expect(runQuery(db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal })).rejects.toThrow();
+  };
+  const emptyRun = async (runId: string, now: Date) => {
+    standIn.answer(pathOf('perplexity'), perplexityAnswer());
+    await runOnce(runnerOf('hosted'), runId, now);
+  };
+
+  it('does not take a failed run, or one still going, for an empty one', async () => {
+    const { searchId, ids, due } = await running({ phrases: [newPhrase(), newPhrase()] });
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+    const [failing, empty] = await waiting(ids);
+    await failRun(failing!.id, due);
+    await emptyRun(empty!.id, due);
+    expect(await emptyRuns(searchId)).toBeNull();
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), plus(due, 1));
+    const [going, other] = await waiting(ids);
+    await emptyRun(other!.id, plus(due, 1));
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), plus(due, 2));
+    const later = (await waiting(ids)).filter(run => run.id !== going!.id);
+    expect(later).toHaveLength(1);
+    await emptyRun(later[0]!.id, plus(due, 2));
+    expect(await emptyRuns(searchId)).toBeNull();
+  });
+
+  it('tries a failed run again at the chosen frequency when its search had slowed down', async () => {
+    const { searchId, ids, due } = await running();
+    await round(ids, due);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), plus(due, 2));
+    await failRun((await waiting(ids))[0]!.id, plus(due, 2));
+    expect(await hoursRun(ids, due, upTo(7, 3))).toEqual([3, 7]);
+    expect(await emptyRuns(searchId)).toBe(3);
+  });
+
+  it('does not slow a search whose finds Claude would not score', async () => {
+    const { ids, due } = await running();
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    await round(ids, due, [link()]);
+    expect((await runsOf(ids[0]!))[0]).toMatchObject({ status: 'done', error: 'Left unscored: 1' });
+    expect(await hoursRun(ids, due, upTo(2, 1))).toEqual([1]);
+  });
+
+  it('does not slow a search with several phrases when the finds of one went unscored and the rest came back empty', async () => {
+    const { searchId, ids, due } = await running({ phrases: [newPhrase(), newPhrase()] });
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    await round(ids, due, [link()], []);
+    expect(await emptyRuns(searchId)).toBeNull();
+    await round(ids, plus(due, 1));
+    expect(await emptyRuns(searchId)).toBe(1);
+  });
+
+  it('takes a post for a find only of the searches that show it, of those that share its run', async () => {
+    const phrases = [newPhrase()];
+    const { searchId, ids, due } = await running({ phrases });
+    const picky = await running({ phrases, minScore: 81 }, new Date(due.getTime() - 60_000));
+    await round(ids, due, [link()]);
+    expect([await emptyRuns(searchId), await emptyRuns(picky.searchId)]).toEqual([null, 1]);
+  });
+
+  it('goes back to the chosen frequency as soon as a free source finds something', async () => {
+    const phrase = newPhrase();
+    const { searchId, ids, due } = await running({ phrases: [phrase], frequency: '1h' });
+    expect(await hoursRun(ids, due, upTo(3))).toEqual([0, 2]);
+    const between = new Date(plus(due, 3).getTime() + 30 * 60_000);
+    await findOnHackerNews(searchId, phrase, between);
+    expect(await emptyRuns(searchId)).toBeNull();
+    expect(await hoursRun(ids, due, upTo(6, 4))).toEqual([4, 6]);
+  });
+
+  it('runs a query as often as the fastest search on it, and at the slow one’s times once that one is paused', async () => {
+    const phrases = [newPhrase()];
+    const slow = await running({ phrases });
+    const { ids, due } = slow;
+    expect(await hoursRun(ids, due, upTo(2))).toEqual([0, 2]);
+    // Another workspace's search joins the query, which runs again within the hour.
+    const fast = await running({ phrases }, new Date(plus(due, 2).getTime() + 120_000));
+    expect(fast.ids).toEqual(ids);
+    expect(await hoursRun(ids, due, [3])).toEqual([3]);
+    // The run counts as empty for the fast search alone, since the slow one was not due.
+    expect([await emptyRuns(slow.searchId), await emptyRuns(fast.searchId)]).toEqual([2, 1]);
+    await pauseSearch(db, captureLogs().logger, fast.workspaceId, fast.searchId, { paused: true, now: due });
+    expect(await hoursRun(ids, due, upTo(7, 4))).toEqual([6]);
+    expect([await emptyRuns(slow.searchId), await emptyRuns(fast.searchId)]).toEqual([3, 1]);
+  });
+
+  it('does not let a search that cannot take the runs keep the others on its query from slowing down', async () => {
+    const phrases = [newPhrase()];
+    const { ids, due } = await running({ phrases });
+    const broke = await running({ phrases }, new Date(due.getTime() - 60_000));
+    await db.delete(creditEntries).where(eq(creditEntries.workspaceId, broke.workspaceId));
+    expect(await hoursRun(ids, due, upTo(2))).toEqual([0, 2]);
+    expect(await emptyRuns(broke.searchId)).toBeNull();
+  });
+
+  it('runs a query that had no key at the chosen frequency once it has one, though its search slowed down meanwhile', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace(now);
+    for (const provider of ['perplexity', 'brave'] as const) await saveOwnKey(workspaceId, provider);
+    const routes: NewSearch['routes'] = [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['reddit'] }];
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ routes }), now);
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, searchId));
+    const saved = await queriesOf(searchId);
+    const idsOf = (provider: string) => saved.filter(query => query.provider === provider).map(query => query.id);
+    const due = nextSlot(now, '1h');
+    await removeProviderKey(db, captureLogs().logger, workspaceId, 'brave');
+    await round(idsOf('perplexity'), due);
+    expect(await emptyRuns(searchId)).toBe(1);
+    await saveOwnKey(workspaceId, 'brave');
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), plus(due, 1));
+    expect([await waiting(idsOf('perplexity')), await waiting(idsOf('brave'))].map(runs => runs.length)).toEqual([0, 1]);
+  });
+
+  it('takes a find for news to every search of the workspace that asked the same', async () => {
+    const phrases = [newPhrase()];
+    const { workspaceId, searchId, ids, due } = await running({ phrases });
+    const twin = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases }), new Date(due.getTime() - 60_000));
+    await db.update(searchQueries).set({ backfilledAt: due }).where(eq(searchQueries.searchId, twin));
+    await round(ids, due, [link()]);
+    expect([await emptyRuns(searchId), await emptyRuns(twin)]).toEqual([null, null]);
+    await round(ids, plus(due, 1));
+    expect([await emptyRuns(searchId), await emptyRuns(twin)]).toEqual([1, 1]);
+  });
+
+  it('goes by each search’s own lowest score when searches of one workspace asked the same', async () => {
+    const phrases = [newPhrase()];
+    const { workspaceId, searchId, ids, due } = await running({ phrases });
+    const picky = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases, minScore: 81 }), new Date(due.getTime() - 60_000));
+    await db.update(searchQueries).set({ backfilledAt: due }).where(eq(searchQueries.searchId, picky));
+    await round(ids, due, [link()]);
+    expect([await emptyRuns(searchId), await emptyRuns(picky)]).toEqual([null, 1]);
+  });
+
+  it('starts again at the chosen frequency when the search is saved or resumed', async () => {
+    const wanted = search();
+    const { workspaceId, searchId, ids, due } = await running(wanted);
+    await round(ids, due);
+    await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, name: 'Renamed' }, new Date(due.getTime() + 120_000));
+    expect(await hoursRun(ids, due, [1])).toEqual([1]);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now: plus(due, 1) });
+    expect(await emptyRuns(searchId)).toBe(1);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: false, now: new Date(plus(due, 1).getTime() + 120_000) });
+    expect(await hoursRun(ids, due, [2])).toEqual([2]);
+  });
+
+  it('leaves the time of the search’s emails as its user chose it', async () => {
+    const phrase = newPhrase();
+    const { searchId, ids, due } = await running({ phrases: [phrase], email: { frequency: '1h' } });
+    const emailsAt = async () => (await db.select({ at: searches.emailNextAt }).from(searches).where(eq(searches.id, searchId)))[0]!.at;
+    expect(await emailsAt()).toEqual(due);
+    await hoursRun(ids, due, upTo(2));
+    await findOnHackerNews(searchId, phrase, plus(due, 3));
+    expect(await emailsAt()).toEqual(due);
+  });
+
+  it('slows a search once when its last two runs end at the same moment', async () => {
+    const { searchId, ids, due } = await running({ phrases: [newPhrase(), newPhrase()] });
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+    const runs = await waiting(ids);
+    expect(runs).toHaveLength(2);
+    await Promise.all(runs.map(run => emptyRun(run.id, due)));
+    expect(await emptyRuns(searchId)).toBe(1);
+  });
+
+  it('does not slow a search for a run made before it was saved or resumed', async () => {
+    const wanted = search();
+    const { workspaceId, searchId, ids, due } = await running(wanted);
+    const { logger } = captureLogs();
+    const changes = [
+      (at: Date) => updateSearch(db, logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, name: 'Renamed' }, at),
+      async (at: Date) => {
+        await pauseSearch(db, logger, workspaceId, searchId, { paused: true, now: at });
+        await pauseSearch(db, logger, workspaceId, searchId, { paused: false, now: at });
+      }
+    ];
+    for (const [hour, change] of changes.entries()) {
+      await dispatchRuns(db, logger, keysOf('hosted'), plus(due, hour));
+      const [run] = await waiting(ids);
+      await change(new Date(plus(due, hour).getTime() + 60_000));
+      await emptyRun(run!.id, new Date(plus(due, hour).getTime() + 120_000));
+      expect(await emptyRuns(searchId)).toBeNull();
+    }
+    // The next empty run slows it as before.
+    expect(await hoursRun(ids, due, upTo(4, 2))).toEqual([2, 4]);
+  });
+
+  it.each(['brings a find', 'leaves a find unscored'])('keeps to a save when a job that began before it %s after it', async late => {
+    const wanted = search({ phrases: [newPhrase(), newPhrase()] });
+    const { workspaceId, searchId, ids, due } = await running(wanted);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+    const [first, second] = await waiting(ids);
+    await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, wanted, new Date(due.getTime() + 60_000));
+    if (late === 'leaves a find unscored') claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(link()));
+    await runOnce(runnerOf('hosted'), first!.id, new Date(due.getTime() - 10_000));
+    await emptyRun(second!.id, new Date(due.getTime() + 120_000));
+    expect(await emptyRuns(searchId)).toBeNull();
   });
 });

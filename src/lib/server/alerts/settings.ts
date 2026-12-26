@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
 import { clients, searches } from '../db/schema.js';
@@ -63,6 +63,8 @@ export function stopEmails(db: Database, logger: Logger, workspaceId: string): P
       .set({ email: false })
       .where(and(eq(clients.workspaceId, workspaceId), eq(clients.email, true)))
       .returning({ id: clients.id });
+    // In the order runs lock them, so the two wait for each other rather than deadlock.
+    await tx.select({ id: searches.id }).from(searches).where(eq(searches.workspaceId, workspaceId)).orderBy(asc(searches.id)).for('no key update');
     const quietSearches = await tx
       .update(searches)
       .set(EMAILS_OFF)

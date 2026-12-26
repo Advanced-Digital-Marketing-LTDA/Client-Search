@@ -17,7 +17,8 @@ import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
 import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
-import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack } from './runner/plan.js';
+import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack, waitAfterEmpty } from './runner/plan.js';
+import { DAY_MS, HOUR_MS } from './search/window.js';
 import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN_POINT_LIMITS, painPoint, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
@@ -29,6 +30,17 @@ export const FREQUENCY_LABELS: Record<Frequency, string> = { '15m': 'Every 15 mi
 export const SCHEDULES = FREQUENCIES.map(id => ({ id, label: FREQUENCY_LABELS[id], ms: FREQUENCY_MS[id] }));
 /** How often each search emails its new finds, as its user picks it. */
 export const EMAIL_LABELS: Record<EmailFrequency, string> = { ...FREQUENCY_LABELS, immediate: 'Immediately, one email per find' };
+
+/** The units a wait between runs is told in, longest first: every wait is a whole number of minutes. */
+const WAIT_UNITS = [['day', DAY_MS], ['hour', HOUR_MS], ['minute', 60_000]] as const;
+
+/** How long a search that found nothing waits between runs, such as "4 hours", or null while it runs at its chosen frequency. */
+export function slowedText({ frequency, emptyRuns }: Pick<SavedSearch, 'frequency' | 'emptyRuns'>): string | null {
+  if (emptyRuns === null) return null;
+  const wait = waitAfterEmpty(frequency, emptyRuns);
+  const [unit, ms] = WAIT_UNITS.find(([, ms]) => wait % ms === 0)!;
+  return new Intl.NumberFormat('en', { style: 'unit', unit, unitDisplay: 'long' }).format(wait / ms);
+}
 
 /** When a search emails its new finds, as part of a sentence, or null when it emails none. */
 export function emailText(search: Pick<SavedSearch, 'emailFrequency' | 'emailHour' | 'emailWeekday' | 'emailTimeZone'>): string | null {
