@@ -101,8 +101,7 @@ test('in stealth mode a find is locked until its user took part in the community
   const find = page.url();
   await instead.click();
   await expect(page.getByText('No posts yet.')).toBeVisible();
-  await page.getByLabel('What you can talk about here').fill('pool care');
-  await page.getByRole('button', { name: 'Look for posts' }).click();
+  await page.getByRole('button', { name: 'Get random posts' }).click();
   await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
 
   const [first, second] = [page.getByRole('article', { name: 'Pool wanted in Austin' }), page.getByRole('article', { name: 'Pool tiles for sale' })];

@@ -1,7 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { appServices } from '#lib/server/app.js';
 import { signedIn } from '#lib/server/auth/requests.js';
-import { businessOf } from '#lib/server/business.js';
 import { assistantContext, claudeProblem, missingKeys, stoppedMessage } from '#lib/server/claude-requests.js';
 import { clientsOf } from '#lib/server/clients.js';
 import { communityWith } from '#lib/server/communities.js';
@@ -10,7 +9,7 @@ import { markTarget, undoTarget } from '#lib/server/find-actions.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { limitForm, LIMITS } from '#lib/server/limits.js';
-import { answeredForm, clientIn, dismissPost, postForm, postsOf, postsService, refreshPosts, topicForm, waitingElsewhere, type Refreshed } from '#lib/server/ordinary.js';
+import { answeredForm, clientIn, dismissPost, postForm, POSTS_TO_CHOOSE, postsOf, postsService, refreshPosts, waitingElsewhere, type Refreshed } from '#lib/server/ordinary.js';
 import { pathId } from '#lib/server/path-id.js';
 import { SearchStopped } from '#lib/server/search/run.js';
 import { takesCredits } from '#lib/server/search-builder.js';
@@ -24,12 +23,11 @@ export const load: PageServerLoad = async event => {
   const community = await communityWith(db, log, workspace.id, pathId(event));
   if (!community) httpError(event.locals, 404, 'Not Found');
   const service = await postsService(db, log, appServices().keys, workspace.id);
-  const industry = (await businessOf(db, log, workspace.id))?.industry ?? null;
   const clients = (await clientsOf(db, log, workspace.id)).map(({ id, name }) => ({ id, name }));
   // The client whose page the user came from, whose tasks may be in another community of the platform.
   const from = clients.find(({ id }) => id === event.url.searchParams.get('client'))?.id;
   const elsewhere = await waitingElsewhere(db, log, { workspaceId: workspace.id, communityId: community.id, platform: community.platform.key });
-  return { community, clients, from, forClient: from ?? (await clientIn(db, log, workspace.id, community.id)), elsewhere, ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
+  return { community, clients, from, forClient: from ?? (await clientIn(db, log, workspace.id, community.id)), elsewhere, ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, most: POSTS_TO_CHOOSE, now: new Date() };
 };
 
 /** What a search that brought nothing says of credits: they are taken only where the app's keys run it. */
@@ -41,23 +39,24 @@ const GONE = 'That post is not on your list any more.';
 const noService = (workspace: OwnedWorkspace) => (takesCredits(appServices().keys, workspace) ? 'No search service that finds ordinary posts is available yet.' : 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.');
 
 /** What the user is told when no ordinary posts were looked for, or none were kept. */
-function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, topic: string) {
-  const told = (status: number, message: string) => formError(status, message, { topic });
+function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace) {
   switch (why) {
     case 'missing':
-      return told(404, 'That community is not there any more.');
+      return formError(404, 'That community is not there any more.');
     case 'busy':
-      return told(409, 'A search for posts here is still running. Reload the page in a minute.');
+      return formError(409, 'A search for posts here is still running. Reload the page in a minute.');
+    case 'full':
+      return formError(409, `You have ${POSTS_TO_CHOOSE} posts or more to choose from already. Mark one done or take one off your list first.`);
     case 'no-search-key':
-      return told(409, noService(workspace));
+      return formError(409, noService(workspace));
     case 'no-claude-key':
-      return told(409, missingKeys(workspace, ['Claude']));
+      return formError(409, missingKeys(workspace, ['Claude']));
     case 'no-credits':
-      return told(409, 'You have too few credits left for this search.');
+      return formError(409, 'You have too few credits left for this search.');
     case 'declined':
-      return told(422, `Claude could not pick posts from what this search found. Reword what you can talk about and try again.${unspent(workspace)}`);
+      return formError(422, `Claude could not pick posts from what this search found. Try again.${unspent(workspace)}`);
     case 'lost':
-      return told(503, `This search took too long, so its posts were not kept. Try again.${unspent(workspace)}`);
+      return formError(503, `This search took too long, so its posts were not kept. Try again.${unspent(workspace)}`);
   }
 }
 
@@ -66,18 +65,15 @@ async function refresh(event: RequestEvent) {
   const { user } = signedIn(event);
   const workspace = await ownWorkspace(event, 'communities');
   const communityId = pathId(event);
-  const form = await readForm(event.request, topicForm);
-  if (!form.ok) return form.failure;
-  const { topic } = form.data;
-  const limited = await limitForm(event, [[LIMITS.ordinaryPosts, user.id]], { topic });
+  const limited = await limitForm(event, [[LIMITS.ordinaryPosts, user.id]]);
   if (limited) return limited;
   try {
-    const refreshed = await refreshPosts({ ...assistantContext(event), search: appServices().search }, workspace.id, communityId, topic);
-    return typeof refreshed === 'string' ? notLooked(refreshed, workspace, topic) : refreshed;
+    const refreshed = await refreshPosts({ ...assistantContext(event), search: appServices().search }, workspace.id, communityId);
+    return typeof refreshed === 'string' ? notLooked(refreshed, workspace) : refreshed;
   } catch (err) {
-    if (err instanceof SearchStopped) return formError(503, stoppedMessage(err, workspace, 'No credits were taken.'), { topic });
+    if (err instanceof SearchStopped) return formError(503, stoppedMessage(err, workspace, 'No credits were taken.'));
     const { status, message } = claudeProblem(event.locals.log, err, workspace, `Try again in a minute.${unspent(workspace)}`);
-    return formError(status, message, { topic });
+    return formError(status, message);
   }
 }
 

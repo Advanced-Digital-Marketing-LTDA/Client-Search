@@ -100,7 +100,7 @@ function standings(db: Queryable, workspaceId: string) {
     .groupBy(platformKey)
     .as('ordinary');
   return db
-    .select({ id: communities.id, key: communities.key, ratio: sql<number>`${ratios.ratio}`.mapWith(Number), topic: communities.topic, refreshedAt: communities.refreshedAt, ordinary: sql<number>`coalesce(${ordinary.done}, 0)`.mapWith(Number), replies: sql<number>`coalesce(${sales.replies}, 0)`.mapWith(Number), lastReplyAt: sales.lastReplyAt })
+    .select({ id: communities.id, key: communities.key, ratio: sql<number>`${ratios.ratio}`.mapWith(Number), refreshedAt: communities.refreshedAt, ordinary: sql<number>`coalesce(${ordinary.done}, 0)`.mapWith(Number), replies: sql<number>`coalesce(${sales.replies}, 0)`.mapWith(Number), lastReplyAt: sales.lastReplyAt })
     .from(communities)
     .innerJoin(ratios, eq(ratios.platform, platformKey))
     .leftJoin(sales, eq(sales.platform, platformKey))
@@ -143,7 +143,6 @@ export interface Place {
   platform: Platform;
   ratio: number;
   ordinary: number;
-  topic: string | null;
 }
 
 /** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
@@ -157,8 +156,8 @@ async function toReply(db: Queryable, workspaceId: string, findIds: readonly str
     .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
-  return rows.flatMap(({ id, key, ratio, ordinary, topic }) => {
-    const place = { id, name: communityOf(key).name, platform: platformOf(key), ratio, ordinary, topic };
+  return rows.flatMap(({ id, key, ratio, ordinary }) => {
+    const place = { id, name: communityOf(key).name, platform: platformOf(key), ratio, ordinary };
     return held.filter(({ communityId }) => communityId === id).map(({ findId }) => ({ findId, place }));
   });
 }

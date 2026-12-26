@@ -52,7 +52,7 @@
               {#each platform.posts as post (post.id)}<li><a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{post.title ?? post.summary}</a>{post.community === platform.name ? '' : ` in ${post.community}`}</li>{/each}
             </ul>
           {/if}
-          {#if platform.posts.length < platform.left}<p class="muted">{platform.posts.length === 0 && platform.more.every(({ topic }) => topic === null) ? 'Say what you can talk about there, and ClientSearch looks for posts to answer.' : `${platform.posts.length === 0 ? 'No posts' : 'Too few posts'} to answer yet. Look for some there; when a search cannot run, that page says why.`}</p>{/if}
+          {#if platform.posts.length < platform.left}<p class="muted">{platform.posts.length === 0 ? 'No posts' : 'Too few posts'} to answer yet. Get some there; when a search cannot run, that page says why.</p>{/if}
           <p class="actions">
             {#each platform.holding as { id, name } (id)}<a class="button" href={addressOf(['app', 'communities', id], { client: client.id })}>Mark them done{platform.posts.length < platform.left ? ' or find more' : ''} in {name}</a>{/each}
             {#each platform.more as { id, name } (id)}<a class="button" href={addressOf(['app', 'communities', id], { client: client.id })}>Find posts to answer in {name}</a>{/each}

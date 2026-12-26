@@ -13,7 +13,7 @@
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
   const DID = $derived({ done: `Marked done. It counts towards your next sales reply ${whereText(community.platform)}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
-  const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try other words, or look again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
+  const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try once more, or again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
   const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
   const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
   const submitted = submitting(on => (busy = on), error => (broken = error));
@@ -28,16 +28,15 @@
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
-    <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
-    <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
-      <label>
-        What you can talk about here
-        <input name="topic" maxlength="100" required value={form?.values?.topic ?? data.topic} aria-invalid={form?.errors?.topic ? 'true' : undefined} aria-describedby={form?.errors?.topic ? 'topic-error' : undefined} />
-      </label>
-      {#if form?.errors?.topic}<p class="error" id="topic-error" role="alert">{form.errors.topic}</p>{/if}
-      <button class="primary" disabled={busy}>{looking ? 'Looking for posts…' : 'Look for posts'}</button>
-    </form>
+    <h2 id="look-title">Get posts to answer</h2>
+    <p class="muted">ClientSearch gives you up to {data.most} random posts of the last 7 days here to choose from. Claude leaves out ads, jobs and people who want to hire.{data.credits > 0 ? ` Each time takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have done this here, ClientSearch also does it by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
+    {#if data.waiting < data.most}
+      <form method="POST" action="?/refresh" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
+        <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get random posts'}</button>
+      </form>
+    {:else}
+      <p>You have {data.waiting.toLocaleString('en')} to choose from below. Mark one done or take one off your list to get more.</p>
+    {/if}
     {#if community.refreshedAt}<p class="muted">Last looked {ago(community.refreshedAt, data.now)}.</p>{/if}
   </section>
 
@@ -88,7 +87,7 @@
       {/if}
     </article>
   {:else}
-    <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>
+    <p>{community.refreshedAt ? 'Nothing left to answer. Get more posts above.' : 'No posts yet. Get some above.'}</p>
   {/each}
 
   {#if data.elsewhere.length > 0}
