@@ -552,6 +552,17 @@ describe('every provider', () => {
   });
 });
 
+describe('a search on Indeed', () => {
+  it('asks the providers that take paths for job ads alone, not for Indeed’s lists of jobs', () => {
+    const asked = [brightdata, dataforseo, exa].map(adapter => {
+      const [only, ...more] = planCalls(adapter, { text: 'pool', language: 'en', exclusions: [], sites: ['indeed'] }, adapter === exa ? toNow : recency('qdr:d'));
+      expect(more).toEqual([]);
+      return bodyOf(adapter.request(only!, { apiKey: key, zone: 'serp', login: 'l', password: 'p' }, SEARCH_ENDPOINTS));
+    }) as [{ url: string }, [{ keyword: string }], { includeDomains: string[] }];
+    expect([new URL(asked[0].url).searchParams.get('q'), asked[1][0].keyword, asked[2].includeDomains]).toEqual(['pool site:indeed.com/viewjob', 'pool site:indeed.com/viewjob', ['indeed.com/viewjob']]);
+  });
+});
+
 describe('the language of a call', () => {
   const askedIn = (adapter: SearchAdapter, window: Window, language: Language | null) => adapter.request(call(window, [reddit], [], language), { apiKey: key, zone: 'serp', login: 'l', password: 'p' }, SEARCH_ENDPOINTS);
   const added = (adapter: SearchAdapter, window: Window, language: Language) => {
