@@ -709,6 +709,9 @@ describe('findTaskPosts', () => {
     outside.answer(PERPLEXITY, found('a', 'b'));
     outside.answer(MESSAGES_PATH, pick(1, 2));
     await findTaskPosts(contextOf(), { ...own, needed: 2 });
+    const sent = outside.received().slice(-1 - LOOK_CALLS);
+    for (const { body } of sent.slice(0, -1)) expect(OPENERS.map(opener => `pools ${opener}`)).toContain((JSON.parse(body) as { query: string }).query);
+    expect(claudeRequest(sent.at(-1)!).context).toEqual({ community: 'r/pools', topic: null });
     expect((await titles(own)).sort()).toEqual(['Post a', 'Post b', 'waiting']);
     expect(await looksLeft(own.workspaceId)).toBe(4);
     const calls = outside.received().length;

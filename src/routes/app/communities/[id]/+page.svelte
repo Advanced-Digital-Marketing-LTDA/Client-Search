@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { addressOf } from '#lib/address.js';
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
@@ -9,6 +10,8 @@
   let busy = $state(false);
   let looking = $state(false);
   let broken = $state<App.Error | null>(null);
+  /** Kept while the page is open, also when a button of a post is pressed. */
+  let keyword = $state(untrack(() => form?.values?.keyword ?? form?.keyword ?? ''));
   const community = $derived(data.community);
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
@@ -35,7 +38,7 @@
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         Keyword (optional)
-        <input name="keyword" maxlength="100" placeholder="Leave empty for random posts" value={form?.values?.keyword ?? form?.keyword ?? ''} aria-invalid={form?.errors?.keyword ? 'true' : undefined} aria-describedby={form?.errors?.keyword ? 'keyword-error' : undefined} />
+        <input name="keyword" maxlength="100" placeholder="Leave empty for random posts" bind:value={keyword} aria-invalid={form?.errors?.keyword ? 'true' : undefined} aria-describedby={form?.errors?.keyword ? 'keyword-error' : undefined} />
       </label>
       {#if form?.errors?.keyword}<p class="error" id="keyword-error" role="alert">{form.errors.keyword}</p>{/if}
       <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get posts'}</button>

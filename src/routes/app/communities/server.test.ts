@@ -303,6 +303,7 @@ describe('the ordinary posts of a community', () => {
     const calls = outside.received().length;
     const long = 'a'.repeat(101);
     expect(await look({ user, id }, long)).toEqual(refused({ status: 400, message: 'Use 100 characters or fewer.', values: { keyword: long }, field: 'keyword' }));
+    for (const keyword of ['@nextjs', 'u/ana ana@example.com', '\u200b', '?!']) expect(await look({ user, id }, keyword)).toEqual(refused({ status: 400, message: 'Type a topic in words, not a username, link or phone number.', values: { keyword }, field: 'keyword' }));
     expect(outside.received()).toHaveLength(calls);
     const post = randomUUID();
     expect(await ask(postActions.done, user, { post, type: 'bid', link: 'pools' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { type: 'Pick what you did.', link: expect.stringContaining('Use the full link') }, values: { post, type: 'bid', link: 'pools' } } } });
@@ -314,7 +315,7 @@ describe('the ordinary posts of a community', () => {
     outside.answer(PERPLEXITY, { status: 500, body: 'down' });
     expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 503, message: 'Perplexity could not run the search. Try again in a minute. No credits were taken.', values: { keyword: 'pumps' } }));
     found('a');
-    outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal', values: { keyword: 'pumps' } }));
+    outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
     expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 422, message: 'Claude could not pick posts from what this search found. Try again. No credits were taken.', values: { keyword: 'pumps' } }));
     found('a');
     outside.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });

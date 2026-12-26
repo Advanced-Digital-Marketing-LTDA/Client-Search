@@ -118,6 +118,8 @@ test('in stealth mode a find is locked until its user took part in the community
   await first.getByRole('button', { name: 'Mark done: Pool wanted in Austin' }).click();
   await expect(page.getByRole('status')).toContainText('Marked done.');
   await expect(page.getByText('1 of 2 ordinary interactions done in r/pools.')).toBeVisible();
+  // The keyword stays for the next search, which would be a random one without it.
+  await expect(page.getByLabel('Keyword (optional)')).toHaveValue('tiles');
   await expect(page.getByRole('link', { name: 'Open yours on Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/mine');
   await second.getByRole('button', { name: 'Mark done: Pool tiles for sale' }).click();
   await expect(page.getByText('2 of 2 ordinary interactions done in r/pools. You can reply to sell there now.')).toBeVisible();

@@ -7,6 +7,7 @@ import { actionForm, holdPost, type OwnPost } from './actions.js';
 import { ClaudeDeclined, type Claude } from './ai/claude.js';
 import { pickOrdinary, type TakingPart } from './ai/ordinary.js';
 import type { PostText } from './ai/score.js';
+import { withoutContacts } from './ai/strip.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
@@ -27,7 +28,7 @@ import { looksFor, sample } from './talk.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */
 export const POSTS_REASON = 'ordinary posts';
-/** How many calls a search for ordinary posts makes, each for another way people start to talk, so enough posts come back to pick from. */
+/** How many calls a search for ordinary posts makes, each for other words (`looksFor`), so enough posts come back to pick from. */
 export const LOOK_CALLS = 3;
 /** How many ordinary posts a search gives its user to choose from, at most. */
 export const POSTS_TO_CHOOSE = 18;
@@ -39,12 +40,16 @@ export const POSTS_SHOWN = 50;
 /** The longest keyword posts are looked for by, in characters. */
 const KEYWORD_LIMIT = 100;
 
+/** Whether a keyword says something Claude can pick by once the contact details in it are taken out. */
+const saysTopic = (keyword: string) => /[\p{L}\p{N}]/u.test(withoutContacts(keyword).replace(/\[(?:email|link|username|phone|name)\]/g, ''));
+
 /** What the form that looks for ordinary posts must hold; an empty keyword is none, for random posts. */
 export const lookForm = z.object({
   keyword: z
     .string()
     .trim()
     .max(KEYWORD_LIMIT, `Use ${KEYWORD_LIMIT} characters or fewer.`)
+    .refine(keyword => keyword === '' || saysTopic(keyword), 'Type a topic in words, not a username, link or phone number.')
     .transform(keyword => keyword || null)
 });
 
