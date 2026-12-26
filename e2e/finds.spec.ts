@@ -14,7 +14,7 @@ async function openList(page: Page, name: string) {
 test('work through the inbox: narrow it, save and hide finds, open one and its post, and record how it went', async ({ page, context }) => {
   const address = email('finds');
   await signInByLink(page, address, 'new account');
-  await expect(page.getByText('No finds yet. Your searches add them here as they run.')).toBeVisible();
+  await expect(page.getByText('No finds to work through. Your searches add new ones here as they run.')).toBeVisible();
   const [, postLink] = await giveFinds(address, ['Pool builder wanted', 'Deck builder wanted', 'Fence builder wanted']);
   await page.reload();
   await expect(titles(page)).toHaveText(['Pool builder wanted', 'Deck builder wanted', 'Fence builder wanted']);

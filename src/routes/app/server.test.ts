@@ -141,7 +141,7 @@ describe('the list of finds', () => {
     const posted = await addFind(user, { searchId, publishedAt: at(3), foundAt: at(20), title: null });
     // Another workspace found it long before this one did, which this one is never told.
     const found = await addFind(user, { firstSeenAt: at(1), foundAt: at(5) });
-    const newest = await addFind(user, { publishedAt: at(9), foundAt: at(10), status: 'contacted', savedAt: at(11), kind: 'job' });
+    const newest = await addFind(user, { publishedAt: at(9), foundAt: at(10), status: 'won', savedAt: at(11), kind: 'job' });
     await share(posted, other);
     const { email, inbox } = await listOf(user);
     expect(email).toBe(user.email);
@@ -149,7 +149,7 @@ describe('the list of finds', () => {
     expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0, lowBudget: 0 });
     const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
     expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools', place: null });
-    expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'contacted', saved: true, search: null });
+    expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'won', saved: true, search: null });
     expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
   });
 
@@ -160,7 +160,7 @@ describe('the list of finds', () => {
     const orphan = await addFind(user, { score: 39, status: 'opened' });
     expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 2 });
     expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
-    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 40 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'contacted' })];
+    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 40 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'won' })];
     expect(new Set(await idsOf(user))).toEqual(new Set(kept));
     // Hiding is an action too, so the list of hidden finds holds each of them, whatever it scored.
     const hidden = await addFind(user, { score: 1, status: 'hidden' });
@@ -210,11 +210,11 @@ describe('the list of finds', () => {
     expect(await idsOf(user, 'show=saved&order=score')).toEqual([best, older, newer]);
   });
 
-  it('keeps hidden finds out of the inbox, and lists the finds of each status and the saved ones, the last saved first', async () => {
+  it('keeps hidden finds and those marked as contacted out of the inbox, and lists the finds of each status and the saved ones, the last saved first', async () => {
     const user = await newUser();
     const byStatus = Object.fromEntries(await Promise.all((['new', 'opened', 'contacted', 'won', 'lost', 'hidden'] as const).map(async status => [status, await addFind(user, { status })]))) as Record<FindStatus, string>;
-    const { hidden, ...others } = byStatus;
-    expect(new Set(await idsOf(user))).toEqual(new Set(Object.values(others)));
+    const { hidden } = byStatus;
+    expect(new Set(await idsOf(user))).toEqual(new Set([byStatus.new, byStatus.opened, byStatus.won, byStatus.lost]));
     for (const [status, id] of Object.entries(byStatus).filter(([status]) => !['opened', 'contacted'].includes(status))) expect(await idsOf(user, `show=${status}`)).toEqual([id]);
     await db().update(workspaceFinds).set({ savedAt: new Date(2) }).where(eq(workspaceFinds.findId, byStatus.new));
     await db().update(workspaceFinds).set({ savedAt: new Date(1) }).where(eq(workspaceFinds.findId, hidden));
@@ -473,11 +473,28 @@ describe('marking a find done', () => {
     expect(await idsOf(user, 'show=done')).toEqual([contacted]);
     for (const id of [low, won]) await done(user, id);
     expect(await idsOf(user, 'show=done')).toEqual([low, contacted, won]);
-    expect(await idsOf(user)).toContain(low);
     // A hidden one is in the list of hidden finds alone.
     for (const id of [low, contacted]) await press(user, 'hide', id);
     expect(await idsOf(user, 'show=done')).toEqual([won]);
     expect(await idsOf(user, 'show=hidden')).toEqual([low, contacted]);
+  });
+
+  it('leaves the inbox once it is done, whatever became of it, stays in its other lists, and comes back when that is undone', async () => {
+    const user = await newUser();
+    const [won, saved, open] = [await addFind(user, { status: 'won', publishedAt: new Date(3) }), await addFind(user, { savedAt: new Date(), publishedAt: new Date(2) }), await addFind(user, { publishedAt: new Date(1) })];
+    // Another workspace's work on the same find leaves this one's inbox alone.
+    const other = await newUser();
+    await share(open, other);
+    await done(other, open);
+    expect(await idsOf(user)).toEqual([won, saved, open]);
+    for (const id of [won, saved]) await done(user, id);
+    expect(await idsOf(user)).toEqual([open]);
+    expect(await idsOf(user, 'score=0')).toEqual([open]);
+    expect(await idsOf(user, 'show=done')).toEqual([won, saved]);
+    expect(await idsOf(user, 'show=won')).toEqual([won]);
+    expect(await idsOf(user, 'show=saved')).toEqual([saved]);
+    await undo(user, won);
+    expect(await idsOf(user)).toEqual([won, open]);
   });
 
   it('names each field that is not valid, keeps what was typed, and records nothing', async () => {

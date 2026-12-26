@@ -54,7 +54,7 @@ A refused call (any status that is not OK), a body that stops arriving, a body t
 
 `/app` lists the finds of the workspace the user owns, 25 to a page, and `/app/finds/<id>` shows one (`src/lib/server/finds.ts`).
 
-- **Lists.** The inbox holds every find that is not hidden, the newest posts first. The others hold the new, done, won, lost or hidden finds, and the saved ones, the last saved first. Each can be narrowed by kind, lowest score and search, and ordered by the highest score first.
+- **Lists.** The inbox holds every find that is neither hidden nor done, the newest posts first. The others hold the new, done, won, lost or hidden finds, and the saved ones, the last saved first. Each can be narrowed by kind, lowest score and search, and ordered by the highest score first.
 - **Lowest score.** Unless the user picks a score, a find shows when it reaches its search's `min_score`, or 40 once that search is deleted. A find the user saved or marked as done, won, lost or hidden shows whatever it scored.
 - **Low budget.** A find that pays under the [smallest budget](SCORING.md#budgets) of its search for the same unit is left out. The page says how many are, with a link that lists them. One the user saved or marked shows whatever it pays.
 - **Where a find stands.** `workspace_finds.status` starts at `new` and becomes `opened` when the user opens the find's page. The user sets the rest there, with notes and the value won. A hidden find keeps where it stood in `status_before_hidden`, and goes back there when it is unhidden. ClientSearch does not record that a user follows the link to the post.

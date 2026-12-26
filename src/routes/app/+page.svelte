@@ -13,7 +13,7 @@
   const inbox = $derived(data.inbox);
   const LISTS = { inbox: 'Inbox', new: STATUS_NAMES.new, done: 'Done', won: STATUS_NAMES.won, lost: STATUS_NAMES.lost, saved: 'Saved', hidden: STATUS_NAMES.hidden };
   const EMPTY: Record<FindQuery['show'], string> = {
-    inbox: 'No finds yet. Your searches add them here as they run.',
+    inbox: 'No finds to work through. Your searches add new ones here as they run.',
     new: 'Nothing new. Finds you have not opened yet show here.',
     done: 'None done yet. Once you comment, bid or write to someone, open the find and mark it done.',
     won: 'None won yet. Open a find and set where it stands.',

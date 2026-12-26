@@ -14,7 +14,7 @@
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
   const find = $derived(data.find);
-  const did = $derived(form?.did && !broken ? { ...DONE, mark: 'Your changes are saved.', done: 'Marked done. The find stays until you undo that.', undo: 'Not done any more. Unless you saved the find, the daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', relevant: `Marked relevant. ${find.search} scores its next finds by it.`, irrelevant: `Marked not relevant. ${find.search} scores its next finds by it.` }[form.did] : undefined);
+  const did = $derived(form?.did && !broken ? { ...DONE, mark: 'Your changes are saved.', done: 'Marked done. It is out of your inbox, and kept until you undo that.', undo: 'Not done any more. Unless you saved the find, the daily cleanup deletes it once 90 days have passed since ClientSearch first found it.', relevant: `Marked relevant. ${find.search} scores its next finds by it.`, irrelevant: `Marked not relevant. ${find.search} scores its next finds by it.` }[form.did] : undefined);
 </script>
 
 <svelte:head><title>{find.title ?? 'Find'} · ClientSearch</title></svelte:head>

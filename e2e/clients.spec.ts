@@ -56,12 +56,17 @@ test('a client gets its number of sales tasks a day, the best finds of its searc
   await page.goto(clientPage);
   await expect(page.getByRole('link', { name: `Mark done ${second}` })).toBeVisible();
   await expect(page.getByRole('link', { name: `Mark done ${best}` })).toBeHidden();
-  await page.goto('/app?show=done');
+  await page.goto('/app');
+  await expect(page.getByRole('link', { name: second, exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: best, exact: true })).toBeHidden();
+  await page.getByRole('navigation', { name: 'Lists of finds' }).getByRole('link', { name: 'Done', exact: true }).click();
   await page.getByRole('link', { name: best, exact: true }).click();
   await page.getByRole('button', { name: 'Undo: this is not done' }).click();
   await expect(page.getByRole('status')).toContainText('Not done any more.');
   await page.goto('/app?show=done');
   await expect(page.getByText('None done yet.')).toBeVisible();
+  await page.goto('/app');
+  await expect(page.getByRole('link', { name: best, exact: true })).toBeVisible();
 
   // The next picks take what is left, and say when that is too little.
   await page.goto('/app/clients');
