@@ -164,6 +164,7 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   await page.goto(clientPage);
   await expect(first).toBeHidden();
   await expect(page.getByText('Locked:')).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Open post Pool builder wanted' })).toBeVisible();
   await page.getByRole('link', { name: 'Mark done Pool builder wanted' }).click();
   await page.getByLabel('What you did').selectOption('Comment');
   await page.getByRole('button', { name: 'Mark done', exact: true }).click();
