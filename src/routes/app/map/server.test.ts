@@ -3,15 +3,13 @@ import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LEAD_STATUSES, leadsAddress, type WebsiteKind } from '#lib/map.js';
-import { createUser, type User } from '#lib/server/auth/users.js';
+import type { User } from '#lib/server/auth/users.js';
 import { single } from '#lib/server/db/rows.js';
-import { businesses, creditEntries, jobs, mapSearches, memberships, providerKeys, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
+import { businesses, jobs, mapSearches, memberships, providerKeys, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { LEADS_SHOWN, leadQuery } from '#lib/server/map/leads.js';
-import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newLead, newMapSearch } from '#lib/server/testing/businesses.js';
-import { captureLogs } from '#lib/server/testing/log-capture.js';
-import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { askAs, newOwner as ownerIn, startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
 import { actions as searchActions, load as loadSearches } from './searches/+page.server.js';
 
@@ -25,16 +23,8 @@ const db = () => app.connection.db;
 const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
 const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its map searches.' } };
 
-async function newOwner(credits = 0) {
-  const user = await createUser(db(), captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-  const { workspaceId } = single(await db().select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)));
-  if (credits > 0) await db().insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  return { user, workspaceId };
-}
-async function ask(handler: unknown, user: User | undefined, { form, path = '/app/map' }: { form?: Record<string, string>; path?: string } = {}): Promise<Outcome> {
-  const event = await webEvent(app.connection, path, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
-  return outcomeOf(() => (handler as (event: never) => unknown)(event as never));
-}
+const newOwner = (credits?: number) => ownerIn(app, credits);
+const ask = (handler: unknown, user: User | undefined, { path = '/app/map', ...options }: { form?: Record<string, string>; path?: string } = {}) => askAs(app, handler, user, { path, ...options });
 const newSearch = (workspaceId: string, fields?: Parameters<typeof newMapSearch>[2]) => newMapSearch(db(), workspaceId, fields);
 const newOne = async (workspaceId: string, name: string, fields: Parameters<typeof newLead>[2] = {}, lead?: Parameters<typeof newLead>[3]) => (await newLead(db(), workspaceId, { name, ...fields }, lead)).id;
 type Listed = { data: { leads: { name: string }[]; total: number; more: boolean; query: Record<string, unknown> } };

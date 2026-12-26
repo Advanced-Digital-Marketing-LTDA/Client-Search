@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { eq, inArray } from 'drizzle-orm';
 import * as fc from 'fast-check';
@@ -7,7 +8,7 @@ import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import type { Queryable } from './db/client.js';
-import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -27,7 +28,7 @@ import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { createLogger } from './log.js';
-import { BUSINESS_DAYS, FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
+import { BUSINESS_DAYS, FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS, WEBSITE_DAYS } from './retention.js';
 
 // The retention job calls no provider, so the runner's settings are never read here.
 const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT, camera: '' };
@@ -131,7 +132,7 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, notifications: 1, clientDays: 0, businesses: 0, finishedJobs: 2, workerHeartbeats: 1 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, notifications: 1, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
@@ -169,7 +170,7 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, businesses: 0, finishedJobs: 0, workerHeartbeats: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 0, workerHeartbeats: 0 });
   });
 
   it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
@@ -243,6 +244,17 @@ describe('sweepRetention', () => {
     expect((await db.select({ id: businesses.id }).from(businesses).where(inArray(businesses.id, [...kept, gone]))).map(({ id }) => id).toSorted()).toEqual(kept.toSorted());
   });
 
+  it('deletes what was found of a website over 60 days ago once it is of no business any more', async () => {
+    const [due, cutoff] = [daysBefore(WEBSITE_DAYS, 1), daysBefore(WEBSITE_DAYS)];
+    const checked = async (checkedAt: Date) => (await db.insert(websites).values({ homepage: `https://${randomUUID()}.example.com/`, state: 'down', reasons: [], checkedAt }).returning())[0]!;
+    const [ofOne, recent, ofNone, ofGone] = [await checked(due), await checked(cutoff), await checked(due), await checked(due)];
+    await newBusiness(db, { website: `${ofOne.homepage}?a=1`, websiteKind: 'own' });
+    // The business goes in the same sweep, and its website with it.
+    await newBusiness(db, { website: ofGone.homepage, websiteKind: 'own', fetchedAt: daysBefore(BUSINESS_DAYS, 1) });
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ businesses: 1, websites: 2 });
+    expect((await db.select({ id: websites.id }).from(websites).where(inArray(websites.id, [ofOne, recent, ofNone, ofGone].map(({ id }) => id)))).map(({ id }) => id).toSorted()).toEqual([ofOne.id, recent.id].toSorted());
+  });
+
   it('stops between steps once the job running it is told to stop', async () => {
     const user = await seedUser();
     const expired = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
@@ -281,8 +293,8 @@ describe('sweepRetention', () => {
     // The schedule is checked on its own, then the sweep runs outside that transaction, which holds the queue tables.
     await withOnlyOwnRows(db, [jobs, jobSchedules], async tx => {
       for (const schedule of builtInSchedules) await saveSchedule(tx, quiet(), schedule, NOW);
-      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(11);
-      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'client-reports', 'late-months', 'lost-map-searches', 'lost-post-searches', 'lost-replies', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
+      expect(await enqueueDueSchedules(tx, quiet(), NOW)).toBe(12);
+      expect((await tx.select({ kind: jobs.kind }).from(jobs).orderBy(jobs.kind)).map(row => row.kind)).toEqual(['alert-dispatch', 'client-reports', 'late-months', 'lost-map-searches', 'lost-post-searches', 'lost-replies', 'lost-website-checks', 'open-checkouts', 'plan-credit-expiry', 'retention', 'search-dispatch', 'top-ups']);
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'search-dispatch')))[0]).toMatchObject({ kind: 'search-dispatch', nextRunAt: new Date(NOW.getTime() + 60_000) });
       expect((await tx.select().from(jobSchedules).where(eq(jobSchedules.key, 'retention')))[0]).toMatchObject({ kind: 'retention', nextRunAt: new Date(NOW.getTime() + DAY) });
       job = (await claimJob(tx, quiet(), { workerId: 'retention-test', kinds: ['retention'], now: NOW, leaseMs: 60_000 }))!;

@@ -46,7 +46,7 @@ Before a pull request, run the PR Review Toolkit agents `pr-test-analyzer` and `
 - Never overwrite a caller's `AbortSignal`; combine with `AbortSignal.any([caller, timeout])`.
 - Background work is idempotent and isolates per-item failures. Record intended work in the database before calling a remote service, and reconcile on the next run. Never replace a queue, lease or batch with a synchronous loop.
 - Every page has loading, empty, error and populated states. Every input, select and button has a visible label or an `aria-label`, and action buttons name their target. Focus styles stay visible.
-- ClientSearch never visits, crawls or logs in to the sites it reports on; it only calls search APIs and the free public feeds in the scope.
+- ClientSearch never visits, crawls or logs in to the sites it reports on; it only calls search APIs and the free public feeds in the scope. The one exception is a business's own homepage: a check of websites opens it once, in the browser's container, to photograph it ([docs/MAPS.md](docs/MAPS.md#checks-of-websites)).
 
 ## Pricing and billing
 

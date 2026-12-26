@@ -31,7 +31,7 @@ export const checkForm = z.object({
     .string()
     .refine(most => MOST_TEXTS.has(most), 'Pick how many websites to check.')
     .transform(Number),
-  search: z.union([z.literal(''), z.uuid()], 'Pick a search from the list.')
+  search: z.union([z.literal(''), z.uuid('Pick a search from the list.')])
 });
 
 /** What the form that adds websites must hold: their addresses, one on a line. */

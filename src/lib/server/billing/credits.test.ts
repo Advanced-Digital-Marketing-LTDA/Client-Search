@@ -10,7 +10,7 @@ import { newWorkspace } from '../testing/finds.js';
 import { unseen } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { sessionsWaitingForLock } from '../testing/locks.js';
-import { creditBalance, creditsLeft, expirePlanCredits, grantMonth, grantPack, grantsOf, takeBack } from './credits.js';
+import { HOLDS, creditBalance, creditsLeft, expirePlanCredits, grantMonth, grantPack, grantsOf, takeBack } from './credits.js';
 
 const connection = appConnection('clientsearch-credits-test');
 const { db, pool } = connection;
@@ -39,7 +39,7 @@ describe('credits', () => {
       fc.record({ kind: fc.constant('pack' as const), credits }),
       fc.record({ kind: fc.constant('refund' as const), of: fc.nat({ max: 9 }) }),
       fc.record({ kind: fc.constant('spend' as const), credits, startedDaysAgo: fc.integer({ min: 0, max: 3 }) }),
-      fc.record({ kind: fc.constant('hold' as const), credits }),
+      fc.record({ kind: fc.constant('hold' as const), credits, reason: fc.constantFrom(...HOLDS) }),
       fc.record({ kind: fc.constant('settle' as const), charged: fc.boolean() }),
       fc.record({ kind: fc.constant('over' as const) })
     );
@@ -103,7 +103,7 @@ describe('credits', () => {
               }
             } else if (each.credits <= leftIn(months) + leftIn(packs) - held()) {
               if (each.kind === 'hold') {
-                const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -each.credits, reason: 'search run hold', createdAt: now }).returning({ id: creditEntries.id });
+                const [hold] = await tx.insert(creditEntries).values({ workspaceId: id, amount: -each.credits, reason: each.reason, createdAt: now }).returning({ id: creditEntries.id });
                 holds = [...holds, { id: hold!.id, credits: each.credits }];
               } else {
                 // A run is charged as of its start, which can be before the month or pack it is paid from.

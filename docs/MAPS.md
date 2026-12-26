@@ -1,6 +1,6 @@
 # Map search
 
-`/app/map` lists businesses on Google Maps that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). The code is in `src/lib/server/map`, and only the owner of a workspace sees either page.
+`/app/map` lists businesses on Google Maps that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). `/app/map/websites` lists the businesses whose own website looks bad or is gone. The code is in `src/lib/server/map`, and only the owner of a workspace sees these pages.
 
 ## A run
 
@@ -36,6 +36,35 @@ Finding the place takes 5 credits and each page of details 35, on the app's key.
 - `workspace_businesses` holds a workspace's list: which search brought each and where its user stands with it, `new`, `contacted` or `hidden`. A run that finds it again changes neither. Businesses stay when their search is deleted.
 - The daily sweep deletes a business no workspace has once it was read over 60 days ago ([DATABASE.md](DATABASE.md#retention-sweep)).
 
-ClientSearch opens neither the websites nor the pages of these businesses.
+## Checks of websites
+
+A user has the websites on their list checked, those of the businesses with the most reviews first, or types in up to 50 addresses, which go on the list as businesses of their own (`businesses.source` is `typed`). A check runs one at a time in a workspace, on its Anthropic key.
+
+1. `checkListed()` or `checkTyped()` holds a credit for each website, records the check with the homepages left to look at (`website_checks`) and queues a `website-check` job, in one transaction. A homepage is the website's address without what comes after a `?` or `#` (`businesses.homepage`). One checked in the last 30 days, for any workspace, is left out.
+2. The job (`look.ts`) has the browser open each homepage once and photograph its top as a computer (1280 pixels wide) and a phone (390) show it.
+3. Claude looks at both pictures and answers with a score from 0, a good design, to 100, a bad one, and up to three reasons (`ai/design.ts`).
+4. What was found is stored in `websites`, once for every business with that website, and charged in one transaction.
+
+A job works for 30 seconds, then queues another, as a run does. A check ends as `done`, `key-refused`, `failed` or `lost`, for the same reasons as a run, and `lost-website-checks` ends the lost ones.
+
+| State | What it means | Credits |
+| --- | --- | --- |
+| `scored` | Claude scored the design. | 1 |
+| `lost` | Something else is there now, such as a page that sells the domain. | 1 |
+| `blocked` | It shows a bot check, an error or nothing. Or Claude turned the pictures down, which takes no credit. | 1 |
+| `elsewhere` | It leads to a page on another site (`PAGE_HOSTS`) or on a platform ClientSearch searches. | 0 |
+| `unreached` | It did not open. The `website-retry` job opens it again a day later. If it opens then, it counts as not checked. | 0 |
+| `down` | It did not open a day later either. | 0 |
+
+The list starts with websites that score at least 50 and those that are `lost`, `elsewhere` or `down`.
+
+### The browser
+
+The pages are written by strangers, so the browser runs in a container of its own (`browser` in `compose.yaml`) that has no network, no settings of the app and no way to the database. It meets the worker over two Unix sockets in a volume they share (`BROWSER_SOCKETS`):
+
+- `outlet.sock` is the browser's only way out: a proxy in the worker (`browser/outlet.ts`) that lets through ports 80 and 443 of public addresses, and never a platform ClientSearch searches.
+- `camera.sock` is where the worker asks for photos (`browser/studio.ts`, `browser/camera.ts`).
+
+The browser says what it is and gets past no bot check. It opens one homepage at a time, in a profile that is thrown away after.
 
 Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)).
