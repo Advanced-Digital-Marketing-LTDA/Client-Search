@@ -1,5 +1,6 @@
 <script lang="ts">
   import { LEAD_STATUS_NAMES, leadsAddress, type LeadStatus } from '#lib/map.js';
+  import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   import { count } from '#lib/text.js';
   import type { LeadQuery } from '#lib/server/map/leads.js';
@@ -20,6 +21,11 @@
   const listed = (changes: Partial<LeadQuery>) => leadsAddress({ ...query, ...changes });
   const narrowed = $derived(query.website !== 'without' || query.search !== '' || query.reviews > 0 || query.phone !== '');
   const stars = (rating: number) => rating.toLocaleString('en', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const reviewsOf = ({ rating, reviews }: Lead) => {
+    if (reviews === 0) return 'No reviews';
+    const given = `${count(reviews)} ${reviews === 1 ? 'review' : 'reviews'}`;
+    return rating === null ? given : `${stars(rating)} stars from ${given}`;
+  };
 </script>
 
 {#snippet press({ status, label }: (typeof BUTTONS)[number], lead: Lead)}
@@ -39,7 +45,8 @@
     <a class="button primary" href="/app/map/searches">Map searches</a>
   </header>
   {#if form?.errors}<p class="error" role="alert">{form.errors.form ?? form.errors.business ?? form.errors.status}</p>{/if}
-  {#if form?.marked}<p class="success" role="status">{MARKED[form.marked]}</p>{/if}
+  <!-- The pressed button goes with its business, so the message takes the focus, each time anew. -->
+  {#key form}{#if form?.marked}<p class="success" role="status" tabindex="-1" {@attach focused}>{MARKED[form.marked]}</p>{/if}{/key}
 
   <nav aria-label="Lists of businesses" class="lists">
     {#each Object.entries(LEAD_STATUS_NAMES) as [status, name] (status)}
@@ -77,7 +84,7 @@
       {#each data.leads as lead (lead.id)}
         <li class="card">
           <h2>{lead.name}</h2>
-          <p class="muted">{[lead.category, lead.rating === null ? 'No reviews' : `${stars(lead.rating)} stars from ${count(lead.reviews)} ${lead.reviews === 1 ? 'review' : 'reviews'}`, lead.search].filter(Boolean).join(' · ')}</p>
+          <p class="muted">{[lead.category, reviewsOf(lead), lead.search].filter(Boolean).join(' · ')}</p>
           {#if lead.address}<p>{lead.address}</p>{/if}
           {#if lead.phone}<p><a href="tel:{lead.phone.replaceAll(/[^\d+]/g, '')}">{lead.phone}</a></p>{/if}
           <p>{#if lead.website === null}No website on <span translate="no">Google Maps</span>{:else}{lead.websiteKind === 'page' ? 'Only a page:' : 'Website:'} <a href={lead.website} target="_blank" rel="noopener noreferrer nofollow">{lead.website}</a>{/if}</p>

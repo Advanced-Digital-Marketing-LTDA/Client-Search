@@ -8,9 +8,9 @@ import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
 import { countUsage } from '../runner/runs.js';
 import { SearchStopped } from '../search/run.js';
 import { DAY_MS } from '../search/window.js';
-import { canSplit, quarters, type Box } from './boxes.js';
+import { boxShape, canSplit, quarters, type Box } from './boxes.js';
 import { businessPage, idPage, locate, type Business, type GoogleMaps, PAGE_SIZE } from './google.js';
-import { endRun, mapKeyOf, PAGE_CREDITS, pagesAtMost, PLACE_CREDITS, queueRun, type MapContext, type RunPayload } from './searches.js';
+import { endRun, mapKeyOf, PAGE_CREDITS, pagesAtMost, PLACE_CREDITS, queueRun, type MapContext, type OwnSearch, type RunPayload } from './searches.js';
 
 /** How long a business counts as known since it was last read. */
 export const FRESH_MS = 30 * DAY_MS;
@@ -27,8 +27,7 @@ export interface SweepContext extends MapContext {
   signal: AbortSignal;
 }
 
-const box = z.object({ south: z.number(), west: z.number(), north: z.number(), east: z.number() });
-const runPayload: z.ZodType<RunPayload> = z.object({ searchId: z.uuid(), runId: z.uuid(), lookups: z.int().nonnegative(), boxes: z.array(box).nullable() });
+const runPayload: z.ZodType<RunPayload> = z.object({ searchId: z.uuid(), runId: z.uuid(), lookups: z.int().nonnegative(), crowded: z.boolean(), boxes: z.array(boxShape).nullable() });
 
 /** A run that goes on: what it looks for, what it works with and how far it got. */
 interface Run {
@@ -107,19 +106,25 @@ async function pagesLeft({ context: { db }, payload: { searchId }, search: { mos
   return pagesAtMost(most) - search.calls;
 }
 
-/** Gets the pages of a box that hold its unknown businesses, given the ids of all in the order Google lists them. Returns false, having paid for none, when the run may not get all of those pages. */
+/**
+ * Gets the pages of a box until they held all of its unknown businesses, given the ids of all as Google listed them.
+ * Returns false when the run may not get enough pages: having paid for none when that order tells so, or else, since
+ * Google may list them in another order the next time, once it got the last it may.
+ */
 async function fetchUnknown(run: Run, box: Box, { ids, known }: { ids: readonly string[]; known: ReadonlyMap<string, string> }): Promise<boolean> {
   const unknown = new Set(ids.filter(id => !known.has(id)));
   const pages = Math.ceil((ids.findLastIndex(id => unknown.has(id)) + 1) / PAGE_SIZE);
-  if (pages > (await pagesLeft(run))) return false;
+  const left = await pagesLeft(run);
+  if (pages > left) return false;
   let token: string | null = null;
-  for (let page = 0; page < pages && (page === 0 || token !== null); page += 1) {
+  for (let page = 0; unknown.size > 0 && (page === 0 || token !== null); page += 1) {
+    if (page === left) return false;
     const { items, next } = await businessPage(run.maps, { kind: run.search.kind, box }, token);
     await record(run, { paid: 1, pages: 1, credits: PAGE_CREDITS }, async tx => ({ added: await give(tx, run, await store(tx, items, run.context.clock())) }));
     for (const { sourceId } of items) unknown.delete(sourceId);
     token = next;
   }
-  if (unknown.size > 0) run.context.logger.info({ searchId: run.payload.searchId, missing: unknown.size }, 'Google Maps listed businesses it then gave no details of');
+  if (unknown.size > 0) run.context.logger.warn({ searchId: run.payload.searchId, missing: [...unknown] }, 'Google Maps listed businesses it then gave no details of');
   return true;
 }
 
@@ -130,6 +135,7 @@ async function sweepBox(run: Run, box: Box): Promise<Box[] | null> {
   if (ids.length >= MOST_IDS) {
     if (canSplit(box)) return quarters(box);
     logger.warn({ searchId: run.payload.searchId }, 'More businesses in one spot than Google Maps lists: the rest are left out');
+    run.payload.crowded = true;
   }
   const known = await knownAmong(run, ids);
   if (known.size > 0) await record(run, { paid: 0, pages: 0, credits: 0 }, async tx => ({ added: await give(tx, run, [...known.values()]) }));
@@ -137,10 +143,14 @@ async function sweepBox(run: Run, box: Box): Promise<Box[] | null> {
   return (await fetchUnknown(run, box, { ids, known })) ? [] : null;
 }
 
-/** Finds the run's place on the map. Returns it as the one box to go through, or null when Google Maps does not know it. */
+/** Finds the run's place on the map. Returns it as the one box to go through, or null when there is none by its name. */
 async function findPlace(run: Run): Promise<Box[] | null> {
   const place = await locate(run.maps, run.search.place);
-  if (place === null) return null;
+  if (place === 'unknown') return null;
+  if (place === 'business') {
+    await record(run, { paid: 1, pages: 0, credits: 0 }, async () => ({}));
+    return null;
+  }
   await record(run, { paid: 1, pages: 0, credits: PLACE_CREDITS }, async () => ({ area: place.area }));
   return [place.box];
 }
@@ -156,7 +166,7 @@ async function sweepBoxes(run: Run, whole: readonly Box[], until: number): Promi
     if (instead === null) return 'more';
     boxes = [...instead, ...rest];
   }
-  return 'done';
+  return run.payload.crowded ? 'crowded' : 'done';
 }
 
 /** Goes through what is left of the run's map, or its whole place when it has just begun, as `sweepBoxes` does. */
@@ -166,19 +176,22 @@ async function sweep(run: Run): Promise<MapOutcome | Box[]> {
   return boxes === null ? 'no-place' : sweepBoxes(run, boxes, until);
 }
 
-/** The run a job is for with what it needs, or null, after logging, when its key is gone or another's now. Throws a RunOver when it is no longer that run's turn. */
+/** The key a run goes on with: the one it began on, which `charged` tells. Null, after logging, when that is gone or another's now. */
+async function keyOf(context: SweepContext, { workspaceId, searchId }: OwnSearch, charged: boolean): Promise<string | null> {
+  const key = await mapKeyOf(context, workspaceId);
+  if (typeof key !== 'string' && key.source === (charged ? 'app' : 'workspace')) return single(Object.values(key.credentials));
+  context.logger.warn({ workspaceId, searchId, charged, source: typeof key === 'string' ? key : key.source }, 'Map search stopped: the key it was begun on is gone');
+  return null;
+}
+
+/** The run a job is for with what it needs, or null when it has no key to go on with. Throws a RunOver when it is no longer that run's turn. */
 async function runOf(context: SweepContext, payload: RunPayload): Promise<Run | null> {
   const { db, logger, endpoint, signal } = context;
   const [search] = await db.select().from(mapSearches).where(and(eq(mapSearches.id, payload.searchId), eq(mapSearches.runId, payload.runId)));
   if (!search) throw new RunOver();
-  const { workspaceId, holdId } = search;
-  const charged = holdId !== null;
-  const key = await mapKeyOf(context, workspaceId);
-  if (key?.source !== (charged ? 'app' : 'workspace')) {
-    logger.warn({ workspaceId, searchId: search.id, charged, source: key?.source ?? null }, 'Map search stopped: the key it was begun on is gone');
-    return null;
-  }
-  return { context, maps: { logger, endpoint, apiKey: single(Object.values(key.credentials)), signal }, payload, search, charged };
+  const charged = search.holdId !== null;
+  const apiKey = await keyOf(context, { workspaceId: search.workspaceId, searchId: search.id }, charged);
+  return apiKey === null ? null : { context, maps: { logger, endpoint, apiKey, signal }, payload, search, charged };
 }
 
 /** Works on a run until it ends or its slice of time is over, and queues what is left of it. */

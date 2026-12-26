@@ -37,7 +37,7 @@
   <p><a href="/app/map">Back to your businesses</a></p>
   <h1>Map searches</h1>
   {#if form?.errors?.form ?? form?.errors?.search}<p class="error" role="alert">{form?.errors?.form ?? form?.errors?.search}</p>{/if}
-  {#if form?.began}<p class="success" role="status">Searching for {form.began}. Businesses show up as they are found.</p>{/if}
+  {#if form?.began && running}<p class="success" role="status">Searching for {form.began}. Businesses show up as they are found.</p>{/if}
 
   <form method="POST" action="?/add" class="card stack" {@attach submitting(on => (busy = on))}>
     <h2>New map search</h2>

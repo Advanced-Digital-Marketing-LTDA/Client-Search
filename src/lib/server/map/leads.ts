@@ -53,7 +53,7 @@ export async function leadsOf(db: Queryable, logger: Logger, workspaceId: string
     .select({ id, name, category, address, phone, website, websiteKind, rating, reviews, source, sourceId, status: workspaceBusinesses.status, kind: mapSearches.kind, place: mapSearches.place })
     .from(workspaceBusinesses)
     .innerJoin(businesses, eq(id, workspaceBusinesses.businessId))
-    .leftJoin(mapSearches, eq(mapSearches.id, workspaceBusinesses.searchId))
+    .leftJoin(mapSearches, and(eq(mapSearches.id, workspaceBusinesses.searchId), eq(mapSearches.workspaceId, workspaceBusinesses.workspaceId)))
     .where(where)
     .orderBy(desc(reviews), id)
     .limit(LEADS_SHOWN)

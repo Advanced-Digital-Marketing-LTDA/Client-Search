@@ -155,7 +155,7 @@ async function mapsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] 
     .select({ workspaceId: workspaceBusinesses.workspaceId, name, category, address, phone, website, rating, reviews, closed, fetchedAt, status: workspaceBusinesses.status, kind, place, foundAt: workspaceBusinesses.createdAt })
     .from(workspaceBusinesses)
     .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
-    .leftJoin(mapSearches, eq(mapSearches.id, workspaceBusinesses.searchId))
+    .leftJoin(mapSearches, and(eq(mapSearches.id, workspaceBusinesses.searchId), eq(mapSearches.workspaceId, workspaceBusinesses.workspaceId)))
     .where(inArray(workspaceBusinesses.workspaceId, workspaceIds))
     .orderBy(asc(workspaceBusinesses.createdAt), asc(businesses.id));
   return { mapSearchRows, leadRows };

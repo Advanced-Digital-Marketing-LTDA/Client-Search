@@ -57,11 +57,12 @@ export interface OwnSearch {
 }
 type MapSearch = typeof mapSearches.$inferSelect;
 
-/** What a job of a run is told: the run, how many looks at the map it took so far, and the boxes left to go through, or null before its place is found. */
+/** What a job of a run is told: the run, how many looks at the map it took so far, whether a spot held more businesses than Google lists, and the boxes left to go through, or null before its place is found. */
 export interface RunPayload {
   searchId: string;
   runId: string;
   lookups: number;
+  crowded: boolean;
   boxes: Box[] | null;
 }
 
@@ -70,21 +71,25 @@ export const isOwn = ({ workspaceId, searchId }: OwnSearch) => and(eq(mapSearche
 /** Queues the next job of a run. It is tried once: a run that fails is over, and its user can run the search again. */
 export const queueRun = (tx: Queryable, logger: Logger, payload: RunPayload, runAt: Date) => enqueueJob(tx, logger, { kind: MAP_JOB, payload, runAt, maxAttempts: 1 });
 
-/** The key a workspace's map searches run on, or null when it has none, or, after logging, when it cannot be read. */
-export async function mapKeyOf({ db, logger, keys }: MapContext, workspaceId: string): Promise<ResolvedKey | null> {
+type NoKey = 'no-key' | 'unreadable-key';
+/** Why a run was not begun for want of a key or credits. */
+export type NotBegun = NoKey | 'no-credits';
+
+/** The key a workspace's map searches run on, or why there is none: it has none, or, after logging, it cannot be read. */
+export async function mapKeyOf({ db, logger, keys }: MapContext, workspaceId: string): Promise<ResolvedKey | NoKey> {
   try {
-    return await resolveProviderKey(db, logger, keys, workspaceId, 'googlemaps');
+    return (await resolveProviderKey(db, logger, keys, workspaceId, 'googlemaps')) ?? 'no-key';
   } catch (err) {
     if (!(err instanceof UnreadableKey)) throw err;
     logger.error({ workspaceId, err }, 'The Google Maps key of a workspace cannot be read');
-    return null;
+    return 'unreadable-key';
   }
 }
 
-/** Whether a workspace's map searches take credits: they do on the app's key. Null when it has no key that can be read. */
-async function takesCredits(context: MapContext, workspaceId: string): Promise<boolean | null> {
+/** Whether a workspace's map searches take credits: they do on the app's key. Or why it has no key for them. */
+async function takesCredits(context: MapContext, workspaceId: string): Promise<boolean | NoKey> {
   const key = await mapKeyOf(context, workspaceId);
-  return key && key.source === 'app';
+  return typeof key === 'string' ? key : key.source === 'app';
 }
 
 /** What a search's row holds once a run of it has begun, with the credits it may take held; null when the workspace has too few. The caller has locked its credits. */
@@ -95,27 +100,27 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId
 }
 
 /** Saves a map search and begins its first run, or tells why it saved none. */
-export async function addMapSearch(context: MapContext, workspaceId: string, search: NewMapSearch): Promise<{ id: string } | 'no-key' | 'no-credits'> {
+export async function addMapSearch(context: MapContext, workspaceId: string, search: NewMapSearch): Promise<{ id: string } | NotBegun> {
   const { db, logger } = context;
   const charged = await takesCredits(context, workspaceId);
-  if (charged === null) return 'no-key';
+  if (typeof charged === 'string') return charged;
   return db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
     const run = await begin(tx, context, { workspaceId, most: search.most, charged });
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, source: 'google', ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
-    await queueRun(tx, logger, { searchId: id, runId: run.runId, lookups: 0, boxes: null }, run.progressedAt);
+    await queueRun(tx, logger, { searchId: id, runId: run.runId, lookups: 0, crowded: false, boxes: null }, run.progressedAt);
     logger.info({ workspaceId, searchId: id, most: search.most }, 'Map search saved, and its first run begun');
     return { id };
   });
 }
 
 /** Begins another run of a map search and says what it looks for, or tells why it does not. */
-export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ kind: string; place: string } | 'missing' | 'busy' | 'no-key' | 'no-credits'> {
+export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ kind: string; place: string } | 'missing' | 'busy' | NotBegun> {
   const { db, logger } = context;
   const { workspaceId, searchId } = own;
   const charged = await takesCredits(context, workspaceId);
-  if (charged === null) return 'no-key';
+  if (typeof charged === 'string') return charged;
   return db.transaction(async tx => {
     await lockCredits(tx, workspaceId);
     const [search] = await tx.select({ kind: mapSearches.kind, place: mapSearches.place, most: mapSearches.most, runId: mapSearches.runId }).from(mapSearches).where(isOwn(own)).for('update');
@@ -124,7 +129,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     const run = await begin(tx, context, { workspaceId, most: search.most, charged });
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
-    await queueRun(tx, logger, { searchId, runId: run.runId, lookups: 0, boxes: null }, run.progressedAt);
+    await queueRun(tx, logger, { searchId, runId: run.runId, lookups: 0, crowded: false, boxes: null }, run.progressedAt);
     logger.info({ workspaceId, searchId }, 'Map search begun again');
     return { kind: search.kind, place: search.place };
   });

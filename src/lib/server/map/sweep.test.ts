@@ -11,11 +11,11 @@ import { DAY_MS } from '../search/window.js';
 import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
 import { NO_EMAILS } from '../testing/alerts.js';
-import { answerAsGoogleMaps, placeAnswer, SEARCH_PATH, type Listed } from '../testing/google-maps.js';
+import { answerAsGoogleMaps, DETAILS_PATH, FIELDS, placeAnswer, SEARCH_PATH, type Listed } from '../testing/google-maps.js';
 import { sessionsWaitingForLock, whileHeld } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { addMapSearch, creditsAtMost, deleteMapSearch, endRun, LOST_MS, MAP_JOB, MAP_REASON, PAGE_CREDITS, PLACE_CREDITS, runAgain, type MapContext } from './searches.js';
+import { addMapSearch, deleteMapSearch, endRun, LOST_MS, MAP_JOB, MAP_REASON, PAGE_CREDITS, PLACE_CREDITS, runAgain, type MapContext } from './searches.js';
 import { FRESH_MS, MOST_LOOKUPS, runMapSearch, SLICE_MS, type SweepContext } from './sweep.js';
 
 const { db, pool } = appConnection('clientsearch-test-map');
@@ -77,7 +77,7 @@ describe('a map search', () => {
     onMap = spread(230);
     const workspaceId = await funded();
     const id = await begun(workspaceId);
-    expect(await holds(workspaceId)).toMatchObject([{ amount: -creditsAtMost(1_000) }]);
+    expect(await holds(workspaceId)).toMatchObject([{ amount: -1_755 }]);
     await runAll(id);
     expect(await leads(workspaceId)).toEqual(idsOf(onMap));
     expect(await searchOf(id)).toMatchObject({ outcome: 'done', area: 'Austin, TX, USA', added: 230, calls: asked.businesses, runId: null, progressedAt: null, holdId: null, ranAt: NOW });
@@ -203,6 +203,69 @@ describe('a map search', () => {
     expect(await searchOf(id)).toMatchObject({ outcome: 'too-large' });
   });
 
+  /** Answers for one box, whose ids come in one order and its businesses in another. */
+  const reordered = (ids: readonly string[], detailed: readonly string[]) =>
+    outside.respond(SEARCH_PATH, ({ body, headers }) => {
+      const { pageToken, locationRestriction } = JSON.parse(body) as { pageToken?: string; locationRestriction?: unknown };
+      if (!locationRestriction) return { body: { places: [{ id: 'austin' }] } };
+      const from = Number(pageToken ?? 0);
+      const whole = headers['x-goog-fieldmask'] === FIELDS.businesses;
+      const all = whole ? detailed : ids;
+      return { body: { places: all.slice(from, from + 20).map(id => (whole ? placeAnswer(id) : { id })), ...(from + 20 < all.length && { nextPageToken: String(from + 20) }) } };
+    });
+
+  it.each([
+    [100, 'done', 2],
+    [20, 'more', 1]
+  ])('follows the pages to a business Google lists later than its id, as far as %i businesses let it', async (most, outcome, calls) => {
+    const known = Array.from({ length: 30 }, () => randomUUID());
+    reordered(known, known);
+    await runAll(await begun(await funded()));
+    const added = randomUUID();
+    reordered([added, ...known], [...known, added]);
+    const workspaceId = await funded();
+    const id = await begun(workspaceId, { most });
+    await runAll(id);
+    expect(await searchOf(id)).toMatchObject({ outcome, calls });
+    expect((await leads(workspaceId)).includes(added)).toBe(outcome === 'done');
+  });
+
+  it('warns of the businesses Google lists and then gives no details of', async () => {
+    const [here, missing] = [randomUUID(), randomUUID()];
+    reordered([here, missing], [here]);
+    const workspaceId = await funded();
+    const logs = captureLogs();
+    const id = await begun(workspaceId);
+    await runAll(id, contextOf({}, logs));
+    expect(await searchOf(id)).toMatchObject({ outcome: 'done', added: 1, calls: 1 });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, searchId: id, missing: [missing] }));
+  });
+
+  it('says that a spot holds more than Google lists, also when it goes on in another job', async () => {
+    const [tiny, rest] = [{ south: 30, west: -98, north: 30.0005, east: -97.9995 }, { south: 30.5, west: -98, north: 31, east: -97 }];
+    onMap = Array.from({ length: 61 }, () => ({ id: randomUUID(), lat: 30.0002, lng: -97.9998 }));
+    const workspaceId = await funded();
+    const id = await begun(workspaceId);
+    const [payload] = await taken(id);
+    let looks = 0;
+    const once = contextOf({ clock: () => new Date(NOW.getTime() + (looks++ > 1 ? SLICE_MS : 0)) });
+    await runMapSearch(once, { ...(payload as object), boxes: [tiny, rest] });
+    const [next] = await taken(id);
+    expect(next).toMatchObject({ crowded: true, boxes: [rest] });
+    await runMapSearch(contextOf(), next);
+    expect(await searchOf(id)).toMatchObject({ outcome: 'crowded', added: 60, calls: 3 });
+  });
+
+  it('counts the call that finds a business in place of a place, and takes no credits for it', async () => {
+    outside.answer(`${DETAILS_PATH}austin`, { body: { formattedAddress: '1 A St', types: ['plumber'], viewport: { low: { latitude: 30, longitude: -98 }, high: { latitude: 31, longitude: -97 } } } });
+    const workspaceId = await funded();
+    const id = await begun(workspaceId);
+    await runAll(id);
+    expect(await searchOf(id)).toMatchObject({ outcome: 'no-place', area: null, calls: 0, taken: 0 });
+    expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls: 1, credits: 0 }]);
+    expect(await spent(workspaceId)).toBe(0);
+  });
+
   it('gives up on a place that takes too many looks', async () => {
     // More than 60 in one building, everywhere.
     const crowd = Array.from({ length: 61 }, () => randomUUID());
@@ -305,7 +368,8 @@ describe('a map search that breaks off', () => {
     const other = contextOf({ keys: { ...hosted, sealKey: Buffer.alloc(32, 8) } }, logs);
     await runAll(id, other);
     expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', runId: null });
-    expect(await runAgain(other, { workspaceId, searchId: id })).toBe('no-key');
+    expect(await runAgain(other, { workspaceId, searchId: id })).toBe('unreadable-key');
+    expect(await addMapSearch(other, workspaceId, wanted)).toBe('unreadable-key');
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, msg: 'The Google Maps key of a workspace cannot be read' }));
   });
 
@@ -357,14 +421,13 @@ describe('a map search that breaks off', () => {
 
 describe('beginning a map search', () => {
   it('needs the credits it may take, and holds them', async () => {
-    const most = creditsAtMost(100);
-    expect(most).toBe(PLACE_CREDITS + 5 * PAGE_CREDITS);
+    const most = 180;
     const [poor, enough] = [await funded(most - 1), await funded(most)];
     expect(await addMapSearch(contextOf(), poor, { ...wanted, most: 100 })).toBe('no-credits');
     expect(await db.select().from(mapSearches).where(eq(mapSearches.workspaceId, poor))).toEqual([]);
     const id = await begun(enough, { most: 100 });
     expect(await creditBalance(db, enough)).toBe(0);
-    expect(await taken(id)).toEqual([{ searchId: id, runId: (await searchOf(id)).runId, lookups: 0, boxes: null }]);
+    expect(await taken(id)).toEqual([{ searchId: id, runId: (await searchOf(id)).runId, lookups: 0, crowded: false, boxes: null }]);
   });
 
   it('runs one at a time, and only for the workspace that has it', async () => {

@@ -1,10 +1,14 @@
+import { z } from 'zod';
+
+const latitude = z.number().min(-90).max(90);
+const longitude = z.number().min(-180).max(180);
+
 /** A part of the map between two parallels and two meridians, in degrees. One over the date line has its east below its west. */
-export interface Box {
-  south: number;
-  west: number;
-  north: number;
-  east: number;
-}
+export const boxShape = z
+  .object({ south: latitude, west: longitude, north: latitude, east: longitude })
+  .refine(({ south, north }) => south < north, 'The box has no height')
+  .refine(({ west, east }) => west !== east, 'The box has no width');
+export type Box = z.infer<typeof boxShape>;
 
 /** The least height a box is cut down to, about the length of a building. */
 export const SMALLEST_DEGREES = 0.0005;

@@ -1,11 +1,12 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { addressOf } from '../../address.js';
 import type { businesses } from '../db/schema.js';
 import { PROVIDERS } from '../providers/registry.js';
 import { envelope, parseItems, postJson, webUrl, type ProviderRequest } from '../search/adapter.js';
 import { callProvider } from '../search/http.js';
 import { SearchStopped } from '../search/run.js';
-import type { Box } from './boxes.js';
+import { boxShape, type Box } from './boxes.js';
 import { websiteKindOf } from './websites.js';
 
 const { name: NAME } = PROVIDERS.googlemaps;
@@ -47,8 +48,12 @@ const BUSINESS_FIELDS = 'places.id,places.displayName,places.primaryTypeDisplayN
 /** The types of a place on the map that holds others, rather than of a business. */
 const AREA_TYPES: ReadonlySet<string> = new Set(['political', 'postal_code', 'colloquial_area']);
 
-const corner = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) });
-const area = z.object({ formattedAddress: z.string().min(1), types: z.array(z.string()), viewport: z.object({ low: corner, high: corner }) });
+const corner = z.object({ latitude: z.number(), longitude: z.number() });
+const viewport = z
+  .object({ low: corner, high: corner })
+  .transform(({ low, high }) => ({ south: low.latitude, west: low.longitude, north: high.latitude, east: high.longitude }))
+  .pipe(boxShape);
+const area = z.object({ formattedAddress: z.string().min(1), types: z.array(z.string()), viewport });
 const placeId = z.object({ id: z.string().min(1) });
 /** Google leaves the list out when it finds nothing. */
 const answer = z.object({ places: z.array(z.unknown()).default([]), nextPageToken: z.string().min(1).optional() });
@@ -106,8 +111,8 @@ export const idPage = (maps: GoogleMaps, query: MapQuery, pageToken: string | nu
 /** One page of the businesses of a kind in a box, which takes `PAGE_CREDITS`. */
 export const businessPage = (maps: GoogleMaps, query: MapQuery, pageToken: string | null): Promise<Page<Business>> => pageOf(maps, query, pageToken, { fields: BUSINESS_FIELDS, item: business });
 
-/** Where a place such as a city is on the map and what Google calls it, or null, after logging, when it knows no such place or takes the words for a business. */
-export async function locate(maps: GoogleMaps, place: string): Promise<{ area: string; box: Box } | null> {
+/** Where a place such as a city is on the map and what Google calls it. `unknown`, after logging, when it knows no such place, and `business` when it takes the words for one, which it told in a paid call as well. */
+export async function locate(maps: GoogleMaps, place: string): Promise<{ area: string; box: Box } | 'unknown' | 'business'> {
   const { places } = await searchText(maps, ID_FIELDS, { textQuery: place, pageSize: 1 });
   const { items: [first], skipped } = parseItems(places, placeId);
   if (skipped > 0) {
@@ -116,13 +121,13 @@ export async function locate(maps: GoogleMaps, place: string): Promise<{ area: s
   }
   if (first === undefined) {
     maps.logger.info({ place }, 'Google Maps does not know the place');
-    return null;
+    return 'unknown';
   }
-  const request: ProviderRequest = { url: new URL(`/v1/places/${encodeURIComponent(first.id)}`, maps.endpoint), method: 'GET', headers: authOf(maps, PLACE_FIELDS), body: null };
-  const { formattedAddress, types, viewport: { low, high } } = await ask(maps, request, area);
+  const request: ProviderRequest = { url: new URL(addressOf(['v1', 'places', first.id]), maps.endpoint), method: 'GET', headers: authOf(maps, PLACE_FIELDS), body: null };
+  const { formattedAddress, types, viewport: box } = await ask(maps, request, area);
   if (!types.some(type => AREA_TYPES.has(type))) {
     maps.logger.info({ place, types }, 'Google Maps takes the place for a business');
-    return null;
+    return 'business';
   }
-  return { area: formattedAddress, box: { south: low.latitude, west: low.longitude, north: high.latitude, east: high.longitude } };
+  return { area: formattedAddress, box };
 }

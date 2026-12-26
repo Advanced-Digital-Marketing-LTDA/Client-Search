@@ -36,10 +36,12 @@ test('search the map for businesses, then contact and hide those without a websi
   // The worker runs it, and the page shows that without a reload.
   const card = page.getByRole('region', { name: 'plumbers in Austin, TX' });
   await expect(card).toContainText('Last run: 3 new businesses in Austin, TX, USA.', { timeout: 60_000 });
+  await expect(page.getByRole('status')).toHaveCount(0);
   await card.getByRole('link', { name: 'See businesses: plumbers in Austin, TX' }).click();
   const leads = page.getByRole('main').getByRole('listitem');
   await expect(leads.getByRole('heading')).toHaveText(['Ann’s Plumbing', 'Joe’s Plumbing']);
   await expect(leads.first().getByRole('link', { name: 'https://www.facebook.com/anns-plumbing' })).toHaveAttribute('rel', 'noopener noreferrer nofollow');
+  await expect(leads.first()).toContainText('Plumber · 30 reviews');
   await expect(leads.last()).toContainText('4.5 stars from 12 reviews');
   await expect(leads.last().getByRole('link', { name: '+1 512-555-0100' })).toHaveAttribute('href', 'tel:+15125550100');
   await expect(leads.last().getByRole('link', { name: 'Open in Google Maps: Joe’s Plumbing' })).toHaveAttribute('href', /query_place_id=e2e-joes$/);
@@ -49,6 +51,7 @@ test('search the map for businesses, then contact and hide those without a websi
   await expect(leads.getByRole('heading')).toHaveText(['Joe’s Plumbing']);
   await page.getByRole('button', { name: 'Mark contacted: Joe’s Plumbing' }).click();
   await expect(page.getByRole('status')).toHaveText('Marked as contacted.');
+  await expect(page.getByRole('status')).toBeFocused();
   await expect(page.getByText('Nothing here matches.')).toBeVisible();
   const lists = page.getByRole('navigation', { name: 'Lists of businesses' });
   await lists.getByRole('link', { name: 'Contacted' }).click();

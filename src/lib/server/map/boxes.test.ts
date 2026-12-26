@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { canSplit, quarters, SMALLEST_DEGREES, type Box } from './boxes.js';
+import { boxShape, canSplit, quarters, SMALLEST_DEGREES, type Box } from './boxes.js';
 
 /** Degrees that halve exactly, so a point on an edge is on it in the quarters too. */
 const degrees = (min: number, max: number) => fc.integer({ min: min * 64, max: max * 64 }).map(step => step / 64);
@@ -31,6 +31,8 @@ describe('quarters', () => {
     await fc.assert(
       fc.property(boxes, fc.double({ min: 0, max: 1, noNaN: true }), fc.double({ min: 0, max: 1, noNaN: true }), (box, up, along) => {
         const cut = quarters(box);
+        // A job carries them, so each must read as a box again.
+        for (const each of cut) expect(boxShape.parse(each)).toEqual(each);
         const lng = box.west + along * widthOf(box);
         const point = { lat: box.south + up * (box.north - box.south), lng: lng > 180 ? lng - 360 : lng };
         expect(cut.some(each => holds(each, point))).toBe(true);

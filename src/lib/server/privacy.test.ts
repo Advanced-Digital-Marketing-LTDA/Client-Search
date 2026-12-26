@@ -123,9 +123,13 @@ async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; el
   const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
   const search = await newMapSearch(db, workspaceId, { ...run, createdAt: now });
   await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: search.id, status: 'contacted', createdAt: now });
-  await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: (await newMapSearch(db, elsewhere)).id });
+  const { id: theirs } = await newMapSearch(db, elsewhere);
+  await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
+  // What another workspace searched for stays out of the copy, even beside a business of this one.
+  const foundAt = new Date(now.getTime() + 1_000);
+  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: theirs, createdAt: foundAt });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
-  return { mapSearches: [{ ...asked, most: 100, ...run, createdAt: now }], businesses: [{ ...about, status: 'contacted', ...asked, foundAt: now }] };
+  return { mapSearches: [{ ...asked, most: 100, ...run, createdAt: now }], businesses: [{ ...about, status: 'contacted', ...asked, foundAt: now }, { ...about, status: 'new', kind: null, place: null, foundAt }] };
 }
 
 /** The models the workspace's owner picked. */

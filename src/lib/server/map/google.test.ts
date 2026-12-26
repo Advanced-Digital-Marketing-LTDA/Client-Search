@@ -36,12 +36,12 @@ describe('locate', () => {
     details({ ...austin, types: [type] });
     expect(await locate(client(), '78701')).toMatchObject({ box: AUSTIN });
   });
-  it('finds none for words Google Maps does not know, or knows as a business', async () => {
+  it('tells words Google Maps does not know from those it knows as a business', async () => {
     found();
-    expect(await locate(client(), 'Nowhere')).toBeNull();
+    expect(await locate(client(), 'Nowhere')).toBe('unknown');
     found('austin');
     details({ ...austin, types: ['plumber', 'point_of_interest'] });
-    expect(await locate(client(), 'Joe’s Plumbing')).toBeNull();
+    expect(await locate(client(), 'Joe’s Plumbing')).toBe('business');
   });
   it('fails on a place without an id, rather than say there is none', async () => {
     const logs = captureLogs();
@@ -49,9 +49,19 @@ describe('locate', () => {
     await expect(locate(client(logs), 'Austin')).rejects.toThrow('Google Maps answered with a place without an id');
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, place: 'Austin', skipped: 1 }));
   });
-  it('fails on a place whose box is not on Earth', async () => {
+  it('asks for a place by its id, whatever is in it', async () => {
+    found('a/b?c');
+    outside.answer(`${DETAILS_PATH}a%2Fb%3Fc`, { body: austin });
+    expect(await locate(client(), 'Austin, TX')).toMatchObject({ box: AUSTIN });
+  });
+  it.each([
+    ['not on Earth', [91, 0], [92, 1]],
+    ['upside down', [31, -98], [30, -97]],
+    ['without height', [30, -98], [30, -97]],
+    ['without width', [30, -98], [31, -98]]
+  ])('fails on a place whose box is %s', async (_what, [south, west], [north, east]) => {
     found('austin');
-    details({ ...austin, viewport: { low: { latitude: 91, longitude: 0 }, high: { latitude: 92, longitude: 1 } } });
+    details({ ...austin, viewport: { low: { latitude: south, longitude: west }, high: { latitude: north, longitude: east } } });
     await expect(locate(client(), 'Austin')).rejects.toThrow('Google Maps answered with a body that does not fit its documented shape');
   });
 });

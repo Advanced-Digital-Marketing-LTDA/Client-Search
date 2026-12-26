@@ -5,10 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LEAD_STATUSES, leadsAddress, type WebsiteKind } from '#lib/map.js';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { single } from '#lib/server/db/rows.js';
-import { businesses, creditEntries, jobs, mapSearches, memberships, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
+import { businesses, creditEntries, jobs, mapSearches, memberships, providerKeys, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { LEADS_SHOWN, leadQuery } from '#lib/server/map/leads.js';
-import { creditsAtMost } from '#lib/server/map/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newLead, newMapSearch } from '#lib/server/testing/businesses.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -52,6 +51,9 @@ describe('the list of businesses', () => {
     await newOne(workspaceId, 'Own site', { websiteKind: 'own', website: 'https://own.example/', reviews: 30 });
     await newOne(workspaceId, 'Closed', { closed: true });
     await newOne(other.workspaceId, 'Another’s');
+    // A search of another workspace is never named here.
+    await newOne(workspaceId, 'Stray', {}, { searchId: (await newSearch(other.workspaceId)).id, status: 'contacted' });
+    expect((await listed(user, '?status=contacted')).leads).toMatchObject([{ name: 'Stray', search: null }]);
     const { leads, ...rest } = await listed(user);
     expect(rest).toMatchObject({ total: 2, more: false, searches: [{ id: search.id, name: 'plumbers in Austin, TX' }] });
     expect(leads).toMatchObject([
@@ -140,13 +142,13 @@ describe('map searches', () => {
   const searchesOf = async (user: User) => ((await ask(loadSearches, user)) as { data: { searches: { id: string }[]; hosted: boolean } }).data;
 
   it('are saved and run at once, and listed with how they went', async () => {
-    const { user, workspaceId } = await newOwner(creditsAtMost(100));
+    const { user, workspaceId } = await newOwner(180);
     expect(await add(user)).toEqual({ data: { began: 'plumbers in Austin, TX' } });
     const { searches, ...rest } = await searchesOf(user);
-    expect(rest).toEqual({ left: 0, choices: [100, 200, 500, 1_000].map(most => ({ most, credits: creditsAtMost(most) })) });
+    expect(rest).toEqual({ left: 0, choices: [{ most: 100, credits: 180 }, { most: 200, credits: 355 }, { most: 500, credits: 880 }, { most: 1_000, credits: 1_755 }] });
     expect(searches).toMatchObject([{ kind: 'plumbers', place: 'Austin, TX', most: 100, running: true, outcome: null }]);
     expect(await db().select().from(jobs).where(eq(jobs.kind, 'map-search'))).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ searchId: single(searches).id }), maxAttempts: 1 }));
-    expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: `This takes up to ${creditsAtMost(100)} credits, more than you have left.` }, values: { ...form, kind: 'plumbers' } } } });
+    expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'This takes up to 180 credits, more than you have left.' }, values: { ...form, kind: 'plumbers' } } } });
     expect(await db().select().from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toHaveLength(1);
   });
 
@@ -177,6 +179,8 @@ describe('map searches', () => {
     await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, workspaceId));
     expect(await searchesOf(user)).toMatchObject({ left: null, choices: [100, 200, 500, 1_000].map(most => ({ most, credits: null })) });
     expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'Save your Google Maps key in Provider keys first.' } } } });
+    await db().insert(providerKeys).values({ workspaceId, provider: 'googlemaps', sealed: Buffer.from('sealed with another key'), savedAt: new Date() });
+    expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'Your Google Maps key does not work. Save it again in Provider keys.' }, values: { ...form, kind: 'plumbers' } } } });
   });
 
   it('begin a limited number of times an hour', async () => {

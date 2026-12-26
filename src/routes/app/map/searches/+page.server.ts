@@ -9,7 +9,7 @@ import { webDatabase } from '#lib/server/db/web.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { limitForm, LIMITS } from '#lib/server/limits.js';
 import { searchName } from '#lib/server/map/leads.js';
-import { addMapSearch, creditsAtMost, deleteMapSearch, mapSearchesOf, mapSearchForm, runAgain, type MapContext } from '#lib/server/map/searches.js';
+import { addMapSearch, creditsAtMost, deleteMapSearch, mapSearchesOf, mapSearchForm, runAgain, type MapContext, type NotBegun } from '#lib/server/map/searches.js';
 import { PROVIDERS } from '#lib/server/providers/registry.js';
 import { takesCredits } from '#lib/server/search-builder.js';
 import { ownWorkspace, type OwnedWorkspace } from '#lib/server/workspaces.js';
@@ -32,8 +32,9 @@ const GONE = 'That search is not there any more.';
 const contextOf = (event: RequestEvent): MapContext => ({ db: webDatabase().db, logger: event.locals.log, keys: appServices().keys, clock: () => new Date() });
 
 /** What the user is told when a run was not begun for want of a key or credits. */
-function notBegun(why: 'no-key' | 'no-credits', workspace: OwnedWorkspace, values: Record<string, string> = {}, most?: number) {
+function notBegun(why: NotBegun, workspace: OwnedWorkspace, values: Record<string, string> = {}, most?: number) {
   if (why === 'no-key') return formError(409, missingKeys(workspace, [PROVIDERS.googlemaps.name]), values);
+  if (why === 'unreadable-key') return formError(409, `Your ${PROVIDERS.googlemaps.name} key does not work. Save it again in Provider keys.`, values);
   return formError(409, most === undefined ? 'You have too few credits left for this search.' : `This takes up to ${creditsAtMost(most)} credits, more than you have left.`, values);
 }
 

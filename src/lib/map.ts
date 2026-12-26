@@ -14,15 +14,16 @@ export type LeadStatus = (typeof LEAD_STATUSES)[number];
 export const LEAD_STATUS_NAMES: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', hidden: 'Hidden' };
 
 /** How a run of a map search ended. */
-export const MAP_OUTCOMES = ['done', 'more', 'too-large', 'no-place', 'key-refused', 'failed', 'lost'] as const;
+export const MAP_OUTCOMES = ['done', 'crowded', 'more', 'too-large', 'no-place', 'key-refused', 'failed', 'lost'] as const;
 export type MapOutcome = (typeof MAP_OUTCOMES)[number];
 
 /** What the user is told of how a run ended. */
 export const MAP_OUTCOME_TEXT: Record<MapOutcome, string> = {
   done: 'Went through the whole place.',
+  crowded: 'Went through the whole place, but some spots hold more businesses than Google Maps lists. Search for a narrower kind of business to find the rest.',
   more: 'Stopped at the most businesses you set. Get more to go on from there.',
   'too-large': 'This place is too large to go through in one search. Make a search for each city or ZIP code in it.',
-  'no-place': 'Google Maps does not know this place. Delete the search and make one with a city, a ZIP code or a neighborhood.',
+  'no-place': 'Google Maps finds no city, ZIP code or neighborhood by this name. Delete the search and make one for another place.',
   'key-refused': 'Google Maps turned down the key, or it cannot be read.',
   failed: 'This search could not be finished. Try again in a few minutes.',
   lost: 'The server stopped during this search. Run it again to go on from there.'

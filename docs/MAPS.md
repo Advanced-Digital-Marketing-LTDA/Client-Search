@@ -9,17 +9,18 @@ A search runs once when it is made, and again each time its user asks. A user be
 1. `addMapSearch()` or `runAgain()` holds the most credits the run may take, records the run on the search (`map_searches.run_id`) and queues a `map-search` job, in one transaction.
 2. The job finds the place: a search for its id, then a call for its name and its box on the map (`locate()`).
 3. It goes through that box (`sweep.ts`). Google lists 60 businesses at most for one search, so a box that lists as many is cut in four, and so on. These looks ask for ids alone, which takes no credits.
-4. In a box with fewer, businesses read in the last 30 days (`FRESH_MS`), for any workspace, go on the list as they are. Pages of up to 20 businesses with their details are asked for only as far as they hold others.
+4. In a box with fewer, businesses read in the last 30 days (`FRESH_MS`), for any workspace, go on the list as they are. Pages of up to 20 businesses with their details are asked for only until they held the others.
 5. Each page is stored and charged in one transaction, so a run that breaks off keeps what it got and charges only that.
 
 A job works for 30 seconds, then queues another for the boxes left, so other jobs get their turn. A run ends in one of these ways (`map_searches.outcome`):
 
 | Outcome | When |
 | --- | --- |
-| `done` | It went through the whole place. The log says when Google Maps listed businesses it then gave no details of, or lists only 60 of those in one spot. |
+| `done` | It went through the whole place. The log names the businesses Google Maps listed and then gave no details of. |
+| `crowded` | It went through the whole place, but a spot too small to cut held more businesses than the 60 Google Maps lists. |
 | `more` | It got as many businesses as its user picked, or the next part of the map needs more pages than are left. Running it again goes on from there, since what it has is known by then. |
 | `too-large` | It took 1,000 looks. A smaller place helps. |
-| `no-place` | Google Maps does not know the place. |
+| `no-place` | Google Maps does not know the place, or takes its name for a business. |
 | `key-refused` | Google turned the key down, or the key the run began on is gone or cannot be read. |
 | `failed` | Google Maps or the database failed. The log says how. |
 | `lost` | The server stopped. The `lost-map-searches` job ends, every 5 minutes, a run that did not get on for 15 minutes and has no job left. |
