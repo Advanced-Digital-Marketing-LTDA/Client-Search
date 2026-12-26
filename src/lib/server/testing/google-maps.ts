@@ -33,11 +33,19 @@ export interface Listed {
 const PAGE = 20;
 const MOST = 60;
 
+interface Rectangle {
+  low: { latitude: number; longitude: number };
+  high: { latitude: number; longitude: number };
+}
+
 interface Asked {
   textQuery: string;
   pageToken?: string;
-  locationRestriction?: { rectangle: { low: { latitude: number; longitude: number }; high: { latitude: number; longitude: number } } };
+  locationRestriction?: { rectangle: Rectangle };
 }
+
+/** Whether a business is in the rectangle a search is for. */
+const isIn = ({ low, high }: Rectangle, { lat, lng }: Listed): boolean => lat >= low.latitude && lat <= high.latitude && lng >= low.longitude && lng <= high.longitude;
 
 /**
  * Answers as Google Maps does for a map with one city, `Austin, TX`, on `box`, and these businesses in it: at most 60 for
@@ -49,10 +57,8 @@ export function answerAsGoogleMaps(outside: SearchStandIn, box: Box, listed: () 
   outside.respond(SEARCH_PATH, ({ body, headers }: Received) => {
     const { textQuery, pageToken, locationRestriction } = JSON.parse(body) as Asked;
     if (locationRestriction === undefined) return { body: textQuery.startsWith('Austin') ? { places: [{ id: 'austin' }] } : {} };
-    const { low, high } = locationRestriction.rectangle;
-    const here = listed()
-      .filter(({ lat, lng }) => lat >= low.latitude && lat <= high.latitude && lng >= low.longitude && lng <= high.longitude)
-      .slice(0, MOST);
+    const { rectangle } = locationRestriction;
+    const here = listed().filter(business => isIn(rectangle, business)).slice(0, MOST);
     const from = Number(pageToken ?? 0);
     const page = here.slice(from, from + PAGE);
     const next = from + PAGE < here.length ? { nextPageToken: String(from + PAGE) } : {};

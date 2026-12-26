@@ -88,7 +88,8 @@ describe('the list of businesses', () => {
     const rows = await db().insert(businesses).values(Array.from({ length: LEADS_SHOWN + 1 }, (_, reviews) => ({ source: 'google' as const, sourceId: randomUUID(), name: String(reviews), websiteKind: 'none' as WebsiteKind, reviews, closed: false, fetchedAt: new Date() }))).returning({ businessId: businesses.id });
     await db().insert(workspaceBusinesses).values(rows.map(row => ({ workspaceId, ...row })));
     const first = await listed(user);
-    expect([first.leads.length, first.leads[0]!.name, first.total, first.more]).toEqual([LEADS_SHOWN, String(LEADS_SHOWN), LEADS_SHOWN + 1, true]);
+    expect(first).toMatchObject({ total: LEADS_SHOWN + 1, more: true });
+    expect(first.leads.map(({ name }) => name)).toEqual(Array.from({ length: LEADS_SHOWN }, (_, at) => String(LEADS_SHOWN - at)));
     expect(await listed(user, '?page=2')).toMatchObject({ leads: [{ name: '0' }], more: false });
   });
 
@@ -144,7 +145,7 @@ describe('map searches', () => {
     const { searches, ...rest } = await searchesOf(user);
     expect(rest).toEqual({ left: 0, choices: [100, 200, 500, 1_000].map(most => ({ most, credits: creditsAtMost(most) })) });
     expect(searches).toMatchObject([{ kind: 'plumbers', place: 'Austin, TX', most: 100, running: true, outcome: null }]);
-    expect(await db().select().from(jobs).where(eq(jobs.kind, 'map-search'))).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ searchId: searches[0]!.id }), maxAttempts: 1 }));
+    expect(await db().select().from(jobs).where(eq(jobs.kind, 'map-search'))).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ searchId: single(searches).id }), maxAttempts: 1 }));
     expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: `This takes up to ${creditsAtMost(100)} credits, more than you have left.` }, values: { ...form, kind: 'plumbers' } } } });
     expect(await db().select().from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toHaveLength(1);
   });
@@ -158,16 +159,17 @@ describe('map searches', () => {
   it('run again and are deleted only by their own workspace', async () => {
     const [{ user, workspaceId }, other] = [await newOwner(10_000), await newOwner(10_000)];
     const { id } = await newSearch(workspaceId, { outcome: 'more', ranAt: new Date() });
-    const press = (who: User, action: 'run' | 'delete', search = id) => ask(searchActions[action], who, { form: { search } });
+    const { run, delete: remove } = searchActions;
+    const press = (who: User, action: unknown, search = id) => ask(action, who, { form: { search } });
     const gone = { failure: { status: 404, data: { errors: { form: 'That search is not there any more.' } } } };
-    expect(await press(other.user, 'run')).toMatchObject(gone);
-    expect(await press(other.user, 'delete')).toMatchObject(gone);
-    expect(await press(user, 'run', 'x')).toMatchObject({ failure: { status: 400, data: { errors: { search: 'Pick a search from the list.' } } } });
-    expect(await press(user, 'run')).toEqual({ data: { began: 'plumbers in Austin, TX' } });
-    expect(await press(user, 'run')).toMatchObject({ failure: { status: 409, data: { errors: { form: 'This search is still running.' } } } });
-    expect(await press(user, 'delete')).toEqual({ data: { deleted: true } });
+    expect(await press(other.user, run)).toMatchObject(gone);
+    expect(await press(other.user, remove)).toMatchObject(gone);
+    expect(await press(user, run, 'x')).toMatchObject({ failure: { status: 400, data: { errors: { search: 'Pick a search from the list.' } } } });
+    expect(await press(user, run)).toEqual({ data: { began: 'plumbers in Austin, TX' } });
+    expect(await press(user, run)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'This search is still running.' } } } });
+    expect(await press(user, remove)).toEqual({ data: { deleted: true } });
     expect((await searchesOf(user)).searches).toEqual([]);
-    expect(await press(user, 'delete')).toMatchObject(gone);
+    expect(await press(user, remove)).toMatchObject(gone);
   });
 
   it('need a Google Maps key of its own on the lifetime plan, and show no credits there', async () => {

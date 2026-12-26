@@ -137,33 +137,33 @@ async function sweepBox(run: Run, box: Box): Promise<Box[] | null> {
   return (await fetchUnknown(run, box, { ids, known })) ? [] : null;
 }
 
-/** Finds the run's place on the map. Returns its box, or null when Google Maps does not know it. */
-async function findPlace(run: Run): Promise<Box | null> {
+/** Finds the run's place on the map. Returns it as the one box to go through, or null when Google Maps does not know it. */
+async function findPlace(run: Run): Promise<Box[] | null> {
   const place = await locate(run.maps, run.search.place);
   if (place === null) return null;
   await record(run, { paid: 1, pages: 0, credits: PLACE_CREDITS }, async () => ({ area: place.area }));
-  return place.box;
+  return [place.box];
 }
 
-/** Goes through the map until the run ends, which gives its outcome, or its slice of time is over, which gives the boxes left. */
-async function sweep(run: Run): Promise<MapOutcome | Box[]> {
-  const { clock } = run.context;
-  const until = clock().getTime() + SLICE_MS;
-  let boxes = run.payload.boxes;
-  if (boxes === null) {
-    const whole = await findPlace(run);
-    if (whole === null) return 'no-place';
-    boxes = [whole];
-  }
+/** Goes through boxes until the run ends, which gives its outcome, or its slice of time is over, which gives the boxes left. */
+async function sweepBoxes(run: Run, whole: readonly Box[], until: number): Promise<MapOutcome | Box[]> {
+  let boxes = [...whole];
   while (boxes.length > 0) {
     if (run.payload.lookups >= MOST_LOOKUPS) return 'too-large';
-    if (clock().getTime() >= until) return boxes;
+    if (run.context.clock().getTime() >= until) return boxes;
     const [box, ...rest] = boxes as [Box, ...Box[]];
     const instead = await sweepBox(run, box);
     if (instead === null) return 'more';
     boxes = [...instead, ...rest];
   }
   return 'done';
+}
+
+/** Goes through what is left of the run's map, or its whole place when it has just begun, as `sweepBoxes` does. */
+async function sweep(run: Run): Promise<MapOutcome | Box[]> {
+  const until = run.context.clock().getTime() + SLICE_MS;
+  const boxes = run.payload.boxes ?? (await findPlace(run));
+  return boxes === null ? 'no-place' : sweepBoxes(run, boxes, until);
 }
 
 /** The run a job is for with what it needs, or null, after logging, when its key is gone or another's now. Throws a RunOver when it is no longer that run's turn. */
@@ -197,6 +197,9 @@ async function work(run: Run): Promise<void> {
   });
 }
 
+/** What a run that failed ends as. */
+const outcomeOf = (err: unknown): MapOutcome => (err instanceof SearchStopped && err.keyRefused ? 'key-refused' : 'failed');
+
 /**
  * Gets on with a run of a map search. It cuts the place into boxes with fewer businesses than Google lists at most, asks
  * for the ids alone, and pays only for pages of boxes with businesses not read lately. What it gets is kept page by page,
@@ -216,7 +219,7 @@ export async function runMapSearch(context: SweepContext, job: unknown): Promise
       return;
     }
     logger.error({ ...about, err }, 'Map search failed');
-    await endRun({ db, logger, now: clock() }, payload, err instanceof SearchStopped && err.keyRefused ? 'key-refused' : 'failed');
+    await endRun({ db, logger, now: clock() }, payload, outcomeOf(err));
     throw err;
   }
 }

@@ -30,7 +30,7 @@ export const pagesAtMost = (most: number): number => Math.ceil(most / PAGE_SIZE)
 export const creditsAtMost = (most: number): number => PLACE_CREDITS + pagesAtMost(most) * PAGE_CREDITS;
 
 const words = (missing: string) => z.string().trim().min(1, missing).max(100, 'Use 100 characters or fewer.');
-const MOST_TEXTS = MOST_BUSINESSES.map(String);
+const MOST_TEXTS: ReadonlySet<string> = new Set(MOST_BUSINESSES.map(String));
 
 /** What the form that makes a map search must hold. */
 export const mapSearchForm = z.object({
@@ -38,7 +38,7 @@ export const mapSearchForm = z.object({
   place: words('Type a place, such as Austin, TX.'),
   most: z
     .string()
-    .refine(most => MOST_TEXTS.includes(most), 'Pick how many businesses to get.')
+    .refine(most => MOST_TEXTS.has(most), 'Pick how many businesses to get.')
     .transform(Number)
 });
 export type NewMapSearch = z.output<typeof mapSearchForm>;

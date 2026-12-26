@@ -45,7 +45,7 @@ const PLACE_FIELDS = 'formattedAddress,types,viewport';
 const BUSINESS_FIELDS = 'places.id,places.displayName,places.primaryTypeDisplayName,places.formattedAddress,places.internationalPhoneNumber,places.websiteUri,places.rating,places.userRatingCount,places.businessStatus,nextPageToken';
 
 /** The types of a place on the map that holds others, rather than of a business. */
-const AREA_TYPES: readonly string[] = ['political', 'postal_code', 'colloquial_area'];
+const AREA_TYPES: ReadonlySet<string> = new Set(['political', 'postal_code', 'colloquial_area']);
 
 const corner = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) });
 const area = z.object({ formattedAddress: z.string().min(1), types: z.array(z.string()), viewport: z.object({ low: corner, high: corner }) });
@@ -120,7 +120,7 @@ export async function locate(maps: GoogleMaps, place: string): Promise<{ area: s
   }
   const request: ProviderRequest = { url: new URL(`/v1/places/${encodeURIComponent(first.id)}`, maps.endpoint), method: 'GET', headers: authOf(maps, PLACE_FIELDS), body: null };
   const { formattedAddress, types, viewport: { low, high } } = await ask(maps, request, area);
-  if (!types.some(type => AREA_TYPES.includes(type))) {
+  if (!types.some(type => AREA_TYPES.has(type))) {
     maps.logger.info({ place, types }, 'Google Maps takes the place for a business');
     return null;
   }

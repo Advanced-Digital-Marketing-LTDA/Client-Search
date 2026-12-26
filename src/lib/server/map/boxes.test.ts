@@ -27,7 +27,7 @@ describe('quarters', () => {
     expect(quarters({ south: -20, west: 178, north: -16, east: -178 }).map(({ west, east }) => [west, east])).toEqual([[178, 180], [180, -178], [178, 180], [180, -178]]);
     expect(quarters({ south: -20, west: 176, north: -16, east: -170 }).map(({ west, east }) => [west, east])).toEqual([[176, -177], [-177, -170], [176, -177], [-177, -170]]);
   });
-  it('covers every point of the box and none far outside, whatever the box', async () => {
+  it('holds any point of the box in a quarter, and the quarters are as large as the box together', async () => {
     await fc.assert(
       fc.property(boxes, fc.double({ min: 0, max: 1, noNaN: true }), fc.double({ min: 0, max: 1, noNaN: true }), (box, up, along) => {
         const cut = quarters(box);
@@ -42,7 +42,7 @@ describe('quarters', () => {
 });
 
 describe('canSplit', () => {
-  it('says no once the box is as small as a building', () => {
+  it('says no once the halves would be lower than the least height', () => {
     const box = (size: number) => ({ south: 0, west: 0, north: size, east: 1 });
     expect(canSplit(box(SMALLEST_DEGREES * 2))).toBe(true);
     expect(canSplit(box(SMALLEST_DEGREES * 1.9))).toBe(false);

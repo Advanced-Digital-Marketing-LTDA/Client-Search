@@ -67,7 +67,7 @@ describe('workspaceName', () => {
   });
 });
 
-/** Gives a workspace a plan, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first. */
+/** Gives a workspace a plan with its credits, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first but the credits. */
 async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: string; elsewhere: string; granted: Date; now: Date }) {
   const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
   const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
@@ -75,6 +75,10 @@ async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: s
   await db.insert(billingAccounts).values([{ workspaceId, ...billing }, { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }]);
   await db.insert(checkouts).values([{ workspaceId, ...bought }, { workspaceId: elsewhere, product: 'monthly', startedAt: granted }]);
   await db.insert(topUps).values([{ workspaceId, ...toppedUp }, { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }]);
+  await db.insert(creditEntries).values([
+    { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
+    { workspaceId, amount: -1, reason: 'search run', createdAt: now }
+  ]);
   return { billing, bought, toppedUp };
 }
 
@@ -177,10 +181,6 @@ describe('accountExport', () => {
     await saveBusiness(db, captureLogs().logger, workspaceId, business, now);
     await saveBusiness(db, captureLogs().logger, elsewhere, { ...business, industry: 'Theirs' }, now);
     const granted = new Date(now.getTime() - 60_000);
-    await db.insert(creditEntries).values([
-      { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
-      { workspaceId, amount: -1, reason: 'search run', createdAt: now }
-    ]);
     const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
     const usage = await counted({ workspaceId, searchId: saved!.id, elsewhere });
     const other = await newUser();
