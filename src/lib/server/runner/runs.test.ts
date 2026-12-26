@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
-import { single } from '../db/rows.js';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, searchUsageDays, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
@@ -1919,12 +1918,21 @@ describe('searches whose phrases rotate', () => {
     const runs = await db.select().from(queryRuns).where(and(inArray(queryRuns.queryId, asked.map(query => query.id)), eq(queryRuns.status, 'started')));
     return runs.map(run => ({ run, query: asked.find(query => query.id === run.queryId)! }));
   };
-  /** Dispatches at a time, makes every paid run of the search it queued, and returns the phrases and engines they asked. */
-  const round = async (searchId: string, at: Date, urls: readonly string[] = []) => {
+  /** Fails a run for good. */
+  const failRun = async (runId: string, provider: SearchProviderId, now: Date) => {
+    standIn.answer(pathOf(provider), { status: 500, body: {} });
+    await expect(runQuery(db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal })).rejects.toThrow();
+  };
+  /** Dispatches at a time, makes every paid run of the search it queued, failing those of some engines, and returns the phrases and engines they asked. */
+  const round = async (searchId: string, at: Date, urls: readonly string[] = [], failing: readonly SearchProviderId[] = []) => {
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
     const queued = await waiting(searchId);
     for (const { run, query } of queued) {
       const provider = query.provider as SearchProviderId;
+      if (failing.includes(provider)) {
+        await failRun(run.id, provider, at);
+        continue;
+      }
       standIn.answer(pathOf(provider), provider === 'brave' ? { body: { type: 'search', web: { results: [] } } } : perplexityAnswer(...urls));
       expect(await runOnce(runnerOf('hosted'), run.id, at)).toMatchObject({ status: 'done' });
     }
@@ -1967,12 +1975,6 @@ describe('searches whose phrases rotate', () => {
     }
     expect([await creditBalance(db, workspaceId), await creditBalance(db, other)]).toEqual([999, 997]);
   });
-
-  /** Fails a run for good. */
-  const failRun = async (runId: string, provider: SearchProviderId, now: Date) => {
-    standIn.answer(pathOf(provider), { status: 500, body: {} });
-    await expect(runQuery(db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal })).rejects.toThrow();
-  };
 
   it('makes the first run as soon as the search can take it, not at its next time', async () => {
     const { now, workspaceId, searchId, phrases } = await rotating({}, 0);
@@ -2021,37 +2023,16 @@ describe('searches whose phrases rotate', () => {
     const { now, searchId, phrases } = await rotating({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['reddit'] }] });
     const first = nextSlot(now, '1h');
     const asked: string[][] = [];
-    for (const at of [now, first, plus(first, 1)]) {
-      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
-      const queued = await waiting(searchId);
-      asked.push(queued.map(({ query }) => `${query.provider} ${query.text}`).sort());
-      for (const { run, query } of queued) {
-        if (query.provider === 'brave') await failRun(run.id, 'brave', at);
-        else {
-          standIn.answer(pathOf('perplexity'), perplexityAnswer(link()));
-          await runOnce(runnerOf('hosted'), run.id, at);
-        }
-      }
-    }
+    for (const at of [now, first, plus(first, 1)]) asked.push(await round(searchId, at, [link()], ['brave']));
     expect(asked).toEqual([[0, 0], [0, 1], [1, 2]].map(([brave, perplexity]) => [`brave ${phrases[brave!]}`, `perplexity ${phrases[perplexity!]}`]));
   });
 
   it('tries a failed phrase once more at each of its turns, however many of its turns failed before', async () => {
     const { now, searchId, phrases } = await rotating({ phrases: [newPhrase(), newPhrase()] });
     const first = nextSlot(now, '1h');
-    const asked: string[] = [];
-    for (const [index, ends] of ['fails', 'fails', 'fails', 'finds', 'fails', 'fails', 'fails', 'fails', 'fails'].entries()) {
-      const at = index === 0 ? now : plus(first, index - 1);
-      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
-      const { run, query } = single(await waiting(searchId));
-      asked.push(query.text);
-      if (ends === 'fails') await failRun(run.id, 'perplexity', at);
-      else {
-        standIn.answer(pathOf('perplexity'), perplexityAnswer(link()));
-        await runOnce(runnerOf('hosted'), run.id, at);
-      }
-    }
-    expect(asked).toEqual([0, 0, 1, 1, 0, 0, 1, 1, 0].map(index => phrases[index]));
+    const asked: string[][] = [];
+    for (const [index, ends] of ['fails', 'fails', 'fails', 'finds', 'fails', 'fails', 'fails', 'fails', 'fails'].entries()) asked.push(await round(searchId, index === 0 ? now : plus(first, index - 1), [link()], ends === 'fails' ? ['perplexity'] : []));
+    expect(asked).toEqual([0, 0, 1, 1, 0, 0, 1, 1, 0].map(index => [`perplexity ${phrases[index]}`]));
   });
 
   it('rotates phrases written with capitals and extra spaces', async () => {

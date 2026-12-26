@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, isNotNull, isNull, lte, ne, not, notExists, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { modelsOn, type ModelChoice } from '../ai/models.js';
 import type { Scoring } from '../ai/score.js';
@@ -265,20 +265,20 @@ function failLostRuns(db: Database, logger: Logger, now: Date): Promise<number> 
   });
 }
 
-/** Whether a query is of a paused search whose phrases rotate and was never run. */
-const pausedBeforeFirstTurn = (db: Database) =>
-  and(
-    notInArray(queries.provider, [...FREE_SOURCES]),
-    exists(db.select({ id: searches.id }).from(searchQueries).innerJoin(searches, eq(searches.id, searchQueries.searchId)).where(and(eq(searchQueries.queryId, queries.id), eq(searches.rotates, true), isNotNull(searches.pausedAt)))),
-    notExists(db.select({ id: queryRuns.id }).from(queryRuns).where(eq(queryRuns.queryId, queries.id)))
-  )!;
+/** Whether a query is of no paused search whose phrases rotate, or was run already. */
+const notPausedBeforeFirstTurn = (db: Database) =>
+  or(
+    inArray(queries.provider, [...FREE_SOURCES]),
+    notExists(db.select({ id: searches.id }).from(searchQueries).innerJoin(searches, eq(searches.id, searchQueries.searchId)).where(and(eq(searchQueries.queryId, queries.id), eq(searches.rotates, true), isNotNull(searches.pausedAt)))),
+    exists(db.select({ id: queryRuns.id }).from(queryRuns).where(eq(queryRuns.queryId, queries.id)))
+  );
 
 /** The queries whose next run is due and that have no run going. A first turn of a paused search stays due, to be made once the search is resumed. */
 const dueQueries = (db: Database, now: Date) =>
   db
     .select()
     .from(queries)
-    .where(and(lte(queries.nextRunAt, now), ne(queries.provider, LIVE_SOURCE), sql`not exists (select 1 from ${queryRuns} where ${queryRuns.queryId} = ${queries.id} and ${queryRuns.searchId} is null and ${queryRuns.status} = 'started')`, not(pausedBeforeFirstTurn(db))))
+    .where(and(lte(queries.nextRunAt, now), ne(queries.provider, LIVE_SOURCE), sql`not exists (select 1 from ${queryRuns} where ${queryRuns.queryId} = ${queries.id} and ${queryRuns.searchId} is null and ${queryRuns.status} = 'started')`, notPausedBeforeFirstTurn(db)))
     .orderBy(asc(queries.nextRunAt));
 
 /** The search links whose first run was not queued yet, and when it last failed. */
