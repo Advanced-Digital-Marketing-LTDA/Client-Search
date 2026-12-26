@@ -36,9 +36,8 @@ function portIn(name: string, use: string): number {
   return port;
 }
 
-/** Stands in for Claude, for the app's pages and for its worker. */
-function answerAsClaude(outside: SearchStandIn): void {
-  // Claude answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
+/** Stands in for Claude for the app's pages: answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts. */
+function answerPagesAsClaude(outside: SearchStandIn): void {
   outside.respond(MESSAGES_PATH, request => {
     const asked = claudeRequest(request);
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
@@ -51,11 +50,14 @@ function answerAsClaude(outside: SearchStandIn): void {
     const { posts } = input;
     return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
   });
-  // The worker has only accounts checked. Its key is refused for all else, so no post of a public feed is scored.
+}
+
+/** Stands in for Claude for the worker, which has only accounts checked. Its key is refused for all else, so no post of a public feed is scored. */
+function answerWorkerAsClaude(outside: SearchStandIn): void {
   outside.respond(`/worker${MESSAGES_PATH}`, request => {
-    const { companies } = (claudeRequest(request).input ?? {}) as { companies?: { number: number; text: string }[] };
-    if (companies === undefined) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
-    return claudeAnswer({ companies: companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
+    const input = claudeRequest(request).input as { companies?: { number: number; text: string }[] } | null;
+    if (!input?.companies) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
+    return claudeAnswer({ companies: input.companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
   });
 }
 
@@ -70,7 +72,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
   const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
   outside.respond('/perplexity/search', () => ({ body: { results } }));
-  answerAsClaude(outside);
+  answerPagesAsClaude(outside);
+  answerWorkerAsClaude(outside);
   answerAsPrismCrawl(outside, () => resultsAnswer(ACCOUNTS));
   answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');
