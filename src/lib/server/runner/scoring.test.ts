@@ -15,6 +15,7 @@ import { newWorkspace } from '../testing/finds.js';
 import { whileHeld } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type Received, type SearchStandIn } from '../testing/search-stand-in.js';
+import type { Language } from '../../search/languages.js';
 import { findLink } from './plan.js';
 import { deliver, type Recipient } from './runs.js';
 import { rateFind, scoreFound, SCORES_AT_A_TIME, SCORING_AT_ONCE, type FoundPost, type ScoredFind } from './scoring.js';
@@ -59,9 +60,10 @@ const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind =
   const { snippet: _snippet, ...kept } = post;
   return { ...kept, urlHash: findLink(post.url).urlHash, scores };
 };
+const { inLanguage: _inLanguage, ...PLAIN } = PLAIN_SCORE;
 /** `PLAIN_SCORE` as it is kept. */
-const KEPT_SCORE: Score = { ...PLAIN_SCORE, budgetAmount: null, budgetUnit: null, budgetCurrency: null };
-const give = (recipient: Recipient, post: FoundPost, score: Score = KEPT_SCORE) => deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient, score }])], NOW);
+const KEPT_SCORE: Score = { ...PLAIN, budgetAmount: null, budgetUnit: null, budgetCurrency: null };
+const give = (recipient: Recipient, post: FoundPost, score: Score = KEPT_SCORE) => deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient, inLanguage: true, score }])], NOW);
 const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
 
 describe('scoreFound', () => {
@@ -226,16 +228,60 @@ describe('scoreFound', () => {
 });
 
 describe('deliver', () => {
+  it('scores a post again for a search in another language, until one is in the post’s, and gives it as a new find of that search', async () => {
+    const english = await newRecipient();
+    const inLanguage = async (language: Language): Promise<Recipient> => ({ ...english, searchId: await newSearch(english.workspaceId), asks: { ...english.asks, language } });
+    const [spanish, portuguese, laterEnglish] = [await inLanguage('es'), await inLanguage('pt'), await inLanguage('en')];
+    const post = newPost();
+    claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, inLanguage: claudeRequest(request).system.includes('written in Portuguese'), intent: 90 }));
+    let lastFound = new Date(0);
+    /** Runs a search over the post at a minute of the hour, and tells how many times Claude read it, whether it was given and counts as found anew, and what is kept. */
+    const runFor = async (recipient: Recipient, minute: number) => {
+      const before = claude.received().length;
+      const at = new Date(NOW.getTime() + minute * 60_000);
+      const { given } = await scoreFound(db, { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, store: found => deliver(db, captureLogs().logger, found, at) }, [post], [recipient]);
+      const kept = await db
+        .select({ searchId: workspaceFinds.searchId, foundAt: workspaceFinds.createdAt, notes: workspaceFinds.notes, intent: findScores.intent, notIn: findScores.notIn, scoredAt: findScores.scoredAt })
+        .from(findScores)
+        .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
+        .where(eq(findScores.workspaceId, english.workspaceId));
+      const [{ foundAt, ...row }] = kept as [(typeof kept)[number]];
+      const newer = foundAt > lastFound;
+      lastFound = foundAt;
+      return { read: claude.received().length - before, given, newer, kept: row };
+    };
+    const at = (minute: number) => new Date(NOW.getTime() + minute * 60_000);
+    const first = { searchId: english.searchId, notes: null, intent: 0, scoredAt: at(0) };
+    expect(await runFor(english, 0)).toEqual({ read: 1, given: 1, newer: true, kept: { ...first, notIn: ['en'] } });
+    expect(await runFor(laterEnglish, 1)).toEqual({ read: 0, given: 0, newer: false, kept: { ...first, notIn: ['en'] } });
+    expect(await runFor(spanish, 2)).toEqual({ read: 1, given: 0, newer: false, kept: { ...first, notIn: ['en', 'es'] } });
+    expect(await runFor(spanish, 3)).toEqual({ read: 0, given: 0, newer: false, kept: { ...first, notIn: ['en', 'es'] } });
+    // What the user did with it meanwhile stays.
+    await db.update(workspaceFinds).set({ notes: 'Mine' }).where(eq(workspaceFinds.workspaceId, english.workspaceId));
+    const found = { searchId: portuguese.searchId, notes: 'Mine', intent: 90, notIn: null, scoredAt: at(4) };
+    expect(await runFor(portuguese, 4)).toEqual({ read: 1, given: 1, newer: true, kept: found });
+    for (const [minute, recipient] of [[5, english], [6, spanish], [7, portuguese]] as const) expect(await runFor(recipient, minute)).toEqual({ read: 0, given: 0, newer: false, kept: found });
+  });
+
+  it('never lets a score that came meanwhile replace one of a search in the post’s language', async () => {
+    const recipient = await newRecipient();
+    const post = newPost();
+    await give(recipient, post);
+    const later: Recipient = { ...recipient, asks: { ...recipient.asks, language: 'es' } };
+    for (const inLanguage of [true, false]) expect(await deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient: later, inLanguage, score: { ...KEPT_SCORE, intent: 3 } }])], NOW)).toMatchObject({ given: 0 });
+    expect(await db.select({ intent: findScores.intent, notIn: findScores.notIn }).from(findScores).where(eq(findScores.workspaceId, recipient.workspaceId))).toEqual([{ intent: KEPT_SCORE.intent, notIn: null }]);
+  });
+
   it('keeps each workspace’s score with its find, and never one that expired or that it got meanwhile', async () => {
     const [first, second] = [await newRecipient(), await newRecipient()];
     const [post, expired] = [newPost({ published: { at: NOW, precision: 'time' } }), newPost()];
     await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
     const mine: Score = { type: 'gig', intent: 71, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: null, budgetUnit: null, budgetCurrency: null };
-    expect(await deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient: first, score: mine }, { recipient: second, score: KEPT_SCORE }]), scoredFind(expired, [{ recipient: first, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
+    expect(await deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient: first, inLanguage: true, score: mine }, { recipient: second, inLanguage: true, score: KEPT_SCORE }]), scoredFind(expired, [{ recipient: first, inLanguage: true, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
     expect(await give(first, post, { ...mine, intent: 1 })).toEqual({ stored: 1, given: 0, expired: 0 });
     const findId = await findIdOf(post);
-    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, first.workspaceId))).toEqual([{ workspaceId: first.workspaceId, findId, ...mine, scoredAt: NOW }]);
-    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, second.workspaceId))).toEqual([{ workspaceId: second.workspaceId, findId, ...KEPT_SCORE, scoredAt: NOW }]);
+    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, first.workspaceId))).toEqual([{ workspaceId: first.workspaceId, findId, ...mine, notIn: null, scoredAt: NOW }]);
+    expect(await db.select().from(findScores).where(eq(findScores.workspaceId, second.workspaceId))).toEqual([{ workspaceId: second.workspaceId, findId, ...KEPT_SCORE, notIn: null, scoredAt: NOW }]);
     expect(await rateFind(db, captureLogs().logger, first.workspaceId, { searchId: first.searchId, findId, relevant: true }, NOW)).toBe(true);
     // A score and its rating go with their workspace's find.
     await db.delete(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, first.workspaceId), eq(workspaceFinds.findId, findId)));
@@ -333,7 +379,7 @@ describe('rateFind', () => {
     const keys = ['reddit.com/r/pools', 'reddit.com/r/pools', 'x.com', 'mastodon.example', null];
     const expired = newPost({ url: `https://www.quora.com/${randomUUID()}`, site: 'forums' });
     await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
-    const scores = [first, second].map(recipient => ({ recipient, score: KEPT_SCORE }));
+    const scores = [first, second].map(recipient => ({ recipient, inLanguage: true, score: KEPT_SCORE }));
     const logs = captureLogs();
     await deliver(db, logs.logger, [...posts, expired].map(post => scoredFind(post, scores)), NOW);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Communities joined', workspaceIds: expect.arrayContaining([first.workspaceId, second.workspaceId]), joined: 6 }));

@@ -154,7 +154,7 @@ async function scoreEach(context: PreviewContext, signal: AbortSignal, workspace
     const { url, site, title, snippet, published } = post;
     const postLogger = logger.child({ workspaceId, site, urlHash: findLink(url).urlHash });
     try {
-      const score = await scorePost(claude.reading, postLogger, stopping, brief, { title, snippet });
+      const { score } = await scorePost(claude.reading, postLogger, stopping, brief, { title, snippet });
       scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null, low: isLow(search.minBudgets, score) });
     } catch (err) {
       if (!(err instanceof ClaudeDeclined)) throw err;

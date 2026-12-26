@@ -16,6 +16,7 @@ const SUMMARY_LIMIT = 400;
 
 /** What Claude says about a post, for one search. */
 const judged = z.object({
+  inLanguage: z.boolean(),
   type: z.enum(FIND_TYPES),
   intent: z.int().min(0).max(100),
   summary: line(SUMMARY_LIMIT),
@@ -31,7 +32,13 @@ const judgedIn = (units: number) =>
     .refine(({ budget, priced }) => budget !== null || priced === null, { message: 'prices a budget the post does not give', path: ['priced'] });
 
 /** What is kept of what Claude says about a post, for one search. */
-export type Score = Judged & PricedBudget;
+export type Score = Omit<Judged, 'inLanguage'> & PricedBudget;
+
+/** A post's score for one search, and whether the post is in the language that search looks for. */
+export interface Scoring {
+  inLanguage: boolean;
+  score: Score;
+}
 
 /** The points a post that gives no budget scores lower, by what the search sells. Someone who would buy a product rarely names one. */
 const NO_BUDGET_POINTS = { service: 20, product: 0 } as const satisfies Record<OfferKind, number>;
@@ -111,8 +118,9 @@ const instructionsFor = ({ language, sells, charges, units }: SharedBrief) => {
 The first JSON object describes the seller's search: "offer" is what they sell, "audience" is whose posts count for it, "painPoints" are the problems it solves for them, each null when the seller has not said, "business" is what they say of their business, or null, "phrases" are the words their buyers use, and "examples" are earlier posts the seller marked as relevant to them or not. The second JSON object is one post, or the part of it a search engine showed.
 
 Answer with:
+- inLanguage: true when the post is written in ${LANGUAGE_NAMES[language]}, or mostly in it, or is too short to tell. False when it is written in another language.
 - type: "request" when the writer ${request}; "job" for an employment opening; "gig" for a freelance or one-off project listing; "discussion" when the post is about the subject but the writer ${discussion}; "seller" when the writer ${seller}.
-- intent: a whole number from 0 to 100, ${intent}${AIMED}${CHARGED[charges]} Take nothing off because the post gives no budget. Follow the seller's examples where they show what is relevant to them. Above all of that, give under 10 to a post that is not written in ${LANGUAGE_NAMES[language]}, whatever it asks for.
+- intent: a whole number from 0 to 100, ${intent}${AIMED}${CHARGED[charges]} Take nothing off because the post gives no budget. Follow the seller's examples where they show what is relevant to them.
 - summary: one or two plain sentences in English, at most 300 characters, saying what the writer wants. Leave out people's names, usernames and contact details.
 - location: ${place}, in a few words as the post says it, or null when it does not say.
 - budget: the price, rate or salary as the post writes it, or null when it gives none.${units.length > 0 ? PRICED : ''}
@@ -157,8 +165,8 @@ export function sharedBrief({ language, sells, charges, minBudgets, offer, audie
   };
 }
 
-/** Scores one post for one search, lower when it gives no budget for a service. The post's text is stripped of contact details and names before it is sent. */
-export async function scorePost(claude: Claude, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Score> {
+/** Scores one post for one search: 0 when it is not in the search's language, and lower when it gives no budget for a service. The post's text is stripped of contact details and names before it is sent. */
+export async function scorePost(claude: Claude, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Scoring> {
   const { sells, units } = brief;
   const task = {
     name: 'score a find',
@@ -167,11 +175,12 @@ export async function scorePost(claude: Claude, logger: Logger, signal: AbortSig
     context: brief.context,
     input: { title: titleOf(post.title), text: forClaude(post.snippet) }
   };
-  const { priced, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
-  const intent = answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS[sells]) : answer.intent;
+  const { priced, inLanguage, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
+  const taken = answer.budget === null ? NO_BUDGET_POINTS[sells] : 0;
+  const intent = inLanguage ? Math.max(0, answer.intent - taken) : 0;
   // A find whose budget is in none of the units is never left out for it, so the log tells it from one that pays enough. The unit is its number, as its name is the user's own words.
-  logger.debug({ given: answer.intent, intent, budget: answer.budget !== null, unit: priced?.unit ?? null }, 'Post scored');
-  if (priced === null) return { ...answer, intent, budgetAmount: null, budgetUnit: null, budgetCurrency: null };
+  logger.debug({ inLanguage, given: answer.intent, intent, budget: answer.budget !== null, unit: priced?.unit ?? null }, 'Post scored');
+  if (priced === null) return { inLanguage, score: { ...answer, intent, budgetAmount: null, budgetUnit: null, budgetCurrency: null } };
   const { unit, currency } = units[priced.unit - 1]!;
-  return { ...answer, intent, budgetAmount: priced.amount, budgetUnit: unit, budgetCurrency: currency };
+  return { inLanguage, score: { ...answer, intent, budgetAmount: priced.amount, budgetUnit: unit, budgetCurrency: currency } };
 }

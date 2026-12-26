@@ -121,7 +121,7 @@ describe('previewSearch', () => {
     const score = { type: 'gig', intent: 64, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000' } as const;
     const id = randomWord();
     engines.respond(PERPLEXITY, () => found([{ id, date: '2026-12-21', snippet: 'Call Dave at 512-555-0147' }]));
-    claude.respond(MESSAGES_PATH, () => claudeAnswer(score));
+    claude.respond(MESSAGES_PATH, () => claudeAnswer({ inLanguage: true, ...score }));
     const logs = captureLogs();
     const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
     expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
@@ -145,7 +145,7 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => claudeAnswer(PLAIN_SCORE));
     await shown(searchFor({ language: 'es' }));
     expect(JSON.parse(engines.received().at(-1)!.body!)).toMatchObject({ search_language_filter: ['es'] });
-    expect(claudeRequest(claude.received().at(-1)!).system).toContain('not written in Spanish');
+    expect(claudeRequest(claude.received().at(-1)!).system).toContain('true when the post is written in Spanish');
   });
 
   it('marks the finds that pay under the search’s smallest budget, and leaves their scores out of its estimate', async () => {

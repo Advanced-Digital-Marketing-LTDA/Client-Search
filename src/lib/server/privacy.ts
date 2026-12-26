@@ -71,6 +71,7 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
       budgetAmount: findScores.budgetAmount,
       budgetUnit: findScores.budgetUnit,
       budgetCurrency: findScores.budgetCurrency,
+      notIn: findScores.notIn,
       scoredAt: findScores.scoredAt,
       replyIdea: replyIdeas.text,
       replyIdeaWrittenAt: replyIdeas.writtenAt,

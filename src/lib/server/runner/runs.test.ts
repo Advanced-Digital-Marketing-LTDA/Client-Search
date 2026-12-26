@@ -1360,7 +1360,7 @@ describe('scoring in runs', () => {
     const { now, workspaceId, runId } = await queued();
     const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
     standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [{ title: ' ', url, snippet: 'Need a pool', date: null }] } });
-    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: null }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(await findsOf(workspaceId)).toMatchObject([{ url, title: null }]);
   });
@@ -1368,7 +1368,7 @@ describe('scoring in runs', () => {
   it('scores finds by how the search charges, and keeps what each pays in the search’s own unit', async () => {
     const { now, workspaceId, runId } = await queued({ charges: 'free_build', minBudgets: [{ amount: 100, currency: 'USD', unit: 'month' }, { amount: 50, currency: 'BRL', unit: 'design' }] });
     standIn.answer(pathOf('perplexity'), perplexityAnswer(`https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
-    claude.answer(MESSAGES_PATH, claudeAnswer({ type: 'gig', intent: 60, summary: 'Wants 4 logos.', location: null, budget: '$120 for 4 designs', priced: { unit: 2, amount: 30 } }));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, type: 'gig', intent: 60, summary: 'Wants 4 logos.', location: null, budget: '$120 for 4 designs', priced: { unit: 2, amount: 30 } }));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/builds for free/);
     expect(await db.select({ amount: findScores.budgetAmount, unit: findScores.budgetUnit, currency: findScores.budgetCurrency }).from(findScores).where(eq(findScores.workspaceId, workspaceId))).toEqual([{ amount: 30, currency: 'BRL', unit: 'design' }]);
@@ -1380,7 +1380,7 @@ describe('scoring in runs', () => {
     claude.answer(MESSAGES_PATH, claudeAnswer(PLAIN_SCORE));
     expect(await runOnce(runnerOf('hosted'), runId, now, captureLogs())).toMatchObject({ status: 'done', finds: 1 });
     expect(standIn.received().filter(({ body }) => body?.includes('search_language_filter')).at(-1)?.body).toContain('"search_language_filter":["pt"]');
-    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/not written in Portuguese/);
+    expect(claudeRequest(claude.received().at(-1)!).system).toMatch(/true when the post is written in Portuguese/);
   });
 
   it('scores finds by who would buy when the search sells a product', async () => {
@@ -1397,7 +1397,7 @@ describe('scoring in runs', () => {
     const secret = randomWord();
     standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results: [{ title: 'Need a pool', url, snippet: `Budget is $50,000 ${secret}`, date: null }] } });
     const score = { type: 'request', intent: 92, summary: 'Wants a pool.', location: null, budget: '$50,000' } as const;
-    claude.answer(MESSAGES_PATH, claudeAnswer(score));
+    claude.answer(MESSAGES_PATH, claudeAnswer({ inLanguage: true, ...score }));
     const before = claude.received().length;
     const logs = captureLogs();
     expect(await runOnce(runnerOf('hosted'), runId, now, logs)).toMatchObject({ status: 'done', finds: 1, error: null });

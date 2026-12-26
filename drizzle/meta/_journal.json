@@ -337,6 +337,13 @@
       "when": 1798291939024,
       "tag": "0047_search_language_required",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1798294268386,
+      "tag": "0048_find_languages",
+      "breakpoints": true
     }
   ]
 }

@@ -158,7 +158,7 @@
     </div>
     {@render errorOf('charges')}
     <label>Smallest budgets you take, one on each line (optional) <textarea name="minBudgets" rows="3" bind:value={minBudgets} aria-invalid={errors.minBudgets ? 'true' : undefined} aria-describedby={describedBy('minBudgets', 'minBudgets-hint')}></textarea></label>
-    <p class="muted" id="minBudgets-hint">{charges === 'free_build' ? 'Set one for your plan, such as $100 per month, and one for one-off work, such as $1,000 per project.' : 'Use any unit, such as $50 per design, $100 per month or $1,000 per project.'} Write $ for US dollars, R$ for reais or € for euros; an amount with no sign is in US dollars. A find that pays less for the same unit is left out of your list and alerts. A new unit or currency counts for finds from then on.</p>
+    <p class="muted" id="minBudgets-hint">{charges === 'free_build' ? 'Set one for your plan, such as $100 per month, and one for one-off work, such as $1,000 per project.' : 'Use any unit, such as $50 per design, $100 per month or $1,000 per project.'} Write $ for US dollars, R$ for reais or € for euros; an amount with no sign is in US dollars. A find that pays less for the same unit in the same currency is left out of your list and alerts. A new unit or currency counts for finds from then on.</p>
     {@render errorOf('minBudgets')}
   </fieldset>
 
@@ -167,7 +167,7 @@
     <label>Language to search in
       <select name="language" bind:value={language} aria-invalid={errors.language ? 'true' : undefined} aria-describedby={describedBy('language', 'language-hint')}>{#each builder.languages as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
     </label>
-    <p class="muted" id="language-hint">This search looks for posts in this language, so write its phrases in it too. Posts in other languages score low. New searches start with the one in your <a href="/settings/language">settings</a>.</p>
+    <p class="muted" id="language-hint">This search looks for posts in this language, so write its phrases in it too. Posts in other languages score 0. New searches start with the one in your <a href="/settings/language">settings</a>.</p>
     {@render errorOf('language')}
     {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1, in the language you picked. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>

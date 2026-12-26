@@ -14,7 +14,7 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 
 `intent` is kept 20 points lower than Claude scored it, and never below 0, when the search sells a service and the post gives no budget. People who would buy a product rarely name one, so their score stays as it is. Claude is told not to take anything off for that itself.
 
-A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has, and a link that expired, are not scored again.
+A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has is not scored again, except [in another language](#language), and neither is a link that expired.
 
 ## A service or a product
 
@@ -38,7 +38,9 @@ A search saved before there was a choice sells a service. Once a find's search i
 
 ## Language
 
-A post that is not in the search's language (`searches.language`) scores under 10, whatever it asks for. Phrases and exclusions are drafted in that language, whatever language the offer is written in; pain points stay in the offer's. A reply idea is written in the language of the post's title, or in the search's when there is none, or in the workspace's once that search is deleted. Summaries are in English. A post is scored once for a workspace, by the first search that brings it, so changing a search's language does not score again what it already found.
+A post that is not in the search's language (`searches.language`) scores 0, whatever it asks for: Claude tells whether it is, and the app sets the score. Phrases and exclusions are drafted in that language, whatever language the offer is written in; pain points stay in the offer's. A reply idea is written in the language of the post's title, or in the search's when there is none, or in the workspace's once that search is deleted. Summaries are in English.
+
+`find_scores.not_in` keeps the languages a post was found not to be in. When a search in a language that is not among them brings the post, it is scored again for that search. If the post is in its language, the find becomes that search's, as new as if it had just come, with what the user did with it kept, and is not scored again. So a post that a search in the wrong language met first still reaches the right one, and so do the posts that a search whose language was wrong brings again once it is changed.
 
 ## Budgets
 

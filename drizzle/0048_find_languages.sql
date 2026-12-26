@@ -1,0 +1,1 @@
+ALTER TABLE "find_scores" ADD COLUMN "not_in" "search_language"[];

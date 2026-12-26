@@ -150,7 +150,7 @@ describe('accountExport', () => {
     const unscored = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: unscored.id, status: 'hidden', statusBeforeHidden: 'contacted' });
     await db.update(finds).set({ firstSeenAt: new Date(find.firstSeenAt.getTime() + 1_000) }).where(eq(finds.id, unscored.id));
-    const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: 50_000, budgetUnit: 'project', budgetCurrency: 'EUR', scoredAt: now } as const;
+    const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: 50_000, budgetUnit: 'project', budgetCurrency: 'EUR', notIn: null, scoredAt: now } as const;
     await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
     await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);

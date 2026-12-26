@@ -51,7 +51,7 @@ A search looks for posts in one language, English, Spanish or Portuguese (`src/l
 | Parallel, xAI, Gemini | In the words of the request. xAI and Gemini also write their line about each post in that language, since it stands in for the post's text. |
 | Exa | Not at all: it reads the language from the phrase itself |
 
-Whatever a provider returns, Claude scores a post in another language under 10 ([SCORING.md](SCORING.md#language)). Calls for ordinary posts in a community ask for no language.
+Whatever a provider returns, a post in another language scores 0 for the search, and another search can still bring it ([SCORING.md](SCORING.md#language)). Calls for ordinary posts in a community ask for no language, except on DataForSEO, which needs one and gets English.
 
 ## Look-back
 

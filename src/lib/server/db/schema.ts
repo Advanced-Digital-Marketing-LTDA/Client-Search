@@ -155,8 +155,8 @@ export const workspaceFinds = pgTable(
 export const findType = pgEnum('find_type', FIND_TYPES);
 
 /**
- * What Claude said about a workspace's find, for the search that brought it: written once, with the find, and deleted
- * with it. The summary stands in for the post's text, which is never stored.
+ * What Claude said about a workspace's find, for the search that brought it: written with the find, once
+ * more when a search in another language finds it to be in its own, and deleted with it. The summary stands in for the post's text, which is never stored.
  */
 export const findScores = pgTable(
   'find_scores',
@@ -173,6 +173,8 @@ export const findScores = pgTable(
     budgetAmount: doublePrecision('budget_amount'),
     budgetUnit: text('budget_unit'),
     budgetCurrency: currency('budget_currency'),
+    /** The languages the post was found not to be in, by the searches in them that scored it; null once a search was in its language, and for a find scored before this was kept. */
+    notIn: searchLanguage('not_in').array(),
     scoredAt: timestamp('scored_at', { withTimezone: true }).notNull()
   },
   table => [

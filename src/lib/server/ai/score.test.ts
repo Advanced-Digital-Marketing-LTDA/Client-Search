@@ -13,7 +13,7 @@ beforeAll(async () => {
 });
 afterAll(() => standIn.close());
 
-const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
+const good = { inLanguage: true, type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 /** What is returned for a post whose budget is in none of the search's units. */
 const unpriced = { budgetAmount: null, budgetUnit: null, budgetCurrency: null };
 const brief: ScoringBrief = {
@@ -34,10 +34,19 @@ const brief: ScoringBrief = {
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
 const scored = (output: unknown, tries = 1, asked = brief, { logger } = captureLogs()) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
-  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
+  return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post).then(({ inLanguage, score }) => ({ inLanguage, ...score }));
 };
 
 describe('scorePost', () => {
+  it('has Claude tell whether a post is in the language of the search, and scores one that is not 0', async () => {
+    for (const [language, name] of [['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const) {
+      expect(await scored({ ...good, inLanguage: false, intent: 95 }, 1, { ...brief, language })).toMatchObject({ inLanguage: false, intent: 0, summary: good.summary });
+      const asked = claudeRequest(standIn.received().at(-1)!);
+      expect(asked.system).toMatch(new RegExp(`- inLanguage: true when the post is written in ${name}`));
+      expect(asked.output_config.format.schema.required).toContain('inLanguage');
+    }
+  });
+
   it('sends the search and the post with every contact detail and name taken out, and returns the score', async () => {
     expect(await scored(good)).toEqual({ ...good, ...unpriced });
     const asked = claudeRequest(standIn.received().at(-1)!);
@@ -71,11 +80,6 @@ describe('scorePost', () => {
   it.each(['service', 'product'] as const)('counts a writer in the audience who tells of a pain point, asking for nothing, for a %s', async sells => {
     await scored(good, 1, { ...brief, sells });
     expect(standIn.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringMatching(/they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points[^.]*even when they ask for nothing[^.]*would not be the one to pay[^.]*unless they sell[^]*by what they mean, not by their words[^]*only the site, app or place differs[^.]*give 50 to 69[^.]*take nothing off for it/)]);
-  });
-
-  it.each([['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const)('has a post that is not in the language of a search in %s scored low, whatever it asks for', async (language, name) => {
-    await scored(good, 1, { ...brief, language });
-    expect(claudeRequest(standIn.received().at(-1)!).system).toMatch(new RegExp(`Above all of that, give under 10 to a post that is not written in ${name}`));
   });
 
   it('scores for a search saved without an audience or pain points', async () => {
