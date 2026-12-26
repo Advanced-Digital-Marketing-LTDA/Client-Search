@@ -84,7 +84,7 @@
 </main>
 
 <style>
-  h1, h3 { overflow-wrap: anywhere; }
+  h1, h3, .button { overflow-wrap: anywhere; }
   h2 { margin-bottom: .25rem; }
   section ul { margin: 0; overflow-wrap: anywhere; }
   .tasks { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }

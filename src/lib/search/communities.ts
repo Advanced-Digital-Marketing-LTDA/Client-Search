@@ -83,17 +83,17 @@ const isOn = (url: URL, domain: string) => onFilter(url, { domain, path: null })
  */
 export function communityKey({ url: link, site }: { url: string; site: string }): string | null {
   const url = new URL(link);
-  for (const { domain, start } of GROUPED) {
-    if (!isOn(url, domain) || !url.pathname.startsWith(start)) continue;
+  const onGrouped = GROUPED.filter(({ domain }) => isOn(url, domain));
+  const place = onGrouped.find(({ start }) => url.pathname.startsWith(start));
+  if (place) {
     // The sites take a group's name in any case.
-    const name = url.pathname.slice(start.length).replace(/\/.*/, '').toLowerCase();
-    return GROUP_NAME.test(name) ? `${domain}${start}${name}` : null;
+    const name = url.pathname.slice(place.start.length).replace(/\/.*/, '').toLowerCase();
+    return GROUP_NAME.test(name) ? `${place.domain}${place.start}${name}` : null;
   }
   const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));
   if (whole) return JOBS.test(url.pathname) ? null : whole.domains[0];
   // Such as a Reddit user's page a post on Mastodon links to.
-  const grouped = GROUPED.some(({ domain }) => isOn(url, domain));
-  return site === 'mastodon' && !grouped ? url.hostname : null;
+  return site === 'mastodon' && onGrouped.length === 0 ? url.hostname : null;
 }
 
 /** Whether a link is in the community a key names. A Mastodon server's key is its host, which no other community's is. */
