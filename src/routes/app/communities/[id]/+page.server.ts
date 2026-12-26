@@ -9,7 +9,7 @@ import { markTarget, undoTarget } from '#lib/server/find-actions.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { limitForm, LIMITS } from '#lib/server/limits.js';
-import { answeredForm, clientIn, dismissPost, postForm, POSTS_TO_CHOOSE, postsOf, postsService, refreshPosts, waitingElsewhere, type Refreshed } from '#lib/server/ordinary.js';
+import { answeredForm, clientIn, dismissPost, lookForm, postForm, POSTS_TO_CHOOSE, postsOf, postsService, refreshPosts, waitingElsewhere, type Refreshed } from '#lib/server/ordinary.js';
 import { pathId } from '#lib/server/path-id.js';
 import { SearchStopped } from '#lib/server/search/run.js';
 import { takesCredits } from '#lib/server/search-builder.js';
@@ -39,39 +39,44 @@ const GONE = 'That post is not on your list any more.';
 const noService = (workspace: OwnedWorkspace) => (takesCredits(appServices().keys, workspace) ? 'No search service that finds ordinary posts is available yet.' : 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.');
 
 /** What the user is told when no ordinary posts were looked for, or none were kept. */
-function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace) {
+function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace, values: { keyword: string }) {
+  const told = (status: number, message: string) => formError(status, message, values);
   switch (why) {
     case 'missing':
-      return formError(404, 'That community is not there any more.');
+      return told(404, 'That community is not there any more.');
     case 'busy':
-      return formError(409, 'A search for posts here is still running. Reload the page in a few minutes.');
+      return told(409, 'A search for posts here is still running. Reload the page in a few minutes.');
     case 'no-search-key':
-      return formError(409, noService(workspace));
+      return told(409, noService(workspace));
     case 'no-claude-key':
-      return formError(409, missingKeys(workspace, ['Claude']));
+      return told(409, missingKeys(workspace, ['Claude']));
     case 'no-credits':
-      return formError(409, 'You have too few credits left for this search.');
+      return told(409, 'You have too few credits left for this search.');
     case 'declined':
-      return formError(422, `Claude could not pick posts from what this search found. Try again.${unspent(workspace)}`);
+      return told(422, `Claude could not pick posts from what this search found. Try again.${unspent(workspace)}`);
     case 'lost':
-      return formError(503, `This search took too long, so its posts were not kept. Try again.${unspent(workspace)}`);
+      return told(503, `This search took too long, so its posts were not kept. Try again.${unspent(workspace)}`);
   }
 }
 
-/** Looks for ordinary posts in the community. */
+/** Looks for ordinary posts in the community, by a keyword when the form holds one. */
 async function refresh(event: RequestEvent) {
   const { user } = signedIn(event);
   const workspace = await ownWorkspace(event, 'communities');
   const communityId = pathId(event);
-  const limited = await limitForm(event, [[LIMITS.ordinaryPosts, user.id]]);
+  const form = await readForm(event.request, lookForm);
+  if (!form.ok) return form.failure;
+  const { keyword } = form.data;
+  const values = { keyword: keyword ?? '' };
+  const limited = await limitForm(event, [[LIMITS.ordinaryPosts, user.id]], values);
   if (limited) return limited;
   try {
-    const refreshed = await refreshPosts({ ...assistantContext(event), search: appServices().search }, workspace.id, communityId);
-    return typeof refreshed === 'string' ? notLooked(refreshed, workspace) : refreshed;
+    const refreshed = await refreshPosts({ ...assistantContext(event), search: appServices().search }, { workspaceId: workspace.id, communityId, keyword });
+    return typeof refreshed === 'string' ? notLooked(refreshed, workspace, values) : { ...refreshed, keyword };
   } catch (err) {
-    if (err instanceof SearchStopped) return formError(503, stoppedMessage(err, workspace, 'No credits were taken.'));
+    if (err instanceof SearchStopped) return formError(503, stoppedMessage(err, workspace, 'No credits were taken.'), values);
     const { status, message } = claudeProblem(event.locals.log, err, workspace, `Try again in a minute.${unspent(workspace)}`);
-    return formError(status, message);
+    return formError(status, message, values);
   }
 }
 

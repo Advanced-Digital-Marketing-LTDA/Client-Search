@@ -14,6 +14,7 @@ import { createMailer } from '../src/lib/server/mail/mailer.js';
 import { makeReports } from '../src/lib/server/reports.js';
 import { deleteSearch } from '../src/lib/server/runner/searches.js';
 import { TEST_PUSH } from '../src/lib/server/testing/alerts.js';
+import { addPost, joinAt } from '../src/lib/server/testing/communities.js';
 import { newFind } from '../src/lib/server/testing/finds.js';
 import { captureLogs } from '../src/lib/server/testing/log-capture.js';
 
@@ -64,6 +65,19 @@ export async function useExa(email: string, calls: number): Promise<void> {
     await db.insert(searchUsageDays).values([{ searchId: kept, ...used(calls - 1) }, { searchId: deleted, ...used(1) }]);
     await deleteSearch(db, captureLogs().logger, owned.workspaceId, deleted);
     await db.insert(creditEntries).values([{ ...owned, amount: 200, reason: 'test grant' }, { ...owned, amount: -calls * 14, reason: 'search run' }, { ...owned, amount: -1, reason: 'reply idea' }]);
+  });
+}
+
+/** Gives a user's workspace a post to answer in each of these communities, and returns the ids of the communities. */
+export async function givePosts(email: string, places: readonly string[]): Promise<string[]> {
+  return inWorkspaceOf(email, async (db, owned) => {
+    const ids: string[] = [];
+    for (const place of places) {
+      const communityId = await joinAt(db, owned.workspaceId, place);
+      await addPost(db, { ...owned, communityId }, communityId);
+      ids.push(communityId);
+    }
+    return ids;
   });
 }
 

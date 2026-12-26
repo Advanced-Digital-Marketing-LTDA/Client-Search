@@ -9,7 +9,7 @@ import { ofReport } from './reports.js';
 
 export type FindStatus = (typeof findStatus.enumValues)[number];
 
-/** The lists of finds: the inbox, which leaves out hidden ones, the finds of one status, and the saved ones. */
+/** The lists of finds: the inbox, which leaves out hidden and done ones, the finds of one status, and the saved ones. */
 export const LISTS = ['inbox', 'new', 'done', 'won', 'lost', 'saved', 'hidden'] as const;
 /** The lowest scores the list can be narrowed to. */
 export const SCORES = ['0', '40', '50', '70', '80', '90'] as const;
@@ -35,6 +35,9 @@ export type FindQuery = z.infer<typeof findQuery>;
 /** Whether the user marked a find done. */
 const done = sql<boolean>`exists (select 1 from ${actions} where ${actions.workspaceId} = ${workspaceFinds.workspaceId} and ${actions.findId} = ${workspaceFinds.findId})`;
 
+/** Whether a find is in the list of done ones, which holds those marked as contacted before they could be marked done too. */
+const countsAsDone = sql`(${done} or ${workspaceFinds.status} = 'contacted')`;
+
 /** Whether its user saved or acted on a find, so it stays in its lists whatever it scored or pays. */
 const kept = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.status} not in ('new', 'opened') or ${done})`;
 
@@ -49,9 +52,8 @@ export const goodEnough = sql`(${scoredEnough} and ${paysEnough})`;
 
 /** The finds of a list, whatever they score. */
 function listed({ show }: FindQuery): SQL {
-  if (show === 'inbox') return sql`${workspaceFinds.status} <> 'hidden'`;
-  // Finds marked as contacted before they could be marked done count as done too.
-  if (show === 'done') return sql`${workspaceFinds.status} <> 'hidden' and (${done} or ${workspaceFinds.status} = 'contacted')`;
+  if (show === 'inbox') return sql`${workspaceFinds.status} <> 'hidden' and not ${countsAsDone}`;
+  if (show === 'done') return sql`${workspaceFinds.status} <> 'hidden' and ${countsAsDone}`;
   return show === 'saved' ? sql`${workspaceFinds.savedAt} is not null` : eq(workspaceFinds.status, show);
 }
 
