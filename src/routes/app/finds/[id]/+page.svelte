@@ -4,6 +4,7 @@
   import FindFacts from '#lib/components/FindFacts.svelte';
   import FindProgress from '#lib/components/FindProgress.svelte';
   import FindReply from '#lib/components/FindReply.svelte';
+  import PostLink from '#lib/components/PostLink.svelte';
   import RelevantChoice from '#lib/components/RelevantChoice.svelte';
   import { DONE } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
@@ -23,7 +24,7 @@
   <section class="card stack" aria-label="The post">
     <FindFacts {find} now={data.now} />
     <div class="actions">
-      <a class="button primary" href={find.url} target="_blank" rel="noopener noreferrer nofollow">Open post on {find.site}</a>
+      <PostLink {find} primary />
       <form method="POST" action={find.saved ? '?/unsave' : '?/save'} {@attach submitting(on => (busy = on), error => (broken = error))}>
         <button disabled={busy}>{find.saved ? 'Unsave this find' : 'Save this find'}</button>
       </form>
@@ -44,13 +45,12 @@
     {#if data.lock}
       <section class="card stack" aria-labelledby="lock-title">
         <h2 id="lock-title">Locked by stealth mode</h2>
-        <p>You have done {data.lock.ordinary} of the {data.lock.ratio} ordinary interactions that go before a sales reply in {data.lock.name}. The reply idea opens once you have done them all.</p>
-        <p><a class="button" href="/app/communities/{data.lock.id}">Find posts to answer in {data.lock.name}</a></p>
+        <p>You have done {data.lock.ordinary} of the {data.lock.ratio} ordinary interactions that go before a sales reply in {data.lock.name}. The post, its reply idea and marking it done open once you have done them all.</p>
       </section>
     {:else}
       <FindReply reply={find.reply ?? form?.reply} pastWork={data.pastWork} credits={data.replyCredits} />
+      <FindDone {find} clients={data.clients} now={data.now} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
     {/if}
-    <FindDone {find} clients={data.clients} now={data.now} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
     <FindProgress {find} typed={form?.values} errors={form?.errors ?? {}} {busy} submitted={submitting(on => (busy = on), error => (broken = error))} />
   {/key}
 </main>

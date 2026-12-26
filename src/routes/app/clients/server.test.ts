@@ -258,16 +258,18 @@ describe('the tasks of a client in stealth mode', () => {
     await addPost(db(), { workspaceId, communityId: pools }, 'green');
     interface Page {
       first: { name: string; posts: { title: string }[] }[];
-      days: { tasks: { title: string; lockedIn: string | null }[] }[];
+      days: { tasks: { title: string; url: string | null; place: { name: string } | null }[] }[];
     }
     const page = async () => ((await ask(loadTasks, user, { id })) as { data: Page }).data;
     const open = await page();
     expect(open.first).toEqual([]);
-    expect(single(open.days).tasks.every(({ lockedIn }) => lockedIn === null)).toBe(true);
+    expect(single(open.days).tasks.every(({ url }) => url !== null)).toBe(true);
     await setStealth({ db: db(), logger: captureLogs().logger, now: START }, workspaceId, true);
     const locked = await page();
     expect(locked.first).toMatchObject([{ id: pools, name: 'r/pools', ratio: 2, ordinary: 0, posts: [{ title: 'green' }] }]);
-    expect(Object.fromEntries(single(locked.days).tasks.map(({ title, lockedIn }) => [title, lockedIn]))).toMatchObject({ 'Pool 95': 'r/pools', 'Pool 94': 'r/pools', 'Pool 93': null, 'Pool 92': null });
+    // A lost one asks for nothing first, but its link stays locked on purpose: no status opens it.
+    const shown = single(locked.days).tasks.map(({ title, url, place }) => ({ title, open: url !== null, place: place?.name ?? null }));
+    expect(shown.slice(0, 4)).toEqual([{ title: 'Pool 95', open: false, place: 'r/pools' }, { title: 'Pool 94', open: false, place: 'r/pools' }, { title: 'Pool 93', open: true, place: null }, { title: 'Pool 92', open: false, place: 'X' }]);
   });
 });
 

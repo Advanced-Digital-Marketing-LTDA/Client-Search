@@ -3,7 +3,7 @@
   import type { ListedFind } from '#lib/server/finds.js';
 
   /** What is known of a find: its score, kind, site, age, place and budget, its summary unless that stands in for its title, and where it stands. */
-  let { find, now }: { find: ListedFind; now: Date } = $props();
+  let { find, now }: { find: Omit<ListedFind, 'url'>; now: Date } = $props();
   const age = $derived(find.publishedAt ? `posted ${ago(find.publishedAt, now)}` : `found ${ago(find.foundAt, now)}`);
 </script>
 

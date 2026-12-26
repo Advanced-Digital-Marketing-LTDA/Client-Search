@@ -321,7 +321,7 @@ describe('sendTelegram', () => {
 const LONG_FIRST = [{ name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
 
 describe('telegramText', () => {
-  const find = (at: number, fields: { title?: string | null; summary?: string; site?: string } = {}) => ({ id: `find-${at}`, url: 'https://example.com/a', site: 'example.com', title: `Title ${at}`, publishedAt: NOW, foundAt: NOW, kind: 'request' as const, score: 90 - at, summary: `Summary ${at}`, ...fields });
+  const find = (at: number, fields: { title?: string | null; summary?: string; site?: string } = {}) => ({ id: `find-${at}`, url: 'https://example.com/a', site: 'example.com', title: `Title ${at}`, publishedAt: NOW, foundAt: NOW, place: null, kind: 'request' as const, score: 90 - at, summary: `Summary ${at}`, ...fields });
   const SEARCH = { id: 'search-1', name: 'Pools', client: false, first: [] };
 
   it('calls a find with no title by its summary, once', () => {

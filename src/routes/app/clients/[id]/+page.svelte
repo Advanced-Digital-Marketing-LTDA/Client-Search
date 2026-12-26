@@ -4,6 +4,7 @@
   import ClientWarnings from '#lib/components/ClientWarnings.svelte';
   import CreditWait from '#lib/components/CreditWait.svelte';
   import FindFacts from '#lib/components/FindFacts.svelte';
+  import PostLink from '#lib/components/PostLink.svelte';
   import { doneText } from '#lib/reports.js';
   import { dayText, monthText } from '#lib/text.js';
   import { salesTasks, searchNames, tasksText } from '#lib/tasks.js';
@@ -66,10 +67,9 @@
           <li class="card">
             <h3><a href={resolve('/app/finds/[id]', { id: task.id })} data-sveltekit-preload-data="off">{task.title ?? task.summary}</a></h3>
             <FindFacts find={task} now={data.now} />
-            {#if task.lockedIn}<p>Locked until you have taken part in {task.lockedIn}.</p>{/if}
             <p class="actions">
-              <a class="button" href={task.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post on {task.site}: {task.title ?? task.summary}">Open post on {task.site}</a>
-              {#if !task.done}<a class="button" href="{resolve('/app/finds/[id]', { id: task.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {task.title ?? task.summary}">Mark done</a>{/if}
+              <PostLink find={task} />
+              {#if !task.done && task.url !== null}<a class="button" href="{resolve('/app/finds/[id]', { id: task.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {task.title ?? task.summary}">Mark done</a>{/if}
             </p>
           </li>
         {/each}
@@ -88,5 +88,5 @@
   .tasks li { display: grid; gap: .5rem; min-width: 0; }
   .tasks h3 { margin: 0; font-size: 1.1rem; }
   .tasks p { margin: 0; }
-  .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 </style>

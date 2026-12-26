@@ -2,6 +2,7 @@
   import { resolve } from '$app/paths';
   import { navigating } from '$app/state';
   import FindFacts from '#lib/components/FindFacts.svelte';
+  import PostLink from '#lib/components/PostLink.svelte';
   import { DONE, KIND_NAMES, listAddress, STATUS_NAMES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
   import type { FindButton } from '#lib/server/find-actions.js';
@@ -23,10 +24,10 @@
 
   /** The address of the list with some of what it asks for changed. */
   const listed = (changes: Partial<FindQuery>, button?: FindButton) => (inbox ? listAddress({ ...inbox.query, ...changes }, button) : '');
-  const nameOf = (find: ListedFind) => find.title ?? find.summary;
+  const nameOf = (find: Pick<ListedFind, 'title' | 'summary'>) => find.title ?? find.summary;
 </script>
 
-{#snippet press(button: FindButton, label: string, find: ListedFind)}
+{#snippet press(button: FindButton, label: string, find: Pick<ListedFind, 'id' | 'title' | 'summary'>)}
   <form method="POST" action={listed({}, button)} {@attach submitting(on => (busy = on))}>
     <input type="hidden" name="find" value={find.id} />
     <button disabled={busy} aria-label="{label} {nameOf(find)}">{label}</button>
@@ -130,8 +131,8 @@
             <h2><a href={resolve('/app/finds/[id]', { id: find.id })} data-sveltekit-preload-data="off">{nameOf(find)}</a></h2>
             <FindFacts {find} now={inbox.now} />
             <div class="actions">
-              <a class="button" href={find.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open post on {find.site}: {nameOf(find)}">Open post on {find.site}</a>
-              {#if !find.done}<a class="button" href="{resolve('/app/finds/[id]', { id: find.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {nameOf(find)}">Mark done</a>{/if}
+              <PostLink {find} />
+              {#if !find.done && find.url !== null}<a class="button" href="{resolve('/app/finds/[id]', { id: find.id })}#done" data-sveltekit-preload-data="off" aria-label="Mark done {nameOf(find)}">Mark done</a>{/if}
               {#if find.saved}{@render press('unsave', 'Unsave', find)}{:else}{@render press('save', 'Save', find)}{/if}
               {#if find.status === 'hidden'}{@render press('unhide', 'Unhide', find)}{:else}{@render press('hide', 'Hide', find)}{/if}
             </div>

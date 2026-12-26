@@ -22,7 +22,7 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply here' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell here now.' : ''}</p>
+  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply here' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell here now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
@@ -94,7 +94,7 @@
     <ul class="stack">
       {#each data.answered as post (post.id)}
         <li class="actions">
-          <span>{ACTION_NAMES[post.type]} on <a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>{post.client ? ` for ${post.client}` : ''}, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
+          <span>{ACTION_NAMES[post.type]} on {#if post.url !== null}<a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>{:else}{nameOf(post)} (a locked find){/if}{post.client ? ` for ${post.client}` : ''}, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
           {#if post.final}
             <span class="muted">In a final report</span>
           {:else}

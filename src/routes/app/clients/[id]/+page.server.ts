@@ -1,7 +1,7 @@
 import { hourText } from '#lib/server/alerts/schedule.js';
 import { clientWorkspace, standingsOf } from '#lib/server/client-actions.js';
 import { clientsOf, daysOf } from '#lib/server/clients.js';
-import { locksOf } from '#lib/server/communities.js';
+import { guarded, locksOf } from '#lib/server/communities.js';
 import { webDatabase } from '#lib/server/db/web.js';
 import { httpError } from '#lib/server/http-error.js';
 import { ordinaryTasks } from '#lib/server/ordinary.js';
@@ -19,8 +19,10 @@ export const load: PageServerLoad = async event => {
   const { id, name, tasksPerDay, hour, timeZone, nextAt, notify } = client;
   const { wait, reachable, standingOf } = await standingsOf(event, workspace);
   const days = await daysOf(db, log, id);
-  // One its user hid, or marked won or lost, needs no reply any more.
+  // One its user hid, or marked won or lost, needs no reply any more, so nothing goes first for it. Its link stays locked all the same, or marking a find lost would open it.
   const open = days.flatMap(({ tasks }) => tasks.filter(({ status }) => status === 'new' || status === 'opened').map(task => task.id));
   const locks = await locksOf(db, log, workspace.id, open);
-  return { client: { id, name, tasksPerDay, at: hourText({ hour, timeZone }), timeZone, nextAt, notify, ...standingOf(id) }, wait, reachable, days: days.map(({ tasks, ...day }) => ({ ...day, tasks: tasks.map(task => ({ ...task, lockedIn: locks.get(task.id)?.name ?? null })) })), first: await ordinaryTasks(db, log, workspace.id, locks.values()), months: await monthsOf(db, log, id), now: new Date() };
+  const shown = [];
+  for (const { tasks, ...day } of days) shown.push({ ...day, tasks: await guarded(db, log, workspace.id, tasks) });
+  return { client: { id, name, tasksPerDay, at: hourText({ hour, timeZone }), timeZone, nextAt, notify, ...standingOf(id) }, wait, reachable, days: shown, first: await ordinaryTasks(db, log, workspace.id, locks.values()), months: await monthsOf(db, log, id), now: new Date() };
 };
