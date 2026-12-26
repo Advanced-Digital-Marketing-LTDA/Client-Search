@@ -150,9 +150,4 @@ describe('findLink', () => {
     const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
     expect(new Set(hashes).size).toBe(hashes.length);
   });
-
-  it('keeps the key an English query had before searches had a language, so those saved then go on where they were', () => {
-    const plan = queryPlan({ language: 'en', exclusions: ['for hire'] }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
-    expect(queryHash(plan, null)).toBe(createHash('sha256').update('[null,"perplexity","need a pool builder",["for hire"],["reddit"],"1h"]').digest('hex'));
-  });
 });

@@ -38,7 +38,7 @@ A search saved before there was a choice sells a service. Once a find's search i
 
 ## Language
 
-A post that is not in the search's language (`searches.language`) scores under 10, whatever it asks for. Phrases and exclusions are drafted in that language, whatever language the offer is written in; pain points stay in the offer's. A reply idea is written in the language of the post's title, or in the search's when there is none. Summaries are in English.
+A post that is not in the search's language (`searches.language`) scores under 10, whatever it asks for. Phrases and exclusions are drafted in that language, whatever language the offer is written in; pain points stay in the offer's. A reply idea is written in the language of the post's title, or in the search's when there is none, or in the workspace's once that search is deleted. Summaries are in English. A post is scored once for a workspace, by the first search that brings it, so changing a search's language does not score again what it already found.
 
 ## Budgets
 

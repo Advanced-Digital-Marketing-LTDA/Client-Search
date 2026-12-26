@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lte, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, type SQL, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { claudeClient, ClaudeDeclined, ClaudeTooSlow, ClaudeUnusable, type Claude } from './ai/claude.js';
@@ -7,7 +7,8 @@ import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
 import { businessOf, type Business } from './business.js';
 import type { Database, Queryable } from './db/client.js';
-import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds } from './db/schema.js';
+import type { Language } from '../search/languages.js';
+import { creditEntries, finds, findScores, replyIdeas, searches, workspaceFinds, workspaces } from './db/schema.js';
 import { resolveProviderKey, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
 import { holdCredits, lockCredits, releaseHeld, REPLY_HOLD } from './billing/credits.js';
@@ -150,8 +151,9 @@ const replyOf = ({ workspaceId, findId }: Ask) => and(eq(replyIdeas.workspaceId,
 /** What a reply to the find is written from, or null when the workspace has no such find. */
 async function findAsked(db: Queryable, ask: Ask) {
   const [find] = await db
-    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer, charges: searches.charges, language: searches.language })
+    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer, charges: searches.charges, language: sql<Language>`coalesce(${searches.language}, ${workspaces.searchLanguage})` })
     .from(findScores)
+    .innerJoin(workspaces, eq(workspaces.id, findScores.workspaceId))
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
     .innerJoin(finds, eq(finds.id, findScores.findId))
     .leftJoin(searches, eq(searches.id, workspaceFinds.searchId))

@@ -459,6 +459,7 @@ describe('replyIdea', () => {
 
   it('goes with its workspace’s find, and the charge stays', async () => {
     const { workspaceId, findId, searchId } = await scoredFind();
+    await db.update(workspaces).set({ searchLanguage: 'pt' }).where(eq(workspaces.id, workspaceId));
     // With its search deleted, the find has no offer to write from.
     await db.delete(searches).where(eq(searches.id, searchId));
     answerReply();
@@ -467,6 +468,8 @@ describe('replyIdea', () => {
     expect(asked.context).toEqual({ offer: null, business: null });
     // What it sold went with it.
     expect(asked.system).toContain('someone who sells services or products');
+    // So did its language, which leaves the one its workspace searches in.
+    expect(asked.system).toContain('in the language of the title, or in Portuguese when there is none');
     await db.delete(workspaceFinds).where(eq(workspaceFinds.workspaceId, workspaceId));
     expect(await ideaOf(workspaceId, findId)).toBeUndefined();
     expect(await creditBalance(db, workspaceId)).toBe(4);

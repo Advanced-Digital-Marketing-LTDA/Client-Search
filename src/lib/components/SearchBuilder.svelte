@@ -158,7 +158,7 @@
     </div>
     {@render errorOf('charges')}
     <label>Smallest budgets you take, one on each line (optional) <textarea name="minBudgets" rows="3" bind:value={minBudgets} aria-invalid={errors.minBudgets ? 'true' : undefined} aria-describedby={describedBy('minBudgets', 'minBudgets-hint')}></textarea></label>
-    <p class="muted" id="minBudgets-hint">{charges === 'free_build' ? 'Set one for your plan, such as $100 per month, and one for one-off work, such as $1,000 per project.' : 'Use any unit, such as $50 per design, $100 per month or $1,000 per project.'} Write $ for US dollars, R$ for reais or € for euros. A find that pays less for the same unit is left out of your list and alerts. A new unit or currency counts for finds from then on.</p>
+    <p class="muted" id="minBudgets-hint">{charges === 'free_build' ? 'Set one for your plan, such as $100 per month, and one for one-off work, such as $1,000 per project.' : 'Use any unit, such as $50 per design, $100 per month or $1,000 per project.'} Write $ for US dollars, R$ for reais or € for euros; an amount with no sign is in US dollars. A find that pays less for the same unit is left out of your list and alerts. A new unit or currency counts for finds from then on.</p>
     {@render errorOf('minBudgets')}
   </fieldset>
 

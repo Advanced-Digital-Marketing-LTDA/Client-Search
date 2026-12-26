@@ -100,7 +100,8 @@ describe('scorePost', () => {
     const asked = claudeRequest(standIn.received().at(-1)!);
     expect(asked.context.units).toEqual([{ number: 1, unit: 'design', currency: 'Brazilian reais' }, { number: 2, unit: 'month', currency: 'euros' }]);
     expect(JSON.stringify(asked.context)).not.toContain('700');
-    expect(asked.system).toMatch(/- priced: the budget in one of the units/);
+    expect(asked.system).toMatch(/- priced: .* in the "currency" of that unit.* convert a budget in another currency/);
+    expect(asked.system).not.toContain('US dollars');
     expect(asked.output_config.format.schema.required).toContain('priced');
     expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month', budgetCurrency: 'EUR' });
   });

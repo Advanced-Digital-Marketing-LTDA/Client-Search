@@ -80,6 +80,7 @@ describe('runMigrations', () => {
       await runMigrations(migrationUrl, logger, copyWith(journal.entries.filter(({ idx }) => idx < 46), {}));
       await withClient(migrationUrl, logger, async client => {
         await client.query('insert into workspaces (id, name) values ($1, $2)', [workspace, 'Pools']);
+        await client.query("insert into queries (hash, provider, text, exclusions, sites, frequency, covered_until, next_run_at) values ($1, 'exa', 'need a pool', '{}', '{}', '1h', now(), now())", ['a'.repeat(64)]);
         const saved: [string, string | null][] = [['two', '[{"amount": 900, "unit": "project"}, {"amount": 49.5, "unit": "design"}]'], ['none', '[]'], ['old', null]];
         for (const [name, budgets] of saved) await client.query("insert into searches (workspace_id, name, phrases, exclusions, routes, look_back, frequency, min_budgets) values ($1, $2, '{need a pool}', '{}', '[]', '24h', '1h', $3)", [workspace, name, budgets]);
         for (const [id, amount, unit] of [[priced, 30, 'design'], [unpriced, null, null]]) {
@@ -96,6 +97,7 @@ describe('runMigrations', () => {
           { name: 'two', min_budgets: [{ amount: 900, unit: 'project', currency: 'USD' }, { amount: 49.5, unit: 'design', currency: 'USD' }] }
         ]);
         expect((await client.query('select budget_amount, budget_currency from find_scores order by find_id')).rows).toEqual([{ budget_amount: 30, budget_currency: 'USD' }, { budget_amount: null, budget_currency: null }]);
+        expect((await client.query('select search_language as language from workspaces union all select language from searches union all select language from queries')).rows).toEqual(Array.from({ length: 5 }, () => ({ language: 'en' })));
         await expect(client.query('update find_scores set budget_currency = null')).rejects.toMatchObject({ code: '23514', constraint: 'find_scores_priced_in' });
       });
     } finally {

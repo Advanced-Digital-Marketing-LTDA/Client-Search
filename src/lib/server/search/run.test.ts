@@ -62,6 +62,8 @@ describe('searchCommunity', () => {
     const before = standIn.received().length;
     const { finds } = await searchCommunity(contextOf(), workspaceId, 'perplexity', { key, texts: ['any tips', 'why does'] });
     expect(finds.map(find => find.url)).toEqual([url]);
+    // A community's posts are read in whatever language they are in.
+    for (const { body } of requestsTo('perplexity', before)) expect(JSON.parse(body)).not.toHaveProperty('search_language_filter');
     for (const [at, text] of ['any tips', 'why does'].entries()) expect(JSON.parse(requestsTo('perplexity', before)[at]!.body)).toMatchObject({ query: `${within}${text}`, search_domain_filter: [domain], search_recency_filter: 'week' });
   });
 
