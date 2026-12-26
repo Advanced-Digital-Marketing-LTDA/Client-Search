@@ -125,7 +125,7 @@ const INSTAGRAM_POST = /^\/(?:[^/]+\/)?(?:p|reel)\/([^/]+)/;
 /**
  * A link as finds keep it: without its fragment or tracking parameters, the rest sorted. Its hash also ignores a
  * leading `www.`, `http` or `https` and a trailing slash, so the same post found through two links is stored once.
- * An Instagram post goes by its code alone.
+ * An Instagram post goes by its code alone, and an Indeed job by its key, whichever country's site it is on.
  */
 export function findLink(link: string): { url: string; urlHash: string } {
   const url = new URL(link);
@@ -138,6 +138,8 @@ export function findLink(link: string): { url: string; urlHash: string } {
 function linkKey(url: URL): string {
   const code = siteOf(url, ['instagram']) ? INSTAGRAM_POST.exec(url.pathname)?.[1] : undefined;
   if (code !== undefined) return `instagram.com/p/${code}`;
+  const job = siteOf(url, ['indeed']) && url.searchParams.get('jk');
+  if (job) return `indeed.com/viewjob?jk=${job}`;
   const host = url.hostname.replace(/^www\./, '');
   const port = url.port ? `:${url.port}` : '';
   const path = url.pathname.replace(/\/+$/, '');

@@ -28,6 +28,7 @@ describe('communityKey', () => {
     ['https://x.com/jobs/status/1', 'x', 'x.com'],
     ['https://www.quora.com/jobs-for-pool-builders', 'forums', 'quora.com'],
     ['https://www.upwork.com/jobs/1', 'upwork', null],
+    ['https://www.indeed.com/viewjob?jk=30a49044c76c796e', 'indeed', null],
     ['https://weworkremotely.com/remote-jobs/1', 'jobBoards', null],
     ['https://mastodon.example/@ana/1', 'web', null],
     ['https://www.reddit.com/user/ana/comments/1', 'reddit', null],

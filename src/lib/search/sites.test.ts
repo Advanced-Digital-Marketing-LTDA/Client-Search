@@ -29,6 +29,8 @@ describe('siteOf', () => {
       ['https://old.reddit.com/r/forhire/comments/def/', 'reddit'],
       ['https://x.com/someone/status/1870000000000000000', 'x'],
       ['https://www.upwork.com/freelance-jobs/apply/Shopify-Developer_~0123/', 'upwork'],
+      ['https://www.indeed.com/viewjob?jk=30a49044c76c796e', 'indeed'],
+      ['https://br.indeed.com/viewjob?jk=3fb734407a09f2f3', 'indeed'],
       ['https://weworkremotely.com/remote-jobs/acme-designer', 'jobBoards'],
       ['https://remoteok.com/remote-jobs/123', 'jobBoards'],
       ['https://remotive.com/remote-jobs/design/456', 'jobBoards'],
@@ -51,6 +53,10 @@ describe('siteOf', () => {
   it('leaves out Facebook and LinkedIn pages that are not group posts or posts', () => {
     expect(siteOf(new URL('https://www.facebook.com/somepage/posts/1'), ['facebookGroups'])).toBeNull();
     expect(siteOf(new URL('https://www.linkedin.com/jobs/view/1'), ['linkedin'])).toBeNull();
+  });
+
+  it('leaves out Indeed pages that are not one job ad, such as lists of jobs and career advice', () => {
+    for (const page of ['https://www.indeed.com/q-web-designer-contract-jobs.html', 'https://es.indeed.com/jobs?q=dise%C3%B1ador', 'https://www.indeed.com/cmp/Acme', 'https://www.indeed.com/career-advice/finding-a-job/web-designer']) expect([page, siteOf(new URL(page), ['indeed'])]).toEqual([page, null]);
   });
 
   it('names the platform a link is on when it or the open web is picked, the open web for a link on none, and null otherwise', () => {

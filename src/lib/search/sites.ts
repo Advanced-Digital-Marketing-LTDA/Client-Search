@@ -27,6 +27,7 @@ export const SITES = {
   reddit: { name: 'Reddit', group: 'social', filters: [domain('reddit.com')] },
   x: { name: 'X', group: 'social', filters: [domain('x.com')] },
   upwork: { name: 'Upwork', group: 'jobs', filters: [domain('upwork.com')] },
+  indeed: { name: 'Indeed', group: 'jobs', filters: [under('indeed.com', '/viewjob')] },
   jobBoards: {
     name: 'Job and gig boards',
     group: 'jobs',
