@@ -96,9 +96,21 @@ describe('scrub', () => {
     expect(scrub('password=token=abc next')).toBe(`password=${REDACTED} next`);
     expect(scrub('token=&next=/app')).toBe('token=&next=/app');
     expect(scrub('PUSH_PRIVATE_KEY: must be 32 bytes')).toBe('PUSH_PRIVATE_KEY: must be 32 bytes');
+    // One that starts with a quote, escaped or not, runs to the closing one instead, as the tests below check.
+    const unquoted = fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/).filter(secret => !secret.startsWith('\\"'));
     await fc.assert(
-      fc.property(fc.constantFrom(...secretKeys), fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/), (key, secret) => {
+      fc.property(fc.constantFrom(...secretKeys), unquoted, (key, secret) => {
         expect(scrub(`a ${key}=${secret} z`)).toBe(`a ${key}=${REDACTED} z`);
+      })
+    );
+  });
+
+  it('masks a value that starts with an escaped quote up to the closing one, or to the end of a text cut off before it', async () => {
+    const quoted = fc.string({ unit: fc.constantFrom('\\', '"', "'", ' ', '&', '=', '\n', 'a', 'é') }).filter(secret => !secret.includes('\\"'));
+    await fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), quoted, (key, secret) => {
+        expect(scrub(`a ${key}=\\"${secret}\\" z`)).toBe(`a ${key}=${REDACTED} z`);
+        expect(scrub(`a ${key}=\\"${secret} z`)).toBe(`a ${key}=${REDACTED}`);
       })
     );
   });

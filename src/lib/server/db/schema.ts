@@ -733,8 +733,8 @@ export const searches = pgTable(
     audience: text('audience'),
     /** The problems the offer solves for them, in the user's words. Null for a search saved before searches had them. */
     painPoints: text('pain_points').array(),
-    /** How its user charges, which its finds are scored, its phrases drafted and its reply ideas written by. Null for a search saved before there was a choice. */
-    charges: chargeKind('charges').default(DEFAULT_CHARGE_KIND),
+    /** How its user charges, which its finds are scored, its phrases drafted and its reply ideas written by. */
+    charges: chargeKind('charges').notNull().default(DEFAULT_CHARGE_KIND),
     /** The smallest budgets its user takes, each in a unit of their own: a find under the one for its unit is left out. Null for a search saved before searches had them. */
     minBudgets: jsonb('min_budgets').$type<Minimum[]>(),
     phrases: text('phrases').array().notNull(),

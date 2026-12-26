@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Minimum, PricedBudget } from '../../search/budgets.js';
-import { DEFAULT_CHARGE_KIND, type ChargeKind, type OfferKind } from '../../search/offers.js';
+import type { ChargeKind, OfferKind } from '../../search/offers.js';
 import type { Business } from '../business.js';
 import { sharedBusiness } from './business.js';
 import { askClaude, type Claude, type Shareable } from './claude.js';
@@ -45,8 +45,7 @@ export type RatedExample = z.infer<typeof ratedExample>;
 /** What a search is after: the offer it is for, the business that makes it, its buyer phrases and its rated examples. */
 export interface ScoringBrief {
   sells: OfferKind;
-  /** Null for a search saved before searches said how their user charges. */
-  charges: ChargeKind | null;
+  charges: ChargeKind;
   /** The smallest budgets its user takes. Null for a search saved before searches had them. */
   minBudgets: readonly Minimum[] | null;
   /** Null for a search saved without one. */
@@ -135,7 +134,7 @@ export function sharedBrief({ sells, charges, minBudgets, offer, audience, painP
   const units = (minBudgets ?? []).map(({ unit }) => unit);
   return {
     sells,
-    charges: charges ?? DEFAULT_CHARGE_KIND,
+    charges,
     units,
     context: {
       offer: offer === null ? null : forClaude(offer),
@@ -161,5 +160,8 @@ export async function scorePost(claude: Claude, logger: Logger, signal: AbortSig
     input: { title: titleOf(post.title), text: forClaude(post.snippet) }
   };
   const { priced, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
-  return { ...answer, intent: answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS[sells]) : answer.intent, budgetAmount: priced?.amount ?? null, budgetUnit: priced === null ? null : units[priced.unit - 1]! };
+  const intent = answer.budget === null ? Math.max(0, answer.intent - NO_BUDGET_POINTS[sells]) : answer.intent;
+  // A find whose budget is in none of the units is never left out for it, so the log tells it from one that pays enough. The unit is its number, as its name is the user's own words.
+  logger.debug({ given: answer.intent, intent, budget: answer.budget !== null, unit: priced?.unit ?? null }, 'Post scored');
+  return { ...answer, intent, budgetAmount: priced?.amount ?? null, budgetUnit: priced === null ? null : units[priced.unit - 1]! };
 }

@@ -203,13 +203,14 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
     return;
   }
   const { claude, brief } = scorers.get(workspaceId)!;
+  const postLogger = logger.child({ workspaceId, searchId, site: find.site, urlHash: find.urlHash });
   try {
-    find.scores.push({ recipient, score: await scorePost(claude, logger, signal, brief, { title: find.title, snippet }) });
+    find.scores.push({ recipient, score: await scorePost(claude, postLogger, signal, brief, { title: find.title, snippet }) });
     counts.scored += 1;
   } catch (err) {
     if (err instanceof ClaudeDeclined) {
       counts.declined += 1;
-      logger.warn({ workspaceId, searchId, site: find.site, urlHash: find.urlHash, err }, 'Find left out: Claude could not score it');
+      postLogger.warn({ err }, 'Find left out: Claude could not score it');
       return;
     }
     const fault = recipient.ownClaudeKey ? keyFault(err) : null;
