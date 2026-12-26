@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ConfigError, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
+import { ConfigError, loadBrowserEnv, loadMigrationEnv, loadRetentionEnv, loadSetupEnv, loadWebEnv, loadWorkerEnv, logLevelOf, parseEnv, senderAddress, smtpAllowsPlainText, sourceCommitOf } from './env.js';
 import type { GroupReport } from './settings.js';
 import { TEST_CERTIFICATE } from './testing/android.js';
 
@@ -20,7 +20,8 @@ const db = {
   PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY.toString('base64'),
   PUSH_PRIVATE_KEY: PUSH_KEY.toString('base64'),
   STRIPE_SECRET_KEY: 'sk_live_a1',
-  STRIPE_WEBHOOK_SECRET: 'whsec_a1'
+  STRIPE_WEBHOOK_SECRET: 'whsec_a1',
+  BROWSER_SOCKETS: '/run/clientsearch'
 };
 /** What changes on a self-hosted server. */
 const selfHosted = { DEPLOYMENT_MODE: 'self-hosted', STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined };
@@ -407,10 +408,18 @@ describe('database URLs', () => {
   });
 });
 
+describe('loadBrowserEnv', () => {
+  it('reads only where to meet the worker, and refuses a folder that is not a full path', () => {
+    expect(loadBrowserEnv({ ...db, LOG_LEVEL: 'warn' })).toEqual({ LOG_LEVEL: 'warn', BROWSER_SOCKETS: '/run/clientsearch' });
+    for (const load of [loadBrowserEnv, loadWorkerEnv]) expect(() => load({ ...db, ORIGIN: 'http://localhost:3000', BROWSER_SOCKETS: 'sockets' })).toThrow('Invalid environment: BROWSER_SOCKETS: must be the full path of a folder, such as /run/clientsearch');
+    expect(() => loadBrowserEnv({})).toThrow(/^Invalid environment: BROWSER_SOCKETS: /);
+  });
+});
+
 describe('loadWorkerEnv', () => {
   const mail = { ORIGIN: 'https://app.clientsearch.example', SMTP_URL: db.SMTP_URL, EMAIL_FROM: db.EMAIL_FROM };
-  const providers = { ...mail, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
-  const parsedProviders = { ...mail, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY, optional: expect.any(Array) };
+  const providers = { ...mail, BROWSER_SOCKETS: db.BROWSER_SOCKETS, PUSH_PRIVATE_KEY: db.PUSH_PRIVATE_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: db.PROVIDER_KEY_ENCRYPTION_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY };
+  const parsedProviders = { ...mail, BROWSER_SOCKETS: db.BROWSER_SOCKETS, PUSH_PRIVATE_KEY: PUSH_KEY, DEPLOYMENT_MODE: 'hosted', PROVIDER_KEY_ENCRYPTION_KEY: PROVIDER_KEY, STRIPE_SECRET_KEY: db.STRIPE_SECRET_KEY, optional: expect.any(Array) };
 
   it('reads the database, log level, health check address, mail and provider settings, listening where the image says by default', () => {
     expect(loadWorkerEnv({ DATABASE_URL: LOCAL_DB, TOTP_ENCRYPTION_KEY: db.TOTP_ENCRYPTION_KEY, ...providers })).toEqual({ DATABASE_URL: LOCAL_DB, LOG_LEVEL: 'debug', HOST: '0.0.0.0', PORT: 3000, ...parsedProviders });
@@ -425,7 +434,7 @@ describe('loadWorkerEnv', () => {
       /^Invalid environment: DATABASE_URL: .*; LOG_LEVEL: .*; HOST: must name the address to listen on, such as 0\.0\.0\.0; PORT: /
     );
     for (const port of ['0', '3000.5', 'http']) expect(() => loadWorkerEnv({ DATABASE_URL: LOCAL_DB, PORT: port, ...providers })).toThrow(/^Invalid environment: PORT: /);
-    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; ORIGIN: .*; SMTP_URL: .*; EMAIL_FROM: .*; PUSH_PRIVATE_KEY: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
+    expect(() => loadWorkerEnv({})).toThrow(/^Invalid environment: DATABASE_URL: .*; ORIGIN: .*; SMTP_URL: .*; EMAIL_FROM: .*; PUSH_PRIVATE_KEY: .*; BROWSER_SOCKETS: .*; DEPLOYMENT_MODE: must be hosted or self-hosted; PROVIDER_KEY_ENCRYPTION_KEY: /);
   });
 
   it('checks the app keys as the web server does', () => {

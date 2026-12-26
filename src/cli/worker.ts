@@ -1,3 +1,5 @@
+import { openOutlet, PUBLIC_WEB } from '#lib/server/browser/outlet.js';
+import { serveUntil, socketsIn } from '#lib/server/browser/sockets.js';
 import { CLAUDE_ENDPOINT } from '#lib/server/ai/claude.js';
 import { runCommand } from '#lib/server/cli.js';
 import { pushKeys } from '#lib/server/alerts/push.js';
@@ -30,12 +32,13 @@ await runCommand(logger, 'worker', () => {
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
   const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` }, telegram: { endpoint: TELEGRAM_API, keys: runner.keys } };
   const stripe = env.STRIPE_SECRET_KEY === undefined ? null : stripeAt(STRIPE_API, env.STRIPE_SECRET_KEY);
+  const sockets = socketsIn(env.BROWSER_SOCKETS);
   const clock = () => new Date();
   return runWorkerProcess(
     env,
     logger,
     stop.signal,
-    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
+    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock), (_db, signal) => serveUntil(logger, openOutlet(logger, PUBLIC_WEB), sockets.outlet, signal)] },
     clock
   );
 });
