@@ -30,13 +30,9 @@
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Get posts to answer</h2>
     <p class="muted">ClientSearch gives you up to {data.most} random posts of the last 7 days here to choose from. Claude leaves out ads, jobs and people who want to hire.{data.credits > 0 ? ` Each time takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have done this here, ClientSearch also does it by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
-    {#if data.waiting < data.most}
-      <form method="POST" action="?/refresh" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
-        <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get random posts'}</button>
-      </form>
-    {:else}
-      <p>You have {data.waiting.toLocaleString('en')} to choose from below. Mark one done or take one off your list to get more.</p>
-    {/if}
+    <form method="POST" action="?/refresh" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
+      <button class="primary" disabled={busy}>{looking ? 'Getting posts…' : 'Get random posts'}</button>
+    </form>
     {#if community.refreshedAt}<p class="muted">Last looked {ago(community.refreshedAt, data.now)}.</p>{/if}
   </section>
 

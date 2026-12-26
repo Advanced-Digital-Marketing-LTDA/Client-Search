@@ -13,7 +13,7 @@ import type { Queryable } from '#lib/server/db/client.js';
 import { whileHeld } from '#lib/server/testing/locks.js';
 import { newWorkspaceFind } from '#lib/server/testing/finds.js';
 import { LIMITS } from '#lib/server/limits.js';
-import { LOOK_CALLS, POSTS_TO_CHOOSE } from '#lib/server/ordinary.js';
+import { LOOK_CALLS } from '#lib/server/ordinary.js';
 import { CREDITS } from '#lib/server/runner/plan.js';
 import { claudeAnswer, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
@@ -228,7 +228,7 @@ describe('the ordinary posts of a community', () => {
 
   it('are looked for with nothing to type, answered by hand and counted', async () => {
     const { user, workspaceId, id } = await newCommunity();
-    expect(await pageOf({ user, id })).toMatchObject({ toAnswer: [], waiting: 0, answered: [], credits: LOOK, most: POSTS_TO_CHOOSE });
+    expect(await pageOf({ user, id })).toMatchObject({ toAnswer: [], waiting: 0, answered: [], credits: LOOK, most: 18 });
     found('a', 'b', 'c');
     picked(1, 2, 3);
     expect(await look({ user, id })).toEqual({ data: { added: 3 } });
@@ -305,11 +305,9 @@ describe('the ordinary posts of a community', () => {
     found('a');
     outside.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });
     expect(await look({ user, id })).toEqual(refused({ status: 503, message: 'Claude is busy or down. Try again in a minute. No credits were taken.' }));
-    for (let at = 0; at < POSTS_TO_CHOOSE; at += 1) await addPost(db(), { workspaceId, communityId: id }, `${at}`);
-    expect(await look({ user, id })).toEqual(refused({ status: 409, message: 'You have 18 posts or more to choose from already. Mark one done or take one off your list first.' }));
     expect(await creditBalance(db(), workspaceId)).toBe(LOOK);
     await db().update(communities).set({ refreshingAt: new Date() }).where(eq(communities.id, id));
-    expect(await look({ user, id })).toEqual(refused({ status: 409, message: 'A search for posts here is still running. Reload the page in a minute.' }));
+    expect(await look({ user, id })).toEqual(refused({ status: 409, message: 'A search for posts here is still running. Reload the page in a few minutes.' }));
     const poor = await newCommunity(0);
     expect(await look(poor)).toEqual(refused({ status: 409, message: 'You have too few credits left for this search.' }));
     // On the lifetime plan the keys are the user's own, and none is saved.

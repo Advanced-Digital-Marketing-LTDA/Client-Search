@@ -23,7 +23,7 @@
   <BrokenForm error={broken} />
   <section class="card stack" aria-labelledby="stealth-title">
     <h2 id="stealth-title">Stealth mode is {data.stealth ? 'on' : 'off'}</h2>
-    <p>With stealth mode on, a find from one of these communities stays locked, without the link to its post or a reply idea, until you have done its number of ordinary interactions since your last sales reply there. Each subreddit has a count of its own. On any other platform, what you do anywhere counts for all of it. You do them by hand, from your own account. When a client’s daily sales tasks are locked, ClientSearch looks for posts to answer in each community where you have looked before, with one search a day at most, which takes credits when your other searches do.</p>
+    <p>With stealth mode on, a find from one of these communities stays locked, without the link to its post or a reply idea, until you have done its number of ordinary interactions since your last sales reply there. Each subreddit has a count of its own. On any other platform, what you do anywhere counts for all of it. You do them by hand, from your own account. When a client’s daily sales tasks are locked, ClientSearch looks for posts to answer in each community where you have looked before, once a day at most, which takes credits when your searches do.</p>
     <form method="POST" action={data.stealth ? '?/off' : '?/on'} {@attach submitting(on => (busy = on), error => (broken = error))}>
       <button class={data.stealth ? undefined : 'primary'} disabled={busy}>Turn stealth mode {data.stealth ? 'off' : 'on'}</button>
     </form>

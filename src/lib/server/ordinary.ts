@@ -29,7 +29,7 @@ import { OPENERS, sample } from './talk.js';
 export const POSTS_REASON = 'ordinary posts';
 /** How many calls a search for ordinary posts makes, each for another way people start to talk, so enough posts come back to pick from. */
 export const LOOK_CALLS = 3;
-/** How many ordinary posts a user has to choose from in a community: a search adds no more than are missing. */
+/** How many ordinary posts a search gives its user to choose from, at most. */
 export const POSTS_TO_CHOOSE = 18;
 /** How long after it started a search for ordinary posts was lost with its server. It is past any answer of the search service and of Claude. */
 export const REFRESH_LOST_MS = 2 * (LOOK_CALLS * CALL_TIMEOUT_MS + ASSISTANT_TIMEOUT_MS);
@@ -65,8 +65,8 @@ export interface RefreshContext extends AssistantContext {
   search: SearchEndpoints;
 }
 
-/** Why a search for ordinary posts does not begin: the community, a key or credits are not there, another one runs, or enough posts wait already, which is 'full'. */
-type NotBegun = 'missing' | 'busy' | 'full' | 'no-search-key' | 'no-claude-key' | 'no-credits';
+/** Why a search for ordinary posts does not begin: the community, a key or credits are not there, or another one runs. */
+type NotBegun = 'missing' | 'busy' | 'no-search-key' | 'no-claude-key' | 'no-credits';
 /** How many ordinary posts a search added, or why it added none: it did not begin, its community was deleted meanwhile, Claude would not pick, or it took so long that its posts were not kept, which is 'lost'. */
 export type Refreshed = { added: number } | NotBegun | 'lost' | 'declined';
 
@@ -103,7 +103,6 @@ async function begin(tx: Queryable, { logger, clock }: RefreshContext, asked: As
     await tx.update(communities).set({ refreshingAt: null }).where(eq(communities.id, communityId));
     logger.warn({ workspaceId, communityId, startedAt: community.refreshingAt }, 'A search for ordinary posts was lost with its server; its credits are given back');
   }
-  if ((await waitingOf(tx, ownPosts(workspaceId, communityId))) >= POSTS_TO_CHOOSE) return 'full';
   const chargeId = credits > 0 ? await holdCredits(tx, logger, { workspaceId, credits, reason: POSTS_HOLD }, startedAt) : null;
   if (credits > 0 && chargeId === null) return 'no-credits';
   await tx.update(communities).set({ refreshingAt: startedAt }).where(eq(communities.id, communityId));
@@ -126,11 +125,10 @@ async function newPosts(db: Queryable, { workspaceId, communityId }: Begun, foun
   return [...posts.values()];
 }
 
-/** Stores as many of the picked posts, at random, as the user still lacks to choose from, and returns how many were new. */
+/** Stores up to `POSTS_TO_CHOOSE` of the picked posts, at random, and returns how many were new. */
 async function store(tx: Queryable, { workspaceId, communityId }: Begun, picked: readonly Picked[], now: Date): Promise<number> {
-  const taken = sample(picked, POSTS_TO_CHOOSE - (await waitingOf(tx, ownPosts(workspaceId, communityId))));
-  if (taken.length === 0) return 0;
-  const rows = taken.map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
+  if (picked.length === 0) return 0;
+  const rows = sample(picked, POSTS_TO_CHOOSE).map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
   return (await tx.insert(communityPosts).values(rows).onConflictDoNothing().returning({ id: communityPosts.id })).length;
 }
 
@@ -210,8 +208,8 @@ async function searchAndPick(context: RefreshContext, { begun, service, claude }
 }
 
 /**
- * Looks for the last week's posts in a workspace's community, by random ways to start ordinary talk, and adds some of the
- * ones Claude says can be answered without selling, until its user has `POSTS_TO_CHOOSE`. On the app's keys it takes its service's credits for `LOOK_CALLS` calls: they are held in the
+ * Looks for the last week's posts in a workspace's community, by random ways to start ordinary talk, and adds up to
+ * `POSTS_TO_CHOOSE` of the ones Claude says can be answered without selling, at random. On the app's keys it takes its service's credits for `LOOK_CALLS` calls: they are held in the
  * transaction that records it, before anything is called, and given back when the search or Claude fails. Throws, after
  * logging, a SearchStopped when the search service fails, and as `askClaude` does when Claude is busy, down or turns down the key.
  */
@@ -259,7 +257,7 @@ export async function findTaskPosts(context: RefreshContext, payload: unknown): 
   const { db, logger, clock } = context;
   const { workspaceId, communityId, needed } = taskPosts.parse(payload);
   const [community] = await db.select({ key: communities.key, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
-  const waiting = community ? await waitingOf(db, onPlatform(db, { workspaceId, platform: platformOf(community.key).key })) : 0;
+  const waiting = community ? ((await postsToAnswer(db, onPlatform(db, { workspaceId, platform: platformOf(community.key).key }), 1))[0]?.waiting ?? 0) : 0;
   const refreshedAt = community?.refreshedAt ?? null;
   const recent = lookedLately(refreshedAt, clock());
   const enough = recent || waiting >= needed;
@@ -313,9 +311,6 @@ const postsToAnswer = (db: Queryable, these: SQL | undefined, most: number) =>
     .where(waits(db, these))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
     .limit(most);
-
-/** How many of a workspace's ordinary posts are to answer. */
-const waitingOf = async (db: Queryable, these: SQL | undefined) => (await postsToAnswer(db, these, 1))[0]?.waiting ?? 0;
 
 /** What is left to do before the next sales reply on each platform these locks are on, with the posts to answer for it, the communities those are in, and, when they are too few, the other communities of the locks, where more can be looked for. */
 export async function ordinaryTasks(db: Queryable, logger: Logger, workspaceId: string, locks: Iterable<Place>) {

@@ -44,9 +44,7 @@ function notLooked(why: Extract<Refreshed, string>, workspace: OwnedWorkspace) {
     case 'missing':
       return formError(404, 'That community is not there any more.');
     case 'busy':
-      return formError(409, 'A search for posts here is still running. Reload the page in a minute.');
-    case 'full':
-      return formError(409, `You have ${POSTS_TO_CHOOSE} posts or more to choose from already. Mark one done or take one off your list first.`);
+      return formError(409, 'A search for posts here is still running. Reload the page in a few minutes.');
     case 'no-search-key':
       return formError(409, noService(workspace));
     case 'no-claude-key':

@@ -121,32 +121,31 @@ describe('refreshPosts', () => {
     expect(await usageOf(workspaceId)).toEqual([{ day: '2985-12-22', provider: 'perplexity', calls: 3 * LOOK_CALLS, credits: 3 * LOOK }]);
   });
 
-  it('adds a random choice of the picked posts, no more than the user lacks to choose from, and none once they have enough', async () => {
-    const ids = Array.from({ length: POSTS_TO_CHOOSE + 6 }, (_, at) => `p${at}`);
-    const all = ids.map((_, at) => at + 1);
-    const chosen = async (waiting: number) => {
-      const own = await newCommunity(1);
-      for (let at = 0; at < waiting; at += 1) await addPost(db, own, `had${at}`);
+  it('adds a random choice of what Claude picks from all it found, each time, however many posts wait already', async () => {
+    const ids = Array.from({ length: 24 }, (_, at) => `p${at}`);
+    const own = await newCommunity(4);
+    const chosen = async (picks: number[]) => {
+      const had = await titles(own);
       outside.answer(PERPLEXITY, found(...ids));
-      outside.answer(MESSAGES_PATH, pick(...all));
-      expect(await refresh(contextOf(), own)).toEqual({ added: POSTS_TO_CHOOSE - waiting });
-      return { own, posts: (await titles(own)).filter(title => title?.startsWith('Post')).sort() };
+      outside.answer(MESSAGES_PATH, pick(...picks));
+      const { added } = (await refresh(contextOf(), own)) as { added: number };
+      expect(claudeRequest(outside.received().at(-1)!)).toMatchObject({ input: { posts: { length: ids.length - had.length } } });
+      const now = await titles(own);
+      expect(now).toHaveLength(had.length + added);
+      return now;
     };
-    const [{ own, posts }, other] = [await chosen(0), await chosen(0)];
-    expect(posts).not.toEqual(other.posts);
-    expect((await chosen(POSTS_TO_CHOOSE - 1)).posts).toHaveLength(1);
+    const first = await chosen(ids.map((_, at) => at + 1));
+    expect(first).toHaveLength(POSTS_TO_CHOOSE);
+    expect([...first].sort()).not.toEqual(ids.slice(0, POSTS_TO_CHOOSE).map(id => `Post ${id}`).sort());
+    // Claude's picks are cut, not what it is asked about: its last ones count too.
+    expect(await chosen([5, 6])).toHaveLength(POSTS_TO_CHOOSE + 2);
+  });
 
-    await db.insert(creditEntries).values({ workspaceId: own.workspaceId, amount: LOOK, reason: 'test grant' });
+  it('looks for other talk each time', async () => {
+    const own = await newCommunity(12);
     const before = outside.received().length;
-    expect(await refresh(contextOf(), own)).toBe('full');
-    expect(outside.received()).toHaveLength(before);
-    expect(await looksLeft(own.workspaceId)).toBe(1);
-    expect(await rowOf(own.communityId)).toMatchObject({ refreshingAt: null });
-    const [first] = (await postsOf(db, quiet(), own.workspaceId, own.communityId)).toAnswer;
-    await dismissPost({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: first!.id });
-    outside.answer(PERPLEXITY, found(...ids));
-    outside.answer(MESSAGES_PATH, pick(1, 2, 3));
-    expect(await refresh(contextOf(), own)).toEqual({ added: 1 });
+    for (let at = 0; at < 12; at += 1) expect(await refresh(contextOf(), own)).toEqual({ added: 0 });
+    expect(new Set(outside.received().slice(before).map(({ body }) => (JSON.parse(body) as { query: string }).query)).size).toBeGreaterThan(LOOK_CALLS);
   });
 
   it('gives the credits back when the search service or Claude fails, and can be asked again at once', async () => {
