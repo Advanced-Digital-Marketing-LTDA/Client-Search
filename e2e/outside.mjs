@@ -1,4 +1,8 @@
-// Preloaded into the app under test, whose calls to Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe it sends to the suite's local stand-in, or only those to the origins in E2E_OUTSIDE_ONLY, which the worker has.
+import dns from 'node:dns/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { Socket } from 'node:net';
+
+// Preloaded into the app under test, whose calls to Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe it sends to the suite's local stand-in, or only those to the origins in E2E_OUTSIDE_ONLY, which the worker has. The homepages of the suite's businesses are on the stand-in too.
 const port = Number(process.env.E2E_OUTSIDE_PORT);
 if (!Number.isInteger(port) || port <= 0) throw new Error('Set E2E_OUTSIDE_PORT to the port the suite’s stand-in for the outside services listens on, for example 2526');
 const standIn = `http://127.0.0.1:${port}`;
@@ -20,4 +24,16 @@ globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   const path = only.includes(url.origin) ? outside.get(url.origin) : undefined;
   return path === undefined ? send(input, init) : send(new URL(`${path}${url.pathname}${url.search}`, standIn), init);
+};
+
+// The worker opens a homepage at the address its name leads to, which has to be a public one. Here the suite's names lead to one that is never connected to.
+const HOMEPAGES = '8.8.8.8';
+const { lookup } = dns;
+dns.lookup = (host, options) => (host.endsWith('.homepages.example') ? Promise.resolve([{ address: HOMEPAGES, family: 4 }]) : lookup(host, options));
+syncBuiltinESMExports();
+const { connect } = Socket.prototype;
+Socket.prototype.connect = function (...args) {
+  const options = Array.isArray(args[0]) ? args[0][0] : args[0];
+  if (options?.host === HOMEPAGES) Object.assign(options, { host: '127.0.0.1', port });
+  return connect.apply(this, args);
 };

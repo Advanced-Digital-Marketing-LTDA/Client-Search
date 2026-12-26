@@ -124,7 +124,7 @@ Checks of websites photograph homepages in a browser that runs in a container of
 | --- | --- | --- |
 | `BROWSER_SOCKETS` | Worker, browser | The folder where the two meet, over Unix sockets. Required, and the same folder for both: `/run/clientsearch` in the images, a volume they share. |
 
-Without the images, start the worker and then `npm run browser` with the same `BROWSER_SOCKETS`, such as `/tmp`, and `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when Playwright's own Chromium is not installed.
+Without the images, start the worker and then `npm run browser` with the same `BROWSER_SOCKETS`, such as `/tmp`, after `npx playwright install chromium-headless-shell`.
 
 ## Android app
 

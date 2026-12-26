@@ -12,6 +12,7 @@ npm ci --ignore-scripts
 npm run build
 npm run db:setup       # once, creates the roles and database
 npm run db:migrate
+npx playwright install chromium-headless-shell   # photographs homepages, in the tests too
 npm run check
 TEST_DATABASE_SETUP_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable npm test
 npm run dev
@@ -19,7 +20,7 @@ npm run dev
 
 Sign-in mail needs an SMTP server. For development, run any mail catcher on this machine and point `SMTP_URL` at it, such as `smtp://127.0.0.1:1025`.
 
-The end-to-end suite starts its own mail catcher and stand-in for Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe; run the built app against them with `E2E_OUTSIDE_PORT=2526`, `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, `SMTP_URL=smtp://127.0.0.1:2525`, `ORIGIN=http://localhost:4330`, `ADDRESS_HEADER=X-Forwarded-For`, `XFF_DEPTH=1` (each test sends its own address, so rate limits stay per test) and `DEPLOYMENT_MODE=self-hosted` (the suite saves provider keys), and a second app beside it in hosted mode (`HOSTED_APP_URL` in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md#tests)), and the worker with the same settings and `E2E_OUTSIDE_ONLY=https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com`, so it searches the map and Instagram on the stand-in and nothing else, then `APP_URL=http://localhost:4330 HOSTED_APP_URL=http://localhost:4333 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_OUTSIDE_PORT=2526 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> E2E_DATABASE_URL=<the app's DATABASE_URL> npm run test:e2e`.
+The end-to-end suite starts its own mail catcher and stand-in for Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe; run the built app against them with `E2E_OUTSIDE_PORT=2526`, `NODE_OPTIONS=--import=$PWD/e2e/outside.mjs`, `SMTP_URL=smtp://127.0.0.1:2525`, `ORIGIN=http://localhost:4330`, `ADDRESS_HEADER=X-Forwarded-For`, `XFF_DEPTH=1` (each test sends its own address, so rate limits stay per test) and `DEPLOYMENT_MODE=self-hosted` (the suite saves provider keys), and a second app beside it in hosted mode (`HOSTED_APP_URL` in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md#tests)), the worker with the same settings, `E2E_OUTSIDE_ONLY=https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com` and `BROWSER_SOCKETS=/tmp`, so it searches the map and Instagram on the stand-in and nothing else, and `BROWSER_SOCKETS=/tmp npm run browser`, which photographs the stand-in's homepages, then `APP_URL=http://localhost:4330 HOSTED_APP_URL=http://localhost:4333 EXPECTED_COMMIT=local E2E_SMTP_PORT=2525 E2E_OUTSIDE_PORT=2526 E2E_ADMIN_EMAIL=<one of ADMIN_EMAILS> E2E_DATABASE_URL=<the app's DATABASE_URL> npm run test:e2e`.
 
 `npm run test:mutation` runs Stryker over `src`. Tests cover functionality, properties and mutation only.
 

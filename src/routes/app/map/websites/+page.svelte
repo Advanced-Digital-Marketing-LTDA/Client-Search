@@ -175,5 +175,5 @@
   .leads h2 { font-size: 1.1rem; }
   .pictures { display: flex; flex-wrap: wrap; gap: 1rem; }
   .pictures figure { margin: 0; }
-  .pictures img { display: block; height: 16rem; max-width: 100%; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: var(--radius); }
+  .pictures img { display: block; height: 16rem; max-width: 100%; object-fit: cover; object-position: left top; border: 1px solid var(--line); border-radius: var(--radius); }
 </style>

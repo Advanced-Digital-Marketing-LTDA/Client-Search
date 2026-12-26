@@ -3,18 +3,17 @@ import { eq } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { companiesAddress, LEAD_STATUSES } from '#lib/map.js';
-import { createUser, type User } from '#lib/server/auth/users.js';
+import type { User } from '#lib/server/auth/users.js';
 import { single } from '#lib/server/db/rows.js';
-import { creditEntries, jobs, mapSearches, memberships, providerKeys, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
+import { jobs, mapSearches, memberships, providerKeys, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
 import { companyQuery } from '#lib/server/instagram/leads.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { LEADS_SHOWN } from '#lib/server/map/leads.js';
-import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { newLead, newMapSearch } from '#lib/server/testing/businesses.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
-import { captureLogs } from '#lib/server/testing/log-capture.js';
+import { askPage, newPageOwner, type PageAsk, type PageHandler } from '#lib/server/testing/pages.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
-import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
+import { startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { load as loadMap } from '../map/+page.server.js';
 import { load as loadMapSearches } from '../map/searches/+page.server.js';
 import { actions, load } from './+page.server.js';
@@ -36,16 +35,8 @@ const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not
 const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its Instagram searches.' } };
 const HANDLERS = [load, actions.mark, loadSearches, searchActions.suggest, searchActions.add, searchActions.run, searchActions.delete];
 
-async function newOwner(credits = 0) {
-  const user = await createUser(db(), captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-  const { workspaceId } = single(await db().select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)));
-  if (credits > 0) await db().insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  return { user, workspaceId };
-}
-async function ask(handler: unknown, user: User | undefined, { form, path = '/app/instagram' }: { form?: Record<string, string>; path?: string } = {}): Promise<Outcome> {
-  const event = await webEvent(app.connection, path, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(app.connection, user)), form });
-  return outcomeOf(() => (handler as (event: never) => unknown)(event as never));
-}
+const newOwner = (credits?: number) => newPageOwner(db(), credits);
+const ask = (handler: PageHandler, user: User | undefined, options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/instagram', ...options });
 const newSearch = (workspaceId: string, fields: Parameters<typeof newMapSearch>[2] = {}) => newMapSearch(db(), workspaceId, { source: 'instagram', kind: 'print shop', words: ['dtf'], country: 'us', ...fields });
 const newCompany = async (workspaceId: string, name: string, fields: Parameters<typeof newLead>[2] = {}, lead?: Parameters<typeof newLead>[3]) => (await newLead(db(), workspaceId, { source: 'instagram', name, ...fields }, lead)).id;
 type Listed = { data: { leads: { id: string; name: string }[] } };
@@ -56,13 +47,14 @@ describe('the list of companies on Instagram', () => {
     const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
     expect(await ask(load, user)).toMatchObject({ data: { leads: [], total: 0, more: false, searches: [] } });
     const search = await newSearch(workspaceId);
-    const id = await newCompany(workspaceId, 'Kong', { sourceId: `k.ong_${randomUUID().slice(0, 8)}`, city: 'Austin', phone: '+1 512', email: 'hi@kong.example' }, { searchId: search.id, createdAt: new Date('2026-01-01T00:00:00Z') });
+    const kong = `k.ong_${randomUUID().slice(0, 8)}`;
+    const id = await newCompany(workspaceId, 'Kong', { sourceId: kong, city: 'Austin', phone: '+1 512', email: 'hi@kong.example' }, { searchId: search.id, createdAt: new Date('2026-01-01T00:00:00Z') });
     await newCompany(workspaceId, 'Newer', {}, { createdAt: new Date('2026-01-02T00:00:00Z') });
     await newCompany(other.workspaceId, 'Another’s');
     await newLead(db(), workspaceId, { name: 'On the map' });
-    const { data } = (await ask(load, user)) as { data: { leads: { handle: string }[] } };
+    const { data } = (await ask(load, user)) as { data: { leads: unknown[] } };
     expect(data).toMatchObject({ total: 2, more: false, searches: [{ id: search.id, name: 'print shop in Austin, TX' }], leads: [{ name: 'Newer', search: null }, { id, name: 'Kong', city: 'Austin', phone: '+1 512', email: 'hi@kong.example', status: 'new', search: 'print shop in Austin, TX' }] });
-    expect(data.leads[1]).toMatchObject({ profileUrl: `https://www.instagram.com/${data.leads[1]!.handle}/` });
+    expect(data.leads.at(-1)).toMatchObject({ profileUrl: `https://www.instagram.com/${kong}/` });
     expect(await ask(loadMap, user)).toMatchObject({ data: { leads: [{ name: 'On the map' }], total: 1, searches: [] } });
     expect(await ask(loadMapSearches, user)).toMatchObject({ data: { searches: [] } });
   });
@@ -128,7 +120,7 @@ describe('Instagram searches', () => {
     expect(await add(user)).toEqual({ data: { began: 'print shop in Austin, TX' } });
     const { data } = (await ask(loadSearches, user)) as { data: { searches: { id: string }[] } };
     expect(data).toMatchObject({ left: 0, country: 'us', searches: [{ kind: 'print shop', place: 'Austin, TX', words: ['dtf', 'Silk screen'], running: true, outcome: null }] });
-    expect(await db().select().from(jobs).where(eq(jobs.kind, 'instagram-search'))).toContainEqual(expect.objectContaining({ payload: { searchId: data.searches[0]!.id, runId: expect.any(String) }, maxAttempts: 1 }));
+    expect(await db().select().from(jobs).where(eq(jobs.kind, 'instagram-search'))).toContainEqual(expect.objectContaining({ payload: { searchId: single(data.searches).id, runId: expect.any(String) }, maxAttempts: 1 }));
     expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'This takes up to 9 credits, more than you have left.' }, values: { kind: 'print shop', words: 'dtf\nSilk screen' } } } });
   });
 
@@ -142,11 +134,11 @@ describe('Instagram searches', () => {
   it('run again and are deleted only by their own workspace', async () => {
     const [{ user, workspaceId }, other] = [await newOwner(100), await newOwner(100)];
     const { id } = await newSearch(workspaceId, { outcome: 'done', ranAt: new Date(), most: 60 });
-    const press = (who: User, action: 'run' | 'delete') => ask(searchActions[action], who, { form: { search: id } });
-    for (const action of ['run', 'delete'] as const) expect(await press(other.user, action)).toMatchObject(wrong({ form: 'That search is not there any more.' }, 404));
-    expect(await press(user, 'run')).toEqual({ data: { began: 'print shop in Austin, TX' } });
+    const press = (who: User, action: PageHandler) => ask(action, who, { form: { search: id } });
+    for (const action of [searchActions.run, searchActions.delete]) expect(await press(other.user, action)).toMatchObject(wrong({ form: 'That search is not there any more.' }, 404));
+    expect(await press(user, searchActions.run)).toEqual({ data: { began: 'print shop in Austin, TX' } });
     expect(await ask(loadSearches, user)).toMatchObject({ data: { left: 94 } });
-    expect(await press(user, 'delete')).toEqual({ data: { deleted: true } });
+    expect(await press(user, searchActions.delete)).toEqual({ data: { deleted: true } });
     expect(await ask(loadSearches, user)).toMatchObject({ data: { left: 100, searches: [] } });
   });
 
@@ -154,7 +146,7 @@ describe('Instagram searches', () => {
     const { user, workspaceId } = await newOwner();
     outside.answer(MESSAGES_PATH, claudeAnswer({ words: ['DTF', 'silk', 'Print Shop'] }));
     expect(await suggest(user, { country: '', words: 'mine' })).toEqual({ data: { suggested: 2, values: { kind: 'print shop', place: 'Austin, TX', country: '', words: 'DTF\nsilk' } } });
-    expect(claudeRequest(outside.received().at(-1)!).context).toEqual({ kind: 'print shop', place: 'Austin, TX' });
+    expect(outside.received().slice(-1).map(request => claudeRequest(request).context)).toEqual([{ kind: 'print shop', place: 'Austin, TX' }]);
     expect(await suggest(user, { kind: '' })).toMatchObject({ failure: { status: 400, data: { errors: { kind: 'Type a kind of company, such as print shop.' }, values: { words: form.words } } } });
     expect(await db().select().from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toEqual([]);
   });

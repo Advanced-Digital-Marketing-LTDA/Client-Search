@@ -10,6 +10,6 @@
 </nav>
 
 <style>
-  nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0 0; }
+  nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
   a[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 </style>

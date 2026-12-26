@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isActionFailure, isHttpError, isRedirect, type Cookies, type RequestEvent } from '@sveltejs/kit';
-import { eq } from 'drizzle-orm';
 import { inject } from 'vitest';
 import { PUSH_SERVICES } from '../alerts/devices.js';
 import { configureApp, type Outside } from '../app.js';
@@ -13,11 +12,9 @@ import { loadWebEnv } from '../env.js';
 import { captureLogs, type CapturedLogs } from './log-capture.js';
 import { startMailCatcher, type MailCatcher } from './mail-catcher.js';
 import { localsFor } from './request-event.js';
-import { ORIGIN, uniqueEmail } from './auth.js';
+import { ORIGIN } from './auth.js';
 import { TEST_STRIPE_KEY, TEST_WEBHOOK_SECRET } from './stripe.js';
-import { createUser, type User } from '../auth/users.js';
-import { single } from '../db/rows.js';
-import { creditEntries, memberships } from '../db/schema.js';
+import type { User } from '../auth/users.js';
 import type { Connection } from '../db/client.js';
 
 export const ADMIN_EMAIL = 'admin@clientsearch.example';
@@ -180,19 +177,4 @@ export async function outcomeOf(run: () => unknown): Promise<Outcome> {
     if (isHttpError(thrown)) return { error: { status: thrown.status, message: thrown.body.message } };
     throw thrown;
   }
-}
-
-/** A user who owns a workspace of their own, with as many credits. */
-export async function newOwner({ connection: { db } }: WebApp, credits = 0): Promise<{ user: User; workspaceId: string }> {
-  const user = await createUser(db, captureLogs().logger, { email: uniqueEmail(), passwordHash: null, verified: true }, new Date());
-  const { workspaceId } = single(await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(eq(memberships.userId, user.id)));
-  if (credits > 0) await db.insert(creditEntries).values({ workspaceId, amount: credits, reason: 'test grant' });
-  return { user, workspaceId };
-}
-
-/** What a page's load, action or endpoint answers the user, or someone signed out. */
-export async function askAs({ connection }: WebApp, handler: unknown, user: User | undefined, { path, form, params = {} }: { path: string; form?: Record<string, string>; params?: Record<string, string> }): Promise<Outcome> {
-  const event = await webEvent(connection, path, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(connection, user)), form });
-  Object.assign(event, { params });
-  return outcomeOf(() => (handler as (event: never) => unknown)(event as never));
 }

@@ -9,7 +9,8 @@ import { businesses, jobs, mapSearches, memberships, providerKeys, workspaceBusi
 import { LIMITS } from '#lib/server/limits.js';
 import { LEADS_SHOWN, leadQuery } from '#lib/server/map/leads.js';
 import { newLead, newMapSearch } from '#lib/server/testing/businesses.js';
-import { askAs, newOwner as ownerIn, startWebApp, type WebApp } from '#lib/server/testing/web.js';
+import { askPage, newPageOwner, type PageAsk, type PageHandler } from '#lib/server/testing/pages.js';
+import { startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
 import { actions as searchActions, load as loadSearches } from './searches/+page.server.js';
 
@@ -23,8 +24,8 @@ const db = () => app.connection.db;
 const SIGNED_OUT = 'A guarded route ran without a session; the auth hook did not run';
 const NOT_OWNER = { error: { status: 403, message: 'Only the workspace’s owner can see and change its map searches.' } };
 
-const newOwner = (credits?: number) => ownerIn(app, credits);
-const ask = (handler: unknown, user: User | undefined, { path = '/app/map', ...options }: { form?: Record<string, string>; path?: string } = {}) => askAs(app, handler, user, { path, ...options });
+const newOwner = (credits?: number) => newPageOwner(db(), credits);
+const ask = (handler: PageHandler, user: User | undefined, options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/map', ...options });
 const newSearch = (workspaceId: string, fields?: Parameters<typeof newMapSearch>[2]) => newMapSearch(db(), workspaceId, fields);
 const newOne = async (workspaceId: string, name: string, fields: Parameters<typeof newLead>[2] = {}, lead?: Parameters<typeof newLead>[3]) => (await newLead(db(), workspaceId, { name, ...fields }, lead)).id;
 type Listed = { data: { leads: { name: string }[]; total: number; more: boolean; query: Record<string, unknown> } };
@@ -152,7 +153,7 @@ describe('map searches', () => {
     const [{ user, workspaceId }, other] = [await newOwner(10_000), await newOwner(10_000)];
     const { id } = await newSearch(workspaceId, { outcome: 'more', ranAt: new Date() });
     const { run, delete: remove } = searchActions;
-    const press = (who: User, action: unknown, search = id) => ask(action, who, { form: { search } });
+    const press = (who: User, action: PageHandler, search = id) => ask(action, who, { form: { search } });
     const gone = { failure: { status: 404, data: { errors: { form: 'That search is not there any more.' } } } };
     expect(await press(other.user, run)).toMatchObject(gone);
     expect(await press(other.user, remove)).toMatchObject(gone);

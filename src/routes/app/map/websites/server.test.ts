@@ -10,7 +10,8 @@ import { LIMITS } from '#lib/server/limits.js';
 import { websiteQuery } from '#lib/server/map/website-leads.js';
 import { JPEG } from '#lib/server/testing/browser.js';
 import { newLead, newMapSearch } from '#lib/server/testing/businesses.js';
-import { askAs, newOwner as ownerIn, startWebApp, type WebApp } from '#lib/server/testing/web.js';
+import { askPage, newPageOwner, type PageAsk, type PageHandler } from '#lib/server/testing/pages.js';
+import { startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
 import { GET } from './[website]/[view]/+server.js';
 
@@ -22,8 +23,8 @@ afterAll(() => app.close());
 
 const db = () => app.connection.db;
 const NOW = new Date();
-const newOwner = (credits?: number) => ownerIn(app, credits);
-const ask = (handler: unknown, user: User | undefined, options: { form?: Record<string, string>; path?: string; params?: Record<string, string> } = {}) => askAs(app, handler, user, { path: '/app/map/websites', ...options });
+const newOwner = (credits?: number) => newPageOwner(db(), credits);
+const ask = (handler: PageHandler, user: User | undefined, options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/map/websites', ...options });
 type Listed = { data: { leads: { name: string; check: { id: string } }[]; checks: { left: number; latest: unknown }; left: number | null } };
 const listed = async (user: User, query = '') => ((await ask(load, user, { path: `/app/map/websites${query}` })) as Listed).data;
 const namesOf = async (user: User, query = '') => (await listed(user, query)).leads.map(({ name }) => name);

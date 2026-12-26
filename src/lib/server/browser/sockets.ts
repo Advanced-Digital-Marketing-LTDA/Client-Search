@@ -38,7 +38,8 @@ export async function openDoor(logger: Logger, path: string): Promise<{ address:
     const outside = connect(path);
     // Both ends are gone after this, whichever broke off.
     pipeline(inside, outside, inside, err => {
-      if (err) logger.warn({ err, path }, 'A connection to the outlet broke off');
+      // The browser drops its connections once a photo is taken.
+      if (err) logger[err.code === 'ERR_STREAM_PREMATURE_CLOSE' ? 'debug' : 'warn']({ err, path }, 'A connection to the outlet broke off');
     });
   });
   door.listen(0, '127.0.0.1');

@@ -2,6 +2,7 @@ import { createServer, request, type RequestListener, type Server } from 'node:h
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { JPEG, newSocket } from '../testing/browser.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -125,6 +126,20 @@ describe('the sockets', () => {
     const nowhere = await openDoor(logs.logger, newSocket());
     open.push(nowhere.door);
     await expect(fetch(nowhere.address)).rejects.toThrow();
-    expect(logs.lines()).toMatchObject([{ msg: 'A connection to the outlet broke off' }]);
+    expect(logs.lines()).toMatchObject([{ level: 40, msg: 'A connection to the outlet broke off' }]);
+  });
+
+  it('take a browser that drops its connection for what it is after every photo', async () => {
+    const logs = captureLogs();
+    const behind = newSocket();
+    const waiting = createServer(() => undefined);
+    open.push(waiting);
+    await listenOn(logger, waiting, behind);
+    const { address, door } = await openDoor(logs.logger, behind);
+    open.push(door);
+    const browser = connect(Number(new URL(address).port), '127.0.0.1');
+    await once(waiting, 'connection');
+    browser.destroy();
+    await expect.poll(() => logs.lines()).toMatchObject([{ level: 20, msg: 'A connection to the outlet broke off' }]);
   });
 });

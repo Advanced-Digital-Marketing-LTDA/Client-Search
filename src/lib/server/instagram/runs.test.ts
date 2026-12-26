@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { MapOutcome } from '../../map.js';
 import { creditBalance, INSTAGRAM_HOLD } from '../billing/credits.js';
 import { single } from '../db/rows.js';
 import { businesses, creditEntries, jobs, mapSearches, providerKeys, usageDays, workspaceBusinesses, workspaces } from '../db/schema.js';
@@ -155,6 +156,12 @@ describe('a search of Instagram', () => {
 });
 
 describe('a search of Instagram that breaks off', () => {
+  const expectNothingKept = async (own: OwnSearch, outcome: MapOutcome) => {
+    expect(await searchOf(own)).toMatchObject({ outcome, added: 0, calls: 0, taken: 0, runId: null });
+    expect(await spent(own.workspaceId)).toBe(0);
+    expect(await handles(own.workspaceId)).toEqual([]);
+  };
+
   it.each([
     [402, 'key-refused'],
     [503, 'failed']
@@ -163,9 +170,7 @@ describe('a search of Instagram that breaks off', () => {
     const own = await begun(workspaceId);
     answerAsPrismCrawl(outside, asked => (wordIn(asked) === 'dtf' ? { status, body: {} } : resultsAnswer([profile(handle())])));
     await expect(run(own)).rejects.toThrow(`PrismCrawl answered ${status}`);
-    expect(await searchOf(own)).toMatchObject({ outcome, added: 0, calls: 0, taken: 0, runId: null });
-    expect(await spent(workspaceId)).toBe(0);
-    expect(await handles(workspaceId)).toEqual([]);
+    await expectNothingKept(own, outcome);
   });
 
   it.each([
@@ -178,9 +183,7 @@ describe('a search of Instagram that breaks off', () => {
     const own = await begun(workspaceId);
     outside.respond(MESSAGES_PATH, () => ({ status, body: { type: 'error', error: { type: status === 404 ? 'not_found_error' : 'x', message: 'x' } } }));
     await expect(run(own)).rejects.toThrow();
-    expect(await searchOf(own)).toMatchObject({ outcome, runId: null });
-    expect(await spent(workspaceId)).toBe(0);
-    expect(await handles(workspaceId)).toEqual([]);
+    await expectNothingKept(own, outcome);
   });
 
   it('does nothing once its search is deleted, and keeps nothing it finds after that', async () => {
@@ -221,9 +224,7 @@ describe('a search of Instagram that breaks off', () => {
       const workspaceId = await funded();
       const own = await begun(workspaceId);
       await expect(run(own, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
-      expect(await searchOf(own), `step ${step}`).toMatchObject({ outcome: 'failed', added: 0, taken: 0, runId: null });
-      expect(await spent(workspaceId)).toBe(0);
-      expect(await handles(workspaceId)).toEqual([]);
+      await expectNothingKept(own, 'failed');
     }
   });
 
