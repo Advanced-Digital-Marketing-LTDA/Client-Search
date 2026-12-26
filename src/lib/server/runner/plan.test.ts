@@ -170,6 +170,20 @@ describe('findLink', () => {
     await fc.assert(fc.property(code, form, form, (post, first, second) => { expect(linkTo(first, post)).toBe(linkTo(second, post)); }));
   });
 
+  it('stores an Indeed job once, whichever country’s site or list its link came from', async () => {
+    const key = fc.stringMatching(/^[0-9a-f]{16}$/);
+    const host = fc.constantFrom('indeed.com', 'www.indeed.com', 'br.indeed.com', 'uk.indeed.com');
+    const extra = fc.dictionary(fc.constantFrom('from', 'tk', 'viewtype', 'xkcb', 'continueUrl'), fc.string());
+    const linkTo = (site: string, job: string, more: Record<string, string>) => findLink(`https://${site}/viewjob?${new URLSearchParams({ ...more, jk: job })}`).urlHash;
+    await fc.assert(fc.property(key, host, host, extra, (job, one, other, more) => { expect(linkTo(one, job, more)).toBe(linkTo(other, job, {})); }));
+    await fc.assert(fc.property(key, key, host, extra, (one, other, site, more) => { expect(linkTo(site, one, more) === linkTo(site, other, more)).toBe(one === other); }));
+  });
+
+  it('keeps apart Indeed ads without a job’s key, and pages with one that are not Indeed ads', () => {
+    const links = ['https://www.indeed.com/viewjob?jk=30a49044c76c796e', 'https://www.indeed.com/viewjob?from=a', 'https://www.indeed.com/viewjob?jk=&from=b', 'https://www.indeed.com/viewjob?jk=&from=c', 'https://www.indeed.com/jobs?jk=30a49044c76c796e', 'https://www.indeed.com/viewjobs?jk=30a49044c76c796e', 'https://notindeed.com/viewjob?jk=30a49044c76c796e'];
+    expect(new Set(links.map(link => findLink(link).urlHash)).size).toBe(links.length);
+  });
+
   it('keeps apart posts on other paths, sites and query values', () => {
     const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
     expect(new Set(hashes).size).toBe(hashes.length);

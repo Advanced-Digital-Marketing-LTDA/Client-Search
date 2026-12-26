@@ -27,6 +27,7 @@ export const SITES = {
   reddit: { name: 'Reddit', group: 'social', filters: [domain('reddit.com')] },
   x: { name: 'X', group: 'social', filters: [domain('x.com')] },
   upwork: { name: 'Upwork', group: 'jobs', filters: [domain('upwork.com')] },
+  indeed: { name: 'Indeed', group: 'jobs', filters: [under('indeed.com', '/viewjob')] },
   jobBoards: {
     name: 'Job and gig boards',
     group: 'jobs',
@@ -56,11 +57,14 @@ export function platformName(site: string): string {
   return platform.name;
 }
 
+/** Whether a path is another one or goes on below it, so /viewjobs is not under /viewjob. */
+const isUnder = (pathname: string, path: string) => pathname === path || pathname.startsWith(path.endsWith('/') ? path : `${path}/`);
+
 /** Whether a link is on the filter's domain or one of its subdomains, under its path when it has one. */
 export function onFilter(url: URL, filter: SiteFilter): boolean {
   const host = url.hostname;
   const onDomain = host === filter.domain || host.endsWith(`.${filter.domain}`);
-  return onDomain && (filter.path === null || url.pathname.startsWith(filter.path));
+  return onDomain && (filter.path === null || isUnder(url.pathname, filter.path));
 }
 
 /** The site a link is on when that is picked, or, when the open web is, whichever site it is on, with any other link as the open web. Null when it is on none. */

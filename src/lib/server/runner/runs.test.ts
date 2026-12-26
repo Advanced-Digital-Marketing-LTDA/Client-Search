@@ -845,9 +845,9 @@ describe('shared queries', () => {
   });
 
   it.each([
-    // Perplexity takes a call for each of the ten platforms. Brave takes one for each of their 15 domains, and one for the open web, at 5 credits each.
-    { provider: 'perplexity' as const, body: { results: [] }, calls: 10, credits: 10 },
-    { provider: 'brave' as const, body: { type: 'search' }, calls: 16, credits: 80 }
+    // Perplexity takes a call for each of the eleven platforms. Brave takes one for each of their 16 domains, and one for the open web, at 5 credits each.
+    { provider: 'perplexity' as const, body: { results: [] }, calls: 11, credits: 11 },
+    { provider: 'brave' as const, body: { type: 'search' }, calls: 17, credits: 85 }
   ])('sets aside, charges and counts for a run on every platform what the builder estimated: $credits credits on $provider', async ({ provider, body, calls, credits }) => {
     const now = nextNow();
     const workspaceId = await newWorkspace();
