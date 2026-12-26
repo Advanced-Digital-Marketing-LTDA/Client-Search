@@ -181,11 +181,11 @@ describe('building a new search', () => {
     expect(row.rotates).toBe(true);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values.rotates).toBe(true);
     const listed = async () => ((await ask(loadList, user)) as { data: { searches: { rotates: boolean; estimate: { credits: number } }[] } }).data.searches;
-    const [rotating] = await listed();
+    const rotating = single(await listed());
     await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases: row.phrases.join('\n') })) });
-    const [every] = await listed();
-    expect([rotating!.rotates, every!.rotates]).toEqual([true, false]);
-    expect(every!.estimate.credits).toBe(rotating!.estimate.credits * 2);
+    const every = single(await listed());
+    expect([rotating.rotates, every.rotates]).toEqual([true, false]);
+    expect(every.estimate.credits).toBe(rotating.estimate.credits * 2);
   });
 
   it('refuses bad fields, logging their names but not what was typed, and saves nothing', async () => {

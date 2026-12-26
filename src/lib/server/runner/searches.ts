@@ -197,6 +197,30 @@ async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, st
   return query.id;
 }
 
+/** What a search's links are made from: where its queries left off before and its look-back, and the queries it asks now. */
+interface Linked {
+  before: Awaited<ReturnType<typeof leftOff>>;
+  lookBack: LookBack;
+  queryIds: string[];
+}
+
+/** Where the query of a search whose phrases rotate starts: where a first run would, due at once. Any other waits for its next time, and its links have first runs. */
+const startsAt = ({ plan, rotating }: Asked, joining: Parameters<typeof firstSince>[0], now: Date) =>
+  rotating ? { coveredUntil: firstSince(joining), nextRunAt: now } : { coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) };
+
+/** Stores a query, or finds the one that asks the same, links the searches that ask it, and returns its id. */
+async function joinQuery(tx: Queryable, [hash, asked]: readonly [string, Asked], { linked, resume, now }: { linked: ReadonlyMap<string, Linked>; resume: boolean; now: Date }): Promise<string> {
+  const joining = [...asked.searchIds].map(searchId => {
+    const { before, lookBack } = linked.get(searchId)!;
+    const replaced = before(asked.plan);
+    return { searchId, lookBack, joinedAt: now, leftOffAt: replaced?.coveredUntil ?? null, resumes: resume && replaced?.lookedBack === true };
+  });
+  const queryId = await queryIdOf(tx, hash, asked, startsAt(asked, joining[0]!, now));
+  const backfilledAt = asked.rotating || asked.plan.provider === LIVE_SOURCE ? now : null;
+  for (const { lookBack: _lookBack, ...link } of joining) await tx.insert(searchQueries).values({ ...link, queryId, backfilledAt }).onConflictDoNothing();
+  return queryId;
+}
+
 /**
  * Links each search to a query for each of its buyer phrases on each of its providers and each free source, sharing a
  * query another search on the app's keys, or any search on a free source, already runs, and unlinks the queries it no
@@ -207,23 +231,12 @@ async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, st
  */
 async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date, resume = false): Promise<number> {
   const asked = askedBy(mode, workspaceId, lifetime, saved);
-  const linked = new Map<string, { before: Awaited<ReturnType<typeof leftOff>>; lookBack: LookBack; queryIds: string[] }>();
+  const linked = new Map<string, Linked>();
   for (const { id, lookBack } of saved) linked.set(id, { before: await leftOff(tx, id), lookBack, queryIds: [] });
   // In one order, so two saves at once wait for each other rather than deadlock.
   for (const [hash, each] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const { plan, rotating, searchIds } = each;
-    const joining = [...searchIds].map(searchId => {
-      const { before, lookBack } = linked.get(searchId)!;
-      const replaced = before(plan);
-      return { searchId, lookBack, joinedAt: now, leftOffAt: replaced?.coveredUntil ?? null, resumes: resume && (replaced?.lookedBack ?? null) };
-    });
-    const starts = rotating ? { coveredUntil: firstSince(joining[0]!), nextRunAt: now } : { coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) };
-    const queryId = await queryIdOf(tx, hash, each, starts);
-    const backfilledAt = rotating || plan.provider === LIVE_SOURCE ? now : null;
-    for (const { lookBack: _lookBack, ...link } of joining) {
-      linked.get(link.searchId)!.queryIds.push(queryId);
-      await tx.insert(searchQueries).values({ ...link, queryId, backfilledAt }).onConflictDoNothing();
-    }
+    const queryId = await joinQuery(tx, [hash, each], { linked, resume, now });
+    for (const searchId of each.searchIds) linked.get(searchId)!.queryIds.push(queryId);
   }
   for (const [searchId, { queryIds }] of linked) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, queryIds)));
   return asked.size;

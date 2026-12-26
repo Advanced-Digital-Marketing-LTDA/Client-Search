@@ -300,6 +300,14 @@ interface Dispatch {
 /** What came of a run that was due: which count it adds to, or null when another dispatch took it. */
 type Dispatched = 'runs' | 'backfills' | 'skipped' | null;
 
+/** Where a query's next run starts: where its last one left off, at most 30 days back. */
+function nextSince(logger: Logger, { id, coveredUntil }: Query, now: Date): Date {
+  const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
+  if (coveredUntil >= earliest) return coveredUntil;
+  logger.warn({ queryId: id, coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
+  return earliest;
+}
+
 /** Queues a due query's run, from where its last one left off, and moves the query to its next time. */
 async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Query): Promise<Dispatched> {
   const [locked] = await tx.select({ nextRunAt: queries.nextRunAt }).from(queries).where(eq(queries.id, query.id)).for('update');
@@ -321,9 +329,7 @@ async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Q
     logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing, or asks for another phrase this time');
     return 'skipped';
   }
-  const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
-  if (query.coveredUntil < earliest) logger.warn({ queryId: query.id, coveredUntil: query.coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
-  const since = query.coveredUntil < earliest ? earliest : query.coveredUntil;
+  const since = nextSince(logger, query, now);
   if (since >= now) {
     logger.debug({ queryId: query.id, coveredUntil: query.coveredUntil }, 'Run skipped: the query has covered up to now');
     return 'skipped';
