@@ -43,6 +43,7 @@ export const PROVIDERS = {
   brave: search('Brave', 'Second index', [apiKey('BRAVE_API_KEY')]),
   tavily: search('Tavily', 'Second index', [apiKey('TAVILY_API_KEY')]),
   exa: search('Exa', 'Industry forums by path', [apiKey('EXA_API_KEY')]),
+  googlemaps: search('Google Maps', 'Map search', [apiKey('GOOGLE_MAPS_API_KEY')]),
   anthropic: search('Anthropic (Claude)', 'Scoring and reply ideas', [apiKey('ANTHROPIC_API_KEY')]),
   telegram: { name: 'Telegram', unlocks: 'Telegram alerts', fields: [{ id: 'botToken', label: 'Bot token', env: 'TELEGRAM_BOT_TOKEN' }], hostedAppOnly: true }
 } as const satisfies Record<string, Provider>;

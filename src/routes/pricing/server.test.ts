@@ -48,7 +48,7 @@ it('has the home page tell a visitor, who can sign up, from a user who is signed
 });
 
 it('names the credits each engine takes, and what each of its searches covers, as a run is charged them', async () => {
-  const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perOpenCall: number; perPost: number; callFor: string | null }[]; replyCredits: number } }).data;
+  const { engines, replyCredits, map } = ((await open()) as { data: { engines: { id: string; perCall: number; perOpenCall: number; perPost: number; callFor: string | null }[]; replyCredits: number; map: unknown } }).data;
   expect(Object.fromEntries(engines.map(({ id, perCall, perOpenCall, perPost, callFor }) => [id, [perCall, perOpenCall, perPost, callFor]]))).toEqual({
     perplexity: [1, 1, 0, 'platform'],
     brightdata: [2, 2, 0, 'site'],
@@ -62,4 +62,5 @@ it('names the credits each engine takes, and what each of its searches covers, a
     xai: [0, 0, 5, null]
   });
   expect(replyCredits).toBe(1);
+  expect(map).toEqual({ place: 5, page: 35, businesses: 20 });
 });

@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../src/lib/server/testing/claude-stand-in.js';
+import { answerAsGoogleMaps } from '../src/lib/server/testing/google-maps.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
@@ -13,6 +14,13 @@ export const DECLINED_OFFER = 'an offer it declines';
 /** The pain points the stand-in for Claude drafts for every offer. */
 export const PAIN_POINTS = ['no builder calls back', 'prices keep changing', 'the garden stays a mess'];
 
+/** The businesses the stand-in for Google Maps has in Austin, TX. */
+const BUSINESSES = [
+  { id: 'e2e-joes', fields: { displayName: { text: 'Joe’s Plumbing' }, rating: 4.5, userRatingCount: 12 } },
+  { id: 'e2e-anns', fields: { displayName: { text: 'Ann’s Plumbing' }, websiteUri: 'https://www.facebook.com/anns-plumbing', userRatingCount: 30 } },
+  { id: 'e2e-big', fields: { displayName: { text: 'Big Plumbing' }, websiteUri: 'https://big-plumbing.example/', rating: 5, userRatingCount: 900 } }
+].map((business, at) => ({ ...business, lat: 30.2 + at / 10, lng: -97.5 }));
+
 function portIn(name: string, use: string): number {
   const port = Number(process.env[name]);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`Set ${name} to ${use}`);
@@ -22,7 +30,7 @@ function portIn(name: string, use: string): number {
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Claude, which scores them and picks ordinary posts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * Google Maps, with three businesses in Austin, Claude, which scores them and picks ordinary posts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
  * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -42,6 +50,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const { posts } = input;
     return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
   });
+  answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');
   outside.respond('/telegram/start', ({ body }) => {
     telegram.press(body, 1);

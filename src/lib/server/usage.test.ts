@@ -110,6 +110,20 @@ describe('usageOf', () => {
     expect(usage.elsewhere).toEqual({ searches: 4, credits: 5 });
   });
 
+  it('counts what map searches took this month apart from engine searches, and in the credits used', async () => {
+    const { id } = await newWorkspace(db);
+    expect(await read(id)).toMatchObject({ maps: { calls: 0, credits: 0 }, credits: { total: 0 } });
+    await use(id, [
+      { day: '2026-04-30', provider: 'googlemaps', calls: 100, postsFetched: 0, credits: 100 },
+      { day: '2026-05-02', provider: 'googlemaps', calls: 3, postsFetched: 0, credits: 75 },
+      { day: '2026-05-03', provider: 'googlemaps', calls: 2, postsFetched: 0, credits: 70 },
+      { day: '2026-05-03', provider: 'exa', calls: 1, postsFetched: 0, credits: 3 }
+    ]);
+    const logs = captureLogs();
+    expect(await usageOf(db, logs.logger, id, NOW)).toMatchObject({ maps: { calls: 5, credits: 145 }, engines: [{ id: 'exa' }], elsewhere: { searches: 1, credits: 3 }, searches: { used: 1 }, credits: { total: 148, used: 3 } });
+    expect(logs.lines().filter(({ level }) => Number(level) >= 40)).toEqual([]);
+  });
+
   it('counts what an engine it no longer has took, and says so in the logs', async () => {
     const { id } = await newWorkspace(db);
     await use(id, [

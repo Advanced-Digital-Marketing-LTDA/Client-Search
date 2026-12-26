@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
@@ -13,22 +13,32 @@ const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
 /** The reason of the credits a refunded payment takes back. */
 const REFUND_REASON = 'refund';
-/** The reasons of the credits set aside for a run, for a reply idea and for a search for ordinary posts until each is done and charged. */
+/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts and for a map search until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
 export const POSTS_HOLD = 'ordinary posts hold';
+export const MAP_HOLD = 'map search hold';
+/** The holds that one charge, or none, takes the place of. */
+type SingleHold = typeof REPLY_HOLD | typeof POSTS_HOLD | typeof MAP_HOLD;
 
-/** A workspace's credits: its grants less its charges. */
-export async function creditBalance(db: Queryable, workspaceId: string): Promise<number> {
+/** A sum of credit entries, as a whole number. */
+async function sumOf(db: Queryable, workspaceId: string, which?: SQL): Promise<number> {
   // A sum without grouping always returns one row.
-  const { balance } = single(await db.select({ balance: sql<string>`coalesce(sum(${creditEntries.amount}), 0)` }).from(creditEntries).where(eq(creditEntries.workspaceId, workspaceId)));
+  const { balance } = single(await db.select({ balance: sql<string>`coalesce(sum(${creditEntries.amount}), 0)` }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), which)));
   const value = Number(balance);
   if (!Number.isSafeInteger(value)) throw new Error(`Credit balance of workspace ${workspaceId} is not a whole number: ${balance}`);
   return value;
 }
 
+/** A workspace's credits: its grants less its charges. */
+export const creditBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId);
+
+/** What automatic top-up counts as a workspace's credits. A map search holds far more than most take, so only what it took counts, once it ends. */
+export const countsForTopUp = ne(creditEntries.reason, MAP_HOLD);
+export const topUpBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId, countsForTopUp);
+
 /** Sets credits aside for the given reason and returns the hold's id, or null, after logging, when the workspace has too few. The caller has locked its credits. */
-export async function holdCredits(tx: Queryable, logger: Logger, { workspaceId, credits, reason }: { workspaceId: string; credits: number; reason: typeof REPLY_HOLD | typeof POSTS_HOLD }, now: Date): Promise<string | null> {
+export async function holdCredits(tx: Queryable, logger: Logger, { workspaceId, credits, reason }: { workspaceId: string; credits: number; reason: SingleHold }, now: Date): Promise<string | null> {
   const balance = await creditBalance(tx, workspaceId);
   if (balance < credits) {
     logger.info({ workspaceId, reason, credits, balance }, 'Credits not held: the workspace has too few');
@@ -38,7 +48,7 @@ export async function holdCredits(tx: Queryable, logger: Logger, { workspaceId, 
 }
 
 /** Gives back the credits held for the given reason that `which` picks; what was charged is no longer held. Returns their workspaces. */
-export async function releaseHeld(tx: Queryable, reason: typeof REPLY_HOLD | typeof POSTS_HOLD, which: SQL | undefined): Promise<string[]> {
+export async function releaseHeld(tx: Queryable, reason: SingleHold, which: SQL | undefined): Promise<string[]> {
   const released = await tx.delete(creditEntries).where(and(which, eq(creditEntries.reason, reason))).returning({ workspaceId: creditEntries.workspaceId });
   return released.map(({ workspaceId }) => workspaceId);
 }
@@ -51,7 +61,7 @@ export const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({
 
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
-  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD]);
+  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD]);
   const { charged, held } = single(
     await db
       .select({ charged: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where not ${isHold}), 0)`, held: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where ${isHold}), 0)` })

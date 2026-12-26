@@ -13,7 +13,7 @@ import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
 import { keySourceFor, type ProviderId } from '../providers/registry.js';
-import type { SearchEndpoints, SearchProviderId } from '../search/adapter.js';
+import type { SearchEndpoints, SearchProviderId, UsedProvider } from '../search/adapter.js';
 import type { Language } from '../../search/languages.js';
 import { siteGroups } from '../../search/sites.js';
 import { ADAPTERS, searchProvider } from '../search/run.js';
@@ -632,7 +632,7 @@ interface Used {
 const addedTo = (day: typeof usageDays | typeof searchUsageDays, { calls, postsFetched, credits }: Used) => ({ calls: sql`${day.calls} + ${calls}`, postsFetched: sql`${day.postsFetched} + ${postsFetched}`, credits: sql`${day.credits} + ${credits}` });
 
 /** Adds what a workspace searched to its usage of the day. */
-export async function countUsage(tx: Queryable, workspaceId: string, provider: SearchProviderId, used: Used, now: Date): Promise<void> {
+export async function countUsage(tx: Queryable, workspaceId: string, provider: UsedProvider, used: Used, now: Date): Promise<void> {
   await tx
     .insert(usageDays)
     .values({ workspaceId, day: isoDay(now), provider, ...used })
