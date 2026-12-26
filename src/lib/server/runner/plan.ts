@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { SearchProviderId } from '../search/adapter.js';
 import type { FreeSourceId } from '../sources/source.js';
 import { normalPhrase, sortedUnique } from '../../search/phrases.js';
-import { siteOf, type SiteId } from '../../search/sites.js';
+import { callCredits, type EstimatedProvider } from '../../search/estimate.js';
+import { siteOf, type SiteFilter, type SiteId } from '../../search/sites.js';
 import { DAY_MS, HOUR_MS } from '../search/window.js';
 
 const MINUTE_MS = 60_000;
@@ -37,34 +38,34 @@ export const LIVE_SOURCE = 'bluesky' satisfies FreeSourceId;
 export type QueryProvider = SearchProviderId | FreeSourceId;
 export const isFreeSource = (provider: QueryProvider): provider is FreeSourceId => (FREE_SOURCES as readonly string[]).includes(provider);
 
+type Credits = Pick<EstimatedProvider, 'perCall' | 'perOpenCall' | 'perPost'>;
+const eachCall = (credits: number): Credits => ({ perCall: credits, perOpenCall: credits, perPost: 0 });
+
 /** Credits a run takes, per call sent and per X post read. */
-export const CREDITS: Record<SearchProviderId, { perCall: number; perPost: number }> = {
-  perplexity: { perCall: 1, perPost: 0 },
-  brightdata: { perCall: 1, perPost: 0 },
-  dataforseo: { perCall: 1, perPost: 0 },
-  parallel: { perCall: 1, perPost: 0 },
-  brave: { perCall: 2, perPost: 0 },
-  tavily: { perCall: 2, perPost: 0 },
-  youcom: { perCall: 2, perPost: 0 },
-  gemini: { perCall: 3, perPost: 0 },
-  exa: { perCall: 3, perPost: 0 },
-  xai: { perCall: 0, perPost: 1 }
+export const CREDITS: Record<SearchProviderId, Credits> = {
+  perplexity: eachCall(1),
+  brightdata: eachCall(2),
+  brave: eachCall(5),
+  youcom: eachCall(5),
+  tavily: eachCall(8),
+  parallel: eachCall(11),
+  dataforseo: { perCall: 12, perOpenCall: 4, perPost: 0 },
+  gemini: eachCall(14),
+  exa: eachCall(14),
+  xai: { perCall: 0, perOpenCall: 0, perPost: 5 }
 };
 
+/** The site filters of each call of a run. */
+type CallGroups = readonly (readonly SiteFilter[])[];
+
 /** The credits a finished run takes. */
-export function creditsFor(provider: SearchProviderId, { calls, postsFetched }: { calls: number; postsFetched: number }): number {
-  const { perCall, perPost } = CREDITS[provider];
-  return perCall * calls + perPost * postsFetched;
-}
+export const creditsFor = (provider: SearchProviderId, { groups, postsFetched }: { groups: CallGroups; postsFetched: number }): number => callCredits(CREDITS[provider], groups) + CREDITS[provider].perPost * postsFetched;
 
 /**
- * The fewest credits a run of `calls` calls can take, which a workspace must hold before the run is made for it: every
+ * The fewest credits a run of these calls can take, which a workspace must hold before the run is made for it: every
  * call, and one X post where posts are charged, since how many a call reads is known only once it answers.
  */
-export function leastCreditsFor(provider: SearchProviderId, calls: number): number {
-  const { perCall, perPost } = CREDITS[provider];
-  return perCall * calls + perPost;
-}
+export const leastCreditsFor = (provider: SearchProviderId, groups: CallGroups): number => creditsFor(provider, { groups, postsFetched: 1 });
 
 /** The first time after `now` that a query run every `frequency` is due; every query on the same frequency shares these times. */
 export function nextSlot(now: Date, frequency: Frequency): Date {

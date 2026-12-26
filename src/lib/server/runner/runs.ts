@@ -181,7 +181,7 @@ async function recipientOf({ db, logger, keys, query, hold }: Taking, link: Awai
   const claude = await keyFor(db, logger, keys, query.id, workspaceId, 'anthropic');
   if (claude === null) return null;
   const charged = keys.mode === 'hosted' && source === 'app';
-  const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites).length);
+  const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites));
   if (charged && !(await setAside(db, logger, query.id, workspaceId, least, hold))) return null;
   return { workspaceId, searchId, asks, charged, claudeKey: claude.credentials.apiKey!, ownClaudeKey: claude.source === 'workspace', scoredBy: modelsOn(claude.source, link.claudeModels).reading };
 }
@@ -614,9 +614,9 @@ async function countSearchUsage(tx: Queryable, searchId: string, used: Used, now
 }
 
 /** The credits a run takes from each workspace: none when every new find went unscored, in this attempt and those before it, as it brought nothing. */
-function creditsOfRun(provider: SearchProviderId, { run, scored, calls, postsFetched }: Results): number {
+function creditsOfRun(provider: SearchProviderId, { run, query, scored, postsFetched }: Results): number {
   const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
-  return nothing ? 0 : creditsFor(provider, { calls, postsFetched });
+  return nothing ? 0 : creditsFor(provider, { groups: siteGroups(ADAPTERS[provider], query.sites), postsFetched });
 }
 
 /** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */

@@ -48,18 +48,18 @@ it('has the home page tell a visitor, who can sign up, from a user who is signed
 });
 
 it('names the credits each engine takes, and what each of its searches covers, as a run is charged them', async () => {
-  const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perPost: number; callFor: string | null }[]; replyCredits: number } }).data;
-  expect(Object.fromEntries(engines.map(({ id, perCall, perPost, callFor }) => [id, [perCall, perPost, callFor]]))).toEqual({
-    perplexity: [1, 0, 'group'],
-    brightdata: [1, 0, 'site'],
-    dataforseo: [1, 0, 'site'],
-    parallel: [1, 0, 'group'],
-    brave: [2, 0, 'site'],
-    tavily: [2, 0, 'group'],
-    youcom: [2, 0, 'group'],
-    gemini: [3, 0, 'all'],
-    exa: [3, 0, 'group'],
-    xai: [0, 1, null]
+  const { engines, replyCredits } = ((await open()) as { data: { engines: { id: string; perCall: number; perOpenCall: number; perPost: number; callFor: string | null }[]; replyCredits: number } }).data;
+  expect(Object.fromEntries(engines.map(({ id, perCall, perOpenCall, perPost, callFor }) => [id, [perCall, perOpenCall, perPost, callFor]]))).toEqual({
+    perplexity: [1, 1, 0, 'group'],
+    brightdata: [2, 2, 0, 'site'],
+    dataforseo: [12, 4, 0, 'site'],
+    parallel: [11, 11, 0, 'group'],
+    brave: [5, 5, 0, 'site'],
+    tavily: [8, 8, 0, 'group'],
+    youcom: [5, 5, 0, 'group'],
+    gemini: [14, 14, 0, 'all'],
+    exa: [14, 14, 0, 'group'],
+    xai: [0, 0, 5, null]
   });
   expect(replyCredits).toBe(1);
 });

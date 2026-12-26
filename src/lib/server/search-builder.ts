@@ -150,7 +150,7 @@ export function creditsOf(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusi
 /** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
 export function searchesOn(saved: readonly Pick<SavedSearch, 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
   const queries = saved.flatMap(({ phrases, exclusions, routes, frequency }) =>
-    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1 }] }))
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
   );
   return creditsTogether(...queries);
 }

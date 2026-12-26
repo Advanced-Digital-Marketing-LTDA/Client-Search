@@ -1,19 +1,26 @@
 import { normalPhrase, phrasesIn, sortedUnique } from './phrases.js';
-import { siteGroups, type SiteId, type SiteLimits } from './sites.js';
+import { siteGroups, type SiteFilter, type SiteId, type SiteLimits } from './sites.js';
 
 /** The days a month of an estimate has. */
 export const MONTH_DAYS = 30;
-const MONTH_MS = MONTH_DAYS * 86_400_000;
+const DAY_MS = 86_400_000;
+const MONTH_MS = MONTH_DAYS * DAY_MS;
 
 /** A paid provider as an estimate counts it: how its calls are limited, the sites it searches, and its credits. */
 export interface EstimatedProvider extends SiteLimits {
   id: string;
   /** The only sites it searches, or null for any. */
   sites: readonly SiteId[] | null;
+  /** Credits for each call to sites. */
   perCall: number;
+  /** Credits for each call to the open web. */
+  perOpenCall: number;
   /** Credits for each X post it reads. */
   perPost: number;
 }
+
+/** The credits a provider's calls take, given the site filters of each; one with none searches the open web. */
+export const callCredits = ({ perCall, perOpenCall }: Pick<EstimatedProvider, 'perCall' | 'perOpenCall'>, groups: readonly (readonly SiteFilter[])[]) => groups.reduce((sum, filters) => sum + (filters.length === 0 ? perOpenCall : perCall), 0);
 
 /**
  * Where a search looks on each picked provider. A provider that searches only some sites, as xAI does X, takes those,
@@ -36,6 +43,10 @@ export interface Estimate {
   searches: number;
   /** Without the X posts read, which no one knows before a search runs. */
   credits: number;
+  /** Credits each time the search runs, without X posts. */
+  creditsPerRun: number;
+  /** Credits a day, or a week for a search that runs less often than daily, without X posts. */
+  period: { name: 'day' | 'week'; credits: number };
   /** Credits for each X post read; zero when no provider that has a picked site charges for them. */
   perPost: number;
   providers: ProviderEstimate[];
@@ -89,14 +100,19 @@ export function monthlyEstimate(search: { phrases: number; everyMs: number; prov
   const runs = MONTH_MS / search.everyMs;
   const routes = routesFor(search.providers, search.sites);
   const providers = routes.map(({ provider, sites }) => {
-    const searchesPerRun = search.phrases * siteGroups(provider, sites).length;
-    return { id: provider.id, searchesPerRun, creditsPerRun: searchesPerRun * provider.perCall, searches: runs * searchesPerRun };
+    const groups = siteGroups(provider, sites);
+    const searchesPerRun = search.phrases * groups.length;
+    return { id: provider.id, searchesPerRun, creditsPerRun: search.phrases * callCredits(provider, groups), searches: runs * searchesPerRun };
   });
   const sum = (of: (each: ProviderEstimate) => number) => providers.reduce((total, each) => total + of(each), 0);
+  const creditsPerRun = sum(each => each.creditsPerRun);
+  const [name, periodMs] = search.everyMs > DAY_MS ? (['week', 7 * DAY_MS] as const) : (['day', DAY_MS] as const);
   return {
     runs,
     searches: sum(each => each.searches),
-    credits: runs * sum(each => each.creditsPerRun),
+    credits: runs * creditsPerRun,
+    creditsPerRun,
+    period: { name, credits: (periodMs / search.everyMs) * creditsPerRun },
     perPost: Math.max(0, ...routes.filter(({ sites }) => sites.length > 0).map(({ provider }) => provider.perPost)),
     providers
   };
@@ -114,7 +130,7 @@ export function queryCredits(search: { phrases: readonly string[]; exclusions: r
   const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
   return Object.fromEntries(
     routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
-      const credits = (MONTH_MS / everyMs) * provider.perCall * siteGroups(provider, sites).length;
+      const credits = (MONTH_MS / everyMs) * callCredits(provider, siteGroups(provider, sites));
       return phrases.map(phrase => [JSON.stringify([provider.id, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
     })
   );

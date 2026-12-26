@@ -202,13 +202,13 @@ describe('refreshPosts', () => {
   });
 
   it('takes the credits a call to its service takes, and none when fewer are left', async () => {
-    const own = await newCommunity(3);
+    const own = await newCommunity(8);
     const keys = { ...hosted, appKeys: { brave: { apiKey: 'brave' }, anthropic: { apiKey: 'claude' } } };
     outside.answer(BRAVE, { body: { type: 'search', web: { results: [] } } });
     expect(await refresh(contextOf({ keys }), own)).toEqual({ added: 0 });
-    expect(await creditBalance(db, own.workspaceId)).toBe(1);
+    expect(await creditBalance(db, own.workspaceId)).toBe(3);
     expect(await refresh(contextOf({ keys }), own)).toBe('no-credits');
-    expect(await creditBalance(db, own.workspaceId)).toBe(1);
+    expect(await creditBalance(db, own.workspaceId)).toBe(3);
   });
 
   it('skips a pick whose summary cannot be kept, and gives the credits back when none of the picks can', async () => {
@@ -253,12 +253,17 @@ describe('refreshPosts', () => {
   it('keeps no posts of a lost search once another was refused for too few credits', async () => {
     const own = await newCommunity(1);
     const before = outside.received().length;
-    outside.answer(PERPLEXITY, { ...found('slow'), delayMs: 800 });
+    const held = Promise.withResolvers<void>();
+    outside.answer(PERPLEXITY, { ...found('slow'), after: held.promise });
     outside.answer(MESSAGES_PATH, pick(1));
     const first = refresh(contextOf(), own);
     await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
     const brave = { ...hosted, appKeys: { brave: { apiKey: 'brave' }, anthropic: { apiKey: 'claude' } } };
-    expect(await refresh(contextOf({ keys: brave, clock: () => after(REFRESH_LOST_MS) }), own)).toBe('no-credits');
+    try {
+      expect(await refresh(contextOf({ keys: brave, clock: () => after(REFRESH_LOST_MS) }), own)).toBe('no-credits');
+    } finally {
+      held.resolve();
+    }
     expect(await first).toBe('lost');
     expect(await titles(own)).toEqual([]);
     expect(await creditBalance(db, own.workspaceId)).toBe(1);
@@ -359,8 +364,8 @@ describe('postsService', () => {
     const { id } = await newWorkspace(db);
     const on = async (...providers: ProviderId[]) => postsService(db, quiet(), { ...hosted, appKeys: Object.fromEntries(providers.map(provider => [provider, { apiKey: 'key' }])) }, id);
     expect(await on('exa', 'brave', 'perplexity')).toEqual({ provider: 'perplexity', source: 'app', credits: 1 });
-    expect(await on('exa', 'brave')).toEqual({ provider: 'brave', source: 'app', credits: 2 });
-    expect(await on('perplexity', 'dataforseo')).toMatchObject({ provider: 'dataforseo' });
+    expect(await on('exa', 'brave')).toEqual({ provider: 'brave', source: 'app', credits: 5 });
+    expect(await on('youcom', 'dataforseo', 'brave')).toMatchObject({ provider: 'brave' });
     expect(await on('xai', 'gemini', 'anthropic')).toBeNull();
   });
 

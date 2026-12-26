@@ -18,7 +18,7 @@ import { actions, clients, clientTasks, communities, communityPosts, creditEntri
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import type { KeySource } from './providers/registry.js';
 import { inReport } from './reports.js';
-import { creditsFor, findLink } from './runner/plan.js';
+import { CREDITS, findLink } from './runner/plan.js';
 import { CALL_TIMEOUT_MS, countUsage } from './runner/runs.js';
 import { expiredAmong } from './runner/scoring.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
@@ -43,7 +43,7 @@ export const postForm = z.object({ post: z.uuid('Pick a post from the list.') })
 export const answeredForm = z.object({ ...postForm.shape, type: z.enum(ORDINARY_TYPES, 'Pick what you did.'), client: actionForm.shape.client, link: actionForm.shape.link });
 
 /** The services that can look for ordinary posts: those that take the fewest credits first, and of these the ones that search a single group. */
-const SERVICES: readonly SearchProviderId[] = ['brightdata', 'dataforseo', 'perplexity', 'parallel', 'brave', 'tavily', 'youcom', 'exa'];
+const SERVICES: readonly SearchProviderId[] = ['perplexity', 'brightdata', 'brave', 'youcom', 'tavily', 'parallel', 'dataforseo', 'exa'];
 
 interface Service {
   provider: SearchProviderId;
@@ -57,7 +57,7 @@ export async function postsService(db: Queryable, logger: Logger, keys: KeySetti
   const provider = SERVICES.find(service => status.get(service)?.on);
   if (provider === undefined) return null;
   const { source } = status.get(provider)!;
-  return { provider, source, credits: source === 'app' ? creditsFor(provider, { calls: 1, postsFetched: 0 }) : 0 };
+  return { provider, source, credits: source === 'app' ? CREDITS[provider].perCall : 0 };
 }
 
 export interface RefreshContext extends AssistantContext {

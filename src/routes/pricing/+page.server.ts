@@ -20,7 +20,7 @@ export const load: PageServerLoad = async event => {
     places,
     signedIn: event.locals.user !== undefined,
     // Those that charge for each search first, from the fewest credits up.
-    engines: ENGINES.toSorted((one, other) => one.perPost - other.perPost || one.perCall - other.perCall).map(({ id, name, perCall, perPost, ...limits }) => ({ id, name, perCall, perPost, callFor: perCall > 0 ? callFor(limits) : null })),
+    engines: ENGINES.toSorted((one, other) => one.perPost - other.perPost || one.perCall - other.perCall).map(({ id, name, perCall, perOpenCall, perPost, ...limits }) => ({ id, name, perCall, perOpenCall, perPost, callFor: perCall > 0 ? callFor(limits) : null })),
     replyCredits: REPLY_CREDITS,
     monthDays: MONTH_DAYS,
     frequencies: SCHEDULES.map(({ id, label, ms }) => ({ id, label, runs: Math.round((MONTH_DAYS * DAY_MS) / ms) }))

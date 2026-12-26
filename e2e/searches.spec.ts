@@ -8,7 +8,7 @@ import { saveKey } from './keys.js';
 test.use({ allowedStatuses: [400, 409] });
 
 /** A figure of the estimate card, by its label. */
-const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Monthly estimate' }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
+const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Estimate', exact: true }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
 /** Opens a new search as a new user whose workspace has these keys. */
 async function newSearchWithKeys(page: Page, user: string, providers: readonly string[] = ['Perplexity', 'Anthropic (Claude)']) {

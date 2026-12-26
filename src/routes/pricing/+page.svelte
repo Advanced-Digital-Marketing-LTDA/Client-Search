@@ -62,7 +62,7 @@
       <thead><tr><th scope="col">What</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each data.engines as engine (engine.id)}
-          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
+          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.perOpenCall === engine.perCall ? '' : `, ${engine.perOpenCall} on the open web`}${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
         {/each}
         <tr><th scope="row">Reply idea</th><td>{credits(data.replyCredits)}</td></tr>
         <tr><th scope="row">Bluesky, Hacker News and Mastodon</th><td>Free</td></tr>

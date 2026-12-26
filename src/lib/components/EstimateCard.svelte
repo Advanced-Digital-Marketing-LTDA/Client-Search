@@ -11,12 +11,14 @@
 </script>
 
 <section class="card stack" aria-labelledby="estimate-heading">
-  <h2 id="estimate-heading">Monthly estimate</h2>
+  <h2 id="estimate-heading">Estimate</h2>
   <dl class="figures">
     <div><dt>Runs a month</dt><dd>{whole(estimate.runs)}</dd></div>
     <div><dt>Paid searches a month</dt><dd>{whole(estimate.searches)}</dd></div>
     {#if expected !== null}<div><dt>Finds a month, about</dt><dd>{whole(expected)}</dd></div>{/if}
     {#if takesCredits}
+      <div><dt>Credits each run</dt><dd>{whole(estimate.creditsPerRun)}</dd></div>
+      <div><dt>Credits a {estimate.period.name}</dt><dd>{whole(estimate.period.credits)}</dd></div>
       <div><dt>Credits a month</dt><dd>{whole(estimate.credits)}</dd></div>
     {:else}
       {#each estimate.providers as provider (provider.id)}
