@@ -1901,3 +1901,224 @@ describe('searches that find nothing', () => {
     expect(await emptyRuns(searchId)).toBeNull();
   });
 });
+
+describe('searches whose phrases rotate', () => {
+  const plus = (at: Date, hours: number) => new Date(at.getTime() + hours * HOUR_MS);
+  const rotating = async (overrides: Partial<NewSearch> = {}, credits = 1_000) => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    if (credits > 0) await grant(workspaceId, credits);
+    const wanted = search({ phrases: [newPhrase(), newPhrase(), newPhrase()], rotates: true, ...overrides });
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, wanted, now);
+    return { now, workspaceId, searchId, wanted, phrases: wanted.phrases };
+  };
+  /** The runs of a search's paid queries that wait to be made, with what each asks. */
+  const waiting = async (searchId: string) => {
+    const asked = await queriesOf(searchId);
+    const runs = await db.select().from(queryRuns).where(and(inArray(queryRuns.queryId, asked.map(query => query.id)), eq(queryRuns.status, 'started')));
+    return runs.map(run => ({ run, query: asked.find(query => query.id === run.queryId)! }));
+  };
+  /** Fails a run for good. */
+  const failRun = async (runId: string, provider: SearchProviderId, now: Date) => {
+    standIn.answer(pathOf(provider), { status: 500, body: {} });
+    await expect(runQuery(db, runnerOf('hosted'), { runId }, { job: jobOf(now, RUN_ATTEMPTS), logger: captureLogs().logger, now, signal: new AbortController().signal })).rejects.toThrow();
+  };
+  /** Dispatches at a time, makes every paid run of the search it queued, failing those of some engines, and returns the phrases and engines they asked. */
+  const round = async (searchId: string, at: Date, urls: readonly string[] = [], failing: readonly SearchProviderId[] = []) => {
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+    const queued = await waiting(searchId);
+    for (const { run, query } of queued) {
+      const provider = query.provider as SearchProviderId;
+      if (failing.includes(provider)) {
+        await failRun(run.id, provider, at);
+        continue;
+      }
+      standIn.answer(pathOf(provider), provider === 'brave' ? { body: { type: 'search', web: { results: [] } } } : perplexityAnswer(...urls));
+      expect(await runOnce(runnerOf('hosted'), run.id, at)).toMatchObject({ status: 'done' });
+    }
+    return queued.map(({ query }) => `${query.provider} ${query.text}`).sort();
+  };
+  const link = () => `https://www.reddit.com/r/pools/comments/${randomWord()}`;
+
+  it('searches the next phrase at each run and starts over at the end, each from where it left off', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    const first = nextSlot(now, '1h');
+    const asked = [await round(searchId, now, [link()])];
+    for (const hour of [0, 1, 2]) asked.push(await round(searchId, plus(first, hour), [link()]));
+    expect(asked).toEqual([0, 1, 2, 0].map(index => [`perplexity ${phrases[index]}`]));
+    // The first turn of each looks back over the search's look-back, and the next goes on from there.
+    const runs = await runsOf((await queriesOf(searchId)).find(query => query.text === phrases[0])!.id);
+    expect(runs.map(run => [run.since, run.until])).toEqual([[new Date(now.getTime() - DAY_MS), now], [now, plus(first, 2)]]);
+    expect(await creditBalance(db, workspaceId)).toBe(1_000 - 4);
+  });
+
+  it('asks every engine for the same phrase, once at each time, and the free sources for all of them', async () => {
+    const { now, searchId, phrases } = await rotating({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['reddit'] }] });
+    expect(await round(searchId, now, [link()])).toEqual([`brave ${phrases[0]}`, `perplexity ${phrases[0]}`]);
+    expect(await round(searchId, new Date(now.getTime() + 60_000))).toEqual([]);
+    const free = (await freeQueriesOf(searchId)).filter(query => query.provider === 'hackernews');
+    expect(free.map(query => query.text).sort()).toEqual([...phrases].sort());
+    for (const query of free) expect(await runsOf(query.id)).toHaveLength(1);
+  });
+
+  it('shares no paid query with a search that asks the same, so it is charged for its own turns alone', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    const other = await newWorkspace();
+    await grant(other, 1_000);
+    const every = await saveSearch(db, captureLogs().logger, keysOf('hosted'), other, search({ phrases }), now);
+    const [mine, theirs] = [await queriesOf(searchId), await queriesOf(every)];
+    expect(mine.filter(query => theirs.some(({ id }) => id === query.id))).toEqual([]);
+    await round(searchId, now);
+    for (const { run } of await waiting(every)) {
+      standIn.answer(pathOf('perplexity'), perplexityAnswer());
+      await runOnce(runnerOf('hosted'), run.id, now);
+    }
+    expect([await creditBalance(db, workspaceId), await creditBalance(db, other)]).toEqual([999, 997]);
+  });
+
+  it('makes the first run as soon as the search can take it, not at its next time', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating({}, 0);
+    expect(await round(searchId, now)).toEqual([]);
+    await grant(workspaceId, 10);
+    const minute = (count: number) => new Date(now.getTime() + count * 60_000);
+    expect(await round(searchId, minute(1), [link()])).toEqual([`perplexity ${phrases[0]}`]);
+    expect(await round(searchId, minute(2))).toEqual([]);
+  });
+
+  it('leaves the first turn of a paused search alone, and makes it as soon as the search is resumed', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating({ frequency: '7d' });
+    const minute = (count: number) => new Date(now.getTime() + count * 60_000);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now });
+    const { logger, lines } = captureLogs();
+    await dispatchRuns(db, logger, keysOf('hosted'), minute(1));
+    const asked = (await queriesOf(searchId)).map(query => query.id);
+    expect(lines().filter(line => asked.includes(String(line.queryId)))).toEqual([]);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: false, now: minute(2) });
+    expect(await round(searchId, minute(2), [link()])).toEqual([`perplexity ${phrases[0]}`]);
+  });
+
+  it('runs a free source it shares with another search while it is paused before its first turn', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now });
+    const other = await newWorkspace();
+    await grant(other, 10);
+    await saveSearch(db, captureLogs().logger, keysOf('hosted'), other, search({ phrases }), now);
+    const at = nextSlot(now, '15m');
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+    const shared = (await freeQueriesOf(searchId)).filter(query => query.provider === 'hackernews');
+    expect(await Promise.all(shared.map(async query => (await runsOf(query.id)).filter(run => run.searchId === null).length))).toEqual([1, 1, 1]);
+  });
+
+  it('keeps the turn when a run searched nothing', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    const [skipped] = await waiting(searchId);
+    await db.delete(creditEntries).where(eq(creditEntries.workspaceId, workspaceId));
+    expect(await runOnce(runnerOf('hosted'), skipped!.run.id, now)).toMatchObject({ status: 'skipped' });
+    await grant(workspaceId, 10);
+    expect(await round(searchId, nextSlot(now, '1h'), [link()])).toEqual([`perplexity ${phrases[0]}`]);
+  });
+
+  it('tries a phrase whose run failed once more before the next, on that engine alone', async () => {
+    const { now, searchId, phrases } = await rotating({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'brave', sites: ['reddit'] }] });
+    const first = nextSlot(now, '1h');
+    const asked: string[][] = [];
+    for (const at of [now, first, plus(first, 1)]) asked.push(await round(searchId, at, [link()], ['brave']));
+    expect(asked).toEqual([[0, 0], [0, 1], [1, 2]].map(([brave, perplexity]) => [`brave ${phrases[brave!]}`, `perplexity ${phrases[perplexity!]}`]));
+  });
+
+  it('tries a failed phrase once more at each of its turns, however many of its turns failed before', async () => {
+    const { now, searchId, phrases } = await rotating({ phrases: [newPhrase(), newPhrase()] });
+    const first = nextSlot(now, '1h');
+    const asked: string[][] = [];
+    for (const [index, ends] of ['fails', 'fails', 'fails', 'finds', 'fails', 'fails', 'fails', 'fails', 'fails'].entries()) asked.push(await round(searchId, index === 0 ? now : plus(first, index - 1), [link()], ends === 'fails' ? ['perplexity'] : []));
+    expect(asked).toEqual([0, 0, 1, 1, 0, 0, 1, 1, 0].map(index => [`perplexity ${phrases[index]}`]));
+  });
+
+  it('rotates phrases written with capitals and extra spaces', async () => {
+    const { now, searchId } = await rotating({ phrases: ['Need a  POOL one', 'Pool   Builder two'].map(phrase => `${phrase} ${randomWord()}`) });
+    const first = nextSlot(now, '1h');
+    const asked = [...(await round(searchId, now, [link()])), ...(await round(searchId, first, [link()])), ...(await round(searchId, plus(first, 1), [link()]))];
+    expect(asked).toEqual([expect.stringContaining('need a pool one'), expect.stringContaining('pool builder two'), expect.stringContaining('need a pool one')]);
+  });
+
+  it('never waits longer than lets each phrase come round within 30 days', async () => {
+    const { now, searchId, phrases } = await rotating({ frequency: '7d' });
+    expect(await round(searchId, now)).toEqual([`perplexity ${phrases[0]}`]);
+    expect(await round(searchId, nextSlot(now, '7d'))).toEqual([`perplexity ${phrases[1]}`]);
+  });
+
+  it('waits longer when a turn finds nothing, without passing over a phrase', async () => {
+    const { now, searchId, phrases } = await rotating();
+    const slot = new Date(nextSlot(now, '1h').getTime() - HOUR_MS);
+    const ran: [number, string[]][] = [];
+    for (let hour = 0; hour <= 14; hour += 1) {
+      const asked = await round(searchId, hour === 0 ? now : plus(slot, hour));
+      if (asked.length > 0) ran.push([hour, asked]);
+    }
+    expect(ran).toEqual([[0, [`perplexity ${phrases[0]}`]], [2, [`perplexity ${phrases[1]}`]], [6, [`perplexity ${phrases[2]}`]], [14, [`perplexity ${phrases[0]}`]]]);
+  });
+
+  it('goes on with the rotation when phrases are added, and each goes on where it was when rotation is turned off', async () => {
+    const { now, workspaceId, searchId, wanted, phrases } = await rotating();
+    const first = nextSlot(now, '1h');
+    await round(searchId, now, [link()]);
+    const added = newPhrase();
+    const update = (input: Partial<NewSearch>, at: Date) => updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, ...input }, at);
+    await update({ phrases: [added, ...phrases] }, new Date(now.getTime() + 60_000));
+    expect(await round(searchId, new Date(now.getTime() + 120_000))).toEqual([]);
+    expect(await round(searchId, first, [link()])).toEqual([`perplexity ${added}`]);
+    expect(await round(searchId, plus(first, 1), [link()])).toEqual([`perplexity ${phrases[1]}`]);
+    await update({ rotates: false }, new Date(plus(first, 1).getTime() + 60_000));
+    expect(await round(searchId, new Date(plus(first, 1).getTime() + 120_000))).toEqual(phrases.map(phrase => `perplexity ${phrase}`).sort());
+  });
+
+  it('goes on with the next phrase after an edit that changes every query', async () => {
+    const { now, workspaceId, searchId, wanted, phrases } = await rotating();
+    const first = nextSlot(now, '1h');
+    await round(searchId, now, [link()]);
+    await round(searchId, first, [link()]);
+    await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, exclusions: ['hiring'] }, plus(first, 1));
+    expect(await round(searchId, plus(first, 1), [link()])).toEqual([`perplexity ${phrases[2]}`]);
+    expect(await round(searchId, plus(first, 2), [link()])).toEqual([`perplexity ${phrases[0]}`]);
+  });
+
+  it('starts from where a phrase left off when rotation is turned on, if that is before the look-back', async () => {
+    const { now, workspaceId, searchId, wanted, phrases } = await rotating({ rotates: false, lookBack: '1h' });
+    const later = plus(now, 5);
+    await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, rotates: true }, later);
+    expect(await round(searchId, later)).toEqual([`perplexity ${phrases[0]}`]);
+    const [run] = await runsOf((await queriesOf(searchId)).find(query => query.text === phrases[0])!.id);
+    expect(run!.since).toEqual(now);
+  });
+
+  it('goes on from where each phrase left off on the workspace’s own keys once it has the lifetime plan', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    await round(searchId, now, [link()]);
+    await saveOwnKey(workspaceId);
+    const moved = plus(now, 1);
+    await db.transaction(async tx => {
+      await tx.update(workspaces).set({ lifetimeAt: moved }).where(eq(workspaces.id, workspaceId));
+      await moveSearches(tx, captureLogs().logger, workspaceId, true, moved);
+    });
+    const covered = Object.fromEntries((await queriesOf(searchId)).map(query => [query.text, query.coveredUntil]));
+    const unsearched = new Date(now.getTime() - DAY_MS);
+    expect(covered).toEqual({ [phrases[0]!]: now, [phrases[1]!]: unsearched, [phrases[2]!]: unsearched });
+    expect(await round(searchId, moved, [link()])).toEqual([`perplexity ${phrases[1]}`]);
+  });
+
+  it('refuses more phrases than can each be searched within 30 days', async () => {
+    const save = (count: number) => saveSearch(db, captureLogs().logger, keysOf('hosted'), randomUUID(), search({ rotates: true, frequency: '7d', phrases: Array.from({ length: count }, newPhrase) }), nextNow());
+    await expect(save(4)).rejects.toThrow(/rotates more phrases than can each be searched within 30 days/);
+  });
+
+  it('refuses an edit that leaves more phrases than can each be searched within 30 days, and keeps the search as it was', async () => {
+    const { now, workspaceId, searchId, wanted } = await rotating({ phrases: Array.from({ length: 4 }, newPhrase) });
+    const saved = async () => ({ search: await searchesOf(db, captureLogs().logger, workspaceId), queries: (await queriesOf(searchId)).map(query => query.id).sort() });
+    const before = await saved();
+    const edit = (frequency: '1d' | '7d') => updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, frequency }, plus(now, 1));
+    await expect(edit('7d')).rejects.toThrow(/rotates more phrases than can each be searched within 30 days/);
+    expect(await saved()).toEqual(before);
+    expect(await edit('1d')).toBe(true);
+  });
+});

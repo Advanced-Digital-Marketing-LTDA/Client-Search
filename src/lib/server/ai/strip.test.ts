@@ -15,6 +15,7 @@ describe('forClaude', () => {
     ['Call (512) 555-0147 now', 'Call [phone] now'],
     ['512.555.0147, 512-555-0147, +1 512 555 0147, 5125550147', '[phone], [phone], [phone], [phone]'],
     ['Zap (11) 98765-4321 ou 98765-4321', 'Zap [phone] ou [phone]'],
+    ['Zap (19) 9 9876-5432 ou 19 9 9876-5432', 'Zap [phone] ou [phone]'],
     ['020 7946 0958 / 07700 900123 / 06 12 34 56 78', '[phone] / [phone] / [phone]'],
     ['555-0147 after 5', '[phone] after 5'],
     ['Call 5125551000, 8005550000, 800-250-1000 or (800) 500-2000', 'Call [phone], [phone], [phone] or [phone]'],

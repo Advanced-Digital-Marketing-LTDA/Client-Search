@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { normalPhrase } from '../../search/phrases.js';
+import { unique } from '../../search/phrases.js';
 import { buyerPhrase, MOST_PHRASES, PAIN_POINT_LIMITS, painPoint } from '../runner/searches.js';
 import { queryFields } from '../search/run.js';
 import type { Minimum } from '../../search/budgets.js';
@@ -15,8 +15,6 @@ import { forClaude } from './strip.js';
 /** The fewest buyer phrases a draft holds. */
 const FEWEST_DRAFTED = 10;
 
-/** Whether no phrase of a list is there twice. */
-export const unique = (list: readonly string[]) => new Set(list.map(normalPhrase)).size === list.length;
 /** `[name]` and its like stand for what was taken out of the offer, so a phrase that holds one finds nothing. */
 export const unmarked = (text: string) => !/[[\]]/.test(text);
 

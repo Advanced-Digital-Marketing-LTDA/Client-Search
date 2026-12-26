@@ -59,7 +59,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', language: 'en', sells: 'service', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: 'no builder calls back', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', language: 'en', sells: 'service', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: 'no builder calls back', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, rotates: false, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -124,7 +124,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', language: 'en', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', exclusions: '', sites: SITE_IDS.filter(id => id !== 'web'), providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '30', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', language: 'en', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: SITE_IDS.filter(id => id !== 'web'), providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '30', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 5, perOpenCall: 5, perPost: 0, sitesPerCall: 1 });
     // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.
@@ -173,6 +173,19 @@ describe('building a new search', () => {
     // A search saved before there were smallest budgets.
     await db().update(searches).set({ minBudgets: null }).where(eq(searches.id, row.id));
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'free_build', minBudgets: '' });
+  });
+
+  it('saves whether its phrases rotate, shows it again, and tells of it in the list with what one phrase a run takes', async () => {
+    const user = await newUser();
+    const row = await saved(user, fields({ rotates: true }));
+    expect(row.rotates).toBe(true);
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values.rotates).toBe(true);
+    const listed = async () => ((await ask(loadList, user)) as { data: { searches: { rotates: boolean; estimate: { credits: number } }[] } }).data.searches;
+    const rotating = single(await listed());
+    await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases: row.phrases.join('\n') })) });
+    const every = single(await listed());
+    expect([rotating.rotates, every.rotates]).toEqual([true, false]);
+    expect(every.estimate.credits).toBe(rotating.estimate.credits * 2);
   });
 
   it('refuses bad fields, logging their names but not what was typed, and saves nothing', async () => {
@@ -513,8 +526,8 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { slowed: null, client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);

@@ -1,7 +1,7 @@
 import { fail, type ActionFailure } from '@sveltejs/kit';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { creditsTogether, monthlyEstimate, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
+import { creditsTogether, monthlyEstimate, phrasesEachRun, queryCredits, routesFor, type EstimatedProvider, type QueryCredits } from '../search/estimate.js';
 import { MINIMUM_LIMITS, minimumIn, minimumText, type Minimum } from '../search/budgets.js';
 import { LANGUAGE_OPTIONS, type Language } from '../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS, type ChargeKind, type OfferKind } from '../search/offers.js';
@@ -17,7 +17,7 @@ import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
 import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
-import { CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, type Frequency, type LookBack, waitAfterEmpty } from './runner/plan.js';
+import { canRotate, CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, mostRotating, runsARound, type Frequency, type LookBack, waitAfterEmpty } from './runner/plan.js';
 import { DAY_MS, HOUR_MS } from './search/window.js';
 import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN_POINT_LIMITS, painPoint, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
@@ -35,9 +35,10 @@ export const EMAIL_LABELS: Record<EmailFrequency, string> = { ...FREQUENCY_LABEL
 const WAIT_UNITS = [['day', DAY_MS], ['hour', HOUR_MS], ['minute', 60_000]] as const;
 
 /** How long a search that found nothing waits between runs, such as "4 hours", or null while it runs at its chosen frequency. */
-export function slowedText({ frequency, emptyRuns }: Pick<SavedSearch, 'frequency' | 'emptyRuns'>): string | null {
+export function slowedText({ frequency, emptyRuns, ...search }: Pick<SavedSearch, 'frequency' | 'emptyRuns' | 'rotates' | 'phrases'>): string | null {
   if (emptyRuns === null) return null;
-  const wait = waitAfterEmpty(frequency, emptyRuns);
+  const wait = waitAfterEmpty(frequency, emptyRuns, runsARound(search));
+  if (wait === FREQUENCY_MS[frequency]) return null;
   const [unit, ms] = WAIT_UNITS.find(([, ms]) => wait % ms === 0)!;
   return new Intl.NumberFormat('en', { style: 'unit', unit, unitDisplay: 'long' }).format(wait / ms);
 }
@@ -71,6 +72,7 @@ export interface SearchValues {
   /** One on each line, such as "$50 per design" or "R$250 por design". */
   minBudgets: string;
   phrases: string;
+  rotates: boolean;
   exclusions: string;
   sites: string[];
   providers: string[];
@@ -107,6 +109,7 @@ const blankSearch = (language: Language, providers: readonly { id: string; on: b
     charges: DEFAULT_CHARGE_KIND,
     minBudgets: '',
     phrases: '',
+    rotates: false,
     exclusions: '',
     sites: [...(first?.sites ?? SITE_IDS.filter(id => id !== 'web'))],
     providers: first ? [first.id] : [],
@@ -131,6 +134,7 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   charges: search.charges,
   minBudgets: lines((search.minBudgets ?? []).map(minimumText)),
   phrases: lines(search.phrases),
+  rotates: search.rotates === true,
   exclusions: lines(search.exclusions),
   sites: [...new Set(search.routes.flatMap(route => route.sites))],
   providers: search.routes.map(route => route.provider),
@@ -150,13 +154,17 @@ const estimated = (id: SearchProviderId): EstimatedProvider & { id: SearchProvid
 /** Every paid engine, with what it takes and what it is called. */
 export const ENGINES = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks }));
 
+/** What of a saved search its paid searches are counted from. */
+type Counted = Pick<SavedSearch, 'id' | 'language' | 'phrases' | 'rotates' | 'exclusions' | 'routes' | 'frequency'>;
+const rotatingId = ({ id, rotates }: Pick<Counted, 'id' | 'rotates'>) => (rotates ? id : null);
+
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
-export function creditsOf(saved: readonly Pick<SavedSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'>[]): { credits: number; perPost: number; queries: QueryCredits } {
+export function creditsOf(saved: readonly Counted[]): { credits: number; perPost: number; queries: QueryCredits } {
   // Each engine on its own, since a search may look on other platforms with each.
-  const estimates = saved.flatMap(({ language, phrases, exclusions, routes, frequency }) =>
+  const estimates = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, frequency }) =>
     routes.map(({ provider, sites }) => {
       const search = { everyMs: FREQUENCY_MS[frequency], providers: [estimated(provider)], sites };
-      return { queries: queryCredits({ ...search, language, phrases, exclusions }), perPost: monthlyEstimate({ ...search, phrases: phrases.length }).perPost };
+      return { queries: queryCredits({ ...search, language, phrases, exclusions, rotating: rotatingId({ id, rotates }) }), perPost: monthlyEstimate({ ...search, phrases: phrasesEachRun(phrases.length, rotates === true) }).perPost };
     })
   );
   const queries: QueryCredits = Object.assign({}, ...estimates.map(each => each.queries));
@@ -164,9 +172,9 @@ export function creditsOf(saved: readonly Pick<SavedSearch, 'language' | 'phrase
 }
 
 /** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
-export function searchesOn(saved: readonly Pick<SavedSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'>[], engine: SearchProviderId): number {
-  const queries = saved.flatMap(({ language, phrases, exclusions, routes, frequency }) =>
-    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ language, phrases, exclusions, sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
+export function searchesOn(saved: readonly Counted[], engine: SearchProviderId): number {
+  const queries = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, frequency }) =>
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ language, phrases, exclusions, rotating: rotatingId({ id, rotates }), sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
   );
   return creditsTogether(...queries);
 }
@@ -300,6 +308,7 @@ const searchForm = z
         const bad = list.findIndex(phrase => !buyerPhrase.safeParse(phrase).success);
         if (bad >= 0) context.addIssue({ code: 'custom', message: `Phrase ${bad + 1} must hold a word and at most 500 characters.` });
       }),
+    rotates: z.boolean(),
     exclusions: z
       .array(z.string())
       .max(20, atMost(20, 'phrases to leave out, one on each line'))
@@ -321,6 +330,8 @@ const searchForm = z
     const clientId = client === '' ? null : client;
     const email = clientId !== null ? null : emailIn({ emailFrequency, emailHour, emailWeekday, emailTimeZone }, context);
     const routes = routesFor(providers.map(estimated), sites).map(({ provider, sites: searched }) => ({ provider: provider.id as SearchProviderId, sites: searched }));
+    const { frequency, phrases, rotates } = rest;
+    if (rotates && !canRotate(frequency, phrases.length)) context.addIssue({ code: 'custom', path: ['rotates'], message: `Searching ${FREQUENCY_LABELS[frequency].toLowerCase()}, at most ${mostRotating(frequency)} phrases can rotate, so each is searched within 30 days. Use fewer phrases or search more often.` });
     const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
     if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `None of your search engines searches ${unsearched.map(site => SITES[site].name).join(', ')}. Pick an engine that does, or clear ${unsearched.length === 1 ? 'it' : 'them'}.` });
     for (const { provider, sites: searched } of routes) {
@@ -339,7 +350,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), language: text('language'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), language: text('language'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), rotates: form.has('rotates'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;

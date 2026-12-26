@@ -6,11 +6,11 @@ import { PROVIDERS } from './providers/registry.js';
 import type { EmailFrequency } from './alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS } from './runner/plan.js';
 import { AUDIENCE_LIMIT, newSearch, OFFER_LIMIT } from './runner/searches.js';
-import { creditsOf, emailText, searchesOn, searchIn, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
+import { creditsOf, emailText, searchesOn, searchIn, slowedText, takesCredits, valuesIn, withDraft, type SearchValues } from './search-builder.js';
 import { ADAPTERS } from './search/run.js';
 import { captureLogs } from './testing/log-capture.js';
 
-const filled: SearchValues = { name: ' Pools ', language: 'pt', sells: 'product', offer: ' Custom pools ', audience: ' Homeowners ', painPoints: 'No builder calls back\n\nno builder  calls back\nprices keep changing', charges: 'free_build', minBudgets: 'R$50 por Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
+const filled: SearchValues = { name: ' Pools ', language: 'pt', sells: 'product', offer: ' Custom pools ', audience: ' Homeowners ', painPoints: 'No builder calls back\n\nno builder  calls back\nprices keep changing', charges: 'free_build', minBudgets: 'R$50 por Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', rotates: false, exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
 const quiet = captureLogs().logger;
 const providerIds = Object.keys(ADAPTERS);
 
@@ -32,7 +32,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled, quiet)).toEqual({
       ok: true,
-      search: { name: 'Pools', language: 'pt', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['No builder calls back', 'prices keep changing'], charges: 'free_build', minBudgets: [{ amount: 50, currency: 'BRL', unit: 'design' }, { amount: 100, currency: 'USD', unit: 'month' }], phrases: ['need a pool', 'pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
+      search: { name: 'Pools', language: 'pt', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['No builder calls back', 'prices keep changing'], charges: 'free_build', minBudgets: [{ amount: 50, currency: 'BRL', unit: 'design' }, { amount: 100, currency: 'USD', unit: 'month' }], phrases: ['need a pool', 'pool builder'], rotates: false, exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
       ok: true,
@@ -68,6 +68,14 @@ describe('searchIn', () => {
     refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
     for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
     expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('rotates phrases only when each still comes round within 30 days, naming how many do', () => {
+    const phrases = (count: number) => Array.from({ length: count }, (_, n) => `need pool ${n}`).join('\n');
+    expect(searchIn({ ...filled, rotates: true }, quiet)).toMatchObject({ ok: true, search: { rotates: true } });
+    for (const fits of [{ frequency: '7d', phrases: phrases(3) }, { frequency: '1d', phrases: phrases(20) }]) expect(errorsOf({ ...fits, rotates: true })).toBeUndefined();
+    refusal({ rotates: true, frequency: '7d', phrases: phrases(4) }, { rotates: 'Searching every week, at most 3 phrases can rotate, so each is searched within 30 days. Use fewer phrases or search more often.' });
+    expect(errorsOf({ frequency: '7d', phrases: phrases(4) })).toBeUndefined();
   });
 
   it('reads smallest budgets in any unit, and names the line that gives none or a unit twice', () => {
@@ -157,7 +165,14 @@ describe('valuesIn', () => {
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', language: '', sells: '', offer: '', audience: '', painPoints: '', charges: '', minBudgets: '', phrases: '', exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', language: '', sells: '', offer: '', audience: '', painPoints: '', charges: '', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
+  });
+});
+
+describe('slowedText', () => {
+  it('says how long a search waits, and nothing while it keeps its frequency, also when its phrases rotate too long to wait more', () => {
+    const waits = (emptyRuns: number | null, rotates: boolean | null) => slowedText({ frequency: '1d', emptyRuns, rotates, phrases: Array.from({ length: 20 }, (_, n) => `pool ${n}`) });
+    expect([waits(null, null), waits(1, null), waits(1, false), waits(1, true)]).toEqual([null, '2 days', '2 days', null]);
   });
 });
 
@@ -186,8 +201,8 @@ describe('creditsOf', () => {
       { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
       { provider: 'xai' as const, sites: ['x' as const] }
     ];
-    const daily = { language: 'en' as const, phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
-    const often = { language: 'en' as const, phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
+    const daily = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
+    const often = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
     expect(creditsOf([daily])).toMatchObject({ credits: 30 * (4 + 20), perPost: 5 });
     expect(creditsOf([often])).toMatchObject({ credits: 11_520, perPost: 0 });
     expect(creditsOf([daily, often])).toMatchObject({ credits: 11_520 + 30 * (4 + 20), perPost: 5 });
@@ -200,15 +215,22 @@ describe('creditsOf', () => {
       { provider: 'perplexity' as const, sites: ['reddit' as const] },
       { provider: 'brave' as const, sites: ['upwork' as const] }
     ];
-    expect(creditsOf([{ language: 'en', phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
+    expect(creditsOf([{ id: 's1', rotates: null, language: 'en', phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
   });
 
   it('takes the credits of a query two searches share once, as a run does', () => {
-    const hourly = { language: 'en' as const, phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    const hourly = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
     const shared = creditsOf([hourly, { ...hourly, phrases: ['A', 'b'] }]);
     expect(shared.credits).toBe(1_440);
     expect(Object.values(shared.queries)).toEqual([720, 720]);
     expect(creditsOf([hourly, { ...hourly, language: 'pt' }]).credits).toBe(1_440);
     expect(searchesOn([hourly, hourly, { ...hourly, language: 'pt' }], 'perplexity')).toBe(1_440);
+  });
+
+  it('counts one phrase a run for a search that rotates them, which shares no query', () => {
+    const hourly = { id: 's1', rotates: true, language: 'en' as const, phrases: ['a', 'b', 'c'], exclusions: [], routes: [{ provider: 'brave' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    expect(creditsOf([hourly]).credits).toBe(720 * 5);
+    expect(creditsOf([hourly, { ...hourly, id: 's2' }, { ...hourly, id: 's3', rotates: false }]).credits).toBe(720 * 5 * 5);
+    expect(searchesOn([hourly, { ...hourly, id: 's2' }], 'brave')).toBe(1_440);
   });
 });

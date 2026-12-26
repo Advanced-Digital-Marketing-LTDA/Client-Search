@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { modelsOn, type ModelChoice } from '../ai/models.js';
 import type { Scoring } from '../ai/score.js';
@@ -21,8 +21,8 @@ import { isoDay } from '../search/window.js';
 import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
-import { isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
-import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot, type LookBack } from './plan.js';
+import { awaitsFirstTurn, isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
+import { creditsFor, firstSince, FREE_SOURCES, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, nextSlot } from './plan.js';
 import { expiredAmong, languageUntried, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
@@ -265,12 +265,20 @@ function failLostRuns(db: Database, logger: Logger, now: Date): Promise<number> 
   });
 }
 
-/** The queries whose next run is due and that have no run going. */
+/** Whether a query is of no paused search whose phrases rotate, or was run already. */
+const notPausedBeforeFirstTurn = (db: Database) =>
+  or(
+    inArray(queries.provider, [...FREE_SOURCES]),
+    notExists(db.select({ id: searches.id }).from(searchQueries).innerJoin(searches, eq(searches.id, searchQueries.searchId)).where(and(eq(searchQueries.queryId, queries.id), eq(searches.rotates, true), isNotNull(searches.pausedAt)))),
+    exists(db.select({ id: queryRuns.id }).from(queryRuns).where(eq(queryRuns.queryId, queries.id)))
+  );
+
+/** The queries whose next run is due and that have no run going. A first turn of a paused search stays due, to be made once the search is resumed. */
 const dueQueries = (db: Database, now: Date) =>
   db
     .select()
     .from(queries)
-    .where(and(lte(queries.nextRunAt, now), ne(queries.provider, LIVE_SOURCE), sql`not exists (select 1 from ${queryRuns} where ${queryRuns.queryId} = ${queries.id} and ${queryRuns.searchId} is null and ${queryRuns.status} = 'started')`))
+    .where(and(lte(queries.nextRunAt, now), ne(queries.provider, LIVE_SOURCE), sql`not exists (select 1 from ${queryRuns} where ${queryRuns.queryId} = ${queries.id} and ${queryRuns.searchId} is null and ${queryRuns.status} = 'started')`, notPausedBeforeFirstTurn(db)))
     .orderBy(asc(queries.nextRunAt));
 
 /** The search links whose first run was not queued yet, and when it last failed. */
@@ -300,6 +308,14 @@ interface Dispatch {
 /** What came of a run that was due: which count it adds to, or null when another dispatch took it. */
 type Dispatched = 'runs' | 'backfills' | 'skipped' | null;
 
+/** Where a query's next run starts: where its last one left off, at most 30 days back. */
+function nextSince(logger: Logger, { id, coveredUntil }: Query, now: Date): Date {
+  const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
+  if (coveredUntil >= earliest) return coveredUntil;
+  logger.warn({ queryId: id, coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
+  return earliest;
+}
+
 /** Queues a due query's run, from where its last one left off, and moves the query to its next time. */
 async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Query): Promise<Dispatched> {
   const [locked] = await tx.select({ nextRunAt: queries.nextRunAt }).from(queries).where(eq(queries.id, query.id)).for('update');
@@ -307,19 +323,21 @@ async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Q
     logger.debug({ queryId: query.id }, 'Run not queued: the query was deleted or moved on meanwhile');
     return null;
   }
-  await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
   const recipients = await recipientsOf(tx, logger, keys, query, null);
+  if (recipients.length === 0 && (await awaitsFirstTurn(tx, query.id))) {
+    logger.debug({ queryId: query.id }, 'First turn waits: the search cannot take it yet');
+    return 'skipped';
+  }
+  await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
   if (recipients.length === 0) {
     logger.debug({ queryId: query.id }, 'Run skipped: no search on the query can take it');
     return 'skipped';
   }
   if (!(await isWanted(tx, query, recipients.map(each => each.workspaceId), now))) {
-    logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing');
+    logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing, or asks for another phrase this time');
     return 'skipped';
   }
-  const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
-  if (query.coveredUntil < earliest) logger.warn({ queryId: query.id, coveredUntil: query.coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
-  const since = query.coveredUntil < earliest ? earliest : query.coveredUntil;
+  const since = nextSince(logger, query, now);
   if (since >= now) {
     logger.debug({ queryId: query.id, coveredUntil: query.coveredUntil }, 'Run skipped: the query has covered up to now');
     return 'skipped';
@@ -357,18 +375,10 @@ async function queueFirstRun(tx: Queryable, { logger, keys, now }: Dispatch, lin
   return 'backfills';
 }
 
-/** Where a search link's first run starts: its look-back before it joined, or where the query it replaced left off when that is earlier or it resumes that query, at most 30 days before. */
-function firstSince({ joinedAt, lookBack, leftOffAt, resumes }: { joinedAt: Date; lookBack: LookBack; leftOffAt: Date | null; resumes: boolean | null }): Date {
-  const start = joinedAt.getTime() - LOOK_BACK_MS[lookBack];
-  if (leftOffAt === null) return new Date(start);
-  const left = Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS);
-  return new Date(resumes ? left : Math.min(start, left));
-}
-
 /**
  * Records and queues the runs that are due: each query whose time has come and that has no run going, from where its
  * last run left off, and the first run of each new search link over the search's look-back. A query no workspace can
- * take a run of, or whose searches all wait longer as they found nothing, is moved to its next time without one. A run whose job failed for good is marked failed and gives back
+ * take a run of, or whose searches all wait longer as they found nothing or ask for another phrase this time, is moved to its next time without one. A run whose job failed for good is marked failed and gives back
  * the credits it set aside, so its query runs again and covers the span. A first run that failed is queued again once a
  * run of its query's frequency has passed. A query no search runs any more is deleted, and credits set aside for a run deleted
  * with its query or search are given back. Each query is dispatched on its own:

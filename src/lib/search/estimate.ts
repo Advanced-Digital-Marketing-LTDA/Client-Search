@@ -96,7 +96,10 @@ export function asksTheSame(one: Asked, other: Asked): boolean {
   return texts.every(field => one[field].trim() === other[field].trim()) && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
 }
 
-/** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each phrase, in as many calls as its sites need. */
+/** How many of its phrases a search asks its engines for each time it runs: one while they rotate. */
+export const phrasesEachRun = (phrases: number, rotates: boolean) => (rotates ? Math.min(phrases, 1) : phrases);
+
+/** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each of its `phrases`, in as many calls as its sites need. */
 export function monthlyEstimate(search: { phrases: number; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): Estimate {
   const runs = MONTH_MS / search.everyMs;
   const routes = routesFor(search.providers, search.sites);
@@ -124,14 +127,16 @@ export type QueryCredits = Record<string, number>;
 
 /**
  * What a search's queries take in a month, each under what it asks. A workspace's searches that ask the same thing of
- * the same provider as often share one query, which takes its credits once.
+ * the same provider as often share one query, which takes its credits once. One whose phrases rotate, `rotating` its id,
+ * shares none, and each run takes the credits of one phrase on each provider.
  */
-export function queryCredits(search: { language: string; phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): QueryCredits {
-  const { language, phrases, everyMs, providers } = search;
+export function queryCredits(search: { language: string; phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[]; rotating: string | null }): QueryCredits {
+  const { language, phrases, everyMs, providers, rotating } = search;
   const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
   return Object.fromEntries(
     routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
       const credits = (MONTH_MS / everyMs) * callCredits(provider, siteGroups(provider, sites));
+      if (rotating !== null) return phrases.slice(0, 1).map(() => [JSON.stringify([provider.id, { rotating }]), credits]);
       return phrases.map(phrase => [JSON.stringify([provider.id, language, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
     })
   );
