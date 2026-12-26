@@ -235,9 +235,9 @@ describe('the list of finds', () => {
 
   it('shows the finds of every platform together, and of each one alone', async () => {
     const user = await newUser();
-    const byPlatform = Object.fromEntries(await Promise.all(PLATFORM_IDS.map(async platform => [platform, await addFind(user, { platform })])));
-    expect((await idsOf(user)).toSorted()).toEqual(Object.values(byPlatform).toSorted());
-    for (const platform of PLATFORM_IDS) expect([platform, await idsOf(user, `platform=${platform}`)]).toEqual([platform, [byPlatform[platform]]]);
+    const added = await Promise.all(PLATFORM_IDS.map(async platform => ({ platform, id: await addFind(user, { platform }) })));
+    expect((await idsOf(user)).toSorted()).toEqual(added.map(({ id }) => id).toSorted());
+    for (const { platform, id } of added) expect([platform, await idsOf(user, `platform=${platform}`)]).toEqual([platform, [id]]);
   });
 
   it('counts only the picked platform’s finds that score or pay too little', async () => {
