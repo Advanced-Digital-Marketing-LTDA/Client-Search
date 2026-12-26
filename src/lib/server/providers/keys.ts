@@ -96,7 +96,7 @@ function isUnreadable(logger: Logger, sealKey: Buffer, workspaceId: string, prov
   return false;
 }
 
-/** A saved key that no longer opens or fits its provider: it works again only once the workspace saves it again. */
+/** A saved key that is gone, or no longer opens or fits its provider: it works again only once the workspace saves it again. */
 export class UnreadableKey extends Error {}
 
 /** Decrypts a saved key and checks it still fits its provider. */

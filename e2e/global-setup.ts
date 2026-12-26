@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../src/lib/server/testing/claude-stand-in.js';
 import { answerAsGoogleMaps } from '../src/lib/server/testing/google-maps.js';
+import { answerAsPrismCrawl, resultsAnswer } from '../src/lib/server/testing/prismcrawl.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
 import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
@@ -21,6 +22,14 @@ const BUSINESSES = [
   { id: 'e2e-big', fields: { displayName: { text: 'Big Plumbing' }, websiteUri: 'https://big-plumbing.example/', rating: 5, userRatingCount: 900 } }
 ].map((business, at) => ({ ...business, lat: 30.2 + at / 10, lng: -97.5 }));
 
+/** The accounts the stand-in for PrismCrawl finds for every word, of which Claude takes the ones that print. */
+const ACCOUNTS = [
+  { url: 'https://www.instagram.com/kong.prints/', title: 'Kong Prints (@kong.prints) • Instagram photos and videos', snippet: 'We print shirts in Austin. +1 512-555-0147' },
+  { url: 'https://www.instagram.com/shirt_fans/', title: 'Shirt fans (@shirt_fans) • Instagram photos and videos', snippet: 'A fan page' }
+];
+/** The words the stand-in for Claude suggests for every kind of company. */
+export const COMPANY_WORDS = ['screen printing', 'dtf'];
+
 function portIn(name: string, use: string): number {
   const port = Number(process.env[name]);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`Set ${name} to ${use}`);
@@ -30,7 +39,7 @@ function portIn(name: string, use: string): number {
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Google Maps, with three businesses in Austin, Claude, which scores them and picks ordinary posts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
  * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -44,12 +53,20 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
     if ((asked.input as { offer?: string } | null)?.offer === DECLINED_OFFER) return claudeAnswer('', { stop_reason: 'refusal' });
     if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
+    if ('words' in wanted) return claudeAnswer({ words: COMPANY_WORDS });
     if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCodePoint(97 + n)}`), exclusions: ['for hire'] });
     const input = asked.input as { posts?: { number: number }[] } | null;
     if (input === null) return claudeAnswer({ ready: true });
     const { posts } = input;
     return claudeAnswer(posts ? { posts: posts.map(({ number }) => ({ post: number, summary: 'Asks what others would do.' })) } : PLAIN_SCORE);
   });
+  // The worker has only accounts checked. Its key is refused for all else, so no post of a public feed is scored.
+  outside.respond(`/worker${MESSAGES_PATH}`, request => {
+    const { companies } = (claudeRequest(request).input ?? {}) as { companies?: { number: number; text: string }[] };
+    if (companies === undefined) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
+    return claudeAnswer({ companies: companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
+  });
+  answerAsPrismCrawl(outside, () => resultsAnswer(ACCOUNTS));
   answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');
   outside.respond('/telegram/start', ({ body }) => {

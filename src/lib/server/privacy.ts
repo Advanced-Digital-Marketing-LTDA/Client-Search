@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -144,21 +144,26 @@ async function communitiesIn(db: Queryable, { workspaceIds }: { workspaceIds: st
 
 /** The map searches of these workspaces, and the businesses on their lists with where each stands and which search brought it. */
 async function mapsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
-  const { kind, place } = mapSearches;
+  const { source, kind, place, words, country } = mapSearches;
   const mapSearchRows = await db
-    .select({ workspaceId: mapSearches.workspaceId, kind, place, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt })
+    .select({ workspaceId: mapSearches.workspaceId, source, kind, place, words, country, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt })
     .from(mapSearches)
     .where(inArray(mapSearches.workspaceId, workspaceIds))
     .orderBy(asc(mapSearches.createdAt));
-  const { name, category, address, phone, website, rating, reviews, closed, fetchedAt } = businesses;
+  const { sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, fetchedAt } = businesses;
   const leadRows = await db
-    .select({ workspaceId: workspaceBusinesses.workspaceId, name, category, address, phone, website, rating, reviews, closed, fetchedAt, status: workspaceBusinesses.status, kind, place, foundAt: workspaceBusinesses.createdAt })
+    .select({ workspaceId: workspaceBusinesses.workspaceId, source: businesses.source, sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, fetchedAt, status: workspaceBusinesses.status, kind, place, foundAt: workspaceBusinesses.createdAt })
     .from(workspaceBusinesses)
     .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
     .leftJoin(mapSearches, and(eq(mapSearches.id, workspaceBusinesses.searchId), eq(mapSearches.workspaceId, workspaceBusinesses.workspaceId)))
     .where(inArray(workspaceBusinesses.workspaceId, workspaceIds))
     .orderBy(asc(workspaceBusinesses.createdAt), asc(businesses.id));
-  return { mapSearchRows, leadRows };
+  const checkRows = await db
+    .select({ workspaceId: websiteChecks.workspaceId, websites: websiteChecks.total, left: websiteChecks.remaining, taken: websiteChecks.taken, outcome: websiteChecks.outcome, createdAt: websiteChecks.createdAt })
+    .from(websiteChecks)
+    .where(inArray(websiteChecks.workspaceId, workspaceIds))
+    .orderBy(asc(websiteChecks.createdAt), asc(websiteChecks.id));
+  return { mapSearchRows, leadRows, checkRows };
 }
 
 /** The billing accounts and purchases of these workspaces. */
@@ -238,7 +243,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .orderBy(asc(searches.createdAt));
   const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
   const { communityRows, postRows } = await communitiesIn(db, { workspaceIds });
-  const { mapSearchRows, leadRows } = await mapsIn(db, { workspaceIds });
+  const { mapSearchRows, leadRows, checkRows } = await mapsIn(db, { workspaceIds });
   const { billingRows, checkoutRows, topUpRows } = await billingIn(db, { ownedIds });
   const { creditRows, usageRows, searchUsageRows } = await usageIn(db, { workspaceIds });
   return workspaceRows.map(workspace => ({
@@ -253,6 +258,7 @@ async function workspacesOf(db: Queryable, user: User) {
     ordinaryPosts: rowsOf(postRows, workspace.id),
     mapSearches: rowsOf(mapSearchRows, workspace.id),
     businesses: rowsOf(leadRows, workspace.id),
+    websiteChecks: rowsOf(checkRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),
     billing: rowsOf(billingRows, workspace.id)[0] ?? null,

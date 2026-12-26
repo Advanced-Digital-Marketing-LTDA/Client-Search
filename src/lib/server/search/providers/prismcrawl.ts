@@ -1,12 +1,11 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { envelope, parseItems, postJson, webUrl, type Found } from '../adapter.js';
+import { PROVIDERS } from '../../providers/registry.js';
 import { callProvider } from '../http.js';
 
-/** Where PrismCrawl reads Google's results. Production uses this; tests point it at a local stand-in. */
-export const PRISMCRAWL_ENDPOINT = 'https://api.prismcrawl.com/v1/google/search';
 /** The provider's name, as errors and logs give it. */
-export const PRISMCRAWL = 'PrismCrawl';
+export const PRISMCRAWL = PROVIDERS.prismcrawl.name;
 /** How many results Google's pages are apart. */
 export const PAGE_SIZE = 10;
 

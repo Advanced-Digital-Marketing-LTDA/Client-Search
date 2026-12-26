@@ -30,7 +30,7 @@ import { createLogger } from './log.js';
 import { BUSINESS_DAYS, FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS } from './retention.js';
 
 // The retention job calls no provider, so the runner's settings are never read here.
-const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
+const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT, camera: '' };
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
 

@@ -41,6 +41,8 @@ export interface RunnerSettings {
   sources: SourceEndpoints;
   /** Where Claude, which scores the finds, is called. */
   claude: string;
+  /** The socket the browser's container takes photos of homepages at. */
+  camera: string;
 }
 
 const runJobKey = (runId: string) => `${RUN_JOB}:${runId}`;

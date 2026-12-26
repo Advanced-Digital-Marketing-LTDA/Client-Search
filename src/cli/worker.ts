@@ -28,11 +28,11 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
   logProblems(logger, env.optional);
-  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
+  const sockets = socketsIn(env.BROWSER_SOCKETS);
+  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT, camera: sockets.camera };
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
   const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` }, telegram: { endpoint: TELEGRAM_API, keys: runner.keys } };
   const stripe = env.STRIPE_SECRET_KEY === undefined ? null : stripeAt(STRIPE_API, env.STRIPE_SECRET_KEY);
-  const sockets = socketsIn(env.BROWSER_SOCKETS);
   const clock = () => new Date();
   return runWorkerProcess(
     env,

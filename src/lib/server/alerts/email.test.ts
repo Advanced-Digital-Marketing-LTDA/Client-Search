@@ -448,7 +448,7 @@ describe('the worker’s jobs', () => {
     const now = nextNow();
     const owner = await newOwner();
     await found(await emailing(owner, { frequency: 'immediate' }, now), now);
-    const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: {} as never, sources: {} as never, claude: '' };
+    const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: {} as never, sources: {} as never, claude: '', camera: '' };
     const handlers = jobHandlers(db, runner, { ...NO_EMAILS, ...alerts }, null);
     const context = { job: jobOf(1), logger: quiet(), now, signal: new AbortController().signal };
     await handlers[ALERTS_JOB]!({}, context);

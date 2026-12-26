@@ -8,7 +8,7 @@ import { CURRENCIES, type Minimum } from '../../search/budgets.js';
 import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
-import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES } from '../../map.js';
+import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
@@ -1135,10 +1135,10 @@ export const streamCursors = pgTable(
 
 export const businessSource = pgEnum('business_source', BUSINESS_SOURCES);
 export const websiteKind = pgEnum('website_kind', WEBSITE_KINDS);
-export const websiteState = pgEnum('website_state', WEBSITE_STATES);
-export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
 export const leadStatus = pgEnum('lead_status', LEAD_STATUSES);
 export const mapOutcome = pgEnum('map_outcome', MAP_OUTCOMES);
+export const websiteState = pgEnum('website_state', WEBSITE_STATES);
+export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
 
 /** A workspace's search for businesses of a kind in a place. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
 export const mapSearches = pgTable(
@@ -1148,10 +1148,13 @@ export const mapSearches = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    source: businessSource('source').notNull(),
+    source: businessSource('source').$type<SearchSource>().notNull(),
     /** The kind of business and the place, in the user's words. */
     kind: text('kind').notNull(),
     place: text('place').notNull(),
+    /** For Instagram: the other words to look for, and the two-letter code of the country it is searched from. */
+    words: text('words').array(),
+    country: text('country'),
     /** How many businesses one run may get at most. */
     most: integer('most').notNull(),
     createdAt: createdAt(),
@@ -1175,6 +1178,7 @@ export const mapSearches = pgTable(
     check('map_searches_running', sql`(${table.runId} is null) = (${table.progressedAt} is null) and (${table.runId} is not null or ${table.holdId} is null)`),
     check('map_searches_ran', sql`(${table.outcome} is null) = (${table.ranAt} is null)`),
     check('map_searches_most', sql`${table.most} between 1 and ${sql.raw(String(Math.max(...MOST_BUSINESSES)))}`),
+    check('map_searches_instagram', sql`(${table.source} = 'instagram') = (${table.words} is not null) and (${table.source} = 'instagram') = (${table.country} is not null)`),
     check('map_searches_not_negative', sql`${table.calls} >= 0 and ${table.taken} >= 0 and ${table.added} >= 0`)
   ]
 );
@@ -1185,13 +1189,16 @@ export const businesses = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     source: businessSource('source').notNull(),
-    /** Its id there: Google's place ID, its Instagram username, or the homepage that was typed. */
+    /** Its id there: Google's place ID, its Instagram username in lower case, or the homepage that was typed. */
     sourceId: text('source_id').notNull(),
     name: text('name').notNull(),
     /** What it does, as the source names it, such as Plumber. */
     category: text('category'),
     address: text('address'),
     phone: text('phone'),
+    email: text('email'),
+    /** The town it says it is in, for one without an address. */
+    city: text('city'),
     website: text('website'),
     websiteKind: websiteKind('website_kind').notNull(),
     /** The address of its own website without what comes after a ? or #, which is how its check is found. Null for one too long to index. */

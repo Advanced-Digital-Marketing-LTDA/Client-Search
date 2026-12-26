@@ -2,6 +2,10 @@ import { neverOpened, websiteKindOf } from './websites.js';
 
 /** The most web addresses a user may type in at once. */
 export const MOST_TYPED = 50;
+/** The longest web address a user may type in, in characters. */
+const LONGEST = 500;
+/** The most characters they may be in all, with the ends of their lines. */
+export const TYPED_LENGTH = MOST_TYPED * (LONGEST + 2);
 
 /** A web address without what comes after a ? or #, as `businesses.homepage` holds it. */
 export function homepageOf(address: string): string {
@@ -19,6 +23,7 @@ function typedOn(line: string): { homepage: string } | { problem: string } {
   const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(line) ? line : `https://${line}`);
   const isPublicName = url !== null && /^[^.]+(?:\.[^.]+)*\.[a-z][a-z\d-]+$/.test(url.hostname);
   if (!isPublicName || !/^https?:$/.test(url.protocol)) return { problem: `“${line}” is not a web address.` };
+  if (url.href.length > LONGEST) return { problem: `Use web addresses of ${LONGEST} characters or fewer.` };
   if (`${url.username}${url.password}${url.port}` !== '') return { problem: `“${line}” holds more than a web address.` };
   return leadsAway(url.href) ? { problem: `“${line}” is a page on another site, not a website of its own.` } : { homepage: homepageOf(url.href) };
 }

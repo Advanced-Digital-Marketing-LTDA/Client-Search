@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { ClaudeDeclined, ClaudeKeyRefused, ClaudeModelRefused, type Claude } from '../ai/claude.js';
+import { ClaudeDeclined, type Claude } from '../ai/claude.js';
 import { judgeDesign } from '../ai/design.js';
 import { claudeOf } from '../assistant.js';
 import { holdWorkspace } from '../billing/credits.js';
@@ -9,10 +9,12 @@ import { askForPhoto } from '../browser/studio.js';
 import type { Queryable } from '../db/client.js';
 import { websiteChecks, websites } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
+import { countUsage } from '../runner/runs.js';
 import { DAY_MS } from '../search/window.js';
 import { leadsAway } from './addresses.js';
 import { endCheck, queueCheck, RETRY_JOB, stillCounts, WEBSITE_CREDITS } from './checks.js';
-import { keyToGoOn, type MapContext } from './searches.js';
+import { keyRefused } from './runs.js';
+import { keyOf, stillOn, type MapContext } from './searches.js';
 import { SLICE_MS } from './sweep.js';
 
 export interface LookContext extends MapContext {
@@ -83,6 +85,7 @@ async function record({ context: { db, logger, clock }, id, workspaceId, charged
     if (found !== null) await keep(tx, logger, homepage, found, clock());
     const taken = charged && judged ? WEBSITE_CREDITS : 0;
     await tx.update(websiteChecks).set({ remaining: sql`array_remove(${websiteChecks.remaining}, ${homepage})`, taken: sql`${websiteChecks.taken} + ${taken}`, progressedAt: clock() }).where(eq(websiteChecks.id, id));
+    if (judged) await countUsage(tx, workspaceId, 'websites', { calls: 1, postsFetched: 0, credits: taken }, clock());
   });
   logger.debug({ checkId: id, state: found?.state, judged }, 'Website looked at');
 }
@@ -93,9 +96,12 @@ async function checkOf(context: LookContext, id: string): Promise<{ check: Check
   if (!row) throw new CheckOver();
   const { workspaceId, holdId, remaining } = row;
   const charged = holdId !== null;
-  if ((await keyToGoOn(context, workspaceId, 'anthropic', charged)) === null) return null;
-  const claude = await claudeOf(context, workspaceId);
-  return claude && { check: { context, id, workspaceId, charged, claude: claude.reading }, remaining };
+  const claude = stillOn(await keyOf(context, workspaceId, 'anthropic'), charged) === null ? null : await claudeOf(context, workspaceId);
+  if (claude === null) {
+    context.logger.warn({ workspaceId, checkId: id, charged }, 'Check of websites stopped: the key it was begun on is gone');
+    return null;
+  }
+  return { check: { context, id, workspaceId, charged, claude: claude.reading }, remaining };
 }
 
 /** Works on a check until it ends or its slice of time is over, and queues what is left of it. */
@@ -132,7 +138,7 @@ export async function runWebsiteCheck(context: LookContext, job: unknown): Promi
       return;
     }
     logger.error({ checkId, err }, 'Check of websites failed');
-    await endCheck({ db, logger, now: clock() }, checkId, err instanceof ClaudeKeyRefused || err instanceof ClaudeModelRefused ? 'key-refused' : 'failed');
+    await endCheck({ db, logger, now: clock() }, checkId, keyRefused(err) ? 'key-refused' : 'failed');
     throw err;
   }
 }

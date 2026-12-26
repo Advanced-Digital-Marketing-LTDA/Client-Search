@@ -30,7 +30,7 @@ describe('findCompanies', () => {
     const { outcome, asked, logs } = await searched(['estamparia', 'silk'], query => ({ handles: query.includes('silk') ? ['kong', 'p/A1', 'silk.co'] : ['kong', 'dtf_print'], more: false }));
     expect((await outcome).companies.map(({ handle }) => handle)).toEqual(['kong', 'dtf_print', 'silk.co']);
     expect((await outcome).calls).toBe(2);
-    expect(asked().map(({ query, start, gl }) => [query, start, gl])).toEqual([['site:instagram.com estamparia Campinas, SP', 0, 'br'], ['site:instagram.com silk Campinas, SP', 0, 'br']]);
+    expect(asked().map(({ query, start, gl }) => [query, start, gl]).toSorted()).toEqual([['site:instagram.com estamparia Campinas, SP', 0, 'br'], ['site:instagram.com silk Campinas, SP', 0, 'br']]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Instagram companies found', words: 2, calls: 2, results: 5, companies: 3, unnamed: 1 });
   });
 
@@ -48,10 +48,13 @@ describe('findCompanies', () => {
     expect(cut(mixed)).toMatchObject([{ words: 3, cut: 2 }]);
   });
 
-  it('fails when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
+  it('finds no company, and warns of nothing, when Google has no results', async () => {
     const { outcome, logs } = await searched(['estamparia'], () => ({ handles: [], more: false }));
     expect(await outcome).toEqual({ companies: [], calls: 1 });
     expect(logs.lines().filter(({ level }) => level === 40)).toEqual([]);
+  });
+
+  it('fails when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
     const path = '/prismcrawl/goto';
     standIn.answer(path, { body: { success: true, data: { content: { has_next_page: false, results: [{ url: 'https://google.com/goto?url=CAES', title: 'Kong (@kong)', snippet: '' }] } } } });
     const redirected = captureLogs();

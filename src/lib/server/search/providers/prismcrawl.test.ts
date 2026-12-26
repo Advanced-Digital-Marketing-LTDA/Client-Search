@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { captureLogs } from '../../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../../testing/search-stand-in.js';
-import { googlePage, PAGE_SIZE, PRISMCRAWL_ENDPOINT } from './prismcrawl.js';
+import { SEARCH_ENDPOINTS } from '../adapter.js';
+import { googlePage, PAGE_SIZE } from './prismcrawl.js';
 
 const PATH = '/v1/google/search';
 let standIn: SearchStandIn;
@@ -26,7 +27,7 @@ describe('googlePage', () => {
       expect(sent).toMatchObject({ method: 'POST', headers: { 'x-api-key': apiKey, 'content-type': 'application/json' } });
       expect(JSON.parse(sent.body)).toEqual({ query: 'site:instagram.com estamparia Campinas', gl: 'br', start: page * PAGE_SIZE, device: 'desktop', nfpr: 1, zero_trace: true });
     }
-    expect(new URL(PRISMCRAWL_ENDPOINT)).toMatchObject({ origin: 'https://api.prismcrawl.com', pathname: PATH });
+    expect(new URL(SEARCH_ENDPOINTS.prismcrawl)).toMatchObject({ origin: 'https://api.prismcrawl.com', pathname: PATH });
   });
 
   it('reads each result and whether Google has another page, counting and logging the results that do not fit', async () => {

@@ -1,6 +1,6 @@
 # Map search
 
-`/app/map` lists businesses that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). The code is in `src/lib/server/map`, and only the owner of a workspace sees either page.
+`/app/map` lists businesses on Google Maps that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). The code is in `src/lib/server/map`, and only the owner of a workspace sees either page.
 
 ## A run
 
@@ -37,3 +37,5 @@ Finding the place takes 5 credits and each page of details 35, on the app's key.
 - The daily sweep deletes a business no workspace has once it was read over 60 days ago ([DATABASE.md](DATABASE.md#retention-sweep)).
 
 ClientSearch opens neither the websites nor the pages of these businesses.
+
+Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)).

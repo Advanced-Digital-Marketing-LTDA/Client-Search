@@ -52,7 +52,8 @@ const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({
   keys: keysOf(mode),
   endpoints: standIn.endpoints,
   sources: { hackernews: `${standIn.origin}${HN_PATH}`, mastodon: [standIn.origin], jetstream: 'ws://127.0.0.1:1/' },
-  claude: claude.origin
+  claude: claude.origin,
+  camera: ''
 });
 const pathOf = (provider: SearchProviderId) => new URL(standIn.endpoints[provider]).pathname;
 const jobOf = (now: Date, attempt = 1): ClaimedJob => ({ id: randomUUID(), kind: RUN_JOB, payload: {}, attempt, maxAttempts: RUN_ATTEMPTS, lockedBy: 'runner-test', lockedUntil: now });

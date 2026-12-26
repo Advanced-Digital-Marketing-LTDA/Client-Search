@@ -10,8 +10,8 @@ import { businesses, websiteChecks, websites, workspaceBusinesses } from '../db/
 import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { DAY_MS } from '../search/window.js';
-import { MOST_TYPED, typedHomepages } from './addresses.js';
-import { isLost, settle, withKey, type MapContext, type NotBegun } from './searches.js';
+import { TYPED_LENGTH, typedHomepages } from './addresses.js';
+import { isLost, keyOf, settle, withKey, type MapContext, type NotBegun } from './searches.js';
 
 /** The job that gets on with a check of websites, and the one that opens a homepage again that did not open. */
 export const CHECK_JOB = 'website-check';
@@ -38,7 +38,7 @@ export const checkForm = z.object({
 export const typedForm = z.object({
   addresses: z
     .string()
-    .max(MOST_TYPED * 500, 'These addresses are too long.')
+    .max(TYPED_LENGTH, 'These addresses are too long.')
     .transform((text, context) => {
       const typed = typedHomepages(text);
       if ('homepages' in typed) return typed.homepages;
@@ -81,8 +81,8 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId
 export type NoCheck = 'busy' | NotBegun;
 
 /** Begins a check of the websites on a workspace's list that were not checked lately, those of the businesses with the most reviews first. Tells how many, or why it did not. */
-export const checkListed = (context: MapContext, workspaceId: string, { most, search }: z.output<typeof checkForm>): Promise<{ websites: number } | 'nothing' | NoCheck> =>
-  withKey(context, workspaceId, 'anthropic', async (tx, charged) => {
+export const checkListed = async (context: MapContext, workspaceId: string, { most, search }: z.output<typeof checkForm>): Promise<{ websites: number } | 'nothing' | NoCheck> =>
+  withKey(context, workspaceId, await keyOf(context, workspaceId, 'anthropic'), async (tx, charged) => {
     const rows = await tx
       .select({ homepage: sql<string>`${businesses.homepage}` })
       .from(workspaceBusinesses)
@@ -119,7 +119,7 @@ async function addTyped(tx: Queryable, workspaceId: string, homepages: readonly 
 /** Adds the homepages a user typed to their list and begins a check of those not checked lately. Tells how many that is, or why it added none. */
 export async function checkTyped(context: MapContext, workspaceId: string, homepages: readonly string[]): Promise<{ websites: number } | NoCheck> {
   try {
-    return await withKey(context, workspaceId, 'anthropic', async (tx, charged) => {
+    return await withKey(context, workspaceId, await keyOf(context, workspaceId, 'anthropic'), async (tx, charged) => {
       const now = context.clock();
       await addTyped(tx, workspaceId, homepages, now);
       const known = await tx.select({ homepage: websites.homepage }).from(websites).where(and(inArray(websites.homepage, [...homepages]), stillCounts(now)));
@@ -149,7 +149,7 @@ export async function endCheck({ db, logger, now }: Books, checkId: string, outc
       logger.info({ checkId, outcome }, 'Check of websites not ended: it is over already');
       return false;
     }
-    await settle(tx, check, [CHECK_HOLD, CHECK_REASON], now);
+    await settle(tx, check, { hold: CHECK_HOLD, reason: CHECK_REASON }, now);
     await tx.update(websiteChecks).set({ holdId: null, outcome, progressedAt: now }).where(eq(websiteChecks.id, checkId));
     logger.info({ workspaceId: check.workspaceId, checkId, outcome, total: check.total, left: check.remaining.length, taken: check.taken }, 'Check of websites ended');
     return true;
@@ -159,7 +159,7 @@ export async function endCheck({ db, logger, now }: Books, checkId: string, outc
 /** Ends the checks that were lost with their server, which have no job left to go on with. The worker runs it. */
 export async function dropLostChecks(books: Books, signal: AbortSignal): Promise<void> {
   const { db, logger, now } = books;
-  const lost = await db.select({ checkId: websiteChecks.id }).from(websiteChecks).where(and(isNull(websiteChecks.outcome), isLost({ kind: CHECK_JOB, field: 'checkId', id: websiteChecks.id, progressedAt: websiteChecks.progressedAt }, now)));
+  const lost = await db.select({ checkId: websiteChecks.id }).from(websiteChecks).where(and(isNull(websiteChecks.outcome), isLost({ kinds: [CHECK_JOB], field: 'checkId', id: websiteChecks.id, progressedAt: websiteChecks.progressedAt }, now)));
   await eachAlone(logger, 'end a lost check of websites', lost, signal, async ({ checkId }) => {
     if (await endCheck(books, checkId, 'lost')) logger.warn({ checkId }, 'A check of websites was lost with its server; what it did not use is given back');
   });
