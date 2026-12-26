@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
+import { single } from '../db/rows.js';
 import { creditEntries, expiredFinds, finds, findScores, jobs, providerKeys, queries, queryRuns, searches, searchQueries, searchUsageDays, usageDays, workspaceFinds, workspaces } from '../db/schema.js';
 import { DISPATCH_JOB, jobHandlers } from '../jobs/kinds.js';
 import { creditBalance, RUN_HOLD } from '../billing/credits.js';
@@ -1982,6 +1983,18 @@ describe('searches whose phrases rotate', () => {
     expect(await round(searchId, minute(2))).toEqual([]);
   });
 
+  it('leaves the first turn of a paused search alone, and makes it as soon as the search is resumed', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating({ frequency: '7d' });
+    const minute = (count: number) => new Date(now.getTime() + count * 60_000);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now });
+    const { logger, lines } = captureLogs();
+    await dispatchRuns(db, logger, keysOf('hosted'), minute(1));
+    const asked = (await queriesOf(searchId)).map(query => query.id);
+    expect(lines().filter(line => asked.includes(String(line.queryId)))).toEqual([]);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: false, now: minute(2) });
+    expect(await round(searchId, minute(2), [link()])).toEqual([`perplexity ${phrases[0]}`]);
+  });
+
   it('keeps the turn when a run searched nothing', async () => {
     const { now, workspaceId, searchId, phrases } = await rotating();
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
@@ -2009,6 +2022,24 @@ describe('searches whose phrases rotate', () => {
       }
     }
     expect(asked).toEqual([[0, 0], [0, 1], [1, 2]].map(([brave, perplexity]) => [`brave ${phrases[brave!]}`, `perplexity ${phrases[perplexity!]}`]));
+  });
+
+  it('tries a failed phrase once more at each of its turns, however many of its turns failed before', async () => {
+    const { now, searchId, phrases } = await rotating({ phrases: [newPhrase(), newPhrase()] });
+    const first = nextSlot(now, '1h');
+    const asked: string[] = [];
+    for (const [index, ends] of ['fails', 'fails', 'fails', 'finds', 'fails', 'fails', 'fails', 'fails', 'fails'].entries()) {
+      const at = index === 0 ? now : plus(first, index - 1);
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+      const { run, query } = single(await waiting(searchId));
+      asked.push(query.text);
+      if (ends === 'fails') await failRun(run.id, 'perplexity', at);
+      else {
+        standIn.answer(pathOf('perplexity'), perplexityAnswer(link()));
+        await runOnce(runnerOf('hosted'), run.id, at);
+      }
+    }
+    expect(asked).toEqual([0, 0, 1, 1, 0, 0, 1, 1, 0].map(index => phrases[index]));
   });
 
   it('rotates phrases written with capitals and extra spaces', async () => {
@@ -2085,6 +2116,16 @@ describe('searches whose phrases rotate', () => {
 
   it('refuses more phrases than can each be searched within 30 days', async () => {
     const save = (count: number) => saveSearch(db, captureLogs().logger, keysOf('hosted'), randomUUID(), search({ rotates: true, frequency: '7d', phrases: Array.from({ length: count }, newPhrase) }), nextNow());
-    await expect(save(4)).rejects.toThrow(/rotates/);
+    await expect(save(4)).rejects.toThrow(/rotates more phrases than can each be searched within 30 days/);
+  });
+
+  it('refuses an edit that leaves more phrases than can each be searched within 30 days, and keeps the search as it was', async () => {
+    const { now, workspaceId, searchId, wanted } = await rotating({ phrases: Array.from({ length: 4 }, newPhrase) });
+    const saved = async () => ({ search: await searchesOf(db, captureLogs().logger, workspaceId), queries: (await queriesOf(searchId)).map(query => query.id).sort() });
+    const before = await saved();
+    const edit = (frequency: '1d' | '7d') => updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, frequency }, plus(now, 1));
+    await expect(edit('7d')).rejects.toThrow(/rotates more phrases than can each be searched within 30 days/);
+    expect(await saved()).toEqual(before);
+    expect(await edit('1d')).toBe(true);
   });
 });

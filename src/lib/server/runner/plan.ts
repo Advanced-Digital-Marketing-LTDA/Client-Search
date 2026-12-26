@@ -100,7 +100,10 @@ export function phraseOfTurn(phrases: readonly string[], searchedAt: ReadonlyMap
 const mostDoublings = (every: number, round: number) => Math.floor(Math.log2((LONGEST_CATCH_UP_MS - every) / (every * round)));
 
 /** How long a search waits between runs after this many in a row found nothing: twice as long after each, but never so long that one run cannot cover the time since its phrase was last searched, `round` runs ago. */
-export const waitAfterEmpty = (frequency: Frequency, emptyRuns: number, round: number): number => FREQUENCY_MS[frequency] * 2 ** Math.min(emptyRuns, mostDoublings(FREQUENCY_MS[frequency], round));
+export function waitAfterEmpty(frequency: Frequency, emptyRuns: number, round: number): number {
+  if (!canRotate(frequency, round)) throw new RangeError(`${round} phrases cannot rotate every ${frequency}: one run could not cover a round of them`);
+  return FREQUENCY_MS[frequency] * 2 ** Math.min(emptyRuns, mostDoublings(FREQUENCY_MS[frequency], round));
+}
 
 /** When a search runs next after this many runs in a row found nothing, the last of them queued at `startedAt`. */
 export const slotAfterEmpty = (startedAt: Date, frequency: Frequency, emptyRuns: number, round: number): Date => new Date(slotOf(startedAt, frequency).getTime() + waitAfterEmpty(frequency, emptyRuns, round));

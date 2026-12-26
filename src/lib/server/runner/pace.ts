@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, max, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
 import { findScores, queries, queryRuns, searches, searchQueries, workspaceFinds } from '../db/schema.js';
@@ -26,19 +26,21 @@ function wants({ frequency, emptyRuns, slowedUntil }: Pick<Search, 'frequency' |
 }
 
 /**
- * When a phrase had its last turn, given its last two runs that searched, the latest first, and where the query this one
- * replaced left off. A failed run is no turn unless the one before it failed too, so a phrase is tried once more before the next has its turn.
+ * When a phrase had its last turn, given when its last two runs that searched began, the latest first, how many runs in a
+ * row failed up to now, and where the query this one replaced left off. A turn takes two runs when the first fails, so
+ * after an odd number of failures the phrase is still to be tried once more before the next has its turn.
  */
-function lastTurn([last, before]: readonly { startedAt: Date; status: string }[], leftOffAt: Date | null): Date | null {
-  const counted = last?.status === 'failed' && before?.status !== 'failed' ? before : last;
-  return counted?.startedAt ?? leftOffAt;
+function lastTurn([last, before]: readonly Date[], failures: number, leftOffAt: Date | null): Date | null {
+  return (failures % 2 === 1 ? before : last) ?? leftOffAt;
 }
 
 /** Whether a query's phrase has the turn on its engine in a search whose phrases rotate. A run left with no workspace to make it for searched nothing, so its phrase keeps the turn. */
 async function hasTurn(tx: Queryable, { id, phrases, frequency }: Pick<Search, 'id' | 'phrases' | 'frequency'>, { provider, text }: Pick<Query, 'provider' | 'text'>, now: Date): Promise<boolean> {
-  const latest = tx.select({ startedAt: queryRuns.startedAt, status: queryRuns.status }).from(queryRuns).where(and(eq(queryRuns.queryId, queries.id), ne(queryRuns.status, 'skipped'))).orderBy(desc(queryRuns.startedAt)).limit(2).as('latest');
+  const lastAnswered = tx.select({ at: max(queryRuns.startedAt) }).from(queryRuns).where(and(eq(queryRuns.queryId, queries.id), notInArray(queryRuns.status, ['failed', 'skipped'])));
+  const failures = tx.$count(queryRuns, and(eq(queryRuns.queryId, queries.id), eq(queryRuns.status, 'failed'), sql`${queryRuns.startedAt} > coalesce(${lastAnswered}, '-infinity')`));
+  const latest = tx.select({ startedAt: queryRuns.startedAt }).from(queryRuns).where(and(eq(queryRuns.queryId, queries.id), ne(queryRuns.status, 'skipped'))).orderBy(desc(queryRuns.startedAt)).limit(2).as('latest');
   const rows = await tx
-    .select({ text: queries.text, leftOffAt: searchQueries.leftOffAt, startedAt: latest.startedAt, status: latest.status })
+    .select({ text: queries.text, leftOffAt: searchQueries.leftOffAt, startedAt: latest.startedAt, failures })
     .from(searchQueries)
     .innerJoin(queries, eq(queries.id, searchQueries.queryId))
     .leftJoinLateral(latest, sql`true`)
@@ -46,7 +48,7 @@ async function hasTurn(tx: Queryable, { id, phrases, frequency }: Pick<Search, '
     .orderBy(desc(latest.startedAt));
   const searchedAt = new Map<string, Date>();
   for (const [phrase, runs] of Map.groupBy(rows, row => row.text)) {
-    const at = lastTurn(runs.flatMap(({ startedAt, status }) => (startedAt === null || status === null ? [] : [{ startedAt, status }])), runs[0]!.leftOffAt);
+    const at = lastTurn(runs.flatMap(({ startedAt }) => (startedAt === null ? [] : [startedAt])), runs[0]!.failures, runs[0]!.leftOffAt);
     if (at !== null) searchedAt.set(phrase, at);
   }
   return phraseOfTurn(phrases.map(normalPhrase), searchedAt, frequency, now) === text;

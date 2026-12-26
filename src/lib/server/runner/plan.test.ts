@@ -73,6 +73,11 @@ describe('waitAfterEmpty', () => {
     );
   });
 
+  it('refuses a round too long for one run to cover, rather than wait less than the chosen frequency', () => {
+    expect(() => waitAfterEmpty('7d', 1, 4)).toThrow(/4 phrases/);
+    expect(() => waitAfterEmpty('1d', 1, 30)).toThrow(/30 phrases/);
+  });
+
   it('counts the wait from the slot the run was due at, not from when it was made', async () => {
     await fc.assert(
       fc.property(time, fc.constantFrom(...FREQUENCIES), fc.nat(12), fc.integer({ min: 1, max: 3 }), (now, frequency, empty, round) => {
