@@ -13,13 +13,14 @@ const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
 /** The reason of the credits a refunded payment takes back. */
 const REFUND_REASON = 'refund';
-/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts and for a map search until each is done and charged. */
+/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts, for a map search and for a check of websites until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
 export const POSTS_HOLD = 'ordinary posts hold';
 export const MAP_HOLD = 'map search hold';
+export const CHECK_HOLD = 'website check hold';
 /** The holds that one charge, or none, takes the place of. */
-type SingleHold = typeof REPLY_HOLD | typeof POSTS_HOLD | typeof MAP_HOLD;
+type SingleHold = typeof REPLY_HOLD | typeof POSTS_HOLD | typeof MAP_HOLD | typeof CHECK_HOLD;
 
 /** A sum of credit entries, as a whole number. */
 async function sumOf(db: Queryable, workspaceId: string, which?: SQL): Promise<number> {
@@ -61,7 +62,7 @@ export const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({
 
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
-  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD]);
+  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD, CHECK_HOLD]);
   const { charged, held } = single(
     await db
       .select({ charged: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where not ${isHold}), 0)`, held: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where ${isHold}), 0)` })

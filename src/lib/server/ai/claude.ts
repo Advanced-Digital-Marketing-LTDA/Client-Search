@@ -65,6 +65,8 @@ export interface ClaudeTask<T> {
   context: Shareable<ContactFree>;
   /** What the call is about, which others wrote. */
   input: Shareable;
+  /** JPEG files the call is about, sent before the input. */
+  pictures?: readonly Buffer[];
   answer: z.ZodType<T>;
 }
 
@@ -132,6 +134,7 @@ async function send<T>({ client, model, effort }: Claude, logger: Logger, signal
             role: 'user',
             content: [
               { type: 'text', text: JSON.stringify(task.context), cache_control: { type: 'ephemeral' } },
+              ...(task.pictures ?? []).map(picture => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: picture.toString('base64') } })),
               { type: 'text', text: JSON.stringify(task.input) }
             ]
           }

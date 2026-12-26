@@ -1,8 +1,8 @@
 import { addressOf } from './address.js';
 import type { LeadQuery } from './server/map/leads.js';
 
-/** Where a business was found. */
-export const BUSINESS_SOURCES = ['google', 'instagram'] as const;
+/** Where a business was found: in a search, or typed in by a user as a web address. */
+export const BUSINESS_SOURCES = ['google', 'instagram', 'typed'] as const;
 
 /** What a business has on the web: no website, only a page on another site, such as Facebook or a booking service, or a website of its own. */
 export const WEBSITE_KINDS = ['none', 'page', 'own'] as const;
@@ -28,6 +28,25 @@ export const MAP_OUTCOME_TEXT: Record<MapOutcome, string> = {
   failed: 'This search could not be finished. Try again in a few minutes.',
   lost: 'The server stopped during this search. Run it again to go on from there.'
 };
+
+/** What a check found of a website: a design to score; a page that took the website's place; one that keeps visitors like ClientSearch out; one that only leads to a page on another site; or none that opens, at first, and again a day later. */
+export const WEBSITE_STATES = ['scored', 'lost', 'blocked', 'elsewhere', 'unreached', 'down'] as const;
+export type WebsiteState = (typeof WEBSITE_STATES)[number];
+
+/** How a check of websites ended. */
+export const CHECK_OUTCOMES = ['done', 'key-refused', 'failed', 'lost'] as const;
+export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
+
+/** What the user is told of how a check of websites ended. */
+export const CHECK_OUTCOME_TEXT: Record<CheckOutcome, string> = {
+  done: 'Checked every website.',
+  'key-refused': 'Claude turned down the key, or it cannot be read.',
+  failed: 'This check could not be finished. Check again in a few minutes to go on from there.',
+  lost: 'The server stopped during this check. Check again to go on from there.'
+};
+
+/** How many websites a check may look at, as its user picks. */
+export const MOST_WEBSITES = [25, 50, 100, 200] as const;
 
 /** How many businesses a run may get at most, as its user picks. Each is more than one part of the map holds, so every run gets on. */
 export const MOST_BUSINESSES = [100, 200, 500, 1_000] as const;

@@ -10,7 +10,7 @@ import { SearchStopped } from '../search/run.js';
 import { DAY_MS } from '../search/window.js';
 import { boxShape, canSplit, quarters, type Box } from './boxes.js';
 import { businessPage, idPage, locate, type Business, type GoogleMaps, PAGE_SIZE } from './google.js';
-import { endRun, mapKeyOf, PAGE_CREDITS, pagesAtMost, PLACE_CREDITS, queueRun, type MapContext, type OwnSearch, type RunPayload } from './searches.js';
+import { endRun, keyToGoOn, PAGE_CREDITS, pagesAtMost, PLACE_CREDITS, queueRun, type MapContext, type RunPayload } from './searches.js';
 
 /** How long a business counts as known since it was last read. */
 export const FRESH_MS = 30 * DAY_MS;
@@ -176,22 +176,14 @@ async function sweep(run: Run): Promise<MapOutcome | Box[]> {
   return boxes === null ? 'no-place' : sweepBoxes(run, boxes, until);
 }
 
-/** The key a run goes on with: the one it began on, which `charged` tells. Null, after logging, when that is gone or another's now. */
-async function keyOf(context: SweepContext, { workspaceId, searchId }: OwnSearch, charged: boolean): Promise<string | null> {
-  const key = await mapKeyOf(context, workspaceId);
-  if (typeof key !== 'string' && key.source === (charged ? 'app' : 'workspace')) return single(Object.values(key.credentials));
-  context.logger.warn({ workspaceId, searchId, charged, source: typeof key === 'string' ? key : key.source }, 'Map search stopped: the key it was begun on is gone');
-  return null;
-}
-
 /** The run a job is for with what it needs, or null when it has no key to go on with. Throws a RunOver when it is no longer that run's turn. */
 async function runOf(context: SweepContext, payload: RunPayload): Promise<Run | null> {
   const { db, logger, endpoint, signal } = context;
   const [search] = await db.select().from(mapSearches).where(and(eq(mapSearches.id, payload.searchId), eq(mapSearches.runId, payload.runId)));
   if (!search) throw new RunOver();
   const charged = search.holdId !== null;
-  const apiKey = await keyOf(context, { workspaceId: search.workspaceId, searchId: search.id }, charged);
-  return apiKey === null ? null : { context, maps: { logger, endpoint, apiKey, signal }, payload, search, charged };
+  const key = await keyToGoOn(context, search.workspaceId, 'googlemaps', charged);
+  return key === null ? null : { context, maps: { logger, endpoint, apiKey: single(Object.values(key.credentials)), signal }, payload, search, charged };
 }
 
 /** Works on a run until it ends or its slice of time is over, and queues what is left of it. */

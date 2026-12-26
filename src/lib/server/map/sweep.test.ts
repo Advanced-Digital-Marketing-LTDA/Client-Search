@@ -366,7 +366,7 @@ describe('a map search that breaks off', () => {
     expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', runId: null });
     expect(await runAgain(other, { workspaceId, searchId: id })).toBe('unreadable-key');
     expect(await addMapSearch(other, workspaceId, wanted)).toBe('unreadable-key');
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, msg: 'The Google Maps key of a workspace cannot be read' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, msg: 'The key of a workspace cannot be read' }));
   });
 
   it('keeps nothing of a page that came after its search was deleted', async () => {
