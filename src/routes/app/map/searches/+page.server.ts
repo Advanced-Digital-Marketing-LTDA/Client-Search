@@ -30,7 +30,7 @@ export const actions: Actions = {
     const refused = await limited(event, values);
     if (refused) return refused;
     const added = await addMapSearch(contextOf(event), workspace.id, form.data);
-    return typeof added === 'string' ? notBegun(event, workspace, RUN_KINDS.google.providers, added, { values, most: creditsAtMost(most) }) : { began: searchName(form.data) };
+    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.google.providers, why: added }, { values, most: creditsAtMost(most) }) : { began: searchName(form.data) };
   },
   run: runAction('google'),
   delete: deleteAction('google')

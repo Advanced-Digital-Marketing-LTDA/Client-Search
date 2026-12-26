@@ -45,7 +45,7 @@ const checkAction = <Shape extends z.ZodObject>({ shape, valuesOf, mostOf, begin
   if (typeof begun !== 'string') return { checking: begun.websites };
   if (begun === 'busy') return formError(409, 'A check is still running. Begin the next one when it is done.', values);
   if (begun === 'nothing') return formError(409, 'There is no website left to check.', values);
-  return notBegun(event, workspace, ['anthropic'], begun, { values, most: mostOf(form.data) * WEBSITE_CREDITS });
+  return notBegun(event, { workspace, providers: ['anthropic'], why: begun }, { values, most: mostOf(form.data) * WEBSITE_CREDITS });
 };
 
 export const actions: Actions = {

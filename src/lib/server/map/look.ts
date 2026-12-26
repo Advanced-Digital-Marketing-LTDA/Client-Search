@@ -14,7 +14,7 @@ import { DAY_MS } from '../search/window.js';
 import { leadsAway } from './addresses.js';
 import { endCheck, queueCheck, RETRY_JOB, stillCounts, WEBSITE_CREDITS } from './checks.js';
 import { keyRefused } from './runs.js';
-import { keyOf, stillOn, type MapContext } from './searches.js';
+import type { MapContext } from './searches.js';
 import { SLICE_MS } from './sweep.js';
 
 export interface LookContext extends MapContext {
@@ -96,9 +96,9 @@ async function checkOf(context: LookContext, id: string): Promise<{ check: Check
   if (!row) throw new CheckOver();
   const { workspaceId, holdId, remaining } = row;
   const charged = holdId !== null;
-  const claude = stillOn(await keyOf(context, workspaceId, 'anthropic'), charged) === null ? null : await claudeOf(context, workspaceId);
-  if (claude === null) {
-    context.logger.warn({ workspaceId, checkId: id, charged }, 'Check of websites stopped: the key it was begun on is gone');
+  const claude = await claudeOf(context, workspaceId);
+  if (claude?.source !== (charged ? 'app' : 'workspace')) {
+    context.logger.warn({ workspaceId, checkId: id, charged, now: claude?.source }, 'Check of websites stopped: the key it was begun on is gone');
     return null;
   }
   return { check: { context, id, workspaceId, charged, claude: claude.reading }, remaining };

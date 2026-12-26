@@ -5,7 +5,7 @@ import { claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../src/
 import { answerAsGoogleMaps } from '../src/lib/server/testing/google-maps.js';
 import { answerAsPrismCrawl, resultsAnswer } from '../src/lib/server/testing/prismcrawl.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
-import { startSearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
+import { startSearchStandIn, type SearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
 import { answerAsTelegram } from '../src/lib/server/testing/telegram.js';
 
@@ -36,17 +36,8 @@ function portIn(name: string, use: string): number {
   return port;
 }
 
-/**
- * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
- * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
- * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
- */
-export default async function globalSetup(): Promise<() => Promise<void>> {
-  const port = portIn('E2E_SMTP_PORT', 'the port in the app’s SMTP_URL, for example 2525');
-  const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
-  const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
-  outside.respond('/perplexity/search', () => ({ body: { results } }));
+/** Stands in for Claude, for the app's pages and for its worker. */
+function answerAsClaude(outside: SearchStandIn): void {
   // Claude answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts.
   outside.respond(MESSAGES_PATH, request => {
     const asked = claudeRequest(request);
@@ -66,6 +57,20 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     if (companies === undefined) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
     return claudeAnswer({ companies: companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
   });
+}
+
+/**
+ * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
+ * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
+ * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
+ */
+export default async function globalSetup(): Promise<() => Promise<void>> {
+  const port = portIn('E2E_SMTP_PORT', 'the port in the app’s SMTP_URL, for example 2525');
+  const outside = await startSearchStandIn(portIn('E2E_OUTSIDE_PORT', 'the port the app under test finds the outside services at, for example 2526'));
+  const results = ['Pool wanted in Austin', 'Pool tiles for sale'].map((title, at) => ({ title, url: `https://www.reddit.com/r/pools/comments/${at}/`, snippet: 'Who can build one?', date: null }));
+  outside.respond('/perplexity/search', () => ({ body: { results } }));
+  answerAsClaude(outside);
   answerAsPrismCrawl(outside, () => resultsAnswer(ACCOUNTS));
   answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');

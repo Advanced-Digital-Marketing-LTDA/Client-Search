@@ -99,7 +99,7 @@ export interface RunPayload extends RunId {
 export const isOwn = ({ workspaceId, searchId }: OwnSearch) => and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.id, searchId));
 
 /** Queues the next job of a run. It is tried once: a run that fails is over, and its user can run the search again. */
-export const queueRun = (tx: Queryable, logger: Logger, source: SearchSource, payload: RunId, runAt: Date) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
+export const queueRun = (tx: Queryable, logger: Logger, { source, payload, runAt }: { source: SearchSource; payload: RunId; runAt: Date }) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
 
 type NoKey = 'no-key' | 'unreadable-key';
 /** Why a run was not begun for want of a key or credits. */
@@ -125,9 +125,6 @@ export async function runKeyOf(context: MapContext, workspaceId: string, source:
   const first = keys[0] as ResolvedKey;
   return { source: first.source, apiKey: single(Object.values(first.credentials)) };
 }
-
-/** The key a run may go on with, if it is from where the key it was begun on was, which `charged` tells, or null. */
-export const stillOn = <K extends { source: KeySource }>(key: K | NoKey, charged: boolean): K | null => (typeof key !== 'string' && key.source === (charged ? 'app' : 'workspace') ? key : null);
 
 /** Does `work` in one transaction, with the workspace's credits locked, told whether a run on this key takes credits: it does on the app's. Tells why instead when there is no key. */
 export async function withKey<T>({ db }: MapContext, workspaceId: string, key: { source: KeySource } | NoKey, work: (tx: Queryable, charged: boolean) => Promise<T>): Promise<T | NoKey> {
@@ -163,7 +160,7 @@ export async function addSearch(context: MapContext, workspaceId: string, search
     const run = await start(most);
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
-    await queueRun(tx, logger, source, { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, run.progressedAt);
+    await queueRun(tx, logger, { source, payload: { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
     logger.info({ workspaceId, searchId: id, source, most }, 'Map search saved, and its first run begun');
     return { id };
   });
@@ -183,7 +180,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     const run = await start(search.most);
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
-    await queueRun(tx, logger, source, { searchId, runId: run.runId, ...RUN_KINDS[source].start }, run.progressedAt);
+    await queueRun(tx, logger, { source, payload: { searchId, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
     logger.info({ workspaceId, searchId, source }, 'Map search begun again');
     return { kind: search.kind, place: search.place };
   });
@@ -201,7 +198,7 @@ export const isLost = ({ kinds, field, id, progressedAt }: { kinds: readonly str
   and(lte(progressedAt, new Date(now.getTime() - LOST_MS)), sql`not exists (select 1 from ${jobs} where ${inArray(jobs.kind, [...kinds])} and ${jobs.status} in ('queued', 'running') and ${jobs.payload}->>${field} = ${id}::text)`);
 
 /** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
-export async function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
   return db.transaction(async tx => {
     const isRun = and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId));
     const [found] = await tx.select({ workspaceId: mapSearches.workspaceId }).from(mapSearches).where(isRun);

@@ -64,7 +64,7 @@ export const actions: Actions = {
     const refused = await limited(event, values);
     if (refused) return refused;
     const added = await addInstagramSearch(contextOf(event), workspace.id, form.data);
-    return typeof added === 'string' ? notBegun(event, workspace, RUN_KINDS.instagram.providers, added, { values, most: creditsFor(form.data) }) : { began: searchName(form.data) };
+    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.instagram.providers, why: added }, { values, most: creditsFor(form.data) }) : { began: searchName(form.data) };
   },
   run: runAction('instagram'),
   delete: deleteAction('instagram')
