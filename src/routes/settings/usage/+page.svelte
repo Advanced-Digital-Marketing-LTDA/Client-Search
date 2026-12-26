@@ -33,6 +33,7 @@
       {@render meter('credits', 'Credits used', 'Credits', usage.credits.total, usage.credits)}
       {#if usage.credits.perPost > 0}<p>Each X post read takes {usage.credits.perPost} {usage.credits.perPost === 1 ? 'credit' : 'credits'} more than the estimate.</p>{/if}
       {#if usage.replies > 0}<p>Reply ideas took {count(usage.replies)}, outside the estimate.</p>{/if}
+      {#if usage.maps.credits > 0}<p><a href="/app/map/searches">Map searches</a> took {count(usage.maps.credits)}, outside the estimate.</p>{/if}
     {/if}
     {@render meter('searches', 'Searches on paid engines', 'Engine searches', usage.searches.used, usage.searches)}
     {#if usage.searches.expected === 0}<p>You have no running searches on paid engines.</p>{/if}
@@ -51,7 +52,7 @@
 
   <section class="card stack" aria-labelledby="engines">
     <h2 id="engines">What used them</h2>
-    {#if usage.engines.length > 0 || replies}
+    {#if usage.engines.length > 0 || replies || usage.maps.calls > 0}
       <Table>
         <thead>
           <tr><th scope="col">Engine</th><th scope="col">Searches</th><th scope="col">Estimate</th>{#if posts}<th scope="col">X posts</th>{/if}{#if data.credits}<th scope="col">Credits</th>{/if}</tr>
@@ -60,6 +61,7 @@
           {#each usage.engines as engine (engine.id)}
             <tr><th scope="row">{engine.name}</th><td>{count(engine.searches)}</td><td>{count(engine.expected)}</td>{#if posts}<td>{count(engine.posts)}</td>{/if}{#if data.credits}<td>{count(engine.credits)}</td>{/if}</tr>
           {/each}
+          {#if usage.maps.calls > 0}<tr><th scope="row">Map searches</th><td>{count(usage.maps.calls)}</td><td></td>{#if posts}<td></td>{/if}{#if data.credits}<td>{count(usage.maps.credits)}</td>{/if}</tr>{/if}
           {#if replies}<tr><th scope="row">Reply ideas</th><td></td><td></td>{#if posts}<td></td>{/if}<td>{count(usage.replies)}</td></tr>{/if}
         </tbody>
       </Table>

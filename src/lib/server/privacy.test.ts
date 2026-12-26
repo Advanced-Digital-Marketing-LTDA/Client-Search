@@ -19,6 +19,7 @@ import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
+import { newLead, newMapSearch } from './testing/businesses.js';
 import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
@@ -112,6 +113,17 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED, searchLanguage: 'es' }).where(eq(workspaces.id, workspaceId));
 }
 
+/** Gives both workspaces a map search and a business it found, and returns what the first one's copy says of its own. */
+async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; elsewhere: string; now: Date }) {
+  const run = { area: 'Austin, TX, USA', calls: 1, taken: 40, added: 1, outcome: 'done', ranAt: now } as const;
+  const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
+  const search = await newMapSearch(db, workspaceId, { ...run, createdAt: now });
+  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: search.id, status: 'contacted', createdAt: now });
+  await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: (await newMapSearch(db, elsewhere)).id });
+  const asked = { kind: 'plumbers', place: 'Austin, TX' };
+  return { mapSearches: [{ ...asked, most: 100, ...run, createdAt: now }], businesses: [{ ...about, status: 'contacted', ...asked, foundAt: now }] };
+}
+
 /** The models the workspace's owner picked. */
 const PICKED: ClaudeModels = { reading: { model: 'claude-sonnet-5-6', effort: 'medium' }, writing: { model: 'claude-haiku-5-5', effort: 'low' } };
 
@@ -156,6 +168,7 @@ describe('accountExport', () => {
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
     const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
     await answeredIn({ workspaceId, elsewhere, used, now });
+    const maps = await mapped({ workspaceId, elsewhere, now });
     const { emailed, telegrammed } = await told({ workspaceId, elsewhere, findId: find.id, used, now });
     await db.insert(telegramChats).values([{ userId: user.id, chatId: 77, createdAt: now, failedAt: used }, { userId: (await newOwner(db)).userId, chatId: 78 }]);
     const { subscription } = newPushBrowser('https://fcm.googleapis.com');
@@ -209,6 +222,7 @@ describe('accountExport', () => {
           billing,
           checkouts: [bought],
           automaticTopUps: [toppedUp],
+          ...maps,
           ...usage
         }
       ],

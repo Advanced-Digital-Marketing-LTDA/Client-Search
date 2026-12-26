@@ -35,7 +35,7 @@ describe('app services', () => {
     expect(services.billing).toEqual({ ask: expect.any(Function), webhookSecret: TEST_WEBHOOK_SECRET });
     expect(appServices()).toBe(services);
     expect(logs.lines()).toMatchObject([
-      { level: 40, msg: 'Hosted providers with no app key stay off for every workspace not on the lifetime plan', providers: ['xai', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa', 'anthropic', 'telegram'] },
+      { level: 40, msg: 'Hosted providers with no app key stay off for every workspace not on the lifetime plan', providers: ['xai', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa', 'googlemaps', 'anthropic', 'telegram'] },
       { level: 20, msg: 'App services configured', origin: 'https://app.clientsearch.example', company: CHECKED_TEST_COMPANY.name, admins: 2, freeAccounts: 1, mode: 'hosted', appKeys: ['perplexity', 'brightdata'] }
     ]);
     expect(() => configureApp(env, logs.logger)).toThrow('The app is already configured');

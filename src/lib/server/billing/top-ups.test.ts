@@ -13,7 +13,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
-import { creditBalance, lockCredits, REPLY_HOLD } from './credits.js';
+import { creditBalance, lockCredits, MAP_HOLD, REPLY_HOLD } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
 import { PACK_IDS, PRODUCTS } from './products.js';
@@ -212,6 +212,18 @@ describe('the worker’s top-ups', () => {
     await buyer.spend(1);
     await run();
     expect(await buyer.balance()).toBe(1_599);
+  });
+
+  it('buy none while a map search only holds the credits it may take, and one once it took them', async () => {
+    const buyer = await toppedUp({ below: 100 });
+    await buyer.grant(1_000);
+    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -950, reason: MAP_HOLD }).returning();
+    await run();
+    expect(await buyer.topUps()).toEqual([]);
+    await db.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
+    await buyer.spend(901);
+    await run();
+    expect(await buyer.payments()).toHaveLength(1);
   });
 
   it('buy the pack the user picked, at its price', async () => {

@@ -41,6 +41,7 @@ Backups, their encryption and the restore drill are in [DEPLOYMENT.md](DEPLOYMEN
 - each workspace's copy of a find that it neither saved nor marked done, 90 days after the find was first found, and the find itself once no workspace holds it. A find saved or marked done is never deleted by the sweep. A deleted find's URL hash goes to `expired_finds`, so the same post is never found again;
 - each ordinary post nobody marked done, 90 days after it was found. Its URL hash goes to `expired_finds` too;
 - the record of each email or notification of new finds once none of its finds are left;
+- each business no workspace has, once map search read it over 60 days ago;
 - queue jobs 30 days after they finished, and the heartbeats of workers silent for a day.
 
 It connects with `DATABASE_URL` and is safe to run again at any time. The worker runs it once a day on its own (see [WORKER.md](WORKER.md)), so no scheduled task is needed in Coolify; `npm run retention` runs it once by hand. A sweep that fails is logged at `error` level and retried like any other job.
