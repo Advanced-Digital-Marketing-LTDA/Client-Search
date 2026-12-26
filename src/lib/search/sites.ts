@@ -1,3 +1,5 @@
+import type { FreeSourceId } from '../server/sources/source.js';
+
 /** A part of the web a search can be limited to: a domain and its subdomains, and optionally only paths under one prefix. */
 export interface SiteFilter {
   domain: string;
@@ -40,6 +42,20 @@ export const SITES = {
 export type SiteId = keyof typeof SITES;
 export const SITE_IDS = Object.keys(SITES) as SiteId[];
 
+/** Each platform a find can be on: the sites a search can pick and the free sources. */
+export type PlatformId = SiteId | FreeSourceId;
+const FREE_NAMES: Record<FreeSourceId, string> = { bluesky: 'Bluesky', hackernews: 'Hacker News', mastodon: 'Mastodon' };
+/** What each platform is called, in alphabetical order. */
+export const PLATFORMS = ([...SITE_IDS.map(id => ({ id, name: SITES[id].name })), ...Object.entries(FREE_NAMES).map(([id, name]) => ({ id, name }))] as { id: PlatformId; name: string }[]).sort((one, other) => one.name.localeCompare(other.name, 'en'));
+export const PLATFORM_IDS = PLATFORMS.map(({ id }) => id);
+
+/** What the platform a find is kept under is called. */
+export function platformName(site: string): string {
+  const platform = PLATFORMS.find(({ id }) => id === site);
+  if (!platform) throw new Error(`Unknown platform: ${site}`);
+  return platform.name;
+}
+
 /** Whether a link is on the filter's domain or one of its subdomains, under its path when it has one. */
 export function onFilter(url: URL, filter: SiteFilter): boolean {
   const host = url.hostname;
@@ -47,15 +63,15 @@ export function onFilter(url: URL, filter: SiteFilter): boolean {
   return onDomain && (filter.path === null || url.pathname.startsWith(filter.path));
 }
 
-/** The first of the picked sites a link belongs to; any link counts as the open web when that is picked. Null when it is on none. */
+/** The site a link is on when that is picked, or, when the open web is, whichever site it is on, with any other link as the open web. Null when it is on none. */
 export function siteOf(url: URL, picked: readonly SiteId[]): SiteId | null {
-  const site = picked.find(id => SITES[id].filters.some(filter => onFilter(url, filter)));
-  if (site) return site;
-  return picked.includes('web') ? 'web' : null;
+  const open = picked.includes('web');
+  const site = (open ? SITE_IDS : picked).find(id => SITES[id].filters.some(filter => onFilter(url, filter)));
+  return site ?? (open ? 'web' : null);
 }
 
 /** The sites that are in a group. */
-export const sitesIn = (group: SiteGroup, sites: readonly SiteId[] = SITE_IDS) => sites.filter(id => SITES[id].group === group);
+export const sitesIn = (group: SiteGroup) => SITE_IDS.filter(id => SITES[id].group === group);
 
 /** How much one call to a provider can be limited to. */
 export interface SiteLimits {
@@ -81,21 +97,21 @@ function inGroups(filters: readonly SiteFilter[], size: number): SiteFilter[][] 
   return Array.from({ length: Math.ceil(filters.length / size) }, (_, at) => filters.slice(at * size, (at + 1) * size));
 }
 
-/** What each call a provider is asked for covers: one site, one group of sites, or all of them. The open web is always a call of its own. */
-export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'group' | 'all' {
+/** What each call a provider is asked for covers: one domain or path, one platform, or all of them. The open web is always a call of its own. */
+export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'platform' | 'all' {
   if (sitesPerCall === null) return 'all';
-  return sitesPerCall === 1 ? 'site' : 'group';
+  return sitesPerCall === 1 ? 'site' : 'platform';
 }
 
 /**
- * The site filters of each call a search takes on a provider: its sites' filters in groups as large as one call takes,
+ * The site filters of each call a search takes on a provider: each site's filters in groups as large as one call takes,
  * by domain where the provider takes no paths, and one call with no site filter when the open web is picked. A call
- * returns only so many results, so social, job and forum sites each get calls of their own, unless the provider takes
- * every site but the open web in one.
+ * returns only so many results, so no site shares one with another, whose posts could take them all up, unless the
+ * provider takes every site but the open web in one.
  */
 export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[]): SiteFilter[][] {
   const { sitesPerCall } = adapter;
   const all = filtersOf(adapter, sites);
-  const limited = sitesPerCall === null ? inGroups(all, Math.max(1, all.length)) : SITE_GROUP_IDS.flatMap(group => inGroups(filtersOf(adapter, sitesIn(group, sites)), sitesPerCall));
+  const limited = sitesPerCall === null ? inGroups(all, Math.max(1, all.length)) : sites.flatMap(site => inGroups(filtersOf(adapter, [site]), sitesPerCall));
   return sites.includes('web') ? [...limited, []] : limited;
 }

@@ -44,11 +44,11 @@ describe('monthlyEstimate', () => {
       [720, 60, 180],
       [1_440, 30, 90]
     ];
-    for (const [every, runs, searches] of table) expect(monthlyEstimate({ phrases: 3, everyMs: every * MINUTE, providers: [wide], sites: ['reddit', 'linkedin'] })).toMatchObject({ runs, searches, credits: searches, perPost: 0 });
+    for (const [every, runs, searches] of table) expect(monthlyEstimate({ phrases: 3, everyMs: every * MINUTE, providers: [wide], sites: ['reddit'] })).toMatchObject({ runs, searches, credits: searches, perPost: 0 });
   });
 
   it('counts a call for each site on an engine that takes one a call, at that engine’s credits', () => {
-    // Quora and Indie Hackers are the two sites of forums. Social sites, forums and the open web are a call each on the other engine, which takes fewer credits for the open web.
+    // Quora and Indie Hackers are the two sites of forums. On the other engine each is a call of its own, as Reddit and the open web are, which takes fewer credits.
     expect(monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [wide, oneSite, xOnly], sites: ['reddit', 'forums', 'web', 'x'] })).toEqual({
       runs: 30,
       searches: 30 * (6 + 8 + 2),
@@ -62,6 +62,14 @@ describe('monthlyEstimate', () => {
         { id: 'xOnly', searchesPerRun: 2, creditsPerRun: 0, searches: 60 }
       ]
     });
+  });
+
+  it('takes a call for each picked platform, on an engine that takes many sites a call', async () => {
+    await fc.assert(
+      fc.property(anySites, fc.integer({ min: 1, max: 20 }), (sites, phrases) => {
+        expect(monthlyEstimate({ phrases, everyMs: 1_440 * MINUTE, providers: [wide], sites })).toMatchObject({ creditsPerRun: phrases * sites.length, credits: 30 * phrases * sites.length });
+      })
+    );
   });
 
   it('is nothing before a phrase, a site or an engine is picked', () => {
@@ -112,7 +120,7 @@ describe('expectedFinds', () => {
     // 40 posts in 3 days, of which half of those scored reach 70: 20 in 3 days.
     expect(expectedFinds({ groups: [{ found: 40, scored: 4, scores: [70, 69, 100, 0] }], days: 3 }, 70)).toBe(200);
     expect(expectedFinds({ groups: [{ found: 1, scored: 1, scores: [90] }], days: 7 }, 70)).toBe(4);
-    // Each group counts by its own share: 10 of 100 job posts and all 10 social ones in 30 days, not half of 110.
+    // Each platform counts by its own share: 10 of 100 job posts and all 10 social ones in 30 days, not half of 110.
     expect(expectedFinds({ groups: [{ found: 100, scored: 10, scores: [90, ...Array<number>(9).fill(0)] }, { found: 10, scored: 10, scores: Array<number>(10).fill(90) }], days: 30 }, 70)).toBe(20);
     expect(expectedFinds({ groups: [], days: 7 }, 0)).toBeNull();
     // Half of those scored pay too little, so their scores are not there.

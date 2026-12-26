@@ -20,6 +20,8 @@ import { captureLogs } from '../testing/log-capture.js';
 import { saveModels, STANDARD_MODELS, type ModelChoice } from '../ai/models.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import { SITE_IDS } from '../../search/sites.js';
+import { creditsOf } from '../search-builder.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { SCORES_AT_A_TIME } from './scoring.js';
@@ -840,6 +842,29 @@ describe('shared queries', () => {
     expect(await runOnce(runnerOf('hosted'), run!.id, now)).toMatchObject({ status: 'done' });
     expect(await creditBalance(db, workspaceId)).toBe(20 - 12 - 4);
     expect(await usedBy(searchId)).toMatchObject([{ calls: 2, credits: 16 }]);
+  });
+
+  it.each([
+    // Perplexity takes a call for each of the ten platforms. Brave takes one for each of their 15 domains, and one for the open web, at 5 credits each.
+    { provider: 'perplexity' as const, body: { results: [] }, calls: 10, credits: 10 },
+    { provider: 'brave' as const, body: { type: 'search' }, calls: 16, credits: 80 }
+  ])('sets aside, charges and counts for a run on every platform what the builder estimated: $credits credits on $provider', async ({ provider, body, calls, credits }) => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, credits);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider, sites: SITE_IDS }], frequency: '1d' }), now);
+    const [saved] = await searchesOf(db, captureLogs().logger, workspaceId);
+    expect(creditsOf([saved!]).credits).toBe(30 * credits);
+    const [query] = await queriesOf(searchId);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    const [queued] = await runsOf(query!.id);
+    const before = standIn.received().length;
+    for (let call = 0; call < calls; call += 1) standIn.answer(pathOf(provider), { body });
+    expect(await runOnce(runnerOf('hosted'), queued!.id, now)).toMatchObject({ status: 'done' });
+    expect(standIn.received().slice(before)).toHaveLength(calls);
+    expect(await creditBalance(db, workspaceId)).toBe(0);
+    expect(await usedBy(searchId)).toMatchObject([{ calls, credits }]);
+    expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls, credits }]);
   });
 
   it('makes a run for a workspace that holds exactly its fewest credits, and not for one a credit short', async () => {

@@ -446,7 +446,7 @@ describe('Gemini', () => {
           role: 'user',
           parts: [
             {
-              text: 'Search Google for public posts where someone asks for, wants to buy, wants to hire or complains of: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages whose title says "for hire" or "my agency". Name each post you find in one sentence.'
+              text: 'Search Google for public posts where someone asks for, wants to buy, wants to hire or complains of: need a pool builder. Only pages on site:reddit.com, site:facebook.com/groups/. Search each of these sites, and favor none of them. Only posts published from 2026-12-17 to 2026-12-22. Leave out pages whose title says "for hire" or "my agency". Name each post you find in one sentence.'
             }
           ]
         }
@@ -547,7 +547,7 @@ describe('every provider', () => {
     const sites = SITE_IDS.filter(id => id !== 'web' && id !== 'x');
     const window = { kind: 'recency', value: 'day' } as const;
     const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', language: 'en', exclusions: [], sites }, window).length]));
-    expect(calls).toEqual({ perplexity: 3, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 3, youcom: 3, brave: 14, tavily: 3, exa: 3 });
+    expect(calls).toEqual({ perplexity: 8, brightdata: 15, dataforseo: 15, gemini: 1, parallel: 8, youcom: 8, brave: 14, tavily: 8, exa: 8 });
     expect(ADAPTERS.xai.sites).toEqual(['x']);
   });
 });

@@ -15,10 +15,11 @@ export function promptOf(call: ProviderCall): string {
   if (call.window.kind !== 'range') throw new Error('Gemini takes only a date range');
   const { first, last } = dayBounds(call.window);
   const sites = call.filters.length > 0 ? ` Only pages on ${call.filters.map(filter => siteOperator(filter, true)).join(', ')}.` : '';
+  const evenly = call.filters.length > 1 ? ' Search each of these sites, and favor none of them.' : '';
   const leaveOut = call.exclusions.length > 0 ? ` Leave out pages whose title says ${quotedList(call.exclusions)}.` : '';
   // Its sentences stand for the post's text when it is scored, so they are written in the same language.
   const { written, told } = inLanguage(call);
-  return `Search Google for public posts${written} where someone asks for, wants to buy, wants to hire or complains of: ${call.text}.${sites} Only posts published from ${isoDay(first)} to ${isoDay(last)}.${leaveOut} Name each post you find in one sentence${told}.`;
+  return `Search Google for public posts${written} where someone asks for, wants to buy, wants to hire or complains of: ${call.text}.${sites}${evenly} Only posts published from ${isoDay(first)} to ${isoDay(last)}.${leaveOut} Name each post you find in one sentence${told}.`;
 }
 
 /** Gemini with Grounding with Google Search: each find is a page its answer is grounded on, with the sentences grounded on it. */

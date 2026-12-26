@@ -145,7 +145,7 @@ test('in stealth mode a find is locked until its user took part in the community
 
   await page.getByRole('link', { name: 'Go to your finds' }).click();
   await expect(listed).toContainText('2 of 2 ordinary interactions done in r/pools');
-  await expect(listed.getByRole('link', { name: 'Open post on' })).toHaveAttribute('href', /^https:/);
+  await expect(listed.getByRole('link', { name: /^Open post/ })).toHaveAttribute('href', /^https:/);
   await page.goto(find);
   await expect(page.getByRole('button', { name: 'Write a reply idea' })).toBeVisible();
   await page.goto('/app/communities');
