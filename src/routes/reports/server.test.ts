@@ -374,6 +374,10 @@ describe('a client’s report', () => {
       // One from when each community had its own.
       await db().update(clientReports).set({ ratios: { [pools]: 3, [spas]: 7 } }).where(eq(clientReports.clientId, client));
       expect(await ratios()).toEqual([7, null]);
+      // The highest may be of one where nothing was done for the client that month.
+      const quietOne = await joinAt(db(), owner.workspaceId, 'https://www.reddit.com/r/saunas/comments/1');
+      await db().update(clientReports).set({ ratios: { [pools]: 3, [spas]: 7, [quietOne]: 11 } }).where(eq(clientReports.clientId, client));
+      expect(await ratios()).toEqual([11, null]);
       await db().update(clientReports).set({ ratios: null }).where(eq(clientReports.clientId, client));
       expect(await ratios()).toEqual([null, null]);
       expect(await shared()).toMatchObject({ data: { report: { platforms: [{ ratio: null }, { ratio: null }] } } });

@@ -61,8 +61,10 @@ export async function joinCommunities(tx: Queryable, logger: Logger, posts: read
 }
 
 const siteOfKey = sql`split_part(${communities.key}, '/', 1)`;
+const PLATFORM_LIST = sql.raw(PLATFORM_DOMAINS.map(domain => `'${domain}'`).join(', '));
+const MASTODON_KEY = sql.raw(`'${MASTODON.key}'`);
 /** The key of the platform a community is on, as `platformOf` tells it. Its text is the same each time, so a query can group by it. */
-const platformKey = sql<string>`case when ${siteOfKey} in (${sql.raw(PLATFORM_DOMAINS.map(domain => `'${domain}'`).join(', '))}) then ${siteOfKey} else ${sql.raw(`'${MASTODON.key}'`)} end`;
+const platformKey = sql<string>`case when ${siteOfKey} in (${PLATFORM_LIST}) then ${siteOfKey} else ${MASTODON_KEY} end`;
 
 /** A platform, by its key, in a workspace. */
 export interface OwnPlatform {

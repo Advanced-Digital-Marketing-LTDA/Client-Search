@@ -146,6 +146,18 @@ function siteName(link: string): string {
   return FREE_SITES[key ?? ''] ?? url.hostname.replace(/^www\./, '');
 }
 
+/** The highest of these ratios on each platform, by its key. A platform's communities have the same, except in reports from when each had its own. */
+async function goalsOf(db: Queryable, clientId: string, ratios: Record<string, number>): Promise<Map<string, number>> {
+  const rows = await db.select({ id: communities.id, key: communities.key }).from(communities).innerJoin(clients, eq(clients.workspaceId, communities.workspaceId)).where(eq(clients.id, clientId));
+  const goals = new Map<string, number>();
+  for (const { id, key } of rows) {
+    const platform = platformOf(key).key;
+    const ratio = ratios[id];
+    if (ratio !== undefined) goals.set(platform, Math.max(ratio, goals.get(platform) ?? 0));
+  }
+  return goals;
+}
+
 /** What was done for a client in a month, in order, and on which platforms; `ratios` are those kept with a final report, or those set now, by community. */
 async function doneIn(db: Queryable, clientId: string, month: string, ratios: Record<string, number> | null): Promise<Pick<Report, 'actions' | 'platforms'>> {
   const inMonth = and(eq(actions.clientId, clientId), eq(monthStart, firstOf(month)));
@@ -162,7 +174,7 @@ async function doneIn(db: Queryable, clientId: string, month: string, ratios: Re
   const done = rows.map(({ foundOn, ...row }) => ({ ...row, site: foundOn ?? siteName(row.url), community: groupOf(row.url) }));
   if (done.every(({ sales }) => sales)) return { actions: done, platforms: [] };
   const places = await db
-    .select({ id: communities.id, key: communities.key, ...counted })
+    .select({ key: communities.key, ...counted })
     .from(actions)
     .leftJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, actions.workspaceId), eq(workspaceFinds.findId, actions.findId)))
     .leftJoin(communityPosts, and(eq(communityPosts.workspaceId, actions.workspaceId), eq(communityPosts.id, actions.postId)))
@@ -170,13 +182,12 @@ async function doneIn(db: Queryable, clientId: string, month: string, ratios: Re
     .where(inMonth)
     .groupBy(communities.id)
     .orderBy(asc(communities.key));
-  const platforms = [...Map.groupBy(places, ({ key }) => platformOf(key).key).values()].map(on => ({ ...platformOf(on[0]!.key), sales: sum(on.map(({ sales }) => sales)), ordinary: sum(on.map(({ ordinary }) => ordinary)), ratio: highest(on.flatMap(({ id }) => ratios?.[id] ?? [])) }));
+  const goals = await goalsOf(db, clientId, ratios ?? {});
+  const platforms = [...Map.groupBy(places, ({ key }) => platformOf(key).key)].map(([platform, on]) => ({ ...platformOf(on[0]!.key), sales: sum(on.map(({ sales }) => sales)), ordinary: sum(on.map(({ ordinary }) => ordinary)), ratio: goals.get(platform) ?? null }));
   return { actions: done, platforms };
 }
 
 const sum = (counts: readonly number[]) => counts.reduce((total, each) => total + each, 0);
-/** The ratio of a platform by those of its communities. They are the same, except in reports from when each community had its own: the highest counts. */
-const highest = (ratios: readonly number[]) => (ratios.length > 0 ? Math.max(...ratios) : null);
 
 /** A month of a workspace's client. */
 export interface ClientMonth {
