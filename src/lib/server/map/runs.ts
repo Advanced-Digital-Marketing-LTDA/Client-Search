@@ -61,19 +61,21 @@ export async function storeBusinesses(tx: Queryable, found: readonly NewBusiness
   return (await tx.insert(businesses).values(rows).onConflictDoUpdate({ target: [businesses.source, businesses.sourceId], set }).returning({ id: businesses.id })).map(({ id }) => id);
 }
 
-/** The run a job is for and the key it finds businesses with, or null, after logging, when a key is gone or another's now. Throws a RunOver when it is no longer that run's turn. */
+/** The key that finds businesses for a search whose run goes on, or null, after logging, when a key that run was begun on is gone or another's now. */
+async function keyOf(context: MapContext, { id: searchId, workspaceId, source, holdId }: Run['search']): Promise<string | null> {
+  const begunOn = holdId === null ? 'workspace' : 'app';
+  const key = await runKeyOf(context, workspaceId, source);
+  if (typeof key !== 'string' && key.source === begunOn) return key.apiKey;
+  context.logger.warn({ workspaceId, searchId, begunOn, now: typeof key === 'string' ? key : key.source }, 'Map search stopped: a key it was begun on is gone');
+  return null;
+}
+
+/** The run a job is for and the key it finds businesses with, or null when it has no key to go on with. Throws a RunOver when it is no longer that run's turn. */
 async function runOf(context: MapContext, payload: RunId): Promise<(Run & { apiKey: string }) | null> {
-  const { db, logger } = context;
-  const [search] = await db.select().from(mapSearches).where(and(eq(mapSearches.id, payload.searchId), eq(mapSearches.runId, payload.runId)));
+  const [search] = await context.db.select().from(mapSearches).where(and(eq(mapSearches.id, payload.searchId), eq(mapSearches.runId, payload.runId)));
   if (!search) throw new RunOver();
-  const { workspaceId, holdId } = search;
-  const charged = holdId !== null;
-  const key = await runKeyOf(context, workspaceId, search.source);
-  if (typeof key === 'string' || key.source !== (charged ? 'app' : 'workspace')) {
-    logger.warn({ workspaceId, searchId: search.id, charged, source: typeof key === 'string' ? key : key.source }, 'Map search stopped: a key it was begun on is gone');
-    return null;
-  }
-  return { context, payload, search, charged, apiKey: key.apiKey };
+  const apiKey = await keyOf(context, search);
+  return apiKey === null ? null : { context, payload, search, charged: search.holdId !== null, apiKey };
 }
 
 /** Whether a failure points to a key, its account or the model picked for it. */

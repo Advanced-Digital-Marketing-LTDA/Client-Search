@@ -25,7 +25,7 @@ export const contextOf = (event: Pick<RequestEvent, 'locals'>): MapContext => ({
 export const limited = (event: RequestEvent, values?: Record<string, string>) => limitForm(event, [[LIMITS.mapSearches, signedIn(event).user.id]], values);
 
 /** What the user is told when a run was not begun for want of a key or credits; `most` is the credits it may take, when they picked that just now. */
-export async function notBegun(event: RequestEvent, workspace: OwnedWorkspace, source: BusinessSource, why: NotBegun, { values = {}, most }: { values?: Record<string, string>; most?: number } = {}) {
+export async function notBegun(event: RequestEvent, { workspace, source, why }: { workspace: OwnedWorkspace; source: BusinessSource; why: NotBegun }, { values = {}, most }: { values?: Record<string, string>; most?: number } = {}) {
   if (why === 'no-credits') return formError(409, most === undefined ? 'You have too few credits left for this search.' : `This takes up to ${most} credits, more than you have left.`, values);
   const { db, logger, keys } = contextOf(event);
   const needed: ReadonlySet<ProviderId> = new Set(RUN_KINDS[source].providers);
@@ -71,7 +71,7 @@ export const runAction = (source: BusinessSource) => async (event: RequestEvent)
   const begun = await runAgain(contextOf(event), { workspaceId: workspace.id, searchId: form.data.search });
   if (typeof begun !== 'string') return { began: searchName(begun) };
   if (begun === 'missing') return formError(404, GONE);
-  return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, workspace, source, begun);
+  return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, { workspace, source, why: begun });
 };
 
 /** Deletes a saved search. */

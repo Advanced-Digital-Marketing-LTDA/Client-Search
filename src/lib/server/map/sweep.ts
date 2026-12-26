@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { MapOutcome } from '../../map.js';
 import type { Queryable } from '../db/client.js';
@@ -147,7 +147,7 @@ async function work(run: MapRun): Promise<void> {
   }
   await record(run, { paid: 0, pages: 0, credits: 0 }, async tx => {
     const next: RunPayload = { ...payload, boxes: reached };
-    await queueRun(tx, logger, 'google', next, now);
+    await queueRun(tx, logger, { source: 'google', payload: next, runAt: now });
     return {};
   });
 }

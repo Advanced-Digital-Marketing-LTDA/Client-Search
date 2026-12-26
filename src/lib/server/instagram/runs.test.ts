@@ -6,7 +6,7 @@ import { creditBalance, INSTAGRAM_HOLD } from '../billing/credits.js';
 import { single } from '../db/rows.js';
 import { businesses, creditEntries, jobs, mapSearches, providerKeys, usageDays, workspaceBusinesses, workspaces } from '../db/schema.js';
 import { jobHandlers } from '../jobs/kinds.js';
-import { deleteMapSearch, endRun, INSTAGRAM_JOB, INSTAGRAM_REASON, LOST_MS, runAgain } from '../map/searches.js';
+import { deleteMapSearch, endRun, INSTAGRAM_JOB, INSTAGRAM_REASON, LOST_MS, runAgain, type OwnSearch } from '../map/searches.js';
 import { saveProviderKey, type KeySettings } from '../providers/keys.js';
 import { NO_EMAILS } from '../testing/alerts.js';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
@@ -60,15 +60,15 @@ async function funded(credits = 1_000) {
 async function begun(workspaceId: string, fields: Partial<typeof wanted> = {}) {
   const added = await addInstagramSearch(contextOf(), workspaceId, { ...wanted, ...fields });
   if (typeof added === 'string') throw new Error(`Not begun: ${added}`);
-  return added.id;
+  return { workspaceId, searchId: added.id };
 }
-const searchOf = async (id: string) => single(await db.select().from(mapSearches).where(eq(mapSearches.id, id)));
+const searchOf = async ({ searchId }: OwnSearch) => single(await db.select().from(mapSearches).where(eq(mapSearches.id, searchId)));
 /** Takes the job queued for a search off the queue, and returns what it holds. */
-const taken = async (id: string) => single(await db.delete(jobs).where(and(eq(jobs.kind, INSTAGRAM_JOB), sql`${jobs.payload}->>'searchId' = ${id}`)).returning()).payload;
-const run = async (id: string, context = contextOf()) => runInstagramSearch(context, await taken(id));
+const taken = async ({ searchId }: OwnSearch) => single(await db.delete(jobs).where(and(eq(jobs.kind, INSTAGRAM_JOB), sql`${jobs.payload}->>'searchId' = ${searchId}`)).returning()).payload;
+const run = async (own: OwnSearch, context = contextOf()) => runInstagramSearch(context, await taken(own));
 const companies = (workspaceId: string) => db.select({ handle: businesses.sourceId, name: businesses.name, phone: businesses.phone, email: businesses.email, city: businesses.city }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(businesses.source, 'instagram'))).orderBy(businesses.sourceId);
 const handles = async (workspaceId: string) => (await companies(workspaceId)).map(({ handle }) => handle);
-const entries = (workspaceId: string, reason: string) => db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, reason)));
+const entries = ({ workspaceId, reason }: { workspaceId: string; reason: string }) => db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, reason)));
 const spent = async (workspaceId: string) => 1_000 - (await creditBalance(db, workspaceId));
 const handle = () => `s${randomUUID().replaceAll('-', '').slice(0, 20)}`;
 
@@ -77,16 +77,16 @@ describe('a search of Instagram', () => {
     const [kong, plain, fan] = [`a${handle()}`, `b${handle()}`, handle()];
     onGoogle = word => (word === 'dtf' ? [profile(kong), profile(fan, { says: 'fan page' })] : [profile(kong, { name: 'Kong', says: 'print shop downtown, +1 512-555-0147, hi@kong.example' }), profile(plain, { name: '' })]);
     const workspaceId = await funded();
-    const id = await begun(workspaceId);
-    expect(await entries(workspaceId, INSTAGRAM_HOLD)).toEqual([{ amount: -6 }]);
-    await run(id);
+    const own = await begun(workspaceId);
+    expect(await entries({ workspaceId, reason: INSTAGRAM_HOLD })).toEqual([{ amount: -6 }]);
+    await run(own);
     expect(await companies(workspaceId)).toEqual([
       { handle: kong, name: 'Kong', phone: '+1 512-555-0147', email: 'hi@kong.example', city: 'Austin' },
       { handle: plain, name: plain, phone: null, email: null, city: null }
     ]);
-    expect(await searchOf(id)).toMatchObject({ source: 'instagram', words: ['dtf'], country: 'us', most: 60, outcome: 'done', added: 2, calls: 2, taken: 2, runId: null, holdId: null, ranAt: NOW });
-    expect(await entries(workspaceId, INSTAGRAM_HOLD)).toEqual([]);
-    expect(await entries(workspaceId, INSTAGRAM_REASON)).toEqual([{ amount: -2 }]);
+    expect(await searchOf(own)).toMatchObject({ source: 'instagram', words: ['dtf'], country: 'us', most: 60, outcome: 'done', added: 2, calls: 2, taken: 2, runId: null, holdId: null, ranAt: NOW });
+    expect(await entries({ workspaceId, reason: INSTAGRAM_HOLD })).toEqual([]);
+    expect(await entries({ workspaceId, reason: INSTAGRAM_REASON })).toEqual([{ amount: -2 }]);
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ provider: 'prismcrawl', calls: 2, credits: 2, postsFetched: 0, day: '2981-12-22' }]);
     expect(outside.received().filter(({ path }) => path === RESULTS_PATH).map(({ headers, body }) => [headers['x-api-key'], (JSON.parse(body) as AskedResults).gl])).toEqual([['crawl', 'us'], ['crawl', 'us']]);
   });
@@ -99,8 +99,8 @@ describe('a search of Instagram', () => {
         onGoogle = word => pages.get(word)!.map(each => profile(each));
         const workspaceId = await funded();
         const [kind, ...words] = pages.keys();
-        const id = await begun(workspaceId, { kind, words });
-        await run(id);
+        const own = await begun(workspaceId, { kind, words });
+        await run(own);
         const shown = [...pages.values()].flatMap(all => all.slice(0, 30));
         expect(await handles(workspaceId)).toEqual([...new Set(shown)].toSorted());
         const reads = [...pages.values()].reduce((sum, all) => sum + Math.min(3, Math.max(1, Math.ceil(all.length / 10))), 0);
@@ -115,15 +115,15 @@ describe('a search of Instagram', () => {
     const [known, fresh] = [`a${handle()}`, `b${handle()}`];
     onGoogle = () => [profile(known)];
     const [workspaceId, other] = [await funded(), await funded()];
-    const id = await begun(workspaceId, { words: [] });
-    await run(id);
+    const own = await begun(workspaceId, { words: [] });
+    await run(own);
     await db.update(workspaceBusinesses).set({ status: 'hidden' }).where(eq(workspaceBusinesses.workspaceId, workspaceId));
     onGoogle = () => [profile(known), profile(fresh)];
-    expect(await runAgain(contextOf(), { workspaceId, searchId: id })).toEqual({ kind: 'print shop', place: 'Austin, TX' });
-    await run(id);
+    expect(await runAgain(contextOf(), own)).toEqual({ kind: 'print shop', place: 'Austin, TX' });
+    await run(own);
     const asked = () => (claudeRequest(outside.received().findLast(({ path }) => path === MESSAGES_PATH)!).input as { companies: unknown[] }).companies.length;
     expect(asked()).toBe(1);
-    expect(await searchOf(id)).toMatchObject({ added: 1, calls: 1 });
+    expect(await searchOf(own)).toMatchObject({ added: 1, calls: 1 });
     expect(await db.select({ status: workspaceBusinesses.status }).from(workspaceBusinesses).where(eq(workspaceBusinesses.workspaceId, workspaceId)).orderBy(workspaceBusinesses.status)).toEqual([{ status: 'new' }, { status: 'hidden' }]);
     await run(await begun(other, { words: [] }));
     expect(asked()).toBe(2);
@@ -146,11 +146,11 @@ describe('a search of Instagram', () => {
 
   it('ends without a call to Claude when Google shows nothing', async () => {
     const workspaceId = await funded();
-    const id = await begun(workspaceId, { words: [] });
+    const own = await begun(workspaceId, { words: [] });
     const before = outside.received().filter(({ path }) => path === MESSAGES_PATH).length;
-    await run(id);
+    await run(own);
     expect(outside.received().filter(({ path }) => path === MESSAGES_PATH)).toHaveLength(before);
-    expect(await searchOf(id)).toMatchObject({ outcome: 'done', added: 0, calls: 1, taken: 1 });
+    expect(await searchOf(own)).toMatchObject({ outcome: 'done', added: 0, calls: 1, taken: 1 });
   });
 });
 
@@ -160,10 +160,10 @@ describe('a search of Instagram that breaks off', () => {
     [503, 'failed']
   ] as const)('keeps nothing and takes no credits when PrismCrawl answers %i', async (status, outcome) => {
     const workspaceId = await funded();
-    const id = await begun(workspaceId);
+    const own = await begun(workspaceId);
     answerAsPrismCrawl(outside, asked => (wordIn(asked) === 'dtf' ? { status, body: {} } : resultsAnswer([profile(handle())])));
-    await expect(run(id)).rejects.toThrow(`PrismCrawl answered ${status}`);
-    expect(await searchOf(id)).toMatchObject({ outcome, added: 0, calls: 0, taken: 0, runId: null });
+    await expect(run(own)).rejects.toThrow(`PrismCrawl answered ${status}`);
+    expect(await searchOf(own)).toMatchObject({ outcome, added: 0, calls: 0, taken: 0, runId: null });
     expect(await spent(workspaceId)).toBe(0);
     expect(await handles(workspaceId)).toEqual([]);
   });
@@ -175,10 +175,10 @@ describe('a search of Instagram that breaks off', () => {
   ] as const)('keeps nothing and takes no credits when Claude answers %i', async (status, outcome) => {
     onGoogle = () => [profile(handle())];
     const workspaceId = await funded();
-    const id = await begun(workspaceId);
+    const own = await begun(workspaceId);
     outside.respond(MESSAGES_PATH, () => ({ status, body: { type: 'error', error: { type: status === 404 ? 'not_found_error' : 'x', message: 'x' } } }));
-    await expect(run(id)).rejects.toThrow();
-    expect(await searchOf(id)).toMatchObject({ outcome, runId: null });
+    await expect(run(own)).rejects.toThrow();
+    expect(await searchOf(own)).toMatchObject({ outcome, runId: null });
     expect(await spent(workspaceId)).toBe(0);
     expect(await handles(workspaceId)).toEqual([]);
   });
@@ -188,14 +188,14 @@ describe('a search of Instagram that breaks off', () => {
     const workspaceId = await funded();
     const [early, late] = [await begun(workspaceId), await begun(workspaceId)];
     const payload = await taken(early);
-    await deleteMapSearch(contextOf(), { workspaceId, searchId: early });
+    await deleteMapSearch(contextOf(), early);
     const before = outside.received().length;
     await runInstagramSearch(contextOf(), payload);
     expect(outside.received()).toHaveLength(before);
     const deleted = Promise.withResolvers<void>();
     let calls = 0;
     answerAsPrismCrawl(outside, () => {
-      if ((calls += 1) === 1) void deleteMapSearch(contextOf(), { workspaceId, searchId: late }).then(() => deleted.resolve(), deleted.reject);
+      if ((calls += 1) === 1) void deleteMapSearch(contextOf(), late).then(() => deleted.resolve(), deleted.reject);
       return { ...resultsAnswer([profile(handle())]), after: deleted.promise };
     });
     await run(late);
@@ -219,9 +219,9 @@ describe('a search of Instagram that breaks off', () => {
     expect(whole.reads()).toBeGreaterThan(1);
     for (let step = 1; step <= whole.reads(); step += 1) {
       const workspaceId = await funded();
-      const id = await begun(workspaceId);
-      await expect(run(id, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
-      expect(await searchOf(id), `step ${step}`).toMatchObject({ outcome: 'failed', added: 0, taken: 0, runId: null });
+      const own = await begun(workspaceId);
+      await expect(run(own, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
+      expect(await searchOf(own), `step ${step}`).toMatchObject({ outcome: 'failed', added: 0, taken: 0, runId: null });
       expect(await spent(workspaceId)).toBe(0);
       expect(await handles(workspaceId)).toEqual([]);
     }
@@ -230,12 +230,12 @@ describe('a search of Instagram that breaks off', () => {
   it('adds nothing to the next run when it comes late', async () => {
     onGoogle = () => [profile(handle())];
     const workspaceId = await funded();
-    const id = await begun(workspaceId, { words: [] });
-    const payload = (await taken(id)) as { searchId: string; runId: string };
+    const own = await begun(workspaceId, { words: [] });
+    const payload = (await taken(own)) as { searchId: string; runId: string };
     const next = async () => {
       await endRun({ db, logger: captureLogs().logger, now: NOW }, payload, 'lost');
-      await runAgain(contextOf(), { workspaceId, searchId: id });
-      return searchOf(id);
+      await runAgain(contextOf(), own);
+      return searchOf(own);
     };
     const begunNext = Promise.withResolvers<Awaited<ReturnType<typeof next>>>();
     answerAsPrismCrawl(outside, () => {
@@ -243,8 +243,8 @@ describe('a search of Instagram that breaks off', () => {
       return { ...resultsAnswer([profile(handle())]), after: begunNext.promise.then(() => undefined) };
     });
     await runInstagramSearch(contextOf(), payload);
-    expect(await searchOf(id)).toEqual(await begunNext.promise);
-    expect(await entries(workspaceId, INSTAGRAM_HOLD)).toEqual([{ amount: -3 }]);
+    expect(await searchOf(own)).toEqual(await begunNext.promise);
+    expect(await entries({ workspaceId, reason: INSTAGRAM_HOLD })).toEqual([{ amount: -3 }]);
     expect(await handles(workspaceId)).toEqual([]);
   });
 
@@ -255,22 +255,22 @@ describe('a search of Instagram that breaks off', () => {
     const { id: workspaceId } = await newWorkspace(db);
     await db.update(workspaces).set({ lifetimeAt: NOW }).where(eq(workspaces.id, workspaceId));
     for (const provider of ['prismcrawl', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, sealKey, workspaceId, provider, { apiKey: 'own' }, NOW);
-    const id = await begun(workspaceId, { words: [] });
+    const own = await begun(workspaceId, { words: [] });
     answerAsPrismCrawl(outside, () => ({ ...resultsAnswer([profile(handle())]), after: Promise.resolve(lose(and(eq(providerKeys.workspaceId, workspaceId), eq(providerKeys.provider, 'anthropic')))).then(() => undefined) }));
-    await expect(run(id)).rejects.toThrow();
-    expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', added: 0, runId: null });
+    await expect(run(own)).rejects.toThrow();
+    expect(await searchOf(own)).toMatchObject({ outcome: 'key-refused', added: 0, runId: null });
     expect(await handles(workspaceId)).toEqual([]);
   });
 
   it('makes no call and gives its credits back when the keys it began on are the user’s own now', async () => {
     const workspaceId = await funded();
-    const id = await begun(workspaceId);
+    const own = await begun(workspaceId);
     await db.update(workspaces).set({ lifetimeAt: NOW }).where(eq(workspaces.id, workspaceId));
     for (const provider of ['prismcrawl', 'anthropic'] as const) await saveProviderKey(db, captureLogs().logger, sealKey, workspaceId, provider, { apiKey: 'own' }, NOW);
     const before = outside.received().length;
-    await run(id);
+    await run(own);
     expect(outside.received()).toHaveLength(before);
-    expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', taken: 0 });
+    expect(await searchOf(own)).toMatchObject({ outcome: 'key-refused', taken: 0 });
     expect(await spent(workspaceId)).toBe(0);
   });
 
@@ -283,16 +283,16 @@ describe('a search of Instagram that breaks off', () => {
     await save('prismcrawl');
     expect(await addInstagramSearch(contextOf(), workspaceId, wanted)).toBe('no-key');
     await save('anthropic');
-    const id = await begun(workspaceId);
-    await run(id);
+    const own = await begun(workspaceId);
+    await run(own);
     const [searched, checked] = [RESULTS_PATH, MESSAGES_PATH].map(path => outside.received().findLast(request => request.path === path)!.headers);
     expect([searched!['x-api-key'], checked!.authorization]).toEqual(['own', 'Bearer own']);
-    expect(await searchOf(id)).toMatchObject({ outcome: 'done', added: 1, taken: 0 });
+    expect(await searchOf(own)).toMatchObject({ outcome: 'done', added: 1, taken: 0 });
     expect(await creditBalance(db, workspaceId)).toBe(0);
-    await runAgain(contextOf(), { workspaceId, searchId: id });
+    await runAgain(contextOf(), own);
     await db.update(workspaces).set({ lifetimeAt: null }).where(eq(workspaces.id, workspaceId));
-    await run(id);
-    expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused' });
+    await run(own);
+    expect(await searchOf(own)).toMatchObject({ outcome: 'key-refused' });
   });
 });
 
@@ -301,23 +301,22 @@ describe('beginning a search of Instagram', () => {
     expect(creditsFor(wanted)).toBe(6);
     const [poor, enough] = [await funded(5), await funded(6)];
     expect(await addInstagramSearch(contextOf(), poor, wanted)).toBe('no-credits');
-    const id = await begun(enough, { words: ['Print  Shop', 'dtf'] });
+    const own = await begun(enough, { words: ['Print  Shop', 'dtf'] });
     expect(await creditBalance(db, enough)).toBe(0);
-    expect((await searchOf(id)).words).toEqual(['dtf']);
+    expect((await searchOf(own)).words).toEqual(['dtf']);
   });
 
   it('begins one run, and holds its credits once, when it is asked for twice at the same time', async () => {
     const workspaceId = await funded();
-    const id = await begun(workspaceId);
-    await run(id);
+    const own = await begun(workspaceId);
+    await run(own);
     const left = await creditBalance(db, workspaceId);
     const waiting = appConnection('clientsearch-instagram-waiter');
     try {
-      const own = { workspaceId, searchId: id };
       const second = await whileHeld(db, { first: tx => runAgain(contextOf({ db: tx as typeof db }), own), waiter: 'clientsearch-instagram-waiter', table: workspaces, later: () => runAgain(contextOf({ db: waiting.db }), own) });
       expect(second).toBe('busy');
       expect(await creditBalance(db, workspaceId)).toBe(left - 6);
-      await taken(id);
+      await taken(own);
     } finally {
       await waiting.pool.end();
     }
@@ -330,18 +329,18 @@ describe('the worker’s Instagram jobs', () => {
   it('run a search, and end one whose server stopped, giving its credits back', async () => {
     onGoogle = () => [profile(handle())];
     const workspaceId = await funded();
-    const id = await begun(workspaceId, { words: [] });
-    await work(INSTAGRAM_JOB, await taken(id), NOW);
-    expect(await searchOf(id)).toMatchObject({ outcome: 'done', added: 1 });
+    const own = await begun(workspaceId, { words: [] });
+    await work(INSTAGRAM_JOB, await taken(own), NOW);
+    expect(await searchOf(own)).toMatchObject({ outcome: 'done', added: 1 });
     // Before any run of another test file, since this ends every one that is late.
     const then = new Date('1989-01-01T00:00:00.000Z');
     const [waiting, lost] = [await begun(workspaceId), await begun(workspaceId)];
     await taken(lost);
-    for (const each of [waiting, lost]) await db.update(mapSearches).set({ progressedAt: new Date(then.getTime() - LOST_MS) }).where(eq(mapSearches.id, each));
+    for (const each of [waiting, lost]) await db.update(mapSearches).set({ progressedAt: new Date(then.getTime() - LOST_MS) }).where(eq(mapSearches.id, each.searchId));
     await work('lost-map-searches', {}, then);
     expect(await searchOf(lost)).toMatchObject({ outcome: 'lost', runId: null });
     expect((await searchOf(waiting)).runId).not.toBeNull();
-    expect(await entries(workspaceId, INSTAGRAM_HOLD)).toEqual([{ amount: -6 }]);
-    await deleteMapSearch(contextOf(), { workspaceId, searchId: waiting });
+    expect(await entries({ workspaceId, reason: INSTAGRAM_HOLD })).toEqual([{ amount: -6 }]);
+    await deleteMapSearch(contextOf(), waiting);
   });
 });

@@ -98,7 +98,7 @@ export interface RunPayload extends RunId {
 export const isOwn = ({ workspaceId, searchId }: OwnSearch) => and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.id, searchId));
 
 /** Queues the next job of a run. It is tried once: a run that fails is over, and its user can run the search again. */
-export const queueRun = (tx: Queryable, logger: Logger, source: BusinessSource, payload: RunId, runAt: Date) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
+export const queueRun = (tx: Queryable, logger: Logger, { source, payload, runAt }: { source: BusinessSource; payload: RunId; runAt: Date }) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
 
 type NoKey = 'no-key' | 'unreadable-key';
 /** Why a run was not begun for want of a key or credits. */
@@ -162,7 +162,7 @@ export async function addSearch(context: MapContext, workspaceId: string, search
     const run = await start(most);
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
-    await queueRun(tx, logger, source, { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, run.progressedAt);
+    await queueRun(tx, logger, { source, payload: { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
     logger.info({ workspaceId, searchId: id, source, most }, 'Map search saved, and its first run begun');
     return { id };
   });
@@ -182,7 +182,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     const run = await start(search.most);
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
-    await queueRun(tx, logger, source, { searchId, runId: run.runId, ...RUN_KINDS[source].start }, run.progressedAt);
+    await queueRun(tx, logger, { source, payload: { searchId, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
     logger.info({ workspaceId, searchId, source }, 'Map search begun again');
     return { kind: search.kind, place: search.place };
   });
@@ -196,7 +196,7 @@ async function settle(tx: Queryable, { workspaceId, source, holdId, taken }: Map
 }
 
 /** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
-export async function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
   return db.transaction(async tx => {
     const isRun = and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId));
     const [found] = await tx.select({ workspaceId: mapSearches.workspaceId }).from(mapSearches).where(isRun);
