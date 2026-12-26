@@ -15,7 +15,7 @@ import { newWorkspaceFind } from '#lib/server/testing/finds.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { LOOK_CALLS } from '#lib/server/ordinary.js';
 import { CREDITS } from '#lib/server/runner/plan.js';
-import { claudeAnswer, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
+import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '#lib/server/testing/claude-stand-in.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -205,7 +205,7 @@ describe('the ordinary posts of a community', () => {
     id: string;
   }
   const pageOf = async ({ user, id }: Place) => ((await ask(loadPosts, user, undefined, id)) as { data: Page }).data;
-  const look = ({ user, id }: Place) => ask(postActions.refresh, user, {}, id);
+  const look = ({ user, id }: Place, keyword = '') => ask(postActions.refresh, user, { keyword }, id);
   interface Refusal {
     status: number;
     message: string;
@@ -226,12 +226,13 @@ describe('the ordinary posts of a community', () => {
     expect(await elsewhere(pools)).toEqual([]);
   });
 
-  it('are looked for with nothing to type, answered by hand and counted', async () => {
+  it('are looked for at random or by a keyword, answered by hand and counted', async () => {
     const { user, workspaceId, id } = await newCommunity();
     expect(await pageOf({ user, id })).toMatchObject({ toAnswer: [], waiting: 0, answered: [], credits: LOOK, most: 18 });
     found('a', 'b', 'c');
     picked(1, 2, 3);
-    expect(await look({ user, id })).toEqual({ data: { added: 3 } });
+    expect(await look({ user, id }, ' ')).toEqual({ data: { added: 3, keyword: null } });
+    expect(claudeRequest(single(outside.received().slice(-1))).context).toEqual({ community: 'r/pools', topic: null });
     expect(await creditBalance(db(), workspaceId)).toBe(LOOK);
     const before = await pageOf({ user, id });
     expect(before).toMatchObject({ waiting: 3 });
@@ -288,8 +289,21 @@ describe('the ordinary posts of a community', () => {
     for (const query of ['', `?client=${theirs}`, '?client=x']) expect(await from(query)).toBe(best);
   });
 
+  it('are looked for by a keyword of up to 100 characters', async () => {
+    const own = await newCommunity();
+    const keyword = 'a'.repeat(100);
+    found('a');
+    picked(1);
+    expect(await look(own, ` ${keyword} `)).toEqual({ data: { added: 1, keyword } });
+    expect(claudeRequest(single(outside.received().slice(-1))).context).toEqual({ community: 'r/pools', topic: keyword });
+  });
+
   it('refuse what the form may not hold', async () => {
     const { user, id } = await newCommunity();
+    const calls = outside.received().length;
+    const long = 'a'.repeat(101);
+    expect(await look({ user, id }, long)).toEqual(refused({ status: 400, message: 'Use 100 characters or fewer.', values: { keyword: long }, field: 'keyword' }));
+    expect(outside.received()).toHaveLength(calls);
     const post = randomUUID();
     expect(await ask(postActions.done, user, { post, type: 'bid', link: 'pools' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { type: 'Pick what you did.', link: expect.stringContaining('Use the full link') }, values: { post, type: 'bid', link: 'pools' } } } });
     for (const action of [postActions.done, postActions.undo, postActions.dismiss]) expect(await ask(action, user, { post: 'x', type: 'comment' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { post: 'Pick a post from the list.' } } } });
@@ -298,21 +312,21 @@ describe('the ordinary posts of a community', () => {
   it('say why none were looked for, and take no credits for it', async () => {
     const { user, workspaceId, id } = await newCommunity(LOOK);
     outside.answer(PERPLEXITY, { status: 500, body: 'down' });
-    expect(await look({ user, id })).toEqual(refused({ status: 503, message: 'Perplexity could not run the search. Try again in a minute. No credits were taken.' }));
+    expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 503, message: 'Perplexity could not run the search. Try again in a minute. No credits were taken.', values: { keyword: 'pumps' } }));
     found('a');
-    outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
-    expect(await look({ user, id })).toEqual(refused({ status: 422, message: 'Claude could not pick posts from what this search found. Try again. No credits were taken.' }));
+    outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal', values: { keyword: 'pumps' } }));
+    expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 422, message: 'Claude could not pick posts from what this search found. Try again. No credits were taken.', values: { keyword: 'pumps' } }));
     found('a');
     outside.answer(MESSAGES_PATH, { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'No.' } } });
-    expect(await look({ user, id })).toEqual(refused({ status: 503, message: 'Claude is busy or down. Try again in a minute. No credits were taken.' }));
+    expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 503, message: 'Claude is busy or down. Try again in a minute. No credits were taken.', values: { keyword: 'pumps' } }));
     expect(await creditBalance(db(), workspaceId)).toBe(LOOK);
     await db().update(communities).set({ refreshingAt: new Date() }).where(eq(communities.id, id));
-    expect(await look({ user, id })).toEqual(refused({ status: 409, message: 'A search for posts here is still running. Reload the page in a few minutes.' }));
+    expect(await look({ user, id }, ' pumps ')).toEqual(refused({ status: 409, message: 'A search for posts here is still running. Reload the page in a few minutes.', values: { keyword: 'pumps' } }));
     const poor = await newCommunity(0);
-    expect(await look(poor)).toEqual(refused({ status: 409, message: 'You have too few credits left for this search.' }));
+    expect(await look(poor, 'pumps')).toEqual(refused({ status: 409, message: 'You have too few credits left for this search.', values: { keyword: 'pumps' } }));
     // On the lifetime plan the keys are the user's own, and none is saved.
     await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, poor.workspaceId));
-    expect(await look(poor)).toEqual(refused({ status: 409, message: 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.' }));
+    expect(await look(poor, 'pumps')).toEqual(refused({ status: 409, message: 'Save the key of a search service that covers the whole web in Provider keys first, such as Perplexity or Brave.', values: { keyword: 'pumps' } }));
     expect(await pageOf(poor)).toMatchObject({ credits: 0 });
   });
 
@@ -323,13 +337,13 @@ describe('the ordinary posts of a community', () => {
     const asked = look({ user, id });
     await vi.waitFor(() => expect(outside.received()).toHaveLength(before + 1), { timeout: 5_000, interval: 5 });
     await db().update(communities).set({ refreshingAt: null }).where(eq(communities.id, id));
-    expect(await asked).toEqual(refused({ status: 503, message: 'This search took too long, so its posts were not kept. Try again. No credits were taken.' }));
+    expect(await asked).toEqual(refused({ status: 503, message: 'This search took too long, so its posts were not kept. Try again. No credits were taken.', values: { keyword: '' } }));
   });
 
   it('are looked for a limited number of times an hour', async () => {
     const { user, id } = await newCommunity(0);
     for (let at = 0; at < LIMITS.ordinaryPosts.max; at += 1) expect(await look({ user, id })).toMatchObject({ failure: { status: 409 } });
-    expect(await look({ user, id })).toMatchObject({ failure: { status: 429 } });
+    expect(await look({ user, id }, 'pumps')).toMatchObject({ failure: { status: 429, data: { values: { keyword: 'pumps' } } } });
   });
 
   it('stop being looked for when the user leaves, and take no credits for it', async () => {
@@ -355,7 +369,7 @@ describe('the ordinary posts of a community', () => {
     const NOT_FOUND = { error: { status: 404, message: 'Not Found' } };
     expect(await ask(loadPosts, other.user, undefined, owner.id)).toEqual(NOT_FOUND);
     expect(await ask(loadPosts, owner.user, undefined, 'x')).toEqual(NOT_FOUND);
-    expect(await look({ ...owner, user: other.user })).toEqual(refused({ status: 404, message: 'That community is not there any more.' }));
+    expect(await look({ ...owner, user: other.user })).toEqual(refused({ status: 404, message: 'That community is not there any more.', values: { keyword: '' } }));
     expect(await ask(postActions.done, other.user, form, owner.id)).toEqual(GONE);
     expect(await ask(postActions.dismiss, other.user, form, owner.id)).toEqual(GONE);
     expect(await ask(postActions.done, owner.user, form, owner.id)).toEqual({ data: { did: 'done' } });

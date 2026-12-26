@@ -69,7 +69,7 @@ async function newCommunity(looks = 5): Promise<Own> {
   if (looks > 0) await db.insert(creditEntries).values({ workspaceId, amount: looks * LOOK, reason: 'test grant' });
   return { workspaceId, communityId: await joinAt(db, workspaceId) };
 }
-const refresh = (context: RefreshContext, { workspaceId, communityId }: Own) => refreshPosts(context, workspaceId, communityId);
+const refresh = (context: RefreshContext, { workspaceId, communityId }: Own, keyword: string | null = null) => refreshPosts(context, { workspaceId, communityId, keyword });
 const reasons = async (workspaceId: string) => (await db.select({ reason: creditEntries.reason }).from(creditEntries).where(eq(creditEntries.workspaceId, workspaceId)).orderBy(creditEntries.reason)).map(({ reason }) => reason);
 const usageOf = (workspaceId: string) => db.select({ day: usageDays.day, provider: usageDays.provider, calls: usageDays.calls, credits: usageDays.credits }).from(usageDays).where(eq(usageDays.workspaceId, workspaceId));
 const rowOf = async (communityId: string) => (await db.select().from(communities).where(eq(communities.id, communityId)))[0]!;
@@ -97,7 +97,7 @@ describe('refreshPosts', () => {
     expect(new Set(queries).size).toBe(LOOK_CALLS);
     for (const query of queries) expect(OPENERS.map(opener => `pools ${opener}`)).toContain(query);
     const asked = claudeRequest(outside.received().at(-1)!);
-    expect(asked.context).toEqual({ community: 'r/pools' });
+    expect(asked.context).toEqual({ community: 'r/pools', topic: null });
     expect(asked).toMatchObject({ model: 'claude-haiku-5-5', input: { posts: [{ number: 1, title: 'Post a', text: 'Why, ask [phone]? a' }, { number: 2, title: 'Post b' }, { number: 3, title: 'Post c' }] } });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, skipped: 3, msg: 'Picks of ordinary posts skipped: they name no post or one picked before, or their summary is empty or too long' }));
     expect(logs.raw()).not.toMatch(/Post a|Asks 1/);
@@ -146,6 +146,21 @@ describe('refreshPosts', () => {
     const before = outside.received().length;
     for (let at = 0; at < 12; at += 1) expect(await refresh(contextOf(), own)).toEqual({ added: 0 });
     expect(new Set(outside.received().slice(before).map(({ body }) => (JSON.parse(body) as { query: string }).query)).size).toBeGreaterThan(LOOK_CALLS);
+  });
+
+  it('looks for a keyword when one is given, for the same credits, and has Claude pick by it', async () => {
+    const own = await newCommunity(1);
+    outside.answer(PERPLEXITY, found('a', 'b'));
+    outside.answer(MESSAGES_PATH, pick(2));
+    expect(await refresh(contextOf(), own, 'pumps ana@example.com')).toEqual({ added: 1 });
+    const sent = outside.received().slice(-1 - LOOK_CALLS);
+    const queries = sent.slice(0, -1).map(({ body }) => (JSON.parse(body) as { query: string }).query);
+    expect(queries).toHaveLength(LOOK_CALLS);
+    expect(queries).toContain('pools pumps ana@example.com');
+    for (const query of queries) expect(['pools pumps ana@example.com', ...OPENERS.map(opener => `pools pumps ana@example.com ${opener}`)]).toContain(query);
+    expect(claudeRequest(sent.at(-1)!).context).toEqual({ community: 'r/pools', topic: 'pumps [email]' });
+    expect(await titles(own)).toEqual(['Post b']);
+    expect(await looksLeft(own.workspaceId)).toBe(0);
   });
 
   it('gives the credits back when the search service or Claude fails, and can be asked again at once', async () => {

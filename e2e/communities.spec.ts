@@ -101,8 +101,9 @@ test('in stealth mode a find is locked until its user took part in the community
   const find = page.url();
   await instead.click();
   await expect(page.getByText('No posts yet.')).toBeVisible();
-  await page.getByRole('button', { name: 'Get random posts' }).click();
-  await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
+  await page.getByLabel('Keyword (optional)').fill('tiles');
+  await page.getByRole('button', { name: 'Get posts' }).click();
+  await expect(page.getByRole('status')).toHaveText('2 new posts about “tiles” to answer.');
 
   const [first, second] = [page.getByRole('article', { name: 'Pool wanted in Austin' }), page.getByRole('article', { name: 'Pool tiles for sale' })];
   await expect(first.getByRole('link', { name: 'Open post Pool wanted in Austin' })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');

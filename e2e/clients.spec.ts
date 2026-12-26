@@ -141,7 +141,7 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   const first = page.getByRole('region', { name: 'Take part first' });
   await expect(first).toContainText('0 of 1 ordinary interactions done.');
   await first.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
-  await page.getByRole('button', { name: 'Get random posts' }).click();
+  await page.getByRole('button', { name: 'Get posts' }).click();
   await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
   await page.goto(clientPage);
   await expect(first.getByRole('listitem')).toHaveCount(1);

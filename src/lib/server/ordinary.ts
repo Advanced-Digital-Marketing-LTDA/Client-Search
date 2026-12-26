@@ -23,7 +23,7 @@ import { expiredAmong } from './runner/scoring.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
 import { searchCommunity, type Find } from './search/run.js';
 import { HOUR_MS } from './search/window.js';
-import { OPENERS, sample } from './talk.js';
+import { looksFor, sample } from './talk.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */
 export const POSTS_REASON = 'ordinary posts';
@@ -35,6 +35,18 @@ export const POSTS_TO_CHOOSE = 18;
 export const REFRESH_LOST_MS = 2 * (LOOK_CALLS * CALL_TIMEOUT_MS + ASSISTANT_TIMEOUT_MS);
 /** The most ordinary posts a page lists of those to answer, and of those answered. */
 export const POSTS_SHOWN = 50;
+
+/** The longest keyword posts are looked for by, in characters. */
+const KEYWORD_LIMIT = 100;
+
+/** What the form that looks for ordinary posts must hold; an empty keyword is none, for random posts. */
+export const lookForm = z.object({
+  keyword: z
+    .string()
+    .trim()
+    .max(KEYWORD_LIMIT, `Use ${KEYWORD_LIMIT} characters or fewer.`)
+    .transform(keyword => keyword || null)
+});
 
 /** What a button of an ordinary post must send. */
 export const postForm = z.object({ post: z.uuid('Pick a post from the list.') });
@@ -74,6 +86,8 @@ export type Refreshed = { added: number } | NotBegun | 'lost' | 'declined';
 interface Asked {
   workspaceId: string;
   communityId: string;
+  /** What the posts should be about; null for random ones. */
+  keyword: string | null;
 }
 
 /** A search for ordinary posts that was begun. */
@@ -197,25 +211,26 @@ async function prepare(context: RefreshContext, asked: Asked): Promise<Ready | N
 /** Makes the search, has Claude pick from what is new and keeps that. */
 async function searchAndPick(context: RefreshContext, { begun, service, claude }: Ready): Promise<Refreshed> {
   const { db, logger, keys, search, signal } = context;
-  const { workspaceId, communityId, key, startedAt } = begun;
-  const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, texts: sample(OPENERS, LOOK_CALLS) });
+  const { workspaceId, communityId, keyword, key, startedAt } = begun;
+  const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, texts: looksFor(keyword, LOOK_CALLS) });
   const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
-  const picked = await pickOf(context, claude, { community: communityOf(key).name, posts });
+  const picked = await pickOf(context, claude, { community: communityOf(key).name, topic: keyword, posts });
   const added = await finish(context, begun, { ...service, calls }, picked);
   if (typeof added === 'string') return added;
-  logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');
+  logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added, byKeyword: keyword !== null }, 'Ordinary posts looked for');
   return { added };
 }
 
 /**
- * Looks for the last week's posts in a workspace's community, by random ways to start ordinary talk, and adds up to
+ * Looks for the last week's posts in a workspace's community, by a keyword or else by random ways to start ordinary talk, and adds up to
  * `POSTS_TO_CHOOSE` of the ones Claude says can be answered without selling, at random. On the app's keys it takes its service's credits for `LOOK_CALLS` calls: they are held in the
  * transaction that records it, before anything is called, and given back when the search or Claude fails. Throws, after
  * logging, a SearchStopped when the search service fails, and as `askClaude` does when Claude is busy, down or turns down the key.
  */
-export async function refreshPosts(context: RefreshContext, workspaceId: string, communityId: string): Promise<Refreshed> {
+export async function refreshPosts(context: RefreshContext, asked: Asked): Promise<Refreshed> {
   const { logger } = context;
-  const ready = await prepare(context, { workspaceId, communityId });
+  const { workspaceId, communityId } = asked;
+  const ready = await prepare(context, asked);
   if (typeof ready === 'string') {
     logger.info({ workspaceId, communityId, why: ready }, 'Ordinary posts not looked for');
     return ready;
@@ -265,7 +280,7 @@ export async function findTaskPosts(context: RefreshContext, payload: unknown): 
     logger.info({ workspaceId, communityId, found: community !== undefined, neverLooked: refreshedAt === null, recent, waiting, needed }, 'No posts looked for before sales tasks');
     return;
   }
-  logTaskPosts(logger, { workspaceId, communityId, needed, waiting }, await refreshPosts(context, workspaceId, communityId));
+  logTaskPosts(logger, { workspaceId, communityId, needed, waiting }, await refreshPosts(context, { workspaceId, communityId, keyword: null }));
 }
 
 /** Logs how a look for posts before sales tasks ended. Throws when it is worth another try. */
