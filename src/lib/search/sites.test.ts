@@ -56,7 +56,7 @@ describe('siteOf', () => {
   });
 
   it('leaves out Indeed pages that are not one job ad, such as lists of jobs and career advice', () => {
-    for (const page of ['https://www.indeed.com/q-web-designer-contract-jobs.html', 'https://es.indeed.com/jobs?q=dise%C3%B1ador', 'https://www.indeed.com/cmp/Acme', 'https://www.indeed.com/career-advice/finding-a-job/web-designer']) expect([page, siteOf(new URL(page), ['indeed'])]).toEqual([page, null]);
+    for (const page of ['https://www.indeed.com/q-web-designer-contract-jobs.html', 'https://es.indeed.com/jobs?q=dise%C3%B1ador', 'https://www.indeed.com/cmp/Acme', 'https://www.indeed.com/viewjobs?jk=30a49044c76c796e', 'https://www.indeed.com/career-advice/finding-a-job/web-designer']) expect([page, siteOf(new URL(page), ['indeed'])]).toEqual([page, null]);
   });
 
   it('names the platform a link is on when it or the open web is picked, the open web for a link on none, and null otherwise', () => {
@@ -75,7 +75,8 @@ describe('onFilter', () => {
     await fc.assert(
       fc.property(fc.constantFrom(...everySite.flatMap(id => SITES[id].filters)), fc.option(label, { nil: null }), label, (filter, sub, rest) => {
         const host = sub === null ? filter.domain : `${sub}.${filter.domain}`;
-        expect(onFilter(new URL(`https://${host}${filter.path ?? '/'}${rest}`), filter)).toBe(true);
+        expect(onFilter(new URL(`https://${host}${filter.path ?? ''}/${rest}`), filter)).toBe(true);
+        expect(onFilter(new URL(`https://${host}${filter.path ?? ''}`), filter)).toBe(true);
       })
     );
   });

@@ -180,7 +180,7 @@ describe('findLink', () => {
   });
 
   it('tells Indeed pages without a job’s key, and other sites’ pages with one, from the job', () => {
-    const links = ['https://www.indeed.com/viewjob?jk=30a49044c76c796e', 'https://www.indeed.com/viewjob?from=a', 'https://www.indeed.com/viewjob?jk=&from=b', 'https://www.indeed.com/jobs?jk=30a49044c76c796e', 'https://notindeed.com/viewjob?jk=30a49044c76c796e'];
+    const links = ['https://www.indeed.com/viewjob?jk=30a49044c76c796e', 'https://www.indeed.com/viewjob?from=a', 'https://www.indeed.com/viewjob?jk=&from=b', 'https://www.indeed.com/jobs?jk=30a49044c76c796e', 'https://www.indeed.com/viewjobs?jk=30a49044c76c796e', 'https://notindeed.com/viewjob?jk=30a49044c76c796e'];
     expect(new Set(links.map(link => findLink(link).urlHash)).size).toBe(links.length);
   });
 
