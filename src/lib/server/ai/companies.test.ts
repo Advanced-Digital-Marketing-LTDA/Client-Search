@@ -64,14 +64,15 @@ describe('checkCompanies', () => {
   it('leaves out only the companies whose town cannot be used, and counts them', async () => {
     const towns = fc.oneof(fc.constant(null), fc.constantFrom('Campinas', ' Recife '), fc.constantFrom('[name]', ' ', 'a'.repeat(81)));
     await fc.assert(
-      fc.asyncProperty(fc.array(towns, { minLength: 1, maxLength: CHECKED_AT_ONCE }), async cities => {
-        const all = cities.map((_, at) => company(`Shop ${at}`));
-        standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: cities.map((city, at) => verdict(at + 1, { city })) }));
-        const usable = cities.flatMap((city, at) => (city === null || ['Campinas', 'Recife'].includes(city.trim()) ? [{ company: all[at], city: city === null ? null : city.trim() }] : []));
+      fc.asyncProperty(fc.array(fc.record({ city: towns, rightKind: fc.boolean() }), { minLength: 1, maxLength: CHECKED_AT_ONCE }), async judged => {
+        const all = judged.map((_, at) => company(`Shop ${at}`));
+        standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: judged.map((fields, at) => verdict(at + 1, fields)) }));
+        const wanted = judged.flatMap(({ city, rightKind }, at) => (rightKind ? [{ company: all[at], city: city && city.trim() }] : []));
+        const usable = wanted.filter(({ city }) => city === null || ['Campinas', 'Recife'].includes(city));
         const before = logs.lines().length;
         expect(await check(all)).toEqual(usable);
-        const unusable = cities.length - usable.length;
-        expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject(unusable === 0 ? [] : [{ msg: 'Instagram companies left out: Claude gave a town that cannot be used', unusable, checked: cities.length }]);
+        const unusable = wanted.length - usable.length;
+        expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject(unusable === 0 ? [] : [{ msg: 'Instagram companies left out: Claude gave a town that cannot be used', unusable, checked: judged.length }]);
       }),
       { numRuns: 25 }
     );
