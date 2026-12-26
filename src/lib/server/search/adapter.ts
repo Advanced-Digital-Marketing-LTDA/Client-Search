@@ -7,8 +7,8 @@ import type { Published, Window, WindowSupport } from './window.js';
 /** The providers that run searches; the others are for scoring and alerts. */
 export type SearchProviderId = 'perplexity' | 'xai' | 'brightdata' | 'dataforseo' | 'gemini' | 'parallel' | 'youcom' | 'brave' | 'tavily' | 'exa';
 
-/** The providers whose use is counted by the day: those that run searches, and Google Maps, which finds businesses. */
-export type UsedProvider = SearchProviderId | 'googlemaps';
+/** The providers whose use is counted by the day: those that run searches, and Google Maps and PrismCrawl, which find businesses. */
+export type UsedProvider = SearchProviderId | 'googlemaps' | 'prismcrawl';
 
 /** Where each provider is called. Production uses SEARCH_ENDPOINTS; tests point these at local stand-ins. */
 export interface SearchEndpoints {
@@ -26,6 +26,7 @@ export interface SearchEndpoints {
   exa: string;
   /** The origin of Google's Places API. */
   googlemaps: string;
+  prismcrawl: string;
 }
 
 export const SEARCH_ENDPOINTS: SearchEndpoints = {
@@ -40,7 +41,8 @@ export const SEARCH_ENDPOINTS: SearchEndpoints = {
   brave: 'https://api.search.brave.com/res/v1/web/search',
   tavily: 'https://api.tavily.com/search',
   exa: 'https://api.exa.ai/search',
-  googlemaps: 'https://places.googleapis.com'
+  googlemaps: 'https://places.googleapis.com',
+  prismcrawl: 'https://api.prismcrawl.com/v1/google/search'
 };
 
 /** One call's share of a search: the buyer phrases, the language of the posts it looks for (null for any), words to leave out, the sites it is limited to (none for the whole web) and its time filter. */

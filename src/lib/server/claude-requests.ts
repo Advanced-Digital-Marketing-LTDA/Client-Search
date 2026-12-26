@@ -22,6 +22,9 @@ export function missingKeys(workspace: OwnedWorkspace, names: readonly string[])
   return takesCredits(appServices().keys, workspace) ? `${named} ${be} not available yet.` : `Save your ${named} ${key} in Provider keys first.`;
 }
 
+/** What a workspace can do about keys it saved that cannot be read. */
+export const unreadableKeys = (names: readonly string[]): string => `Your ${names.join(' and ')} ${names.length === 1 ? 'key does not work. Save it' : 'keys do not work. Save them'} again in Provider keys.`;
+
 /** What the user can do about a search service that failed; `unspent` says what the failure did not use up on the app's keys. */
 export function stoppedMessage(err: SearchStopped, workspace: OwnedWorkspace, unspent: string): string {
   const stopped = `${err.provider} could not run the search.`;

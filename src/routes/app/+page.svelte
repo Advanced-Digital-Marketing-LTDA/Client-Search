@@ -43,6 +43,7 @@
     <nav aria-label="Account">
       <a href="/app/searches">Searches</a>
       <a href="/app/map">Map search</a>
+      <a href="/app/instagram">On Instagram</a>
       <a href="/app/clients">Clients</a>
       <a href="/app/communities">Communities</a>
       <a href="/settings/business">Business profile</a>

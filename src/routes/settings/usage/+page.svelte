@@ -7,6 +7,10 @@
   const month = $derived(usage.month.toLocaleDateString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
   /** Only a workspace that uses credits is shown the ones its reply ideas took. */
   const replies = $derived(data.credits !== null && usage.replies > 0);
+  const found = $derived([
+    { name: 'Map searches', href: '/app/map/searches', took: usage.maps },
+    { name: 'Instagram searches', href: '/app/instagram/searches', took: usage.instagram }
+  ]);
   /** Whether an engine read X posts, which are counted beside its searches. */
   const posts = $derived(usage.engines.some(engine => engine.posts > 0));
 </script>
@@ -33,7 +37,7 @@
       {@render meter('credits', 'Credits used', 'Credits', usage.credits.total, usage.credits)}
       {#if usage.credits.perPost > 0}<p>Each X post read takes {usage.credits.perPost} {usage.credits.perPost === 1 ? 'credit' : 'credits'} more than the estimate.</p>{/if}
       {#if usage.replies > 0}<p>Reply ideas took {count(usage.replies)}, outside the estimate.</p>{/if}
-      {#if usage.maps.credits > 0}<p><a href="/app/map/searches">Map searches</a> took {count(usage.maps.credits)}, outside the estimate.</p>{/if}
+      {#each found.filter(({ took }) => took.credits > 0) as { name, href, took } (href)}<p><a {href}>{name}</a> took {count(took.credits)}, outside the estimate.</p>{/each}
     {/if}
     {@render meter('searches', 'Searches on paid engines', 'Engine searches', usage.searches.used, usage.searches)}
     {#if usage.searches.expected === 0}<p>You have no running searches on paid engines.</p>{/if}
@@ -52,7 +56,7 @@
 
   <section class="card stack" aria-labelledby="engines">
     <h2 id="engines">What used them</h2>
-    {#if usage.engines.length > 0 || replies || usage.maps.calls > 0}
+    {#if usage.engines.length > 0 || replies || found.some(({ took }) => took.calls > 0)}
       <Table>
         <thead>
           <tr><th scope="col">Engine</th><th scope="col">Searches</th><th scope="col">Estimate</th>{#if posts}<th scope="col">X posts</th>{/if}{#if data.credits}<th scope="col">Credits</th>{/if}</tr>
@@ -61,7 +65,7 @@
           {#each usage.engines as engine (engine.id)}
             <tr><th scope="row">{engine.name}</th><td>{count(engine.searches)}</td><td>{count(engine.expected)}</td>{#if posts}<td>{count(engine.posts)}</td>{/if}{#if data.credits}<td>{count(engine.credits)}</td>{/if}</tr>
           {/each}
-          {#if usage.maps.calls > 0}<tr><th scope="row">Map searches</th><td>{count(usage.maps.calls)}</td><td></td>{#if posts}<td></td>{/if}{#if data.credits}<td>{count(usage.maps.credits)}</td>{/if}</tr>{/if}
+          {#each found.filter(({ took }) => took.calls > 0) as { name, href, took } (href)}<tr><th scope="row">{name}</th><td>{count(took.calls)}</td><td></td>{#if posts}<td></td>{/if}{#if data.credits}<td>{count(took.credits)}</td>{/if}</tr>{/each}
           {#if replies}<tr><th scope="row">Reply ideas</th><td></td><td></td>{#if posts}<td></td>{/if}<td>{count(usage.replies)}</td></tr>{/if}
         </tbody>
       </Table>

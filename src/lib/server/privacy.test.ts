@@ -120,16 +120,21 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
 /** Gives both workspaces a map search and a business it found, and returns what the first one's copy says of its own. */
 async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; elsewhere: string; now: Date }) {
   const run = { area: 'Austin, TX, USA', calls: 1, taken: 40, added: 1, outcome: 'done', ranAt: now } as const;
-  const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
-  const search = await newMapSearch(db, workspaceId, { ...run, createdAt: now });
-  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: search.id, status: 'contacted', createdAt: now });
+  const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', city: 'Austin', email: 'joe@a.example', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
+  const search = await newMapSearch(db, workspaceId, { ...run, source: 'instagram', words: ['pipes'], country: 'us', createdAt: now });
+  const lead = { ...about, source: 'instagram', websiteKind: 'page' } as const;
+  const { sourceId } = await newLead(db, workspaceId, lead, { searchId: search.id, status: 'contacted', createdAt: now });
   const { id: theirs } = await newMapSearch(db, elsewhere);
   await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
   // What another workspace searched for stays out of the copy, even beside a business of this one.
   const foundAt = new Date(now.getTime() + 1_000);
-  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: theirs, createdAt: foundAt });
+  const stray = await newLead(db, workspaceId, lead, { searchId: theirs, createdAt: foundAt });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
-  return { mapSearches: [{ ...asked, most: 100, ...run, createdAt: now }], businesses: [{ ...about, status: 'contacted', ...asked, foundAt: now }, { ...about, status: 'new', kind: null, place: null, foundAt }] };
+  const copied = { ...about, source: 'instagram' };
+  return {
+    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now }],
+    businesses: [{ ...copied, sourceId, status: 'contacted', ...asked, foundAt: now }, { ...copied, sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt }]
+  };
 }
 
 /** The models the workspace's owner picked. */

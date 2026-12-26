@@ -1,8 +1,10 @@
 import { addressOf } from './address.js';
+import type { CompanyQuery } from './server/instagram/leads.js';
 import type { LeadQuery } from './server/map/leads.js';
 
 /** Where a business was found. */
 export const BUSINESS_SOURCES = ['google', 'instagram'] as const;
+export type BusinessSource = (typeof BUSINESS_SOURCES)[number];
 
 /** What a business has on the web: no website, only a page on another site, such as Facebook or a booking service, or a website of its own. */
 export const WEBSITE_KINDS = ['none', 'page', 'own'] as const;
@@ -29,13 +31,27 @@ export const MAP_OUTCOME_TEXT: Record<MapOutcome, string> = {
   lost: 'The server stopped during this search. Run it again to go on from there.'
 };
 
+/** What the user is told of how a search of Instagram ended, which goes no other way. */
+export const INSTAGRAM_OUTCOME_TEXT: Partial<Record<MapOutcome, string>> = {
+  done: 'Went through every result Google shows for these words.',
+  'key-refused': 'PrismCrawl or Claude turned down the key or the model it was asked with, or the key cannot be read.',
+  failed: 'This search could not be finished. Try again in a few minutes.',
+  lost: 'The server stopped during this search. Run it again.'
+};
+
 /** How many businesses a run may get at most, as its user picks. Each is more than one part of the map holds, so every run gets on. */
 export const MOST_BUSINESSES = [100, 200, 500, 1_000] as const;
 
 const FIRST_LIST: LeadQuery = { website: 'without', status: 'new', search: '', reviews: 0, phone: '', page: 1 };
 
-/** The address of a list of businesses, without what the first one leaves out, or of its button that marks one, which comes back to it. */
-export function leadsAddress(query: LeadQuery, button?: 'mark'): string {
-  const changed = Object.entries(query).filter(([name, value]) => value !== FIRST_LIST[name as keyof LeadQuery]);
-  return addressOf(['app', 'map'], { ...(button && { [`/${button}`]: '' }), ...Object.fromEntries(changed.map(([name, value]) => [name, String(value)])) });
-}
+const FIRST_COMPANIES: CompanyQuery = { status: 'new', search: '', contact: '', page: 1 };
+
+/** The addresses of a list, each without what the first one leaves out, and of its button that marks a business, which comes back to it. */
+const addressesOf = <Query extends object>(page: string, first: Query) => (query: Query, button?: 'mark'): string => {
+  const changed = Object.entries(query).filter(([name, value]) => value !== first[name as keyof Query]);
+  return addressOf(['app', page], { ...(button && { [`/${button}`]: '' }), ...Object.fromEntries(changed.map(([name, value]) => [name, String(value)])) });
+};
+/** The address of a list of businesses on Google Maps. */
+export const leadsAddress = addressesOf('map', FIRST_LIST);
+/** The address of a list of companies on Instagram. */
+export const companiesAddress = addressesOf('instagram', FIRST_COMPANIES);

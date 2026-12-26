@@ -13,7 +13,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
-import { creditBalance, lockCredits, MAP_HOLD, REPLY_HOLD } from './credits.js';
+import { creditBalance, INSTAGRAM_HOLD, lockCredits, MAP_HOLD, REPLY_HOLD } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
 import { PACK_IDS, PRODUCTS } from './products.js';
@@ -214,10 +214,10 @@ describe('the worker’s top-ups', () => {
     expect(await buyer.balance()).toBe(1_599);
   });
 
-  it('buy none while a map search only holds the credits it may take, and one once it took them', async () => {
+  it.each([MAP_HOLD, INSTAGRAM_HOLD])('buy none while credits are only held (%s), and one once they are taken', async reason => {
     const buyer = await toppedUp({ below: 100 });
     await buyer.grant(1_000);
-    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -950, reason: MAP_HOLD }).returning();
+    const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -950, reason }).returning();
     await run();
     expect(await buyer.topUps()).toEqual([]);
     await db.delete(creditEntries).where(eq(creditEntries.id, hold!.id));
