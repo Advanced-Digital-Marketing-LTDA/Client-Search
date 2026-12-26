@@ -38,18 +38,17 @@ export interface Brought extends Bringer {
   findId: string;
 }
 
-/** Has the searches these new finds are news for run at their chosen frequency: those that brought one that scores and pays enough to be shown. */
+/** Has the searches these new finds are news for run at their chosen frequency: those a find scores and pays enough for to be shown. */
 export async function noteFound(tx: Queryable, logger: Logger, brought: readonly Brought[], now: Date): Promise<void> {
-  const bySearch = brought.flatMap(({ searchId, findId }) => (searchId === null ? [] : [and(eq(workspaceFinds.searchId, searchId), eq(workspaceFinds.findId, findId))]));
-  if (bySearch.length === 0) return;
-  const shown = await tx
-    .selectDistinct({ searchId: workspaceFinds.searchId })
+  if (brought.length === 0) return;
+  const asked = brought.map(({ findId, searchId, alongside }) => and(eq(workspaceFinds.findId, findId), inArray(searches.id, [...alongside, ...(searchId === null ? [] : [searchId])])));
+  const news = await tx
+    .selectDistinct({ id: searches.id })
     .from(workspaceFinds)
     .innerJoin(findScores, ofScore)
-    .innerJoin(searches, eq(searches.id, workspaceFinds.searchId))
-    .where(and(goodEnough, or(...bySearch)));
-  const news = new Set(shown.map(({ searchId }) => searchId));
-  const found = await lockSearches(tx, brought.flatMap(({ searchId, alongside }) => (searchId !== null && news.has(searchId) ? [searchId, ...alongside] : [])));
+    .innerJoin(searches, eq(searches.workspaceId, workspaceFinds.workspaceId))
+    .where(and(goodEnough, or(...asked)));
+  const found = await lockSearches(tx, news.map(({ id }) => id));
   if (found.length === 0) return;
   await tx.update(searches).set({ ...CHOSEN_PACE, notEmptyAt: now }).where(inArray(searches.id, found));
   logger.debug({ searches: found }, 'Searches run at their chosen frequency: they found something');

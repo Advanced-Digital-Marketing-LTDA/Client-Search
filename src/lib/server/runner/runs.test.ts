@@ -1801,6 +1801,15 @@ describe('searches that find nothing', () => {
     expect([await emptyRuns(searchId), await emptyRuns(twin)]).toEqual([1, 1]);
   });
 
+  it('goes by each search’s own lowest score when searches of one workspace asked the same', async () => {
+    const phrases = [newPhrase()];
+    const { workspaceId, searchId, ids, due } = await running({ phrases });
+    const picky = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases, minScore: 81 }), new Date(due.getTime() - 60_000));
+    await db.update(searchQueries).set({ backfilledAt: due }).where(eq(searchQueries.searchId, picky));
+    await round(ids, due, [link()]);
+    expect([await emptyRuns(searchId), await emptyRuns(picky)]).toEqual([null, 1]);
+  });
+
   it('starts again at the chosen frequency when the search is saved or resumed', async () => {
     const wanted = search();
     const { workspaceId, searchId, ids, due } = await running(wanted);
