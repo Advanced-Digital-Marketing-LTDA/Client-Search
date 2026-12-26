@@ -19,7 +19,7 @@ export interface EmailedFind {
   /** Null while it is locked. */
   url: string | null;
   /** In stealth mode, the community it is in. */
-  place: Pick<Place, 'name' | 'ratio' | 'ordinary'> | null;
+  place: Pick<Place, 'platform' | 'ratio' | 'ordinary'> | null;
   site: string;
   title: string | null;
   publishedAt: Date | null;

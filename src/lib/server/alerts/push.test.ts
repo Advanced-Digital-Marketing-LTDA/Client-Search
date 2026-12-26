@@ -315,8 +315,8 @@ describe('pushMessage', () => {
   it('says first how much goes before the tasks in stealth mode', () => {
     const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
     const client = (...first: { name: string; left: number }[]) => ({ id: 'c', name: 'Acme', client: true, first });
-    expect(pushMessage('t', client({ name: 'r/pools', left: 4 }, { name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 communities first. That opens one sales reply in each.\n1. Pool 1\n2. Pool 2');
-    expect(pushMessage('t', client({ name: 'r/pools', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
+    expect(pushMessage('t', client({ name: 'Reddit', left: 4 }, { name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 platforms first. That opens one sales reply on each.\n1. Pool 1\n2. Pool 2');
+    expect(pushMessage('t', client({ name: 'Reddit', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction on Reddit before your next sales reply there.');
   });
 
   it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {

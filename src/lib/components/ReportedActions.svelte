@@ -1,16 +1,16 @@
 <script lang="ts">
   import { ACTION_NAMES } from '#lib/finds.js';
-  import { actionFacts, communityText, sectionsOf } from '#lib/reports.js';
+  import { actionFacts, platformText, sectionsOf } from '#lib/reports.js';
   import type { Report } from '#lib/server/reports.js';
 
   /** What was done for a client in a month, to sell and otherwise, each with its links. */
-  let { report }: { report: Pick<Report, 'actions' | 'communities'> } = $props();
+  let { report }: { report: Pick<Report, 'actions' | 'platforms'> } = $props();
 </script>
 
-{#if report.communities.length > 0}
-  <h2>Communities</h2>
+{#if report.platforms.length > 0}
+  <h2>Platforms</h2>
   <ul>
-    {#each report.communities as community (community.id)}<li>{communityText(community)}</li>{/each}
+    {#each report.platforms as platform (platform.key)}<li>{platformText(platform)}</li>{/each}
   </ul>
 {/if}
 {#each sectionsOf(report.actions) as { title, actions } (title)}

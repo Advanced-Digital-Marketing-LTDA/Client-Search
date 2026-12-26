@@ -10,7 +10,7 @@ import { markTarget, undoTarget } from '#lib/server/find-actions.js';
 import { formError, readForm } from '#lib/server/forms.js';
 import { httpError } from '#lib/server/http-error.js';
 import { limitForm, LIMITS } from '#lib/server/limits.js';
-import { answeredForm, clientIn, dismissPost, postForm, postsOf, postsService, refreshPosts, topicForm, type Refreshed } from '#lib/server/ordinary.js';
+import { answeredForm, clientIn, dismissPost, postForm, postsOf, postsService, refreshPosts, topicForm, waitingElsewhere, type Refreshed } from '#lib/server/ordinary.js';
 import { pathId } from '#lib/server/path-id.js';
 import { SearchStopped } from '#lib/server/search/run.js';
 import { takesCredits } from '#lib/server/search-builder.js';
@@ -26,7 +26,10 @@ export const load: PageServerLoad = async event => {
   const service = await postsService(db, log, appServices().keys, workspace.id);
   const industry = (await businessOf(db, log, workspace.id))?.industry ?? null;
   const clients = (await clientsOf(db, log, workspace.id)).map(({ id, name }) => ({ id, name }));
-  return { community, clients, forClient: await clientIn(db, log, workspace.id, community.id), ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
+  // The client whose page the user came from, whose tasks may be in another community of the platform.
+  const from = clients.find(({ id }) => id === event.url.searchParams.get('client'))?.id;
+  const elsewhere = await waitingElsewhere(db, log, { workspaceId: workspace.id, communityId: community.id, platform: community.platform.key });
+  return { community, clients, from, forClient: from ?? (await clientIn(db, log, workspace.id, community.id)), elsewhere, ...(await postsOf(db, log, workspace.id, community.id)), stealth: workspace.stealth, credits: service?.credits ?? 0, topic: community.topic ?? industry ?? '', now: new Date() };
 };
 
 /** What a search that brought nothing says of credits: they are taken only where the app's keys run it. */

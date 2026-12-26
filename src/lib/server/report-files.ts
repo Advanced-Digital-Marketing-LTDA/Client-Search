@@ -3,7 +3,7 @@ import { buffer } from 'node:stream/consumers';
 import PDFDocument from 'pdfkit';
 import type { Logger } from 'pino';
 import { ACTION_NAMES } from '#lib/finds.js';
-import { actionFacts, communityText, doneText, sectionsOf } from '#lib/reports.js';
+import { actionFacts, doneText, platformText, sectionsOf } from '#lib/reports.js';
 import { monthText } from '#lib/text.js';
 import type { Report, ReportedAction } from './reports.js';
 
@@ -34,14 +34,14 @@ function writeAction(doc: PDFKit.PDFDocument, action: ReportedAction): void {
 }
 
 /** A report as a PDF, with its links to press. */
-export async function reportPdf(logger: Logger, { client, month, final, actions, communities }: Report): Promise<Uint8Array<ArrayBuffer>> {
+export async function reportPdf(logger: Logger, { client, month, final, actions, platforms }: Report): Promise<Uint8Array<ArrayBuffer>> {
   const title = `${client}, ${monthText(month)}`;
   // Its own fonts, which hold accents, Greek and Cyrillic; those built into PDF hold none of the last two.
   const doc = new PDFDocument({ size: 'A4', margin: 48, font: FONTS.regular, lang: 'en', displayTitle: true, info: { Title: title } });
   const file = buffer(doc);
   doc.font(FONTS.bold).fontSize(20).text(title);
   doc.font(FONTS.regular).fontSize(11).text(`${doneText({ sales: actions.filter(({ sales }) => sales).length, ordinary: actions.filter(({ sales }) => !sales).length })}${final ? '' : ' so far'}`);
-  for (const community of communities) doc.text(communityText(community));
+  for (const platform of platforms) doc.text(platformText(platform));
   const sections = sectionsOf(actions);
   for (const section of sections) {
     // The line under the title says as much already when there is one alone.

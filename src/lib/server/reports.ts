@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, isNotNull, lt, not, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { communityKey, communityOf } from '../search/communities.js';
+import { communityKey, communityOf, platformOf, type Platform } from '../search/communities.js';
 import { SITE_IDS, siteOf } from '../search/sites.js';
 import type { FreeSourceId } from './sources/source.js';
 import type { ActionType } from './actions.js';
 import { dayAt } from './alerts/schedule.js';
+import { ratiosOf } from './communities.js';
 import type { Database, Queryable } from './db/client.js';
 import { actions, clientReports, clients, communities, communityPosts, finds, findScores, workspaceFinds, workspaces } from './db/schema.js';
 import { eachAlone } from './jobs/each-alone.js';
@@ -46,7 +47,7 @@ function makeReportsOf(db: Queryable, { workspaceId, clientId }: { workspaceId: 
       .where(and(eq(actions.clientId, clientId), lt(actions.day, firstOf(monthOf(dayAt(now, client.timeZone)))), not(inReport)))
       .orderBy(sql`${monthStart}::text`);
     if (months.length === 0) return [];
-    const ratios = Object.fromEntries((await tx.select({ id: communities.id, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId))).map(({ id, ratio }) => [id, ratio]));
+    const ratios = await ratiosOf(tx, workspaceId);
     await tx.insert(clientReports).values(months.map(({ month }) => ({ clientId, month, clientName: client.name, ratios })));
     return months.map(({ month }) => month);
   });
@@ -121,8 +122,8 @@ export interface Report {
   /** Whether the month is over and nothing in it changes any more. */
   final: boolean;
   actions: ReportedAction[];
-  /** The communities something was done in, once any of it was ordinary: how much, against how many ordinary interactions the user wants before each sales reply. That is null for a report from before it was kept. */
-  communities: (DoneCount & { id: string; name: string; ratio: number | null })[];
+  /** The platforms something was done on, once any of it was ordinary: how much, against how many ordinary interactions the user wants before each sales reply. That is null for a report from before it was kept. */
+  platforms: (DoneCount & Platform & { ratio: number | null })[];
 }
 
 /** The group a post's address names, such as r/pools on Reddit; null for one in none, also on a site that is one community itself. */
@@ -145,8 +146,20 @@ function siteName(link: string): string {
   return FREE_SITES[key ?? ''] ?? url.hostname.replace(/^www\./, '');
 }
 
-/** What was done for a client in a month, in order, and in which communities; `ratios` are those kept with a final report, and undefined takes the ones set now. */
-async function doneIn(db: Queryable, clientId: string, month: string, ratios: Record<string, number> | null | undefined): Promise<Pick<Report, 'actions' | 'communities'>> {
+/** The highest of these ratios on each platform, by its key. A platform's communities have the same, except in reports from when each had its own. */
+async function goalsOf(db: Queryable, clientId: string, ratios: Record<string, number>): Promise<Map<string, number>> {
+  const rows = await db.select({ id: communities.id, key: communities.key }).from(communities).innerJoin(clients, eq(clients.workspaceId, communities.workspaceId)).where(eq(clients.id, clientId));
+  const goals = new Map<string, number>();
+  for (const { id, key } of rows) {
+    const platform = platformOf(key).key;
+    const ratio = ratios[id];
+    if (ratio !== undefined) goals.set(platform, Math.max(ratio, goals.get(platform) ?? 0));
+  }
+  return goals;
+}
+
+/** What was done for a client in a month, in order, and on which platforms; `ratios` are those kept with a final report, or those set now, by community. */
+async function doneIn(db: Queryable, clientId: string, month: string, ratios: Record<string, number> | null): Promise<Pick<Report, 'actions' | 'platforms'>> {
   const inMonth = and(eq(actions.clientId, clientId), eq(monthStart, firstOf(month)));
   // An action is about a find, which has a score, or about an ordinary post.
   const about = { url: sql<string>`coalesce(${finds.url}, ${communityPosts.url})`, title: sql<string>`coalesce(${finds.title}, ${findScores.summary}, ${communityPosts.title}, ${communityPosts.summary})`, sales: isNotNull(actions.findId).mapWith(Boolean) };
@@ -159,9 +172,9 @@ async function doneIn(db: Queryable, clientId: string, month: string, ratios: Re
     .where(inMonth)
     .orderBy(asc(actions.doneAt), asc(actions.id));
   const done = rows.map(({ foundOn, ...row }) => ({ ...row, site: foundOn ?? siteName(row.url), community: groupOf(row.url) }));
-  if (done.every(({ sales }) => sales)) return { actions: done, communities: [] };
+  if (done.every(({ sales }) => sales)) return { actions: done, platforms: [] };
   const places = await db
-    .select({ id: communities.id, key: communities.key, ratio: communities.ratio, ...counted })
+    .select({ key: communities.key, ...counted })
     .from(actions)
     .leftJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, actions.workspaceId), eq(workspaceFinds.findId, actions.findId)))
     .leftJoin(communityPosts, and(eq(communityPosts.workspaceId, actions.workspaceId), eq(communityPosts.id, actions.postId)))
@@ -169,8 +182,12 @@ async function doneIn(db: Queryable, clientId: string, month: string, ratios: Re
     .where(inMonth)
     .groupBy(communities.id)
     .orderBy(asc(communities.key));
-  return { actions: done, communities: places.map(({ key, ratio, ...place }) => ({ ...place, name: communityOf(key).name, ratio: ratios === undefined ? ratio : (ratios?.[place.id] ?? null) })) };
+  const goals = await goalsOf(db, clientId, ratios ?? {});
+  const platforms = [...Map.groupBy(places, ({ key }) => platformOf(key).key)].map(([platform, on]) => ({ ...platformOf(on[0]!.key), sales: sum(on.map(({ sales }) => sales)), ordinary: sum(on.map(({ ordinary }) => ordinary)), ratio: goals.get(platform) ?? null }));
+  return { actions: done, platforms };
 }
+
+const sum = (counts: readonly number[]) => counts.reduce((total, each) => total + each, 0);
 
 /** A month of a workspace's client. */
 export interface ClientMonth {
@@ -191,7 +208,7 @@ export async function reportOf(db: Queryable, logger: Logger, { workspaceId, cli
     return null;
   }
   const { madeAs, name, shareKey } = client;
-  const done = await doneIn(db, clientId, month, madeAs === null ? undefined : client.ratios);
+  const done = await doneIn(db, clientId, month, madeAs === null ? await ratiosOf(db, workspaceId) : client.ratios);
   logger.debug({ workspaceId, clientId, month, actions: done.actions.length }, 'Report of a client read');
   return done.actions.length > 0 ? { client: madeAs ?? name, month, final: madeAs !== null, shareKey, ...done } : null;
 }

@@ -43,7 +43,7 @@ export async function releaseHeld(tx: Queryable, reason: typeof REPLY_HOLD | typ
   return released.map(({ workspaceId }) => workspaceId);
 }
 
-/** Makes every other change to a workspace's plan and credits wait until this transaction ends, as runs and reply ideas do. */
+/** Makes every other change to a workspace's plan and credits, and every sales reply it marks done, wait until this transaction ends, as runs and reply ideas do. */
 export const lockCredits = (tx: Queryable, workspaceId: string) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('no key update');
 
 /** Holds a workspace, so it is not deleted and none of its reports is made meanwhile. Before anything of it, as everywhere, so this and the deletion of the account cannot deadlock. */

@@ -5,9 +5,9 @@ import { actionForm, markDone, undoDone, type Target } from './actions.js';
 import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
-import { holdWorkspace } from './billing/credits.js';
+import { lockCredits } from './billing/credits.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
-import { holdCommunityOf, lockOf, type Place } from './communities.js';
+import { lockOf, type Place } from './communities.js';
 import type { Database, Queryable } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import { fieldError, formError, readForm } from './forms.js';
@@ -53,9 +53,9 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
 const FINAL = 'This is in a report that is final, so it stays as it is.';
 
 /** Refuses to do something about a locked find. */
-function refuseLocked({ locals }: Pick<RequestEvent, 'locals'>, find: { workspaceId: string; findId: string }, { id, name, ratio, ordinary }: Place) {
+function refuseLocked({ locals }: Pick<RequestEvent, 'locals'>, find: { workspaceId: string; findId: string }, { id, platform, ratio, ordinary }: Place) {
   locals.log.warn({ ...find, communityId: id }, 'Nothing done about a find: it is locked');
-  return formError(409, `This find is locked until you have done ${ratio} ordinary interactions in ${name}. You have done ${ordinary}.`);
+  return formError(409, `This find is locked until you have done ${ratio} ordinary interactions on ${platform.name}. You have done ${ordinary}.`);
 }
 
 /** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. A locked one is refused, since marking it done would open its link. */
@@ -65,9 +65,8 @@ export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>
   if (!form.ok) return form.failure;
   const target = { workspaceId: workspace.id, findId };
   return webDatabase().db.transaction(async tx => {
-    await holdWorkspace(tx, workspace.id);
     // Of two finds marked done at once, the second then sees that the first used up the ordinary interactions.
-    await holdCommunityOf(tx, target);
+    await lockCredits(tx, workspace.id);
     const lock = await lockOf(tx, event.locals.log, workspace.id, findId);
     return lock ? refuseLocked(event, target, lock) : markTarget(event, target, form.data, { db: tx, gone: GONE });
   });

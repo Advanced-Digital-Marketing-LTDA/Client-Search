@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lte, not, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, lte, ne, not, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ORDINARY_TYPES } from '../finds.js';
-import { communityOf } from '../search/communities.js';
+import { communityOf, platformOf } from '../search/communities.js';
 import { actionForm, holdPost, type OwnPost } from './actions.js';
 import { ClaudeDeclined, type Claude } from './ai/claude.js';
 import { pickOrdinary, type TakingPart } from './ai/ordinary.js';
@@ -11,7 +11,7 @@ import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from '.
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
 import { businessOf, type Business } from './business.js';
-import { locksOf, placesIn, type Place } from './communities.js';
+import { byPlatform, idsOn, locksOf, type OwnPlatform, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
 import { enqueueJob } from './jobs/queue.js';
 import { actions, clients, clientTasks, communities, communityPosts, creditEntries, finds, workspaceFinds, workspaces } from './db/schema.js';
@@ -252,15 +252,15 @@ const taskPosts = z.object({ workspaceId: z.uuid(), communityId: z.uuid(), neede
 const lookedLately = (refreshedAt: Date | null, now: Date) => refreshedAt !== null && now.getTime() - refreshedAt.getTime() < LOOK_AGAIN_MS;
 
 /**
- * Looks for ordinary posts in a community when it has fewer to answer than a client's sales tasks need. It does not when
+ * Looks for ordinary posts in a community when its platform has fewer to answer than a client's sales tasks there need. It does not when
  * stealth mode was turned off, its user never said what they can talk about there, or it was searched within `LOOK_AGAIN_MS`.
  * Throws, after logging, as `refreshPosts` does, and when another search there got in its way, so it is tried again.
  */
 export async function findTaskPosts(context: RefreshContext, payload: unknown): Promise<void> {
   const { db, logger, clock } = context;
   const { workspaceId, communityId, needed } = taskPosts.parse(payload);
-  const [community] = await db.select({ topic: communities.topic, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
-  const waiting = (await postsToAnswer(db, workspaceId, communityId, 1))[0]?.waiting ?? 0;
+  const [community] = await db.select({ key: communities.key, topic: communities.topic, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
+  const waiting = community ? ((await postsToAnswer(db, onPlatform(db, { workspaceId, platform: platformOf(community.key).key }), 1))[0]?.waiting ?? 0) : 0;
   const { topic = null, refreshedAt = null } = community ?? {};
   const recent = lookedLately(refreshedAt, clock());
   const enough = recent || waiting >= needed;
@@ -296,25 +296,44 @@ const ofAction = and(eq(actions.workspaceId, communityPosts.workspaceId), eq(act
 
 const ownPosts = (workspaceId: string, communityId: string) => and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
 
+/** A workspace's posts in its communities on a platform. */
+const onPlatform = (db: Queryable, on: OwnPlatform) => and(eq(communityPosts.workspaceId, on.workspaceId), inArray(communityPosts.communityId, idsOn(db, on)));
+
 /** Whether a workspace has a post as a find too, which a search may bring after the post. */
 const isFind = (db: Queryable) => exists(db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).where(and(eq(workspaceFinds.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
 
-/** The ordinary posts to answer in a community, without those marked done and those that are finds, which are to sell to and may be locked, the newest first, each with how many there are in all. */
-const postsToAnswer = (db: Queryable, workspaceId: string, communityId: string, most: number) =>
+/** Whether a post of these is one to answer: not marked done, not taken off the list, and no find, which is to sell to and may be locked. Its query joins what was done. */
+const waits = (db: Queryable, these: SQL | undefined) => and(these, isNull(communityPosts.dismissedAt), isNull(actions.id), not(isFind(db)));
+
+/** Those of a workspace's ordinary posts to answer, without those marked done and those that are finds, which are to sell to and may be locked, the newest first, each with how many there are in all. */
+const postsToAnswer = (db: Queryable, these: SQL | undefined, most: number) =>
   db
-    .select({ ...shownPost, waiting: sql<number>`(count(*) over ())::int` })
+    .select({ ...shownPost, communityId: communityPosts.communityId, waiting: sql<number>`(count(*) over ())::int` })
     .from(communityPosts)
     .leftJoin(actions, ofAction)
-    .where(and(ownPosts(workspaceId, communityId), isNull(communityPosts.dismissedAt), isNull(actions.id), not(isFind(db))))
+    .where(waits(db, these))
     .orderBy(desc(sql`coalesce(${communityPosts.publishedAt}, ${communityPosts.createdAt})`), asc(communityPosts.id))
     .limit(most);
 
-/** What is left to do before the next sales reply in each community these locks are in, with the posts to answer for it. */
+/** What is left to do before the next sales reply on each platform these locks are on, with the posts to answer for it, the communities those are in, and, when they are too few, the other communities of the locks, where more can be looked for. */
 export async function ordinaryTasks(db: Queryable, logger: Logger, workspaceId: string, locks: Iterable<Place>) {
   const tasks = [];
-  for (const lock of placesIn(locks)) tasks.push({ ...lock, posts: (await postsToAnswer(db, workspaceId, lock.id, lock.ratio - lock.ordinary)).map(({ id, url, title, summary }) => ({ id, url, title, summary })) });
-  logger.debug({ workspaceId, communities: tasks.length }, 'Ordinary tasks read');
+  for (const [key, places] of byPlatform(locks)) {
+    const [{ platform: { name }, ratio, ordinary }] = places;
+    const left = ratio - ordinary;
+    const posts = await postsToAnswer(db, onPlatform(db, { workspaceId, platform: key }), left);
+    const holding = await namesOf(db, posts);
+    const more = posts.length < left ? places.filter(({ id }) => !holding.has(id)).map(({ id, name, topic }) => ({ id, name, topic })) : [];
+    tasks.push({ key, name, ratio, ordinary, left, posts: posts.map(({ id, url, title, summary, communityId }) => ({ id, url, title, summary, community: holding.get(communityId)! })), holding: [...holding].map(([id, name]) => ({ id, name })), more });
+  }
+  logger.debug({ workspaceId, platforms: tasks.length }, 'Ordinary tasks read');
   return tasks;
+}
+
+/** The names of the communities these posts are in, by their ids. */
+async function namesOf(db: Queryable, posts: readonly { communityId: string }[]): Promise<Map<string, string>> {
+  const rows = await db.select({ id: communities.id, key: communities.key }).from(communities).where(inArray(communities.id, posts.map(({ communityId }) => communityId))).orderBy(asc(communities.key));
+  return new Map(rows.map(({ id, key }) => [id, communityOf(key).name]));
 }
 
 /** The client whose sales tasks were in a community last, which is who taking part there is for; null when no client had any. */
@@ -332,7 +351,7 @@ export async function clientIn(db: Queryable, logger: Logger, workspaceId: strin
 
 /** A community's ordinary posts: those to answer, the newest first, how many there are, and those answered, the last first. An answered one that is a locked find too goes without its link. */
 export async function postsOf(db: Queryable, logger: Logger, workspaceId: string, communityId: string) {
-  const toAnswer = await postsToAnswer(db, workspaceId, communityId, POSTS_SHOWN);
+  const toAnswer = await postsToAnswer(db, ownPosts(workspaceId, communityId), POSTS_SHOWN);
   const done = await db
     .select({ ...shownPost, findId: workspaceFinds.findId, doneAt: actions.doneAt, type: actions.type, ownUrl: actions.ownUrl, client: clients.name, final: inReport })
     .from(communityPosts)
@@ -346,7 +365,21 @@ export async function postsOf(db: Queryable, logger: Logger, workspaceId: string
   const locks = await locksOf(db, logger, workspaceId, done.flatMap(({ findId }) => findId ?? []));
   const answered = done.map(({ findId, url, ...post }) => ({ ...post, url: findId !== null && locks.has(findId) ? null : url }));
   logger.debug({ workspaceId, communityId, toAnswer: toAnswer.length, answered: answered.length }, 'Ordinary posts read');
-  return { toAnswer: toAnswer.map(({ waiting: _waiting, ...post }) => post), waiting: toAnswer[0]?.waiting ?? 0, answered };
+  return { toAnswer: toAnswer.map(({ waiting: _waiting, communityId: _communityId, ...post }) => post), waiting: toAnswer[0]?.waiting ?? 0, answered };
+}
+
+/** The other communities on a community's platform with posts to answer, which count for it just as well, and how many each has, the most first. */
+export async function waitingElsewhere(db: Queryable, logger: Logger, { workspaceId, communityId, platform }: OwnPlatform & { communityId: string }) {
+  const rows = await db
+    .select({ id: communities.id, key: communities.key, waiting: count() })
+    .from(communityPosts)
+    .innerJoin(communities, eq(communities.id, communityPosts.communityId))
+    .leftJoin(actions, ofAction)
+    .where(and(waits(db, onPlatform(db, { workspaceId, platform })), ne(communities.id, communityId)))
+    .groupBy(communities.id)
+    .orderBy(desc(count()), asc(communities.key));
+  logger.debug({ workspaceId, communityId, platform, communities: rows.length }, 'Posts to answer elsewhere on the platform read');
+  return rows.map(({ key, ...row }) => ({ ...row, name: communityOf(key).name }));
 }
 
 /** Takes an ordinary post its user has no answer for off their list for good. False when the workspace has no such post to answer. */

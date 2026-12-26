@@ -217,7 +217,7 @@ describe('dispatchTasks', () => {
       const { workspaceId } = owner;
       const search = await searchFor(tx, await newClient(tx, owner, { tasksPerDay: 4 }));
       const [pools, onX] = [await joinAt(tx, workspaceId), await joinAt(tx, workspaceId, 'https://x.com/ana/status/1')];
-      await setRatio(tx, quiet(), { workspaceId, communityId: onX, ratio: 2 });
+      await setRatio(tx, quiet(), { workspaceId, platform: 'x.com', ratio: 2 });
       const add = async (communityId: string | null) => tx.update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.findId, await found(tx, search, after(NINE, -1))));
       const queued = async () => (await tx.select({ payload: jobs.payload, runAt: jobs.runAt }).from(jobs).where(eq(jobs.kind, TASK_POSTS_JOB))).map(({ payload, runAt }) => ({ ...(payload as { workspaceId: string; communityId: string; needed: number }), runAt })).filter(job => job.workspaceId === workspaceId);
       await add(pools);
@@ -311,7 +311,7 @@ describe('the message of a client’s tasks', () => {
       await setStealth({ db: tx, logger: quiet(), now: NINE }, owner.workspaceId, true);
       const before = service.received().length;
       await send();
-      const FIRST = 'Stealth mode: do 9 ordinary interactions in r/pools before your next sales reply there.';
+      const FIRST = 'Stealth mode: do 9 ordinary interactions on Reddit before your next sales reply there.';
       expect(catcher.messages().find(each => each.to.includes(owner.email))!.text).toContain(FIRST);
       const received = service.received().slice(before);
       const pushed = received.find(request => request.path === phone.path)!;

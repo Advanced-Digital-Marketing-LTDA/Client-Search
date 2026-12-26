@@ -80,10 +80,10 @@ Unsubscribe from all email alerts: https://app.clientsearch.example/email-alerts
   });
 
   it('says how far a locked find is in place of the link to its post', () => {
-    const place = { name: 'Tom & co', ratio: 9, ordinary: 2 };
+    const place = { platform: { key: 'tom', name: 'Tom & co' }, ratio: 9, ordinary: 2 };
     const mail = findsMessage({ to: TO, origin: ORIGIN, from: SEARCH }, [find(1, { url: null, place }), find(2, { place })], NOW);
-    expect(mail.text).toContain('app/finds/find-1\nLocked: 2 of 9 ordinary interactions done in Tom & co\n');
-    expect(mail.html).toContain('Wants a pool built.<br>Locked: 2 of 9 ordinary interactions done in Tom &amp; co</p>');
+    expect(mail.text).toContain('app/finds/find-1\nLocked: 2 of 9 ordinary interactions done on Tom & co\n');
+    expect(mail.html).toContain('Wants a pool built.<br>Locked: 2 of 9 ordinary interactions done on Tom &amp; co</p>');
     expect(mail.text.match(/The post: .*/g)).toEqual(['The post: https://example.com/2?a=1&b=2']);
     expect(mail.html.match(/Open the post/g)).toHaveLength(1);
     expect(mail.text.match(/Locked/g)).toHaveLength(1);
@@ -110,7 +110,7 @@ describe('alertLink', () => {
     expect(one.subject).toBe('Sales task: Need pool 1');
     expect(one.text).toMatch(/^Today’s sales task for “Acme & co”\.\n/);
     const first = findsMessage({ to: TO, origin: ORIGIN, from: { ...CLIENT, first: [{ name: 'Tom & co', left: 9 }] } }, [find(1), find(2)], NOW);
-    expect(first.text).toMatch(/^Today’s 2 sales tasks for “Acme & co”, best first\.\n\nStealth mode: do 9 ordinary interactions in Tom & co before your next sales reply there\.\n\n/);
-    expect(first.html).toContain('<p>Stealth mode: do 9 ordinary interactions in Tom &amp; co before your next sales reply there.</p>');
+    expect(first.text).toMatch(/^Today’s 2 sales tasks for “Acme & co”, best first\.\n\nStealth mode: do 9 ordinary interactions on Tom & co before your next sales reply there\.\n\n/);
+    expect(first.html).toContain('<p>Stealth mode: do 9 ordinary interactions on Tom &amp; co before your next sales reply there.</p>');
   });
 });

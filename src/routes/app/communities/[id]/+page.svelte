@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { addressOf } from '#lib/address.js';
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
@@ -10,7 +11,7 @@
   const community = $derived(data.community);
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
-  const DID = { done: 'Marked done. It counts towards your next sales reply here.', undo: 'Not done any more.', dismiss: 'Taken off your list.' };
+  const DID = $derived({ done: `Marked done. It counts towards your next sales reply on ${community.platform.name}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
   const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try other words, or look again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
   const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
   const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
@@ -22,12 +23,12 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply here' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell here now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done on {community.platform.name}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ' Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer, once a day at most.' : ''}</p>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer on ${community.platform.name}, once a day at most.` : ''}</p>
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         What you can talk about here
@@ -88,6 +89,14 @@
   {:else}
     <p>{community.refreshedAt ? 'Nothing left to answer. Look for more posts above.' : 'No posts yet. Say what you can talk about and look for some above.'}</p>
   {/each}
+
+  {#if data.elsewhere.length > 0}
+    <h2>More to answer on {community.platform.name}</h2>
+    <p>These count towards your next sales reply just as well.</p>
+    <ul class="stack">
+      {#each data.elsewhere as { id, name, waiting } (id)}<li><a href={addressOf(['app', 'communities', id], data.from ? { client: data.from } : {})}>{waiting.toLocaleString('en')} in {name}</a></li>{/each}
+    </ul>
+  {/if}
 
   {#if data.answered.length > 0}
     <h2>Done here</h2>
