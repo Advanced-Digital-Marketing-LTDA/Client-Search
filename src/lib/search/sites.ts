@@ -49,6 +49,13 @@ const FREE_NAMES: Record<FreeSourceId, string> = { bluesky: 'Bluesky', hackernew
 export const PLATFORMS = ([...SITE_IDS.map(id => ({ id, name: SITES[id].name })), ...Object.entries(FREE_NAMES).map(([id, name]) => ({ id, name }))] as { id: PlatformId; name: string }[]).sort((one, other) => one.name.localeCompare(other.name, 'en'));
 export const PLATFORM_IDS = PLATFORMS.map(({ id }) => id);
 
+/** What the platform a find is kept under is called. */
+export function platformName(site: string): string {
+  const platform = PLATFORMS.find(({ id }) => id === site);
+  if (!platform) throw new Error(`Unknown platform: ${site}`);
+  return platform.name;
+}
+
 /** Whether a link is on the filter's domain or one of its subdomains, under its path when it has one. */
 export function onFilter(url: URL, filter: SiteFilter): boolean {
   const host = url.hostname;

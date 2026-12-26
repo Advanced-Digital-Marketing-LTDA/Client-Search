@@ -48,7 +48,7 @@ describe('monthlyEstimate', () => {
   });
 
   it('counts a call for each site on an engine that takes one a call, at that engine’s credits', () => {
-    // Quora and Indie Hackers are the two sites of forums. Reddit, forums and the open web are a call each on the other engine, which takes fewer credits for the open web.
+    // Quora and Indie Hackers are the two sites of forums. On the other engine each is a call of its own, as Reddit and the open web are, which takes fewer credits.
     expect(monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [wide, oneSite, xOnly], sites: ['reddit', 'forums', 'web', 'x'] })).toEqual({
       runs: 30,
       searches: 30 * (6 + 8 + 2),

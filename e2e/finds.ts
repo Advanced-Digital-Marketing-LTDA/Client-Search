@@ -148,7 +148,7 @@ function linkOf({ id, url }: { id: string; url: string }, { subreddit, onX = fal
 
 /**
  * Stores finds with these titles in the workspace a user owns, as the worker would after its search "Pools", newest
- * first, and returns their links, in a subreddit when one is given or else on X with `onX`, on `platform` when one is given, with those in `low` under the search's smallest budget. The search is paused, unless it is to email each find at once or to notify the user's
+ * first, and returns their links, in a subreddit when one is given or else on X with `onX`, kept under `platform` or else where the link is, with those in `low` under the search's smallest budget. The search is paused, unless it is to email each find at once or to notify the user's
  * devices.
  */
 export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', low = [], platform, ...place }: { emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string; onX?: boolean; low?: readonly string[]; platform?: PlatformId } = {}): Promise<string[]> {
@@ -159,7 +159,7 @@ export async function giveFinds(email: string, titles: readonly string[], { emai
       const { id, url } = await newFind(db);
       const link = linkOf({ id, url }, place);
       const communityIn = await joinCommunities(db, captureLogs().logger, [{ url: link, site: 'reddit', workspaceIds: [owned.workspaceId] }]);
-      await db.update(finds).set({ url: link, site: platform, title, publishedAt: new Date(Date.now() - (at + 1) * 3_600_000) }).where(eq(finds.id, id));
+      await db.update(finds).set({ url: link, site: platform ?? (place.subreddit ? 'reddit' : place.onX ? 'x' : 'web'), title, publishedAt: new Date(Date.now() - (at + 1) * 3_600_000) }).where(eq(finds.id, id));
       await db.insert(workspaceFinds).values({ ...owned, findId: id, searchId: search.id, status, communityId: communityIn(owned.workspaceId, { url: link, site: 'reddit' }) });
       await db.insert(findScores).values({ ...owned, findId: id, type: 'request', intent: 90 - at, summary: 'Wants a pool built.', location: 'Austin', budget: '$50,000', budgetAmount: low.includes(title) ? 900 : 50_000, budgetUnit: 'project', budgetCurrency: 'USD', scoredAt: new Date() });
       links.push(link);

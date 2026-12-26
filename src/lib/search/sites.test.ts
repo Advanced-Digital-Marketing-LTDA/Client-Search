@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { callFor, onFilter, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
+import { callFor, onFilter, platformName, PLATFORMS, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
 
 const everySite = SITE_IDS.filter(id => id !== 'web');
 const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
@@ -8,6 +8,17 @@ const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
 describe('callFor', () => {
   it.each([[1, 'site'], [2, 'platform'], [20, 'platform'], [null, 'all']] as const)('of a provider that takes %s sites in one call, says a call covers: %s', (sitesPerCall, covers) => {
     expect(callFor({ sitesPerCall, paths: true })).toBe(covers);
+  });
+});
+
+describe('platformName', () => {
+  it('names a platform as the filter does', () => {
+    for (const { id, name } of PLATFORMS) expect(platformName(id)).toBe(name);
+    expect([platformName('jobBoards'), platformName('hackernews')]).toEqual(['Job and gig boards', 'Hacker News']);
+  });
+
+  it('refuses a platform it does not know', () => {
+    for (const unknown of ['', 'JobBoards', 'constructor']) expect(() => platformName(unknown)).toThrow(`Unknown platform: ${unknown}`);
   });
 });
 

@@ -94,7 +94,7 @@ test('turn on notifications, get one of a new find that leads to it, then turn t
   const displayed = await nextNotification(browser);
   await browser.send('ServiceWorker.deliverPushMessage', { origin, registrationId: await registrationOf(browser), data: JSON.stringify(message) });
   await displayed();
-  expect(await shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · example.com · Pools', tag: message.tag, path: message.path }]);
+  expect(await shown(page)).toEqual([{ title: 'Need a pool in Austin', body: 'Score 90 · web · Pools', tag: message.tag, path: message.path }]);
   expect(await pressed(context.serviceWorkers()[0]!)).toEqual([message.path]);
   await expect.poll(() => shown(page)).toEqual([]);
   await page.goto(message.path);
