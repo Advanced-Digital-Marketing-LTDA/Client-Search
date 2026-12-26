@@ -191,6 +191,8 @@ describe('saveSearch', () => {
       [search({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }), /audience/],
       [search({ painPoints: [] }), /painPoints/],
       [search({ charges: undefined as never }), /charges/],
+      ...['fr', 'PT', undefined].map((language): [NewSearch, RegExp] => [search({ language: language as never }), /language/]),
+      ...['GBP', 'usd', undefined].map((currency): [NewSearch, RegExp] => [search({ minBudgets: [{ amount: 50, currency: currency as never, unit: 'design' }] }), /minBudgets/]),
       [search({ painPoints: Array.from({ length: PAIN_POINT_LIMITS.points + 1 }, newPhrase) }), /painPoints/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'tavily', sites: ['reddit'] }] }), /no key is there for Tavily$/]
     ];

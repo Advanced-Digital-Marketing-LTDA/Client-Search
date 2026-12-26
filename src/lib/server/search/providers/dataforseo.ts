@@ -1,11 +1,17 @@
 import { z } from 'zod';
 import { credential, envelope, operatorQuery, parseItems, postJson, ProviderRefusal, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
-import { DEFAULT_LANGUAGE, type Language } from '../../../search/languages.js';
+import type { Language } from '../../../search/languages.js';
 import { GOOGLE_LANGUAGE, GOOGLE_WINDOW, tbsOf } from './google.js';
 
 const OK = 20000;
-/** Where Google is asked from for each language: the United States, Spain and Brazil. DataForSEO needs a location and a language on every task. */
-const LOCATION: Record<Language, number> = { en: 2840, es: 2724, pt: 2076 };
+/** Where Google is asked from for each language, and in which: the United States, Spain and Brazil. */
+const ASKED_IN: Record<Language, { location_code: number; language_code: string }> = {
+  en: { location_code: 2840, language_code: GOOGLE_LANGUAGE.en },
+  es: { location_code: 2724, language_code: GOOGLE_LANGUAGE.es },
+  pt: { location_code: 2076, language_code: GOOGLE_LANGUAGE.pt }
+};
+/** What a call for posts in any language, as for a community's, asks in: DataForSEO takes no task without a location and a language. */
+const ANY_LANGUAGE = ASKED_IN.en;
 
 const status = { status_code: z.number(), status_message: z.string() };
 const answered = z.object(status);
@@ -23,10 +29,8 @@ export const dataforseo: SearchAdapter = {
   window: GOOGLE_WINDOW,
   request(call, credentials, endpoints) {
     const basic = Buffer.from(`${credential(credentials, 'login')}:${credential(credentials, 'password')}`).toString('base64');
-    // A search for posts in any language still has to name one.
-    const language = call.language ?? DEFAULT_LANGUAGE;
     return postJson(endpoints.dataforseo, { authorization: `Basic ${basic}` }, [
-      { keyword: operatorQuery(call, true), location_code: LOCATION[language], language_code: GOOGLE_LANGUAGE[language], depth: 10, search_param: `&tbs=${tbsOf(call.window)}` }
+      { keyword: operatorQuery(call, true), ...(call.language === null ? ANY_LANGUAGE : ASKED_IN[call.language]), depth: 10, search_param: `&tbs=${tbsOf(call.window)}` }
     ]);
   },
   async parse(body) {
