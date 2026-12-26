@@ -329,6 +329,26 @@ describe('passkeys', () => {
     expect((await secondFactorWithPasskey(deps(now), rp, signingIn, touched.get(request))).kind).toBe('signed_in');
   });
 
+  it('asks for a new passkey with ES256 or RS256 only, which passkey apps on phones can sign in with', async () => {
+    const user = await newUser();
+    const now = new Date();
+    const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
+    const { pubKeyCredParams } = await registrationOptions(db, quiet(), rp, session, user, now);
+    expect(pubKeyCredParams).toEqual([{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }]);
+  });
+
+  it('refuses to save a passkey made with an algorithm it did not ask for', async () => {
+    const user = await newUser();
+    const now = new Date();
+    const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
+    const options = await registrationOptions(db, quiet(), rp, session, user, now);
+    const logs = captureLogs();
+    const response = new SoftwareAuthenticator(ORIGIN, { ed25519: true }).create(options);
+    expect(await finishRegistration(db, logs.logger, rp, session, user, response, 'Phone', now)).toEqual({ ok: false, reason: 'That passkey could not be checked. Try again.' });
+    expect(logs.lines()).toMatchObject([{ level: 40, msg: 'Passkey registration was refused', userId: user.id, err: { message: expect.stringContaining('alg "-8"') } }]);
+    expect(await passkeysOf(db, user.id)).toEqual([]);
+  });
+
   it('treats a check that comes back unverified like a refused one', async () => {
     const logs = captureLogs();
     expect(await checked(logs.logger, { userId: 'u1' }, 'Passkey sign-in', () => Promise.resolve({ verified: false }))).toBeUndefined();

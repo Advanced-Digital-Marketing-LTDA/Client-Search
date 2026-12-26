@@ -8,6 +8,7 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
   type RegistrationResponseJSON
 } from '@simplewebauthn/server';
+import { COSEALG } from '@simplewebauthn/server/helpers';
 import { and, eq, gt } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../db/client.js';
@@ -19,6 +20,11 @@ import type { User } from './users.js';
 const RP_NAME = 'ClientSearch';
 /** How long the browser has to answer a passkey prompt. */
 export const CHALLENGE_LIFETIME_MS = 5 * 60 * 1000;
+/**
+ * New passkeys use ES256 or RS256. SimpleWebAuthn's own list starts with ML-DSA-44 on Node 24, and passkey apps on
+ * phones, such as Proton Pass on Android, save an ML-DSA-44 passkey that they then cannot sign in with.
+ */
+const PASSKEY_ALGORITHMS = [COSEALG.ES256, COSEALG.RS256];
 
 export type Passkey = typeof passkeys.$inferSelect;
 type ChallengePurpose = (typeof webauthnChallenges.$inferSelect)['purpose'];
@@ -61,7 +67,8 @@ export async function registrationOptions(db: Database, logger: Logger, rp: Rely
     userID: Buffer.from(user.id),
     attestationType: 'none',
     excludeCredentials: existing.map(key => ({ id: key.id, transports: key.transports })),
-    authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' }
+    authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
+    supportedAlgorithmIDs: PASSKEY_ALGORITHMS
   });
   await storeChallenge(db, session, 'register', options.challenge, now);
   logger.debug({ userId: user.id, existing: existing.length }, 'Passkey registration started');
@@ -92,7 +99,7 @@ export async function finishRegistration(db: Database, logger: Logger, rp: Relyi
   const challenge = await takeChallenge(db, session, 'register', now);
   if (challenge === undefined) return EXPIRED;
   const verification = await checked(logger, { userId: user.id }, 'Passkey registration', () =>
-    verifyRegistrationResponse({ response, expectedChallenge: challenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: false })
+    verifyRegistrationResponse({ response, expectedChallenge: challenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: false, supportedAlgorithmIDs: PASSKEY_ALGORITHMS })
   );
   if (!verification) return UNCHECKED;
   const { credential } = verification.registrationInfo;
