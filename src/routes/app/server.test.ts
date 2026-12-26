@@ -12,8 +12,8 @@ import type { Queryable } from '#lib/server/db/client.js';
 import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
-import { creditBalance } from '#lib/server/billing/credits.js';
-import { holdCommunityOf, joinCommunities, setStealth } from '#lib/server/communities.js';
+import { creditBalance, lockCredits } from '#lib/server/billing/credits.js';
+import { joinCommunities, setStealth } from '#lib/server/communities.js';
 import { deleteClient } from '#lib/server/clients.js';
 import { deleteSearch } from '#lib/server/runner/searches.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
@@ -648,7 +648,7 @@ describe('a find’s reply idea', () => {
     expect(await pageOf(user, id)).toMatchObject({ lock: null, find: { reply: REPLY } });
     await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
     const before = claude.received().length;
-    const LOCKED = refused(409, 'This find is locked until you have done 9 ordinary interactions in r/pools. You have done 0.');
+    const LOCKED = refused(409, 'This find is locked until you have done 9 ordinary interactions on Reddit. You have done 0.');
     expect(await pageOf(user, id)).toMatchObject({ lock: { name: 'r/pools', ratio: 9, ordinary: 0 }, find: { reply: null, url: null } });
     const listed = async () => ((await ask(loadList, user, {})) as { data: { inbox: { finds: unknown[] } } }).data.inbox.finds;
     expect(await listed()).toMatchObject([{ id, url: null, place: { name: 'r/pools', ratio: 9, ordinary: 0 } }]);
@@ -680,11 +680,11 @@ describe('a find’s reply idea', () => {
     const mark = (tx: Queryable, target: { findId: string } | { postId: string }, now: Date) => markDone({ db: tx, logger: quiet(), now }, { workspaceId, ...target }, { type: 'comment', clientId: null, ownUrl: null });
     await mark(db(), { postId: await addPost(db(), { workspaceId, communityId }, 'one') }, new Date(1));
     const replying = async (tx: Queryable) => {
-      await holdCommunityOf(tx, { workspaceId, findId: first });
+      await lockCredits(tx, workspaceId);
       await mark(tx, { findId: first }, new Date(2));
     };
-    const outcome = await whileHeld(db(), { first: replying, waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id: second, form: { type: 'comment', client: '', link: '' } }) });
-    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions in r/pools. You have done 0.'));
+    const outcome = await whileHeld(db(), { first: replying, waiter: 'clientsearch-web', table: workspaces, later: () => ask(findActions.done, user, { id: second, form: { type: 'comment', client: '', link: '' } }) });
+    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions on Reddit. You have done 0.'));
     expect(await db().$count(actions, eq(actions.workspaceId, workspaceId))).toBe(2);
   });
 
@@ -698,8 +698,8 @@ describe('a find’s reply idea', () => {
     await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
     const postId = await addPost(db(), { workspaceId, communityId }, 'one');
     await markDone({ db: db(), logger: quiet(), now: new Date() }, { workspaceId, postId }, { type: 'comment', clientId: null, ownUrl: null });
-    const outcome = await whileHeld(db(), { first: tx => undoDone(tx, quiet(), { workspaceId, postId }), waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } }) });
-    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions in r/pools. You have done 0.'));
+    const outcome = await whileHeld(db(), { first: tx => undoDone(tx, quiet(), { workspaceId, postId }), waiter: 'clientsearch-web', table: workspaces, later: () => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } }) });
+    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions on Reddit. You have done 0.'));
     expect(await db().$count(actions, eq(actions.workspaceId, workspaceId))).toBe(0);
   });
 

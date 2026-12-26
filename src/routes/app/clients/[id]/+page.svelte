@@ -42,18 +42,21 @@
   {#if data.first.length > 0}
     <section aria-labelledby="first">
       <h2 id="first">Take part first</h2>
-      <p class="muted">Stealth mode keeps the sales tasks of these communities locked until you have done this.</p>
-      {#each data.first as place (place.id)}
-        <section class="card stack" aria-labelledby="first-{place.id}">
-          <h3 id="first-{place.id}">{place.name}</h3>
-          <p>{place.ordinary} of {place.ratio} ordinary interactions done.</p>
-          {#if place.posts.length > 0}
+      <p class="muted">Stealth mode keeps the sales tasks on these platforms locked until you have done this.</p>
+      {#each data.first as platform (platform.key)}
+        <section class="card stack" aria-labelledby="first-{platform.key}">
+          <h3 id="first-{platform.key}">{platform.name}</h3>
+          <p>{platform.ordinary} of {platform.ratio} ordinary interactions done.</p>
+          {#if platform.posts.length > 0}
             <ul>
-              {#each place.posts as post (post.id)}<li><a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{post.title ?? post.summary}</a></li>{/each}
+              {#each platform.posts as post (post.id)}<li><a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{post.title ?? post.summary}</a>{post.community === platform.name ? '' : ` in ${post.community}`}</li>{/each}
             </ul>
           {/if}
-          {#if place.posts.length < place.ratio - place.ordinary}<p class="muted">{place.topic === null ? 'Say what you can talk about there, and ClientSearch looks for posts to answer.' : `${place.posts.length === 0 ? 'No posts' : 'Too few posts'} to answer yet. Look for some there; when a search cannot run, that page says why.`}</p>{/if}
-          <p><a class="button" href={resolve('/app/communities/[id]', { id: place.id })}>{place.posts.length > 0 ? 'Mark them done' : 'Find posts to answer'} in {place.name}</a></p>
+          {#if platform.posts.length < platform.left}<p class="muted">{platform.posts.length === 0 && platform.more.every(({ topic }) => topic === null) ? 'Say what you can talk about there, and ClientSearch looks for posts to answer.' : `${platform.posts.length === 0 ? 'No posts' : 'Too few posts'} to answer yet. Look for some there; when a search cannot run, that page says why.`}</p>{/if}
+          <p class="actions">
+            {#each platform.holding as { id, name } (id)}<a class="button" href={resolve('/app/communities/[id]', { id })}>Mark them done in {name}</a>{/each}
+            {#each platform.more as { id, name } (id)}<a class="button" href={resolve('/app/communities/[id]', { id })}>Find posts to answer in {name}</a>{/each}
+          </p>
         </section>
       {/each}
     </section>

@@ -11,8 +11,8 @@ export const ordinaryDoneText = (count: number) => counted(count, 'ordinary inte
 /** How many things were done, in words. */
 export const doneText = ({ sales, ordinary }: DoneCount) => [...(sales > 0 || ordinary === 0 ? [salesText(sales)] : []), ...(ordinary > 0 ? [ordinaryDoneText(ordinary)] : [])].join(' and ');
 
-/** What was done in a community, against what goes before each sales reply there. */
-export function communityText({ name, ratio, ...done }: Report['communities'][number]): string {
+/** What was done on a platform, against what goes before each sales reply there. */
+export function platformText({ name, ratio, ...done }: Report['platforms'][number]): string {
   const goal = ratio === null ? '' : `. Goal: ${ratio} to 1`;
   return `${name}: ${ordinaryDoneText(done.ordinary)}, ${salesText(done.sales)}${goal}`;
 }

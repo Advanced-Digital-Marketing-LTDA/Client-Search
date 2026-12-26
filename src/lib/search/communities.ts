@@ -6,12 +6,18 @@ export interface Community {
   url: string;
   /** Its own rules, or those of its site; null for a site whose rules have no public page. */
   rulesUrl: string | null;
-  /** How many ordinary interactions go before each sales reply there, until the user picks another number. */
+  /** How many ordinary interactions go before each sales reply on its platform, until the user picks another number. */
   ratio: number;
   /** The part of the web its posts are on. */
   filter: SiteFilter;
   /** The group's own name in its address, or null for a whole site. */
   group: string | null;
+}
+
+/** The site or network a community is on, where what its user does without selling counts for every community. */
+export interface Platform {
+  key: string;
+  name: string;
 }
 
 /** Reddit's own rule of thumb. */
@@ -21,9 +27,9 @@ const OTHER_RATIO = 5;
 
 /** The sites whose posts are in groups with an address of their own, by the start of that address. */
 const GROUPED = [
-  { domain: 'reddit.com', start: '/r/', name: (group: string) => `r/${group}`, rules: 'about/rules/', ratio: REDDIT_RATIO },
-  { domain: 'facebook.com', start: '/groups/', name: (group: string) => `Facebook group ${group}`, rules: 'about/', ratio: OTHER_RATIO },
-  { domain: 'linkedin.com', start: '/groups/', name: (group: string) => `LinkedIn group ${group}`, rules: '', ratio: OTHER_RATIO }
+  { domain: 'reddit.com', platform: 'Reddit', start: '/r/', name: (group: string) => `r/${group}`, rules: 'about/rules/', ratio: REDDIT_RATIO },
+  { domain: 'facebook.com', platform: 'Facebook', start: '/groups/', name: (group: string) => `Facebook group ${group}`, rules: 'about/', ratio: OTHER_RATIO },
+  { domain: 'linkedin.com', platform: 'LinkedIn', start: '/groups/', name: (group: string) => `LinkedIn group ${group}`, rules: '', ratio: OTHER_RATIO }
 ] as const;
 
 /** The sites that are one community each. A second domain is another name of the first. */
@@ -37,6 +43,20 @@ const WHOLE = [
   { domains: ['quora.com'], name: 'Quora', rules: 'https://help.quora.com/hc/en-us/articles/360000470706-Platform-Policies' },
   { domains: ['indiehackers.com'], name: 'Indie Hackers', rules: null }
 ] as const;
+
+/** The names of the platforms that are one site, by its domain. */
+const SITE_PLATFORMS = new Map<string, string>([...GROUPED.map(({ domain, platform }) => [domain, platform] as const), ...WHOLE.map(({ domains, name }) => [domains[0], name] as const)]);
+/** The domains of the platforms that are one site. A community anywhere else is a Mastodon server. */
+export const PLATFORM_DOMAINS: readonly string[] = [...SITE_PLATFORMS.keys()];
+/** All Mastodon servers are one platform. */
+export const MASTODON: Platform = { key: 'mastodon', name: 'Mastodon' };
+
+/** The platform of the community a key names. */
+export function platformOf(key: string): Platform {
+  const domain = key.replace(/\/.*/, '');
+  const name = SITE_PLATFORMS.get(domain);
+  return name === undefined ? MASTODON : { key: domain, name };
+}
 
 /** A group's name as the grouped sites write it. A subreddit called u_ and a name is one user's own page. */
 const GROUP_NAME = /^(?!u_)[\w.-]{1,100}$/;

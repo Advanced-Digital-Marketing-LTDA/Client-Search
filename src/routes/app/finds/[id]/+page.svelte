@@ -45,7 +45,7 @@
     {#if data.lock}
       <section class="card stack" aria-labelledby="lock-title">
         <h2 id="lock-title">Locked by stealth mode</h2>
-        <p>You have done {data.lock.ordinary} of the {data.lock.ratio} ordinary interactions that go before a sales reply in {data.lock.name}. The post, its reply idea and marking it done open once you have done them all.</p>
+        <p>You have done {data.lock.ordinary} of the {data.lock.ratio} ordinary interactions that go before a sales reply on {data.lock.platform.name}. The post, its reply idea and marking it done open once you have done them all.</p>
       </section>
     {:else}
       <FindReply reply={find.reply ?? form?.reply} pastWork={data.pastWork} credits={data.replyCredits} />

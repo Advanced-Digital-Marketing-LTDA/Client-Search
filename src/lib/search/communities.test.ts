@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { communityKey, communityOf, isIn } from './communities.js';
+import { communityKey, communityOf, isIn, platformOf } from './communities.js';
 
 describe('communityKey', () => {
   it.each([
@@ -54,6 +54,21 @@ describe('isIn', () => {
     ['mastodon.example', 'https://other.example/@ana/1', false]
   ])('of %s and %s is %s', (key, url, inside) => {
     expect(isIn(key, url)).toBe(inside);
+  });
+});
+
+describe('platformOf', () => {
+  it.each([
+    ['reddit.com/r/pools', 'reddit.com', 'Reddit'],
+    ['facebook.com/groups/123', 'facebook.com', 'Facebook'],
+    ['linkedin.com/groups/9', 'linkedin.com', 'LinkedIn'],
+    ['linkedin.com', 'linkedin.com', 'LinkedIn'],
+    ['x.com', 'x.com', 'X'],
+    ['news.ycombinator.com', 'news.ycombinator.com', 'Hacker News'],
+    ['mastodon.example', 'mastodon', 'Mastodon'],
+    ['other.example', 'mastodon', 'Mastodon']
+  ])('of %s is %s', (community, key, name) => {
+    expect(platformOf(community)).toEqual({ key, name });
   });
 });
 

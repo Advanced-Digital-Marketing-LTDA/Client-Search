@@ -10,7 +10,7 @@
   const community = $derived(data.community);
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
-  const DID = { done: 'Marked done. It counts towards your next sales reply here.', undo: 'Not done any more.', dismiss: 'Taken off your list.' };
+  const DID = $derived({ done: `Marked done. It counts towards your next sales reply on ${community.platform.name}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
   const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try other words, or look again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
   const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
   const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
@@ -22,7 +22,7 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done{community.lastReplyAt ? ' since your last sales reply here' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell here now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done on {community.platform.name}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
