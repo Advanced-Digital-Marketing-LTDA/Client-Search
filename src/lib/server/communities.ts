@@ -64,8 +64,14 @@ const siteOfKey = sql`split_part(${communities.key}, '/', 1)`;
 /** The key of the platform a community is on, as `platformOf` tells it. Its text is the same each time, so a query can group by it. */
 const platformKey = sql<string>`case when ${siteOfKey} in (${sql.raw(PLATFORM_DOMAINS.map(domain => `'${domain}'`).join(', '))}) then ${siteOfKey} else ${sql.raw(`'${MASTODON.key}'`)} end`;
 
+/** A platform, by its key, in a workspace. */
+export interface OwnPlatform {
+  workspaceId: string;
+  platform: string;
+}
+
 /** The ids of a workspace's communities on a platform. */
-export const idsOn = (db: Queryable, workspaceId: string, platform: string) => db.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, workspaceId), eq(platformKey, platform)));
+export const idsOn = (db: Queryable, { workspaceId, platform }: OwnPlatform) => db.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, workspaceId), eq(platformKey, platform)));
 
 /** How many ordinary interactions go before each sales reply on each platform of a workspace. Its communities on one hold the same number, except some from when each had its own: the highest counts. */
 const ratiosIn = (db: Queryable, workspaceId: string) => db.select({ platform: platformKey.as('ratio_platform'), ratio: max(communities.ratio).as('platform_ratio') }).from(communities).where(eq(communities.workspaceId, workspaceId)).groupBy(platformKey);
@@ -217,11 +223,11 @@ export const ratioForm = z.object({
 });
 
 /** Sets how many ordinary interactions go before each sales reply on a platform, in all of a workspace's communities there. False when it has none there. */
-export async function setRatio(db: Queryable, logger: Logger, { workspaceId, platform, ratio }: { workspaceId: string; platform: string; ratio: number }): Promise<boolean> {
+export async function setRatio(db: Queryable, logger: Logger, { workspaceId, platform, ratio }: OwnPlatform & { ratio: number }): Promise<boolean> {
   const changed = await db.transaction(async tx => {
     // Waits for communities that are joining now, which take the number there was.
     await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
-    return tx.update(communities).set({ ratio }).where(inArray(communities.id, idsOn(tx, workspaceId, platform))).returning({ id: communities.id });
+    return tx.update(communities).set({ ratio }).where(inArray(communities.id, idsOn(tx, { workspaceId, platform }))).returning({ id: communities.id });
   });
   logger.debug({ workspaceId, platform, ratio, communities: changed.length }, 'Tried to set the ratio of a platform');
   return changed.length > 0;

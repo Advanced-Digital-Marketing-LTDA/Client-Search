@@ -11,7 +11,7 @@ import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from '.
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
 import { businessOf, type Business } from './business.js';
-import { byPlatform, idsOn, locksOf, type Place } from './communities.js';
+import { byPlatform, idsOn, locksOf, type OwnPlatform, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
 import { enqueueJob } from './jobs/queue.js';
 import { actions, clients, clientTasks, communities, communityPosts, creditEntries, finds, workspaceFinds, workspaces } from './db/schema.js';
@@ -260,7 +260,7 @@ export async function findTaskPosts(context: RefreshContext, payload: unknown): 
   const { db, logger, clock } = context;
   const { workspaceId, communityId, needed } = taskPosts.parse(payload);
   const [community] = await db.select({ key: communities.key, topic: communities.topic, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
-  const waiting = community ? ((await postsToAnswer(db, onPlatform(db, workspaceId, platformOf(community.key).key), 1))[0]?.waiting ?? 0) : 0;
+  const waiting = community ? ((await postsToAnswer(db, onPlatform(db, { workspaceId, platform: platformOf(community.key).key }), 1))[0]?.waiting ?? 0) : 0;
   const { topic = null, refreshedAt = null } = community ?? {};
   const recent = lookedLately(refreshedAt, clock());
   const enough = recent || waiting >= needed;
@@ -297,7 +297,7 @@ const ofAction = and(eq(actions.workspaceId, communityPosts.workspaceId), eq(act
 const ownPosts = (workspaceId: string, communityId: string) => and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.communityId, communityId));
 
 /** A workspace's posts in its communities on a platform. */
-const onPlatform = (db: Queryable, workspaceId: string, platform: string) => and(eq(communityPosts.workspaceId, workspaceId), inArray(communityPosts.communityId, idsOn(db, workspaceId, platform)));
+const onPlatform = (db: Queryable, on: OwnPlatform) => and(eq(communityPosts.workspaceId, on.workspaceId), inArray(communityPosts.communityId, idsOn(db, on)));
 
 /** Whether a workspace has a post as a find too, which a search may bring after the post. */
 const isFind = (db: Queryable) => exists(db.select({ findId: workspaceFinds.findId }).from(workspaceFinds).innerJoin(finds, eq(finds.id, workspaceFinds.findId)).where(and(eq(workspaceFinds.workspaceId, communityPosts.workspaceId), eq(finds.urlHash, communityPosts.urlHash))));
@@ -321,7 +321,7 @@ export async function ordinaryTasks(db: Queryable, logger: Logger, workspaceId: 
   for (const [key, places] of byPlatform(locks)) {
     const [{ platform: { name }, ratio, ordinary }] = places;
     const left = ratio - ordinary;
-    const posts = await postsToAnswer(db, onPlatform(db, workspaceId, key), left);
+    const posts = await postsToAnswer(db, onPlatform(db, { workspaceId, platform: key }), left);
     const holding = await namesOf(db, posts);
     const more = posts.length < left ? places.filter(({ id }) => !holding.has(id)).map(({ id, name, topic }) => ({ id, name, topic })) : [];
     tasks.push({ key, name, ratio, ordinary, left, posts: posts.map(({ id, url, title, summary, communityId }) => ({ id, url, title, summary, community: holding.get(communityId)! })), holding: [...holding].map(([id, name]) => ({ id, name })), more });
@@ -369,13 +369,13 @@ export async function postsOf(db: Queryable, logger: Logger, workspaceId: string
 }
 
 /** The other communities on a community's platform with posts to answer, which count for it just as well, and how many each has, the most first. */
-export async function waitingElsewhere(db: Queryable, logger: Logger, { workspaceId, communityId, platform }: { workspaceId: string; communityId: string; platform: string }) {
+export async function waitingElsewhere(db: Queryable, logger: Logger, { workspaceId, communityId, platform }: OwnPlatform & { communityId: string }) {
   const rows = await db
     .select({ id: communities.id, key: communities.key, waiting: count() })
     .from(communityPosts)
     .innerJoin(communities, eq(communities.id, communityPosts.communityId))
     .leftJoin(actions, ofAction)
-    .where(and(waits(db, onPlatform(db, workspaceId, platform)), ne(communities.id, communityId)))
+    .where(and(waits(db, onPlatform(db, { workspaceId, platform })), ne(communities.id, communityId)))
     .groupBy(communities.id)
     .orderBy(desc(count()), asc(communities.key));
   logger.debug({ workspaceId, communityId, platform, communities: rows.length }, 'Posts to answer elsewhere on the platform read');

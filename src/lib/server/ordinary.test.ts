@@ -494,6 +494,20 @@ describe('what goes before sales tasks in stealth mode', () => {
     return { answer, clear };
   }
 
+  interface Task {
+    platform: string;
+    communityId: string;
+    findId: string;
+  }
+  /** Joins a community, answers `done` posts there, and gives it so many finds, which are the tasks returned. */
+  async function workIn({ workspaceId, platform, url }: { workspaceId: string; platform: string; url: string }, { done, finds: wanted }: { done: number; finds: number }, answer: (communityId: string) => Promise<unknown>): Promise<Task[]> {
+    const communityId = await joinAt(db, workspaceId, url);
+    for (let count = 0; count < done; count += 1) await answer(communityId);
+    const tasks = [];
+    for (let count = 0; count < wanted; count += 1) tasks.push({ platform, communityId, findId: await addFind({ workspaceId, communityId }) });
+    return tasks;
+  }
+
   it('is the rest of a set before the next reply, and what replies to all tasks take is found by making them', async () => {
     // Two communities on Reddit, which share what is done there, and X.
     const places = [['reddit.com', 'Reddit', 'https://www.reddit.com/r/pools'], ['reddit.com', 'Reddit', 'https://www.reddit.com/r/spas'], ['x.com', 'X', 'https://x.com/ana']] as const;
@@ -504,12 +518,8 @@ describe('what goes before sales tasks in stealth mode', () => {
         const { id: workspaceId } = await newWorkspace(db);
         await setStealth({ db, logger: quiet(), now: NOW }, workspaceId, stealth);
         const { answer, clear } = repliesIn(workspaceId);
-        const tasks: { platform: string; communityId: string; findId: string }[] = [];
-        for (const [at, [platform, , url]] of places.entries()) {
-          const communityId = await joinAt(db, workspaceId, url);
-          for (let count = 0; count < each[at]!.done; count += 1) await answer(communityId);
-          for (let count = 0; count < each[at]!.finds; count += 1) tasks.push({ platform, communityId, findId: await addFind({ workspaceId, communityId }) });
-        }
+        const tasks: Task[] = [];
+        for (const [at, [platform, , url]] of places.entries()) tasks.push(...(await workIn({ workspaceId, platform, url }, each[at]!, answer)));
         for (const [platform, wanted] of Object.entries(ratios)) await setRatio(db, quiet(), { workspaceId, platform, ratio: wanted });
         const all = tasks.map(({ findId }) => findId);
         const [first, needed] = [await ordinaryFirst(db, quiet(), workspaceId, all), await ordinaryNeeded(db, quiet(), workspaceId, all)];

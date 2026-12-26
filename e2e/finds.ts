@@ -125,18 +125,24 @@ export async function sendAlerts(email: string): Promise<void> {
   });
 }
 
+/** Where a find's post is: in a subreddit when one is given, else on X with `onX`, or else at its own link. */
+function linkOf({ id, url }: { id: string; url: string }, { subreddit, onX = false }: { subreddit?: string; onX?: boolean }): string {
+  if (subreddit) return `https://www.reddit.com/r/${subreddit}/comments/${id}/`;
+  return onX ? `https://x.com/ana/status/${id}` : url;
+}
+
 /**
  * Stores finds with these titles in the workspace a user owns, as the worker would after its search "Pools", newest
  * first, and returns their links, in a subreddit when one is given or else on X with `onX`, with those in `low` under the search's smallest budget. The search is paused, unless it is to email each find at once or to notify the user's
  * devices.
  */
-export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', subreddit, onX = false, low = [] }: { emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string; onX?: boolean; low?: readonly string[] } = {}): Promise<string[]> {
+export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', low = [], ...place }: { emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string; onX?: boolean; low?: readonly string[] } = {}): Promise<string[]> {
   return inWorkspaceOf(email, async (db, owned) => {
     const search = single(await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', minBudgets: [{ amount: 1_000, unit: 'project' }], phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id }));
     const links: string[] = [];
     for (const [at, title] of titles.entries()) {
       const { id, url } = await newFind(db);
-      const link = subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${id}/` : onX ? `https://x.com/ana/status/${id}` : url;
+      const link = linkOf({ id, url }, place);
       const communityIn = await joinCommunities(db, captureLogs().logger, [{ url: link, site: 'reddit', workspaceIds: [owned.workspaceId] }]);
       await db.update(finds).set({ url: link, title, publishedAt: new Date(Date.now() - (at + 1) * 3_600_000) }).where(eq(finds.id, id));
       await db.insert(workspaceFinds).values({ ...owned, findId: id, searchId: search.id, status, communityId: communityIn(owned.workspaceId, { url: link, site: 'reddit' }) });
