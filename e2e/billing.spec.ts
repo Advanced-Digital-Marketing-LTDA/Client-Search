@@ -121,7 +121,7 @@ test('see the credits each engine takes, and what a search takes each run, a day
   const figure = (label: string) => estimate.locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
   const engine = (name: string) => page.getByRole('checkbox', { name });
   await page.getByLabel('Phrases a buyer would write').fill('looking for a pool builder\nneed a pool builder');
-  for (const platform of ['X', 'LinkedIn posts', 'Public Facebook groups', 'Instagram', 'Threads', 'Upwork', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform, exact: true }).uncheck();
+  for (const platform of ['X', 'LinkedIn posts', 'Public Facebook groups', 'Instagram', 'Threads', 'Upwork', 'Indeed', 'Job and gig boards', 'Forums and Q&A sites']) await page.getByRole('checkbox', { name: platform, exact: true }).uncheck();
   await page.getByRole('checkbox', { name: 'Open web', exact: true }).check();
   await expect(page.getByRole('group', { name: 'Search engines' })).toHaveAccessibleDescription('At 5×, one search takes 5 credits.');
   await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);
