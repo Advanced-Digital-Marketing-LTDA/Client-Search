@@ -1995,6 +1995,18 @@ describe('searches whose phrases rotate', () => {
     expect(await round(searchId, minute(2), [link()])).toEqual([`perplexity ${phrases[0]}`]);
   });
 
+  it('runs a free source it shares with another search while it is paused before its first turn', async () => {
+    const { now, workspaceId, searchId, phrases } = await rotating();
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now });
+    const other = await newWorkspace();
+    await grant(other, 10);
+    await saveSearch(db, captureLogs().logger, keysOf('hosted'), other, search({ phrases }), now);
+    const at = nextSlot(now, '15m');
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), at);
+    const shared = (await freeQueriesOf(searchId)).filter(query => query.provider === 'hackernews');
+    expect(await Promise.all(shared.map(async query => (await runsOf(query.id)).filter(run => run.searchId === null).length))).toEqual([1, 1, 1]);
+  });
+
   it('keeps the turn when a run searched nothing', async () => {
     const { now, workspaceId, searchId, phrases } = await rotating();
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
