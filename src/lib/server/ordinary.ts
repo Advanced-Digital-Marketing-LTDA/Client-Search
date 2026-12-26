@@ -40,8 +40,11 @@ export const POSTS_SHOWN = 50;
 /** The longest keyword posts are looked for by, in characters. */
 const KEYWORD_LIMIT = 100;
 
-/** Whether a keyword says something Claude can pick by once the contact details in it are taken out. */
-const saysTopic = (keyword: string) => /[\p{L}\p{N}]/u.test(withoutContacts(keyword).replace(/\[(?:email|link|username|phone|name)\]/g, ''));
+/** Whether a keyword is words alone, with no contact details that would be taken out before Claude picks by it. */
+function saysTopic(keyword: string): boolean {
+  const kept = withoutContacts(keyword);
+  return /[\p{L}\p{N}]/u.test(kept) && !/\[(?:email|link|username|phone|name)\]/.test(kept);
+}
 
 /** What the form that looks for ordinary posts must hold; an empty keyword is none, for random posts. */
 export const lookForm = z.object({
@@ -49,7 +52,7 @@ export const lookForm = z.object({
     .string()
     .trim()
     .max(KEYWORD_LIMIT, `Use ${KEYWORD_LIMIT} characters or fewer.`)
-    .refine(keyword => keyword === '' || saysTopic(keyword), 'Type a topic in words, not a username, link or phone number.')
+    .refine(keyword => keyword === '' || saysTopic(keyword), 'Type a topic in words, without usernames, names of people, links, email addresses or phone numbers.')
     .transform(keyword => keyword || null)
 });
 

@@ -9,7 +9,7 @@ import { creditBalance } from './billing/credits.js';
 import { communityWith, guarded, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
 import { clientDays, clients, clientTasks, communities, communityPosts, creditEntries, expiredFinds, usageDays, workspaceFinds, workspaces, finds } from './db/schema.js';
 import { jobHandlers } from './jobs/kinds.js';
-import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, LOOK_AGAIN_MS, LOOK_CALLS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, POSTS_TO_CHOOSE, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext, waitingElsewhere } from './ordinary.js';
+import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, lookForm, LOOK_AGAIN_MS, LOOK_CALLS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, POSTS_TO_CHOOSE, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext, waitingElsewhere } from './ordinary.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
 import type { ProviderId } from './providers/registry.js';
 import { CREDITS, findLink } from './runner/plan.js';
@@ -152,13 +152,13 @@ describe('refreshPosts', () => {
     const own = await newCommunity(1);
     outside.answer(PERPLEXITY, found('a', 'b'));
     outside.answer(MESSAGES_PATH, pick(2));
-    expect(await refresh(contextOf(), own, 'pumps ana@example.com')).toEqual({ added: 1 });
+    expect(await refresh(contextOf(), own, 'pool pumps')).toEqual({ added: 1 });
     const sent = outside.received().slice(-1 - LOOK_CALLS);
     const queries = sent.slice(0, -1).map(({ body }) => (JSON.parse(body) as { query: string }).query);
     expect(queries).toHaveLength(LOOK_CALLS);
-    expect(queries).toContain('pools pumps ana@example.com');
-    for (const query of queries) expect(['pools pumps ana@example.com', ...OPENERS.map(opener => `pools pumps ana@example.com ${opener}`)]).toContain(query);
-    expect(claudeRequest(sent.at(-1)!).context).toEqual({ community: 'r/pools', topic: 'pumps [email]' });
+    expect(queries).toContain('pools pool pumps');
+    for (const query of queries) expect(['pools pool pumps', ...OPENERS.map(opener => `pools pool pumps ${opener}`)]).toContain(query);
+    expect(claudeRequest(sent.at(-1)!).context).toEqual({ community: 'r/pools', topic: 'pool pumps' });
     expect(await titles(own)).toEqual(['Post b']);
     expect(await looksLeft(own.workspaceId)).toBe(0);
   });
@@ -413,6 +413,35 @@ describe('refreshPosts', () => {
     } finally {
       await worker.pool.end();
     }
+  });
+});
+
+describe('lookForm', () => {
+  const words = fc.array(fc.stringMatching(/^[a-z]{1,8}$/), { minLength: 1, maxLength: 8 }).map(all => all.join(' '));
+  const spaces = fc.stringMatching(/^[ \t]{0,3}$/);
+
+  it('takes words of up to 100 characters without the spaces around them, and none as no keyword', async () => {
+    await fc.assert(
+      fc.property(spaces, fc.oneof(fc.constant(''), fc.stringMatching(/^[a-z]{95,105}$/), fc.stringMatching(/^[a-z]{1,20}$/)), spaces, (before, word, after) => {
+        const { success, data } = lookForm.safeParse({ keyword: `${before}${word}${after}` });
+        expect(success).toBe(word.length <= 100);
+        if (success) expect(data).toEqual({ keyword: word === '' ? null : word });
+      })
+    );
+  });
+
+  it('refuses any words with a contact detail among them, and what holds no word', async () => {
+    const detail = fc.constantFrom('@joe_doe', 'u/joe_doe', 'joe@example.com', 'https://example.com/joe', '+1 512 555 0147');
+    await fc.assert(
+      fc.property(words, detail, words, (before, contact, after) => {
+        for (const keyword of [contact, `${before} ${contact}`, `${contact} ${after}`]) expect(lookForm.safeParse({ keyword }).success).toBe(false);
+      })
+    );
+    await fc.assert(
+      fc.property(fc.stringMatching(/^[?!.,;\u200b-]{1,20}$/), keyword => {
+        expect(lookForm.safeParse({ keyword }).success).toBe(false);
+      })
+    );
   });
 });
 

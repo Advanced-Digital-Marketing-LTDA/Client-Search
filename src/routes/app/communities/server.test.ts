@@ -303,7 +303,7 @@ describe('the ordinary posts of a community', () => {
     const calls = outside.received().length;
     const long = 'a'.repeat(101);
     expect(await look({ user, id }, long)).toEqual(refused({ status: 400, message: 'Use 100 characters or fewer.', values: { keyword: long }, field: 'keyword' }));
-    for (const keyword of ['@nextjs', 'u/ana ana@example.com', '\u200b', '?!']) expect(await look({ user, id }, keyword)).toEqual(refused({ status: 400, message: 'Type a topic in words, not a username, link or phone number.', values: { keyword }, field: 'keyword' }));
+    for (const keyword of ['@nextjs', 'u/ana ana@example.com', 'instagram: joe', 'ask for Dave', 'pumps ana@example.com', '\u200b', '?!']) expect(await look({ user, id }, keyword)).toEqual(refused({ status: 400, message: 'Type a topic in words, without usernames, names of people, links, email addresses or phone numbers.', values: { keyword }, field: 'keyword' }));
     expect(outside.received()).toHaveLength(calls);
     const post = randomUUID();
     expect(await ask(postActions.done, user, { post, type: 'bid', link: 'pools' }, id)).toMatchObject({ failure: { status: 400, data: { errors: { type: 'Pick what you did.', link: expect.stringContaining('Use the full link') }, values: { post, type: 'bid', link: 'pools' } } } });

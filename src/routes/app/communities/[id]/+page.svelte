@@ -10,9 +10,13 @@
   let busy = $state(false);
   let looking = $state(false);
   let broken = $state<App.Error | null>(null);
-  /** Kept while the page is open, also when a button of a post is pressed. */
-  let keyword = $state(untrack(() => form?.values?.keyword ?? form?.keyword ?? ''));
   const community = $derived(data.community);
+  const id = $derived(data.community.id);
+  /** What is typed stays while the page of this community is open, also when a button of a post is pressed. */
+  let keyword = $derived.by(() => {
+    void id;
+    return untrack(() => form?.values?.keyword ?? form?.keyword ?? '');
+  });
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
   const DID = $derived({ done: `Marked done. It counts towards your next sales reply ${whereText(community.platform)}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });

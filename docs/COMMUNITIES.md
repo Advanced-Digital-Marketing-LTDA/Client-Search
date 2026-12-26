@@ -17,7 +17,7 @@ A switch on `/app/communities`, off until its user turns it on (`workspaces.stea
 
 `/app/communities/<id>` gives its user up to 18 posts there to choose from (`POSTS_TO_CHOOSE`): random ones, or ones about a keyword its user may type (`src/lib/server/ordinary.ts`, table `community_posts`):
 
-1. A button starts it, and each press adds up to 18 new ones.
+1. A button starts it, and each press adds up to 18 new ones. A keyword has up to 100 characters; one with contact details in it, or without a letter or number, is refused (`lookForm`).
 2. `refreshPosts()` makes `LOOK_CALLS` (3) calls over the last 7 days, each for another random way people start to talk (`OPENERS` in `src/lib/server/talk.ts`), or, with a keyword, one for it alone and the others for it with such a way (`looksFor()`), limited to the community's address, on the first service with a key of those listed in `SERVICES`. A service that takes only whole sites searches the site with the group's name in front of these words; either way only posts of that community are kept. xAI and Gemini are never used, since they are asked for people who want to hire.
 3. Claude, with the model the workspace uses for [reading posts](SCORING.md#models), leaves out ads, jobs, posts to hire someone, private crises and, with a keyword, posts about something else, and writes one sentence on each of the rest. Up to 18 of these are kept, at random. No reply ideas are written for them. A post the workspace has already, there or as a find, or that a retention sweep deleted, is left out before Claude is asked. Contact details a sentence still holds are replaced by marks such as `[username]`.
 
