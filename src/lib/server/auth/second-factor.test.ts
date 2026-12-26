@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { passkeys, securityEvents, sessions, totpCredentials, webauthnChallenges } from '../db/schema.js';
 import { SoftwareAuthenticator } from '../testing/authenticator.js';
@@ -337,16 +338,31 @@ describe('passkeys', () => {
     expect(pubKeyCredParams).toEqual([{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }]);
   });
 
-  it('refuses to save a passkey made with an algorithm it did not ask for', async () => {
+  it('refuses to save a passkey made with any algorithm it did not ask for', async () => {
     const user = await newUser();
     const now = new Date();
     const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
-    const options = await registrationOptions(db, quiet(), rp, session, user, now);
-    const logs = captureLogs();
-    const response = new SoftwareAuthenticator(ORIGIN, { ed25519: true }).create(options);
-    expect(await finishRegistration(db, logs.logger, rp, session, user, response, 'Phone', now)).toEqual({ ok: false, reason: 'That passkey could not be checked. Try again.' });
-    expect(logs.lines()).toMatchObject([{ level: 40, msg: 'Passkey registration was refused', userId: user.id, err: { message: expect.stringContaining('alg "-8"') } }]);
+    const notAskedFor = fc.oneof(fc.constantFrom(-8, -35, -36, -37, -48, -49, -50, -258, -65535), fc.integer({ min: -70000, max: 70000 })).filter(algorithm => algorithm !== -7 && algorithm !== -257);
+    await fc.assert(
+      fc.asyncProperty(notAskedFor, async algorithm => {
+        const logs = captureLogs();
+        const response = new SoftwareAuthenticator(ORIGIN, { algorithm }).create(await registrationOptions(db, quiet(), rp, session, user, now));
+        expect(await finishRegistration(db, logs.logger, rp, session, user, response, 'Phone', now)).toEqual({ ok: false, reason: 'That passkey could not be checked. Try again.' });
+        expect(logs.lines()).toMatchObject([{ level: 40, msg: 'Passkey registration was refused', userId: user.id }]);
+      }),
+      { numRuns: 50 }
+    );
     expect(await passkeysOf(db, user.id)).toEqual([]);
+  });
+
+  it('saves an RS256 passkey and signs in with it', async () => {
+    const user = await newUser();
+    const now = new Date();
+    const session = (await createSession(db, quiet(), user.id, 'signed_in', now)).session;
+    const authenticator = new SoftwareAuthenticator(ORIGIN, { algorithm: -257 });
+    expect(await finishRegistration(db, quiet(), rp, session, user, authenticator.create(await registrationOptions(db, quiet(), rp, session, user, now)), 'Laptop', now)).toMatchObject({ ok: true, passkey: { id: authenticator.credentialId } });
+    const signingIn = await waiting(user.id);
+    expect((await secondFactorWithPasskey(deps(now), rp, signingIn, authenticator.get(await authenticationOptions(db, quiet(), rp, signingIn, now)))).kind).toBe('signed_in');
   });
 
   it('treats a check that comes back unverified like a refused one', async () => {
