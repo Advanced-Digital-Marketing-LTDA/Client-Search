@@ -5,8 +5,8 @@ import { findScores, queries, queryRuns, searches, searchQueries, workspaceFinds
 import { goodEnough, ofScore } from '../finds.js';
 import { FREE_SOURCES, slotAfterEmpty, waitAfterEmpty } from './plan.js';
 
-/** What a search holds while it runs at the frequency its user chose. */
-export const CHOSEN_PACE = { emptyRuns: null, slowedUntil: null };
+/** What a search holds once it runs at the frequency its user chose again. A run made before then no longer slows it down. */
+export const chosenPace = (now: Date) => ({ emptyRuns: null, slowedUntil: null, notEmptyAt: now });
 
 type Search = typeof searches.$inferSelect;
 
@@ -50,7 +50,7 @@ export async function noteFound(tx: Queryable, logger: Logger, brought: readonly
     .where(and(goodEnough, or(...asked)));
   const found = await lockSearches(tx, news.map(({ id }) => id));
   if (found.length === 0) return;
-  await tx.update(searches).set({ ...CHOSEN_PACE, notEmptyAt: now }).where(inArray(searches.id, found));
+  await tx.update(searches).set(chosenPace(now)).where(inArray(searches.id, found));
   logger.debug({ searches: found }, 'Searches run at their chosen frequency: they found something');
 }
 
@@ -83,7 +83,7 @@ async function noteUnscored(tx: Queryable, logger: Logger, unsure: readonly stri
   logger.debug({ searches: unsure }, 'Searches not slowed down: some of what they found went unscored');
 }
 
-/** Whether a search was due when the runs of this time were made, and nothing was found for it since. */
+/** Whether a search was due when the runs of this time were made, and nothing was found for it since, nor was it saved or resumed. */
 function cameBackEmpty({ slowedUntil, notEmptyAt }: Pick<Search, 'slowedUntil' | 'notEmptyAt'>, startedAt: Date): boolean {
   if (slowedUntil !== null && slowedUntil > startedAt) return false;
   return notEmptyAt === null || notEmptyAt < startedAt;

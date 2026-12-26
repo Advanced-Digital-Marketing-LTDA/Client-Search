@@ -776,7 +776,7 @@ export const searches = pgTable(
     notifySince: timestamp('notify_since', { withTimezone: true }),
     /** The client its finds are sales tasks for; it then tells of none itself. Null when it is for none. */
     clientId: uuid('client_id'),
-    /** When it last brought a new find it shows, or some of what it found went unscored. Null when neither happened since this was kept. */
+    /** When it last brought a new find it shows, or some of what it found went unscored, or it was saved again or resumed. Null when none of them happened since this was kept. */
     notEmptyAt: timestamp('not_empty_at', { withTimezone: true }),
     /** How many runs in a row found nothing, and when it runs next for that. Both null while it runs at its chosen frequency. */
     emptyRuns: integer('empty_runs'),

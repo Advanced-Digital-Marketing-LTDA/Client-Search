@@ -16,7 +16,7 @@ import { LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
-import { CHOSEN_PACE } from './pace.js';
+import { chosenPace } from './pace.js';
 import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
 
 const providerIds = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
@@ -269,7 +269,7 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
     if (email !== null) Object.assign(emails, { emailSince: sql`coalesce(${searches.emailSince}, ${now})`, emailNextAt: sql`case when ${searches.emailNextAt} <= ${now} then ${searches.emailNextAt} else ${emailNextAt} end` });
     else Object.assign(emails, { emailNextAt });
     const notifySince = notify ? sql`coalesce(${searches.notifySince}, ${now})` : null;
-    const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince, ...CHOSEN_PACE }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
+    const updated = await tx.update(searches).set({ ...fields, ...emails, notifySince, ...chosenPace(now) }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
     if (updated.length > 0) await linkQueries(tx, keys.mode, workspaceId, lifetime, [{ id: searchId, ...search }], now);
     return updated.length > 0;
   });
@@ -277,9 +277,9 @@ export async function updateSearch(db: Database, logger: Logger, keys: KeySettin
 }
 
 /** Pauses a workspace's search, or lets it run again at its chosen frequency. Returns false when the workspace has no such search. */
-export async function pauseSearch(db: Queryable, logger: Logger, workspaceId: string, searchId: string, pausedAt: Date | null): Promise<boolean> {
-  const updated = await db.update(searches).set({ pausedAt, ...(pausedAt === null && CHOSEN_PACE) }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
-  return changed(logger, workspaceId, searchId, pausedAt === null ? 'resumed' : 'paused', updated.length > 0);
+export async function pauseSearch(db: Queryable, logger: Logger, workspaceId: string, searchId: string, { paused, now }: { paused: boolean; now: Date }): Promise<boolean> {
+  const updated = await db.update(searches).set(paused ? { pausedAt: now } : { pausedAt: null, ...chosenPace(now) }).where(searchOf(workspaceId, searchId)).returning({ id: searches.id });
+  return changed(logger, workspaceId, searchId, paused ? 'paused' : 'resumed', updated.length > 0);
 }
 
 /** Deletes a workspace's search; what it found stays. Returns false when the workspace has no such search. */

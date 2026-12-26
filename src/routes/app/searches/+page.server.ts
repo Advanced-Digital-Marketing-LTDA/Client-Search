@@ -59,8 +59,8 @@ async function change(event: RequestEvent, make: (workspaceId: string, searchId:
 const changeEmails = (event: RequestEvent, pause: boolean) => change(event, (workspaceId, searchId) => pauseEmails(webDatabase().db, event.locals.log, workspaceId, searchId, pause, new Date()), 'That search does not email its finds any more.');
 
 export const actions: Actions = {
-  pause: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, new Date())),
-  resume: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, null)),
+  pause: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, { paused: true, now: new Date() })),
+  resume: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, { paused: false, now: new Date() })),
   pauseEmails: event => changeEmails(event, true),
   resumeEmails: event => changeEmails(event, false),
   delete: event => change(event, (workspaceId, searchId) => deleteSearch(webDatabase().db, event.locals.log, workspaceId, searchId))

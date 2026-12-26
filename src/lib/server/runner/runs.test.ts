@@ -224,7 +224,7 @@ describe('updateSearch', () => {
     const [kept, dropped, added] = [newPhrase(), newPhrase(), newPhrase()];
     const searchId = await save(workspaceId, search({ phrases: [kept, dropped] }), savedAt);
     await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
-    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, savedAt);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now: savedAt });
     const input = search({ name: 'Spas', offer: 'Hot tubs', phrases: [kept, added], lookBack: '3d', minScore: 85 });
     const logs = captureLogs();
     expect(await update(workspaceId, searchId, input, updatedAt, logs)).toBe(true);
@@ -368,7 +368,7 @@ describe('moveSearches', () => {
     const { workspaceId, searchId } = await paidFor(search({ phrases: [shared, own] }), now);
     const save = (input: NewSearch) => saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, input, now);
     const [second, paused] = [await save(search({ phrases: [shared] })), await save(search({ phrases: [other] }))];
-    await pauseSearch(db, captureLogs().logger, workspaceId, paused, now);
+    await pauseSearch(db, captureLogs().logger, workspaceId, paused, { paused: true, now });
     for (const lifetimeAt of [now, null]) {
       await move(db, workspaceId, lifetimeAt, now);
       const asked = await Promise.all([searchId, second, paused].map(async id => (await queriesOf(id)).map(query => [query.text, query.workspaceId])));
@@ -416,12 +416,12 @@ describe('pauseSearch and deleteSearch', () => {
     await db.insert(workspaceFinds).values({ workspaceId, findId: find!.id, searchId });
     const paused = async () => new Map((await searchesOf(db, captureLogs().logger, workspaceId)).map(each => [each.id, each.pausedAt]));
     const { logger, lines } = captureLogs();
-    expect(await pauseSearch(db, logger, stranger, searchId, now)).toBe(false);
+    expect(await pauseSearch(db, logger, stranger, searchId, { paused: true, now })).toBe(false);
     expect(await deleteSearch(db, logger, stranger, searchId)).toBe(false);
     expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
-    expect(await pauseSearch(db, logger, workspaceId, searchId, now)).toBe(true);
+    expect(await pauseSearch(db, logger, workspaceId, searchId, { paused: true, now })).toBe(true);
     expect(await paused()).toEqual(new Map([[searchId, now], [other, null]]));
-    expect(await pauseSearch(db, logger, workspaceId, searchId, null)).toBe(true);
+    expect(await pauseSearch(db, logger, workspaceId, searchId, { paused: false, now })).toBe(true);
     expect(await paused()).toEqual(new Map([[searchId, null], [other, null]]));
     expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(true);
     expect(await deleteSearch(db, logger, workspaceId, searchId)).toBe(false);
@@ -1758,7 +1758,7 @@ describe('searches that find nothing', () => {
     expect(await hoursRun(ids, due, [3])).toEqual([3]);
     // The run counts as empty for the fast search alone, since the slow one was not due.
     expect([await emptyRuns(slow.searchId), await emptyRuns(fast.searchId)]).toEqual([2, 1]);
-    await pauseSearch(db, captureLogs().logger, fast.workspaceId, fast.searchId, due);
+    await pauseSearch(db, captureLogs().logger, fast.workspaceId, fast.searchId, { paused: true, now: due });
     expect(await hoursRun(ids, due, upTo(7, 4))).toEqual([6]);
     expect([await emptyRuns(slow.searchId), await emptyRuns(fast.searchId)]).toEqual([3, 1]);
   });
@@ -1816,9 +1816,9 @@ describe('searches that find nothing', () => {
     await round(ids, due);
     await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, name: 'Renamed' }, new Date(due.getTime() + 120_000));
     expect(await hoursRun(ids, due, [1])).toEqual([1]);
-    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, plus(due, 1));
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: true, now: plus(due, 1) });
     expect(await emptyRuns(searchId)).toBe(1);
-    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, null);
+    await pauseSearch(db, captureLogs().logger, workspaceId, searchId, { paused: false, now: new Date(plus(due, 1).getTime() + 120_000) });
     expect(await hoursRun(ids, due, [2])).toEqual([2]);
   });
 
@@ -1839,5 +1839,27 @@ describe('searches that find nothing', () => {
     expect(runs).toHaveLength(2);
     await Promise.all(runs.map(run => emptyRun(run.id, due)));
     expect(await emptyRuns(searchId)).toBe(1);
+  });
+
+  it('does not slow a search for a run made before it was saved or resumed', async () => {
+    const wanted = search();
+    const { workspaceId, searchId, ids, due } = await running(wanted);
+    const { logger } = captureLogs();
+    const changes = [
+      (at: Date) => updateSearch(db, logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, name: 'Renamed' }, at),
+      async (at: Date) => {
+        await pauseSearch(db, logger, workspaceId, searchId, { paused: true, now: at });
+        await pauseSearch(db, logger, workspaceId, searchId, { paused: false, now: at });
+      }
+    ];
+    for (const [hour, change] of changes.entries()) {
+      await dispatchRuns(db, logger, keysOf('hosted'), plus(due, hour));
+      const [run] = await waiting(ids);
+      await change(new Date(plus(due, hour).getTime() + 60_000));
+      await emptyRun(run!.id, new Date(plus(due, hour).getTime() + 120_000));
+      expect(await emptyRuns(searchId)).toBeNull();
+    }
+    // The next empty run slows it as before.
+    expect(await hoursRun(ids, due, upTo(4, 2))).toEqual([2, 4]);
   });
 });
