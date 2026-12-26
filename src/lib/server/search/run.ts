@@ -189,22 +189,22 @@ export async function searchProvider(context: SearchContext, workspaceId: string
 /** How far back a search for ordinary posts looks. */
 const ORDINARY_SPAN_MS = 7 * DAY_MS;
 
-/** Whether a provider looks for any posts on a subject, rather than only for people who want to buy or hire or tell of a problem. */
+/** Whether a provider looks for any posts, rather than only for people who want to buy or hire or tell of a problem. */
 export const looksForAny = (provider: SearchProviderId) => !ADAPTERS[provider].buyersOnly;
 
 /**
- * Looks with one call for the last week's posts on a subject in the community a key names, on the key the workspace's
+ * Looks for the last week's posts in the community a key names, with one call for each of these texts, on the key the workspace's
  * plan uses. A provider that takes no paths searches the whole site, by the group's name too, and only the group's posts are kept. Throws as `searchProvider` does.
  */
-export async function searchCommunity(context: SearchContext, workspaceId: string, provider: SearchProviderId, { key, topic }: { key: string; topic: string }): Promise<SearchOutcome<string>> {
+export async function searchCommunity(context: SearchContext, workspaceId: string, provider: SearchProviderId, { key, texts }: { key: string; texts: readonly string[] }): Promise<SearchOutcome<string>> {
   if (!looksForAny(provider)) failing(context.logger, workspaceId, provider)('it does not look for ordinary posts');
   const { filter, group } = communityOf(key);
   const { paths } = ADAPTERS[provider];
-  const text = !paths && group !== null ? `${group} ${topic}` : topic;
+  const within = !paths && group !== null ? `${group} ` : '';
   const filters = [paths ? filter : { ...filter, path: null }];
   return runSearch(context, workspaceId, provider, {
     query: { since: new Date(context.now.getTime() - ORDINARY_SPAN_MS), until: null, exclusions: [] },
-    callsIn: window => [{ text, exclusions: [], filters, window }],
+    callsIn: window => texts.map(text => ({ text: `${within}${text}`, exclusions: [], filters, window })),
     siteOf: url => (isIn(key, url) ? key : null)
   });
 }

@@ -262,7 +262,7 @@ describe('sendAlert', () => {
     await send(id, now);
     const { text } = await catcher.waitFor(owner.email);
     expect(text).not.toContain('Stealth mode');
-    expect(text).toContain('Locked: 0 of 9 ordinary interactions done on Reddit');
+    expect(text).toContain('Locked: 0 of 9 ordinary interactions done in r/pools');
     expect(text).not.toContain('The post:');
   });
 

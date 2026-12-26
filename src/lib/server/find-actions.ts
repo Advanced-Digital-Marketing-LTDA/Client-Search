@@ -15,6 +15,7 @@ import { keepFind, markFind, searchThatFound, unhideFind } from './finds.js';
 import { limitForm, LIMITS } from './limits.js';
 import { rateFind } from './runner/scoring.js';
 import { takesCredits } from './search-builder.js';
+import { whereText } from '../tasks.js';
 import { ownWorkspace, type OwnedWorkspace } from './workspaces.js';
 
 /** A change to one find of a workspace; false when the workspace has no such find. */
@@ -55,7 +56,7 @@ const FINAL = 'This is in a report that is final, so it stays as it is.';
 /** Refuses to do something about a locked find. */
 function refuseLocked({ locals }: Pick<RequestEvent, 'locals'>, find: { workspaceId: string; findId: string }, { id, platform, ratio, ordinary }: Place) {
   locals.log.warn({ ...find, communityId: id }, 'Nothing done about a find: it is locked');
-  return formError(409, `This find is locked until you have done ${ratio} ordinary interactions on ${platform.name}. You have done ${ordinary}.`);
+  return formError(409, `This find is locked until you have done ${ratio} ordinary interactions ${whereText(platform)}. You have done ${ordinary}.`);
 }
 
 /** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. A locked one is refused, since marking it done would open its link. */

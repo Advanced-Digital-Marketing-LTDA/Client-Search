@@ -294,7 +294,7 @@ describe('sendPush', () => {
 });
 
 /** What goes first in a community with as long a name as there is. */
-const LONG_FIRST = [{ name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
+const LONG_FIRST = [{ key: 'reddit.com/r/n', name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
 
 describe('pushMessage', () => {
   it('names a find without a title by its summary, and cuts what is too long between characters', () => {
@@ -314,9 +314,9 @@ describe('pushMessage', () => {
 
   it('says first how much goes before the tasks in stealth mode', () => {
     const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
-    const client = (...first: { name: string; left: number }[]) => ({ id: 'c', name: 'Acme', client: true, first });
-    expect(pushMessage('t', client({ name: 'Reddit', left: 4 }, { name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 platforms first. That opens one sales reply on each.\n1. Pool 1\n2. Pool 2');
-    expect(pushMessage('t', client({ name: 'Reddit', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction on Reddit before your next sales reply there.');
+    const client = (...first: { key: string; name: string; left: number }[]) => ({ id: 'c', name: 'Acme', client: true, first });
+    expect(pushMessage('t', client({ key: 'reddit.com/r/pools', name: 'r/pools', left: 4 }, { key: 'x.com', name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 places first. That opens one sales reply in each.\n1. Pool 1\n2. Pool 2');
+    expect(pushMessage('t', client({ key: 'x.com', name: 'X', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction on X before your next sales reply there.');
   });
 
   it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {

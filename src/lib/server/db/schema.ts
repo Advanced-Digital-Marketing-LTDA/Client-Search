@@ -47,7 +47,7 @@ export const communities = pgTable(
     key: text('key').notNull(),
     /** How many ordinary interactions go before each sales reply. */
     ratio: integer('ratio').notNull(),
-    /** What its user can talk about there from experience, which ordinary posts are looked for by; null until they say. */
+    /** What its user said they can talk about there, from when ordinary posts were looked for by it. Only the export of their data reads it. */
     topic: text('topic'),
     /** When the search for ordinary posts that runs now started; null while none does. */
     refreshingAt: timestamp('refreshing_at', { withTimezone: true }),

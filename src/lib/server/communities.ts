@@ -2,7 +2,7 @@ import { and, count, desc, eq, gt, inArray, isNotNull, isNull, max, or, sql } fr
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { OrdinaryFirst } from '../tasks.js';
-import { communityKey, communityOf, MASTODON, PLATFORM_DOMAINS, platformOf, type Platform } from '../search/communities.js';
+import { communityKey, communityOf, COUNTS_ALONE, isPlatform, MASTODON, PLATFORM_DOMAINS, platformOf, type Platform } from '../search/communities.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, communities, communityPosts, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
@@ -63,8 +63,9 @@ export async function joinCommunities(tx: Queryable, logger: Logger, posts: read
 const siteOfKey = sql`split_part(${communities.key}, '/', 1)`;
 const PLATFORM_LIST = sql.raw(PLATFORM_DOMAINS.map(domain => `'${domain}'`).join(', '));
 const MASTODON_KEY = sql.raw(`'${MASTODON.key}'`);
+const ALONE_SITE = sql.raw(`'${COUNTS_ALONE}'`);
 /** The key of the platform a community is on, as `platformOf` tells it. Its text is the same each time, so a query can group by it. */
-const platformKey = sql<string>`case when ${siteOfKey} in (${PLATFORM_LIST}) then ${siteOfKey} else ${MASTODON_KEY} end`;
+const platformKey = sql<string>`case when ${siteOfKey} = ${ALONE_SITE} then ${communities.key} when ${siteOfKey} in (${PLATFORM_LIST}) then ${siteOfKey} else ${MASTODON_KEY} end`;
 
 /** A platform, by its key, in a workspace. */
 export interface OwnPlatform {
@@ -99,7 +100,7 @@ function standings(db: Queryable, workspaceId: string) {
     .groupBy(platformKey)
     .as('ordinary');
   return db
-    .select({ id: communities.id, key: communities.key, ratio: sql<number>`${ratios.ratio}`.mapWith(Number), topic: communities.topic, refreshedAt: communities.refreshedAt, ordinary: sql<number>`coalesce(${ordinary.done}, 0)`.mapWith(Number), replies: sql<number>`coalesce(${sales.replies}, 0)`.mapWith(Number), lastReplyAt: sales.lastReplyAt })
+    .select({ id: communities.id, key: communities.key, ratio: sql<number>`${ratios.ratio}`.mapWith(Number), refreshedAt: communities.refreshedAt, ordinary: sql<number>`coalesce(${ordinary.done}, 0)`.mapWith(Number), replies: sql<number>`coalesce(${sales.replies}, 0)`.mapWith(Number), lastReplyAt: sales.lastReplyAt })
     .from(communities)
     .innerJoin(ratios, eq(ratios.platform, platformKey))
     .leftJoin(sales, eq(sales.platform, platformKey))
@@ -142,7 +143,6 @@ export interface Place {
   platform: Platform;
   ratio: number;
   ordinary: number;
-  topic: string | null;
 }
 
 /** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
@@ -156,8 +156,8 @@ async function toReply(db: Queryable, workspaceId: string, findIds: readonly str
     .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
-  return rows.flatMap(({ id, key, ratio, ordinary, topic }) => {
-    const place = { id, name: communityOf(key).name, platform: platformOf(key), ratio, ordinary, topic };
+  return rows.flatMap(({ id, key, ratio, ordinary }) => {
+    const place = { id, name: communityOf(key).name, platform: platformOf(key), ratio, ordinary };
     return held.filter(({ communityId }) => communityId === id).map(({ findId }) => ({ findId, place }));
   });
 }
@@ -198,7 +198,7 @@ const placesIn = (places: Iterable<Place>): Place[] => [...new Map([...places].m
 /** What goes before the next sales reply on each platform where some of these finds of a workspace are locked. */
 export async function ordinaryFirst(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<OrdinaryFirst[]> {
   const locks = await locksOf(db, logger, workspaceId, findIds);
-  return [...byPlatform(locks.values()).values()].map(([{ platform, ratio, ordinary }]) => ({ name: platform.name, left: ratio - ordinary }));
+  return [...byPlatform(locks.values()).values()].map(([{ platform, ratio, ordinary }]) => ({ ...platform, left: ratio - ordinary }));
 }
 
 /** How many ordinary interactions replies to all of these finds of a workspace still take in stealth mode, for each community they are in: as many as its whole platform takes, where each reply takes a full set, and only the first one the set begun already. */
@@ -220,7 +220,7 @@ const RATIO_ERROR = `Use a whole number from 1 to ${MOST_ORDINARY}.`;
 
 /** What the form that changes a platform's ratio must hold. */
 export const ratioForm = z.object({
-  platform: z.enum([...PLATFORM_DOMAINS, MASTODON.key], 'Pick a platform from the list.'),
+  platform: z.string().refine(isPlatform, 'Pick a community from the list.'),
   ratio: z.string().trim().regex(/^\d{1,3}$/, RATIO_ERROR).transform(Number).refine(ratio => ratio >= 1 && ratio <= MOST_ORDINARY, RATIO_ERROR)
 });
 

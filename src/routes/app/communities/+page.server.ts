@@ -28,6 +28,6 @@ export const actions: Actions = {
     const { platform, ratio } = form.data;
     if (await setRatio(webDatabase().db, event.locals.log, { workspaceId: workspace.id, platform, ratio })) return { changed: platform };
     event.locals.log.warn({ workspaceId: workspace.id, platform }, 'Ratio not changed: the workspace has no community on that platform');
-    return formError(404, 'You have no communities on that platform any more.');
+    return formError(404, 'That community is not there any more.');
   }
 };

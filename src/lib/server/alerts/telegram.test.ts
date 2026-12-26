@@ -318,7 +318,7 @@ describe('sendTelegram', () => {
 });
 
 /** What goes first in a community with as long a name as there is. */
-const LONG_FIRST = [{ name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
+const LONG_FIRST = [{ key: 'reddit.com/r/n', name: `LinkedIn group ${'n'.repeat(100)}`, left: 50 }];
 
 describe('telegramText', () => {
   const find = (at: number, fields: { title?: string | null; summary?: string; site?: string } = {}) => ({ id: `find-${at}`, url: 'https://example.com/a', site: 'example.com', title: `Title ${at}`, publishedAt: NOW, foundAt: NOW, place: null, kind: 'request' as const, score: 90 - at, summary: `Summary ${at}`, ...fields });
@@ -352,8 +352,8 @@ describe('telegramText', () => {
   });
 
   it('says how much goes before the tasks in stealth mode', () => {
-    const client = { id: 'client-1', name: 'Acme', client: true, first: [{ name: 'Reddit', left: 18 }] };
-    const LINE = 'Stealth mode: do 18 ordinary interactions on Reddit before your next sales reply there.';
+    const client = { id: 'client-1', name: 'Acme', client: true, first: [{ key: 'reddit.com/r/pools', name: 'r/pools', left: 18 }] };
+    const LINE = 'Stealth mode: do 18 ordinary interactions in r/pools before your next sales reply there.';
     expect(telegramText(ORIGIN, client, [find(1), find(2)]).split('\n\n').slice(0, 2)).toEqual(['2 sales tasks today: Acme', LINE]);
     expect(telegramText(ORIGIN, client, [find(1)]).split('\n\n').at(-2)).toBe(LINE);
   });

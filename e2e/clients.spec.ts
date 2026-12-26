@@ -121,8 +121,8 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   await page.goto('/app/communities');
   await page.getByRole('button', { name: 'Turn stealth mode on' }).click();
   await expect(page.getByRole('heading', { name: 'Stealth mode is on' })).toBeVisible();
-  await page.getByLabel('Ordinary interactions before each sales reply on Reddit').fill('1');
-  await page.getByRole('button', { name: 'Save the number for Reddit' }).click();
+  await page.getByLabel('Ordinary interactions before each sales reply in r/pools').fill('1');
+  await page.getByRole('button', { name: 'Save the number for r/pools' }).click();
   await expect(page.getByRole('status')).toContainText('Saved: 1');
   await page.goto('/app/clients/new');
   await page.getByLabel('Client name').fill('Acme Pools');
@@ -134,15 +134,14 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
 
   await makeTasksDue(user);
   await sendAlerts(user);
-  expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).toContain('Stealth mode: do 1 ordinary interaction on Reddit before your next sales reply there.');
+  expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).toContain('Stealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
   await page.reload();
-  await expect(page.getByText('Locked: 0 of 1 ordinary interactions done on Reddit')).toBeVisible();
+  await expect(page.getByText('Locked: 0 of 1 ordinary interactions done in r/pools')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open post on' })).toBeHidden();
   const first = page.getByRole('region', { name: 'Take part first' });
   await expect(first).toContainText('0 of 1 ordinary interactions done.');
   await first.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
-  await page.getByLabel('What you can talk about here').fill('pool care');
-  await page.getByRole('button', { name: 'Look for posts' }).click();
+  await page.getByRole('button', { name: 'Get random posts' }).click();
   await expect(page.getByRole('status')).toHaveText('2 new posts to answer.');
   await page.goto(clientPage);
   await expect(first.getByRole('listitem')).toHaveCount(1);
@@ -163,7 +162,7 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   const reports = page.getByRole('region', { name: 'Monthly reports' });
   await expect(reports).toContainText('1 sales action and 1 ordinary interaction so far');
   await reports.getByRole('link').click();
-  await expect(page.getByText('Reddit: 1 ordinary interaction, 1 sales action. Goal: 1 to 1')).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Platforms', '1 sales action', '1 ordinary interaction']);
+  await expect(page.getByText('r/pools: 1 ordinary interaction, 1 sales action. Goal: 1 to 1')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Subreddits and platforms', '1 sales action', '1 ordinary interaction']);
   await expect(page.getByRole('link', { name: 'Pool wanted in Austin', exact: true })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
 });

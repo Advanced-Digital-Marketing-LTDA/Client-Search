@@ -10,7 +10,6 @@ import type { PostText } from './ai/score.js';
 import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from './assistant.js';
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
-import { businessOf, type Business } from './business.js';
 import { byPlatform, idsOn, locksOf, type OwnPlatform, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
 import { enqueueJob } from './jobs/queue.js';
@@ -24,18 +23,19 @@ import { expiredAmong } from './runner/scoring.js';
 import type { SearchEndpoints, SearchProviderId } from './search/adapter.js';
 import { searchCommunity, type Find } from './search/run.js';
 import { HOUR_MS } from './search/window.js';
+import { OPENERS, sample } from './talk.js';
 
 /** The reason of the charge for a search for ordinary posts once it is done. */
 export const POSTS_REASON = 'ordinary posts';
+/** How many calls a search for ordinary posts makes, each for another way people start to talk, so enough posts come back to pick from. */
+export const LOOK_CALLS = 3;
+/** How many ordinary posts a search gives its user to choose from, at most. */
+export const POSTS_TO_CHOOSE = 18;
 /** How long after it started a search for ordinary posts was lost with its server. It is past any answer of the search service and of Claude. */
-export const REFRESH_LOST_MS = 2 * (CALL_TIMEOUT_MS + ASSISTANT_TIMEOUT_MS);
-/** The longest subject, in characters. */
-export const TOPIC_LIMIT = 100;
+export const REFRESH_LOST_MS = 2 * (LOOK_CALLS * CALL_TIMEOUT_MS + ASSISTANT_TIMEOUT_MS);
 /** The most ordinary posts a page lists of those to answer, and of those answered. */
 export const POSTS_SHOWN = 50;
 
-/** What the form that looks for ordinary posts must hold. */
-export const topicForm = z.object({ topic: z.string().trim().min(1, 'Say what you can talk about there.').max(TOPIC_LIMIT, `Use ${TOPIC_LIMIT} characters or fewer.`) });
 /** What a button of an ordinary post must send. */
 export const postForm = z.object({ post: z.uuid('Pick a post from the list.') });
 
@@ -57,7 +57,7 @@ export async function postsService(db: Queryable, logger: Logger, keys: KeySetti
   const provider = SERVICES.find(service => status.get(service)?.on);
   if (provider === undefined) return null;
   const { source } = status.get(provider)!;
-  return { provider, source, credits: source === 'app' ? CREDITS[provider].perCall : 0 };
+  return { provider, source, credits: source === 'app' ? LOOK_CALLS * CREDITS[provider].perCall : 0 };
 }
 
 export interface RefreshContext extends AssistantContext {
@@ -74,7 +74,6 @@ export type Refreshed = { added: number } | NotBegun | 'lost' | 'declined';
 interface Asked {
   workspaceId: string;
   communityId: string;
-  topic: string;
 }
 
 /** A search for ordinary posts that was begun. */
@@ -90,7 +89,7 @@ const stillRunning = ({ workspaceId, communityId, startedAt }: Begun) => and(isO
 
 /** Records that a search for ordinary posts starts and holds its credits, or tells why it does not. */
 async function begin(tx: Queryable, { logger, clock }: RefreshContext, asked: Asked, credits: number): Promise<Begun | NotBegun> {
-  const { workspaceId, communityId, topic } = asked;
+  const { workspaceId, communityId } = asked;
   await lockCredits(tx, workspaceId);
   const [community] = await tx.select({ key: communities.key, refreshingAt: communities.refreshingAt }).from(communities).where(isOf(workspaceId, communityId)).for('update');
   if (!community) return 'missing';
@@ -106,7 +105,7 @@ async function begin(tx: Queryable, { logger, clock }: RefreshContext, asked: As
   }
   const chargeId = credits > 0 ? await holdCredits(tx, logger, { workspaceId, credits, reason: POSTS_HOLD }, startedAt) : null;
   if (credits > 0 && chargeId === null) return 'no-credits';
-  await tx.update(communities).set({ topic, refreshingAt: startedAt }).where(eq(communities.id, communityId));
+  await tx.update(communities).set({ refreshingAt: startedAt }).where(eq(communities.id, communityId));
   return { ...asked, key: community.key, startedAt, chargeId };
 }
 
@@ -126,10 +125,10 @@ async function newPosts(db: Queryable, { workspaceId, communityId }: Begun, foun
   return [...posts.values()];
 }
 
-/** Stores the picked posts and returns how many were new. */
+/** Stores up to `POSTS_TO_CHOOSE` of the picked posts, at random, and returns how many were new. */
 async function store(tx: Queryable, { workspaceId, communityId }: Begun, picked: readonly Picked[], now: Date): Promise<number> {
   if (picked.length === 0) return 0;
-  const rows = picked.map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
+  const rows = sample(picked, POSTS_TO_CHOOSE).map(({ post: { url, urlHash, title, published }, summary }) => ({ workspaceId, communityId, url, urlHash, title: title?.trim() || null, summary, publishedAt: published?.at ?? null, createdAt: now }));
   return (await tx.insert(communityPosts).values(rows).onConflictDoNothing().returning({ id: communityPosts.id })).length;
 }
 
@@ -181,7 +180,6 @@ interface Ready {
   begun: Begun;
   service: Service;
   claude: Claude;
-  business: Business | null;
 }
 
 /** Begins a search for ordinary posts once the keys it needs are there, or tells why it does not. */
@@ -192,18 +190,17 @@ async function prepare(context: RefreshContext, asked: Asked): Promise<Ready | N
   if (service === null) return 'no-search-key';
   const claude = await claudeOf(context, workspaceId);
   if (claude === null) return 'no-claude-key';
-  const business = await businessOf(db, logger, workspaceId);
   const begun = await db.transaction(tx => begin(tx, context, asked, service.credits));
-  return typeof begun === 'string' ? begun : { begun, service, claude: claude.reading, business };
+  return typeof begun === 'string' ? begun : { begun, service, claude: claude.reading };
 }
 
 /** Makes the search, has Claude pick from what is new and keeps that. */
-async function searchAndPick(context: RefreshContext, { begun, service, claude, business }: Ready): Promise<Refreshed> {
+async function searchAndPick(context: RefreshContext, { begun, service, claude }: Ready): Promise<Refreshed> {
   const { db, logger, keys, search, signal } = context;
-  const { workspaceId, communityId, key, topic, startedAt } = begun;
-  const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, topic });
+  const { workspaceId, communityId, key, startedAt } = begun;
+  const { finds: found, calls } = await searchCommunity({ db, logger, keys, endpoints: search, signal, timeoutMs: CALL_TIMEOUT_MS, now: startedAt, keySource: service.source }, workspaceId, service.provider, { key, texts: sample(OPENERS, LOOK_CALLS) });
   const posts = found.length === 0 ? [] : await newPosts(db, begun, found);
-  const picked = await pickOf(context, claude, { community: communityOf(key).name, topic, business, posts });
+  const picked = await pickOf(context, claude, { community: communityOf(key).name, posts });
   const added = await finish(context, begun, { ...service, calls }, picked);
   if (typeof added === 'string') return added;
   logger.debug({ workspaceId, communityId, provider: service.provider, found: found.length, posts: posts.length, added }, 'Ordinary posts looked for');
@@ -211,14 +208,14 @@ async function searchAndPick(context: RefreshContext, { begun, service, claude, 
 }
 
 /**
- * Looks for the last week's posts on a subject in a workspace's community and adds the ones Claude says its user can
- * answer without selling. It is one search, which on the app's keys takes that service's credits: they are held in the
+ * Looks for the last week's posts in a workspace's community, by random ways to start ordinary talk, and adds up to
+ * `POSTS_TO_CHOOSE` of the ones Claude says can be answered without selling, at random. On the app's keys it takes its service's credits for `LOOK_CALLS` calls: they are held in the
  * transaction that records it, before anything is called, and given back when the search or Claude fails. Throws, after
  * logging, a SearchStopped when the search service fails, and as `askClaude` does when Claude is busy, down or turns down the key.
  */
-export async function refreshPosts(context: RefreshContext, workspaceId: string, communityId: string, topic: string): Promise<Refreshed> {
+export async function refreshPosts(context: RefreshContext, workspaceId: string, communityId: string): Promise<Refreshed> {
   const { logger } = context;
-  const ready = await prepare(context, { workspaceId, communityId, topic });
+  const ready = await prepare(context, { workspaceId, communityId });
   if (typeof ready === 'string') {
     logger.info({ workspaceId, communityId, why: ready }, 'Ordinary posts not looked for');
     return ready;
@@ -253,22 +250,22 @@ const lookedLately = (refreshedAt: Date | null, now: Date) => refreshedAt !== nu
 
 /**
  * Looks for ordinary posts in a community when its platform has fewer to answer than a client's sales tasks there need. It does not when
- * stealth mode was turned off, its user never said what they can talk about there, or it was searched within `LOOK_AGAIN_MS`.
+ * stealth mode was turned off, its user never looked for posts there, or it was searched within `LOOK_AGAIN_MS`.
  * Throws, after logging, as `refreshPosts` does, and when another search there got in its way, so it is tried again.
  */
 export async function findTaskPosts(context: RefreshContext, payload: unknown): Promise<void> {
   const { db, logger, clock } = context;
   const { workspaceId, communityId, needed } = taskPosts.parse(payload);
-  const [community] = await db.select({ key: communities.key, topic: communities.topic, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
+  const [community] = await db.select({ key: communities.key, refreshedAt: communities.refreshedAt }).from(communities).innerJoin(workspaces, eq(workspaces.id, communities.workspaceId)).where(and(isOf(workspaceId, communityId), isNotNull(workspaces.stealthSince)));
   const waiting = community ? ((await postsToAnswer(db, onPlatform(db, { workspaceId, platform: platformOf(community.key).key }), 1))[0]?.waiting ?? 0) : 0;
-  const { topic = null, refreshedAt = null } = community ?? {};
+  const refreshedAt = community?.refreshedAt ?? null;
   const recent = lookedLately(refreshedAt, clock());
   const enough = recent || waiting >= needed;
-  if (topic === null || enough) {
-    logger.info({ workspaceId, communityId, found: community !== undefined, noTopic: topic === null, recent, waiting, needed }, 'No posts looked for before sales tasks');
+  if (refreshedAt === null || enough) {
+    logger.info({ workspaceId, communityId, found: community !== undefined, neverLooked: refreshedAt === null, recent, waiting, needed }, 'No posts looked for before sales tasks');
     return;
   }
-  logTaskPosts(logger, { workspaceId, communityId, needed, waiting }, await refreshPosts(context, workspaceId, communityId, topic));
+  logTaskPosts(logger, { workspaceId, communityId, needed, waiting }, await refreshPosts(context, workspaceId, communityId));
 }
 
 /** Logs how a look for posts before sales tasks ended. Throws when it is worth another try. */
@@ -323,7 +320,7 @@ export async function ordinaryTasks(db: Queryable, logger: Logger, workspaceId: 
     const left = ratio - ordinary;
     const posts = await postsToAnswer(db, onPlatform(db, { workspaceId, platform: key }), left);
     const holding = await namesOf(db, posts);
-    const more = posts.length < left ? places.filter(({ id }) => !holding.has(id)).map(({ id, name, topic }) => ({ id, name, topic })) : [];
+    const more = posts.length < left ? places.filter(({ id }) => !holding.has(id)).map(({ id, name }) => ({ id, name })) : [];
     tasks.push({ key, name, ratio, ordinary, left, posts: posts.map(({ id, url, title, summary, communityId }) => ({ id, url, title, summary, community: holding.get(communityId)! })), holding: [...holding].map(([id, name]) => ({ id, name })), more });
   }
   logger.debug({ workspaceId, platforms: tasks.length }, 'Ordinary tasks read');

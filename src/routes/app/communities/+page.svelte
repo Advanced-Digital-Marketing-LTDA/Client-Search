@@ -2,6 +2,7 @@
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ago } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
+  import { whereText } from '#lib/tasks.js';
   let { data, form } = $props();
   let busy = $state(false);
   let broken = $state<App.Error | null>(null);
@@ -22,7 +23,7 @@
   <BrokenForm error={broken} />
   <section class="card stack" aria-labelledby="stealth-title">
     <h2 id="stealth-title">Stealth mode is {data.stealth ? 'on' : 'off'}</h2>
-    <p>With stealth mode on, a find from one of these communities stays locked, without the link to its post or a reply idea, until you have done its platform’s number of ordinary interactions since your last sales reply there. What you do anywhere on a platform counts for all of it. You do them by hand, from your own account. When a client’s daily sales tasks are locked, ClientSearch looks for posts to answer in each community where you have looked before, with one search a day at most, which takes credits when your other searches do.</p>
+    <p>With stealth mode on, a find from one of these communities stays locked, without the link to its post or a reply idea, until you have done its number of ordinary interactions since your last sales reply there. Each subreddit has a count of its own. On any other platform, what you do anywhere counts for all of it. You do them by hand, from your own account. When a client’s daily sales tasks are locked, ClientSearch looks for posts to answer in each community where you have looked before, once a day at most, which takes credits when your searches do.</p>
     <form method="POST" action={data.stealth ? '?/off' : '?/on'} {@attach submitting(on => (busy = on), error => (broken = error))}>
       <button class={data.stealth ? undefined : 'primary'} disabled={busy}>Turn stealth mode {data.stealth ? 'off' : 'on'}</button>
     </form>
@@ -36,13 +37,13 @@
       <form method="POST" action="?/ratio" class="actions" {@attach submitting(on => (busy = on), error => (broken = error))}>
         <input type="hidden" name="platform" value={platform.key} />
         <label>
-          Ordinary interactions before each sales reply on {platform.name}, 1 to {data.mostOrdinary}
+          Ordinary interactions before each sales reply {whereText(platform)}, 1 to {data.mostOrdinary}
           <input name="ratio" type="number" inputmode="numeric" min="1" max={data.mostOrdinary} step="1" required value={refused === platform.key ? form?.values?.ratio : platform.ratio} aria-invalid={refused === platform.key ? 'true' : undefined} aria-describedby={refused === platform.key ? 'ratio-error' : undefined} />
         </label>
         <button disabled={busy} aria-label="Save the number for {platform.name}">Save</button>
       </form>
       {#if refused === platform.key}<p class="error" id="ratio-error" role="alert">{form?.errors?.ratio}</p>{/if}
-      {#if form?.changed === platform.key && !broken}<p class="success" role="status">Saved: {platform.ratio} before each sales reply on {platform.name}.</p>{/if}
+      {#if form?.changed === platform.key && !broken}<p class="success" role="status">Saved: {platform.ratio} before each sales reply {whereText(platform)}.</p>{/if}
       <ul class="stack">
         {#each platform.communities as community (community.id)}
           <li class="stack">

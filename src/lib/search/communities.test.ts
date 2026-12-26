@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { communityKey, communityOf, isIn, platformOf } from './communities.js';
+import { communityKey, communityOf, isIn, isPlatform, platformOf } from './communities.js';
 
 describe('communityKey', () => {
   it.each([
@@ -32,6 +32,9 @@ describe('communityKey', () => {
     ['https://mastodon.example/@ana/1', 'web', null],
     ['https://www.reddit.com/user/ana/comments/1', 'reddit', null],
     ['https://www.reddit.com/r/', 'reddit', null],
+    // Known sites are no Mastodon servers, also when a post was found on one.
+    ['https://reddit.com/user/ana', 'mastodon', null],
+    ['https://www.facebook.com/ana', 'mastodon', null],
     // A user's own page, and what no group is called.
     ['https://www.reddit.com/r/u_ana/comments/1', 'reddit', null],
     ['https://www.reddit.com/r/U_Ana/comments/1', 'reddit', null],
@@ -59,7 +62,7 @@ describe('isIn', () => {
 
 describe('platformOf', () => {
   it.each([
-    ['reddit.com/r/pools', 'reddit.com', 'Reddit'],
+    ['reddit.com/r/pools', 'reddit.com/r/pools', 'r/pools'],
     ['facebook.com/groups/123', 'facebook.com', 'Facebook'],
     ['linkedin.com/groups/9', 'linkedin.com', 'LinkedIn'],
     ['linkedin.com', 'linkedin.com', 'LinkedIn'],
@@ -69,6 +72,19 @@ describe('platformOf', () => {
     ['other.example', 'mastodon', 'Mastodon']
   ])('of %s is %s', (community, key, name) => {
     expect(platformOf(community)).toEqual({ key, name });
+  });
+});
+
+describe('isPlatform', () => {
+  it('takes the platform of every community a post can be in', async () => {
+    const group = fc.string({ unit: fc.constantFrom(...'abcXYZ019_-.'), minLength: 1, maxLength: 21 });
+    const whole = fc.constantFrom('x.com', 'twitter.com', 'linkedin.com', 'instagram.com', 'threads.net', 'bsky.app', 'news.ycombinator.com', 'quora.com', 'indiehackers.com', 'mastodon.example').map(host => `https://${host}/a`);
+    const grouped = fc.tuple(fc.constantFrom('reddit.com/r', 'facebook.com/groups', 'linkedin.com/groups'), group).map(([start, name]) => `https://www.${start}/${name}/`);
+    await fc.assert(fc.property(fc.oneof(whole, grouped), url => {
+      const key = communityKey({ url, site: 'mastodon' });
+      fc.pre(key !== null);
+      expect(isPlatform(platformOf(key!).key)).toBe(true);
+    }));
   });
 });
 
