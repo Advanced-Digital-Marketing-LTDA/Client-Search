@@ -524,16 +524,17 @@ describe('the list of searches', () => {
   it('says how long a search that found nothing waits between runs, until it is resumed', async () => {
     const user = await newUser();
     const search = await saved(user, fields({ frequency: '15m' }));
+    const slowed = async () => (await listOf(user)).map(each => each.slowed);
     const waits = async (emptyRuns: number) => {
       await db().update(searches).set({ emptyRuns, slowedUntil: new Date() }).where(eq(searches.id, search.id));
-      return (await listOf(user))[0]!.slowed;
+      return slowed();
     };
-    expect([await waits(1), await waits(2), await waits(4), await waits(8)]).toEqual(['30 minutes', '1 hour', '4 hours', '64 hours']);
+    expect([await waits(1), await waits(2), await waits(4), await waits(8)]).toEqual([['30 minutes'], ['1 hour'], ['4 hours'], ['64 hours']]);
     await db().update(searches).set({ frequency: '12h' }).where(eq(searches.id, search.id));
-    expect([await waits(1), await waits(2)]).toEqual(['1 day', '2 days']);
+    expect([await waits(1), await waits(2)]).toEqual([['1 day'], ['2 days']]);
     await ask(listActions.pause, user, { form: { search: search.id } });
     await ask(listActions.resume, user, { form: { search: search.id } });
-    expect((await listOf(user))[0]!.slowed).toBeNull();
+    expect(await slowed()).toEqual([null]);
   });
 
   it('pauses, resumes and deletes a search', async () => {
