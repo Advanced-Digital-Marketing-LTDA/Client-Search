@@ -210,7 +210,7 @@
     <label>Search again
       <select name="frequency" bind:value={frequency} aria-describedby={describedBy('frequency', 'frequency-hint')}>{#each builder.frequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
     </label>
-    <p class="muted" id="frequency-hint">Each time it finds nothing, it waits twice as long before the next search. Once it finds something, it is back to this. Emails keep their own times.</p>
+    <p class="muted" id="frequency-hint">Each time it finds nothing to show you, it waits twice as long before the next search, for up to 2 to 3 weeks. Once it does, it is back to this. Emails keep their own times.</p>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
     <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}, or how much they have a pain point it solves.{sells === 'service' ? ' A post that gives no budget scores 20 points lower.' : ''}</p>
