@@ -1,12 +1,15 @@
-import { and, asc, eq, inArray, isNull, ne, notInArray, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Queryable } from '../db/client.js';
 import { findScores, queries, queryRuns, searches, searchQueries, workspaceFinds } from '../db/schema.js';
 import { goodEnough, ofScore } from '../finds.js';
 import { FREE_SOURCES, slotAfterEmpty, waitAfterEmpty } from './plan.js';
 
+/** Has a search count no run made before now as an empty one. A job that began before the last such time keeps that time. */
+const notEmptyBefore = (now: Date) => ({ notEmptyAt: sql`greatest(${searches.notEmptyAt}, ${now})` });
+
 /** What a search holds once it runs at the frequency its user chose again. A run made before then no longer slows it down. */
-export const chosenPace = (now: Date) => ({ emptyRuns: null, slowedUntil: null, notEmptyAt: now });
+export const chosenPace = (now: Date) => ({ emptyRuns: null, slowedUntil: null, ...notEmptyBefore(now) });
 
 type Search = typeof searches.$inferSelect;
 
@@ -79,7 +82,7 @@ async function allDone(tx: Queryable, searchId: string, startedAt: Date): Promis
 /** Notes the searches some of whose finds went unscored: they may have found something. */
 async function noteUnscored(tx: Queryable, logger: Logger, unsure: readonly string[], now: Date): Promise<void> {
   if (unsure.length === 0) return;
-  await tx.update(searches).set({ notEmptyAt: now }).where(inArray(searches.id, [...unsure]));
+  await tx.update(searches).set(notEmptyBefore(now)).where(inArray(searches.id, [...unsure]));
   logger.debug({ searches: unsure }, 'Searches not slowed down: some of what they found went unscored');
 }
 

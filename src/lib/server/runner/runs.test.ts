@@ -1887,4 +1887,17 @@ describe('searches that find nothing', () => {
     // The next empty run slows it as before.
     expect(await hoursRun(ids, due, upTo(4, 2))).toEqual([2, 4]);
   });
+
+  it.each(['brings a find', 'leaves a find unscored'])('keeps to a save when a job that began before it %s after it', async late => {
+    const wanted = search({ phrases: [newPhrase(), newPhrase()] });
+    const { workspaceId, searchId, ids, due } = await running(wanted);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), due);
+    const [first, second] = await waiting(ids);
+    await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, wanted, new Date(due.getTime() + 60_000));
+    if (late === 'leaves a find unscored') claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(link()));
+    await runOnce(runnerOf('hosted'), first!.id, new Date(due.getTime() - 10_000));
+    await emptyRun(second!.id, new Date(due.getTime() + 120_000));
+    expect(await emptyRuns(searchId)).toBeNull();
+  });
 });
