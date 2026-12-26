@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { dayAt } from './alerts/schedule.js';
 import { holdWorkspace } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
+import { holdCommunityOf } from './communities.js';
 import type { Queryable } from './db/client.js';
 import { actions, actionType, clients, communityPosts, findScores, findStatus, workspaceFinds } from './db/schema.js';
 import { isFinal } from './reports.js';
@@ -123,6 +124,7 @@ export async function markDone({ db, logger, now }: Books, target: Target, { typ
 export async function undoDone(db: Queryable, logger: Logger, target: Target): Promise<'undone' | 'missing' | 'final'> {
   const result = await db.transaction(async tx => {
     await holdWorkspace(tx, target.workspaceId);
+    await holdCommunityOf(tx, target);
     const [action] = await tx.select().from(actions).where(isOf(target)).for('update');
     if (!action) return 'missing';
     if (await isFinal(tx, action)) return 'final';

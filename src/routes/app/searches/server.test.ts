@@ -162,9 +162,9 @@ describe('building a new search', () => {
     const row = await saved(user, fields({ charges: 'free_build', minBudgets: '100/month\n$1000 a Project' }));
     expect(row).toMatchObject({ charges: 'free_build', minBudgets: [{ amount: 100, unit: 'month' }, { amount: 1000, unit: 'project' }] });
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'free_build', minBudgets: '$100 per month\n$1,000 per project' });
-    // A search saved before there was either.
-    await db().update(searches).set({ charges: null, minBudgets: null }).where(eq(searches.id, row.id));
-    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'job', minBudgets: '' });
+    // A search saved before there were smallest budgets.
+    await db().update(searches).set({ minBudgets: null }).where(eq(searches.id, row.id));
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'free_build', minBudgets: '' });
   });
 
   it('refuses bad fields, logging their names but not what was typed, and saves nothing', async () => {

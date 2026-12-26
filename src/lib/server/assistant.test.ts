@@ -39,7 +39,7 @@ const keysOf = (mode: KeySettings['mode'], apiKey = 'claude-app'): KeySettings =
 const contextOf = (overrides: Partial<AssistantContext> = {}, logs: CapturedLogs = captureLogs()): AssistantContext => ({ db, logger: logs.logger, keys: keysOf('hosted'), claude: claude.origin, timeoutMs: ASSISTANT_TIMEOUT_MS, signal: new AbortController().signal, clock: () => NOW, ...overrides });
 const down = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
 const REPLY = 'Ask each builder who pulls the permit. I build pools and am glad to look at the plans.';
-const POOLS = { offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], sells: 'service' } as const;
+const POOLS = { offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], sells: 'service', charges: 'job' } as const;
 const answerReply = (reply = REPLY) => claude.answer(MESSAGES_PATH, claudeAnswer({ reply }));
 
 /** A workspace with credits and a scored find of its search. */

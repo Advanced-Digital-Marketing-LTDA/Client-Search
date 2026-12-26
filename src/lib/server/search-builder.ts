@@ -112,7 +112,7 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   offer: search.offer ?? '',
   audience: search.audience ?? '',
   painPoints: lines(search.painPoints ?? []),
-  charges: search.charges ?? DEFAULT_CHARGE_KIND,
+  charges: search.charges,
   minBudgets: lines((search.minBudgets ?? []).map(minimumText)),
   phrases: lines(search.phrases),
   exclusions: lines(search.exclusions),

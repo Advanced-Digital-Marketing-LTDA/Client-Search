@@ -5,7 +5,7 @@ const NOW = new Date('2026-12-22T12:00:00Z');
 const ORIGIN = 'https://app.clientsearch.example';
 const TO = 'owner@clientsearch.example';
 const SEARCH = { id: 'search-1', name: 'Pools & spas', emailKey: 'key-1', client: false, first: [] };
-const find = (id: number, overrides: Partial<EmailedFind> = {}): EmailedFind => ({ id: `find-${id}`, url: `https://example.com/${id}?a=1&b=2`, site: 'example.com', title: `Need pool ${id}`, publishedAt: new Date('2026-12-22T09:00:00Z'), foundAt: new Date('2026-12-22T11:58:00Z'), kind: 'request', score: 91, summary: 'Wants a pool built.', ...overrides });
+const find = (id: number, overrides: Partial<EmailedFind> = {}): EmailedFind => ({ id: `find-${id}`, url: `https://example.com/${id}?a=1&b=2`, site: 'example.com', title: `Need pool ${id}`, publishedAt: new Date('2026-12-22T09:00:00Z'), foundAt: new Date('2026-12-22T11:58:00Z'), place: null, kind: 'request', score: 91, summary: 'Wants a pool built.', ...overrides });
 
 describe('findsMessage', () => {
   it('shows a find with its score, kind, site, age and summary, and links to it, its post, and to pause or unsubscribe', () => {
@@ -77,6 +77,16 @@ Unsubscribe from all email alerts: https://app.clientsearch.example/email-alerts
     expect(subjectOf('a'.repeat(80))).toBe(`New find: ${'a'.repeat(80)}`);
     expect(subjectOf('a'.repeat(81))).toBe(`New find: ${'a'.repeat(79)}…`);
     expect(subjectOf(`${'a'.repeat(78)} bcd`)).toBe(`New find: ${'a'.repeat(78)}…`);
+  });
+
+  it('says how far a locked find is in place of the link to its post', () => {
+    const place = { name: 'Tom & co', ratio: 9, ordinary: 2 };
+    const mail = findsMessage({ to: TO, origin: ORIGIN, from: SEARCH }, [find(1, { url: null, place }), find(2, { place })], NOW);
+    expect(mail.text).toContain('app/finds/find-1\nLocked: 2 of 9 ordinary interactions done in Tom & co\n');
+    expect(mail.html).toContain('Wants a pool built.<br>Locked: 2 of 9 ordinary interactions done in Tom &amp; co</p>');
+    expect(mail.text.match(/The post: .*/g)).toEqual(['The post: https://example.com/2?a=1&b=2']);
+    expect(mail.html.match(/Open the post/g)).toHaveLength(1);
+    expect(mail.text.match(/Locked/g)).toHaveLength(1);
   });
 
   it('refuses an email of nothing', () => {

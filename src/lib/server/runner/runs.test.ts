@@ -70,6 +70,7 @@ const search = (overrides: Partial<NewSearch> = {}): NewSearch => ({
   sells: 'service',
   offer: 'Custom pools in Austin, Texas',
   audience: 'Homeowners',
+  charges: 'job',
   painPoints: ['no builder calls back'],
   phrases: [newPhrase()],
   exclusions: ['for hire'],
@@ -187,6 +188,7 @@ describe('saveSearch', () => {
       [search({ audience: ' ' }), /audience/],
       [search({ audience: 'a'.repeat(AUDIENCE_LIMIT + 1) }), /audience/],
       [search({ painPoints: [] }), /painPoints/],
+      [search({ charges: undefined as never }), /charges/],
       [search({ painPoints: Array.from({ length: PAIN_POINT_LIMITS.points + 1 }, newPhrase) }), /painPoints/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'tavily', sites: ['reddit'] }] }), /no key is there for Tavily$/]
     ];

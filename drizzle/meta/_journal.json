@@ -316,6 +316,13 @@
       "when": 1798236367286,
       "tag": "0044_audience",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798238416656,
+      "tag": "0045_charge_kind_required",
+      "breakpoints": true
     }
   ]
 }

@@ -79,12 +79,21 @@ test('in stealth mode a find is locked until its user took part in the community
   await expect(page.getByRole('status')).toContainText('Saved: 2');
 
   await page.goto('/app');
+  const listed = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Pool builder wanted' }) });
+  await expect(listed).toContainText('Locked: 0 of 2 ordinary interactions done in r/pools');
+  await expect(page.getByRole('link', { name: /^(Open post|Mark done)/ })).toHaveCount(0);
+  await listed.getByRole('link', { name: 'Take part in r/pools first' }).click();
+  await expect(page.getByRole('heading', { name: 'Take part in r/pools' })).toBeVisible();
+  await page.goto('/app');
   await page.getByRole('link', { name: 'Pool builder wanted', exact: true }).click();
+  const instead = page.getByRole('region', { name: 'The post' }).getByRole('link', { name: 'Take part in r/pools first' });
+  await expect(instead).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Mark done' })).toBeHidden();
   const locked = page.getByRole('region', { name: 'Locked by stealth mode' });
   await expect(locked).toContainText('You have done 0 of the 2 ordinary interactions');
   await expect(page.getByRole('button', { name: 'Write a reply idea' })).toBeHidden();
   const find = page.url();
-  await locked.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
+  await instead.click();
   await expect(page.getByText('No posts yet.')).toBeVisible();
   await page.getByLabel('What you can talk about here').fill('pool care');
   await page.getByRole('button', { name: 'Look for posts' }).click();
@@ -108,6 +117,9 @@ test('in stealth mode a find is locked until its user took part in the community
   await expect(page.getByText('2 of 2 ordinary interactions done. You can reply to sell here now.')).toBeVisible();
   await expect(page.getByText('Nothing left to answer.')).toBeVisible();
 
+  await page.getByRole('link', { name: 'Go to your finds' }).click();
+  await expect(listed).toContainText('2 of 2 ordinary interactions done in r/pools');
+  await expect(listed.getByRole('link', { name: 'Open post on' })).toHaveAttribute('href', /^https:/);
   await page.goto(find);
   await expect(page.getByRole('button', { name: 'Write a reply idea' })).toBeVisible();
   await page.goto('/app/communities');

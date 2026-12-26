@@ -31,9 +31,8 @@ const brief: ScoringBrief = {
   ]
 };
 const post: PostText = { title: 'Contact Maria Silva about a pool', snippet: 'Email maria@x.com or @maria_s. Budget $50,000 in Austin, Texas' };
-const scored = (output: unknown, tries = 1, asked = brief) => {
+const scored = (output: unknown, tries = 1, asked = brief, { logger } = captureLogs()) => {
   for (let n = 0; n < tries; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer(output));
-  const { logger } = captureLogs();
   return scorePost({ client: claudeClient(logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading }, logger, new AbortController().signal, sharedBrief(asked), post);
 };
 
@@ -110,6 +109,16 @@ describe('scorePost', () => {
   });
 
   it.each([
+    [{ budget: null, priced: null }, { given: 85, intent: 65, budget: false, unit: null }],
+    [{ priced: null }, { given: 85, intent: 85, budget: true, unit: null }],
+    [{ priced: { unit: 2, amount: 30 } }, { given: 85, intent: 85, budget: true, unit: 2 }]
+  ])('logs what became of the score and the budget of %j', async (answer, told) => {
+    const logs = captureLogs();
+    await scored({ ...good, ...answer }, 1, priced, logs);
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Post scored', ...told }));
+  });
+
+  it.each([
     ['a unit the search does not have', { ...good, priced: { unit: 3, amount: 30 } }],
     ['a unit before the first', { ...good, priced: { unit: 0, amount: 30 } }],
     ['an amount below nothing', { ...good, priced: { unit: 1, amount: -1 } }],
@@ -124,8 +133,7 @@ describe('scorePost', () => {
       await scored(good, 1, { ...brief, charges });
       return claudeRequest(standIn.received().at(-1)!).system;
     };
-    const [job, monthly, freeBuild, unsaid] = [await toldFor('job'), await toldFor('monthly'), await toldFor('free_build'), await toldFor(null)];
-    expect(unsaid).toBe(job);
+    const [job, monthly, freeBuild] = [await toldFor('job'), await toldFor('monthly'), await toldFor('free_build')];
     expect(job).not.toMatch(/every month/);
     expect(monthly).toMatch(/charges every month/);
     expect(monthly).not.toMatch(/for free/);

@@ -5,9 +5,10 @@ import { actionForm, markDone, undoDone, type Target } from './actions.js';
 import { appServices } from './app.js';
 import { REPLY_CREDITS, replyIdea, type ReplyIdea } from './assistant.js';
 import { signedIn } from './auth/requests.js';
+import { holdWorkspace } from './billing/credits.js';
 import { assistantContext, claudeProblem, missingKeys } from './claude-requests.js';
-import { lockOf } from './communities.js';
-import type { Database } from './db/client.js';
+import { holdCommunityOf, lockOf, type Place } from './communities.js';
+import type { Database, Queryable } from './db/client.js';
 import { webDatabase } from './db/web.js';
 import { fieldError, formError, readForm } from './forms.js';
 import { keepFind, markFind, searchThatFound, unhideFind } from './finds.js';
@@ -51,16 +52,30 @@ export function rateAction(event: Pick<RequestEvent, 'locals'>, findId: string, 
 
 const FINAL = 'This is in a report that is final, so it stays as it is.';
 
-/** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. */
+/** Refuses to do something about a locked find. */
+function refuseLocked({ locals }: Pick<RequestEvent, 'locals'>, find: { workspaceId: string; findId: string }, { id, name, ratio, ordinary }: Place) {
+  locals.log.warn({ ...find, communityId: id }, 'Nothing done about a find: it is locked');
+  return formError(409, `This find is locked until you have done ${ratio} ordinary interactions in ${name}. You have done ${ordinary}.`);
+}
+
+/** Marks a find of the signed-in user's own workspace done with what its form says they did, or changes what it said before. A locked one is refused, since marking it done would open its link. */
 export async function doneAction(event: Pick<RequestEvent, 'request' | 'locals'>, findId: string) {
   const workspace = await ownWorkspace(event, 'finds');
   const form = await readForm(event.request, actionForm);
-  return form.ok ? markTarget(event, { workspaceId: workspace.id, findId }, form.data, GONE) : form.failure;
+  if (!form.ok) return form.failure;
+  const target = { workspaceId: workspace.id, findId };
+  return webDatabase().db.transaction(async tx => {
+    await holdWorkspace(tx, workspace.id);
+    // Of two finds marked done at once, the second then sees that the first used up the ordinary interactions.
+    await holdCommunityOf(tx, target);
+    const lock = await lockOf(tx, event.locals.log, workspace.id, findId);
+    return lock ? refuseLocked(event, target, lock) : markTarget(event, target, form.data, { db: tx, gone: GONE });
+  });
 }
 
 /** Marks a find or an ordinary post of a workspace done as a form said, or tells why not; `gone` says that it is not there. */
-export async function markTarget(event: Pick<RequestEvent, 'locals'>, target: Target, { type, client, link }: z.infer<typeof actionForm>, gone: string) {
-  const marked = await markDone({ db: webDatabase().db, logger: event.locals.log, now: new Date() }, target, { type, clientId: client, ownUrl: link });
+export async function markTarget(event: Pick<RequestEvent, 'locals'>, target: Target, { type, client, link }: z.infer<typeof actionForm>, { db, gone }: { db: Queryable; gone: string }) {
+  const marked = await markDone({ db, logger: event.locals.log, now: new Date() }, target, { type, clientId: client, ownUrl: link });
   if (marked === 'done') return { did: 'done' as const };
   event.locals.log.warn({ ...target, clientId: client, why: marked }, 'Not marked done');
   // With the post, whose own form on a page of many then shows the refusal.
@@ -111,7 +126,7 @@ export async function replyAction(event: Pick<RequestEvent, 'getClientAddress' |
   const { user } = signedIn(event);
   const workspace = await ownWorkspace(event, 'finds');
   const lock = await lockOf(webDatabase().db, event.locals.log, workspace.id, findId);
-  if (lock) return formError(409, `This find is locked until you have done ${lock.ratio} ordinary interactions in ${lock.name}. You have done ${lock.ordinary}.`);
+  if (lock) return refuseLocked(event, { workspaceId: workspace.id, findId }, lock);
   const limited = await limitForm(event, [[LIMITS.replies, user.id]]);
   if (limited) return limited;
   try {

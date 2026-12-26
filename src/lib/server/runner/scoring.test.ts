@@ -35,7 +35,7 @@ const newSearch = async (workspaceId: string) =>
   (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
 const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId), asks: { sells: 'service', offer, audience: null, painPoints: null, charges: null, minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { sells: 'service', offer, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -88,6 +88,10 @@ describe('scoreFound', () => {
     }
     expect(calls.map(call => claudeRequest(call).input).filter(input => input.title === null)).toHaveLength(2);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Finds scored', posts: 2, scored: 4, stored: 2, given: 4 }));
+    const told = logs.lines().filter(line => line.msg === 'Post scored').map(({ workspaceId, searchId, site, urlHash, given }) => ({ workspaceId, searchId, site, urlHash, given }));
+    const expected = posts.flatMap(({ url }) => [[pools, 90] as const, [decks, 10] as const].map(([{ workspaceId, searchId }, given]) => ({ workspaceId, searchId, site: 'reddit', urlHash: findLink(url).urlHash, given })));
+    expect(told).toHaveLength(expected.length);
+    expect(told).toEqual(expect.arrayContaining(expected));
     for (const secret of ['555-0147', pools.claudeKey, decks.claudeKey]) expect(logs.raw()).not.toContain(secret);
   });
 
@@ -260,7 +264,7 @@ describe('rateFind', () => {
 
   it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
     const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
-    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, audience: null, painPoints: null, charges: null, minBudgets: null, phrases: [], examples: previewed } });
+    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: [], examples: previewed } });
     const examplesSent = async () => {
       await run([newPost()], [recipient]).done;
       return claudeRequest(claude.received().at(-1)!).context.examples;

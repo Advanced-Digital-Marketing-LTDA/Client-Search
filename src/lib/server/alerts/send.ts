@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { OrdinaryFirst } from '../../tasks.js';
 import type { Queryable } from '../db/client.js';
 import { clients, finds, findScores, jobs, notificationFinds, notifications, searches, workspaceFinds } from '../db/schema.js';
-import { ordinaryFirst } from '../communities.js';
+import { guarded, ordinaryFirst, type Guarded } from '../communities.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
@@ -81,7 +81,7 @@ export interface Sender {
 /** A recorded message that is due, with who sends it and what it tells of. */
 export interface DueMessage extends Recorded {
   from: Sender & { emailKey: string | null };
-  told: Awaited<ReturnType<typeof stillTold>>;
+  told: Guarded<Awaited<ReturnType<typeof stillTold>>[number]>[];
 }
 
 type SendContext = Pick<JobContext, 'job' | 'logger' | 'now'>;
@@ -139,7 +139,7 @@ async function sendIt({ db, channel: { label, taker, notSent }, context: { job, 
 }
 
 /** Who sends a message to its workspace, its search or its client, with what goes before a client's tasks. Null when both are gone. */
-async function senderOf({ db, context: { logger } }: Sending, { notification, search, client }: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, told: DueMessage['told']): Promise<DueMessage['from'] | null> {
+async function senderOf({ db, context: { logger } }: Sending, { notification, search, client }: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, told: readonly { id: string }[]): Promise<DueMessage['from'] | null> {
   const from = search ?? client;
   if (!from) return null;
   const first = client === null ? [] : await ordinaryFirst(db, logger, notification.workspaceId, told.map(({ id }) => id));
@@ -174,7 +174,7 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
   if (await isOver(sending, notification)) return;
   const told = await stillTold(db, notificationId, channel.channel);
   const from = await senderOf(sending, row, told);
-  const send = from && row.wanted && told.length > 0 ? await ready({ ...notification, from, told }) : null;
+  const send = from && row.wanted && told.length > 0 ? await ready({ ...notification, from, told: await guarded(db, logger, workspaceId, told) }) : null;
   if (send === null) {
     await db.delete(notifications).where(isThis);
     logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);

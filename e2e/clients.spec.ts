@@ -136,7 +136,8 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   await sendAlerts(user);
   expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).toContain('Stealth mode: do 1 ordinary interaction in r/pools before your next sales reply there.');
   await page.reload();
-  await expect(page.getByText('Locked until you have taken part in r/pools.')).toBeVisible();
+  await expect(page.getByText('Locked: 0 of 1 ordinary interactions done in r/pools')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open post on' })).toBeHidden();
   const first = page.getByRole('region', { name: 'Take part first' });
   await expect(first).toContainText('0 of 1 ordinary interactions done.');
   await first.getByRole('link', { name: 'Find posts to answer in r/pools' }).click();
@@ -153,7 +154,7 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   await expect(page.getByText('for Acme Pools, just now')).toBeVisible();
   await page.goto(clientPage);
   await expect(first).toBeHidden();
-  await expect(page.getByText('Locked until')).toBeHidden();
+  await expect(page.getByText('Locked:')).toBeHidden();
   await page.getByRole('link', { name: 'Mark done Pool builder wanted' }).click();
   await page.getByLabel('What you did').selectOption('Comment');
   await page.getByRole('button', { name: 'Mark done', exact: true }).click();

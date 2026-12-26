@@ -59,7 +59,7 @@ describe('dispatchPushes', () => {
   it('queues one notification of all a search’s new finds for each device its owner is signed in on, once', async () => {
     const now = nextNow();
     const owner = await newOwner(db);
-    const search = await notifying(owner, now, { minScore: 80 });
+    const search = await notifying(owner, now, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
     const [phone, laptop] = [await device(owner, now), await device(owner, after(now, 1))];
     // One that ended, one whose sign-in is over by then, and one of a member who owns another workspace.
     const [ended, member] = [await device(owner, now), await newOwner(db)];
@@ -67,8 +67,9 @@ describe('dispatchPushes', () => {
     await db.update(pushDevices).set({ endedAt: now }).where(eq(pushDevices.id, ended.id));
     await db.insert(memberships).values({ workspaceId: owner.workspaceId, userId: member.userId, role: 'member' });
     await device(member, now);
-    const [one, two] = [await found(db, search, now), await found(db, search, after(now, 5), { score: 80 })];
+    const [one, two] = [await found(db, search, now), await found(db, search, after(now, 5), { score: 80, pays: [50, 'design'] })];
     await found(db, search, after(now, 5), { score: 79 });
+    await found(db, search, after(now, 5), { pays: [49, 'design'] });
     await found(db, search, after(now, 5), { status: 'opened' });
     const due = after(now, HOUR_MS);
     const logs = captureLogs();

@@ -96,11 +96,21 @@ describe('scrub', () => {
     expect(scrub('password=token=abc next')).toBe(`password=${REDACTED} next`);
     expect(scrub('token=&next=/app')).toBe('token=&next=/app');
     expect(scrub('PUSH_PRIVATE_KEY: must be 32 bytes')).toBe('PUSH_PRIVATE_KEY: must be 32 bytes');
-    // One that starts with a quote, escaped or not, runs to the closing one instead.
+    // One that starts with a quote, escaped or not, runs to the closing one instead, as the tests below check.
     const unquoted = fc.stringMatching(/^[^\s&"'][^\s&]{0,40}$/).filter(secret => !secret.startsWith('\\"'));
     await fc.assert(
       fc.property(fc.constantFrom(...secretKeys), unquoted, (key, secret) => {
         expect(scrub(`a ${key}=${secret} z`)).toBe(`a ${key}=${REDACTED} z`);
+      })
+    );
+  });
+
+  it('masks a value that starts with an escaped quote up to the closing one, or to the end of a text cut off before it', async () => {
+    const quoted = fc.string({ unit: fc.constantFrom('\\', '"', "'", ' ', '&', '=', '\n', 'a', 'é') }).filter(secret => !secret.includes('\\"'));
+    await fc.assert(
+      fc.property(fc.constantFrom(...secretKeys), quoted, (key, secret) => {
+        expect(scrub(`a ${key}=\\"${secret}\\" z`)).toBe(`a ${key}=${REDACTED} z`);
+        expect(scrub(`a ${key}=\\"${secret} z`)).toBe(`a ${key}=${REDACTED}`);
       })
     );
   });
@@ -110,7 +120,6 @@ describe('scrub', () => {
     expect(scrub('dsn="host=db password=hunter2"')).toBe(`dsn="host=db password=${REDACTED}`);
     expect(scrub('password="a\\"b c" next')).toBe(`password=${REDACTED} next`);
     expect(scrub('password=\\"a b\\" next')).toBe(`password=${REDACTED} next`);
-    expect(scrub('cut off at password=\\"a b')).toBe(`cut off at password=${REDACTED}`);
     expect(scrub('answered 400 {"password": "a b","status":400}')).toBe(`answered 400 {"password": ${REDACTED},"status":400}`);
     expect(scrub('{\\"token\\":\\"a b\\",\\"id\\":1}')).toBe(`{\\"token\\":${REDACTED},\\"id\\":1}`);
   });
@@ -122,16 +131,6 @@ describe('scrub', () => {
         expect(scrub(json)).toBe(`{"${key}":${REDACTED}}`);
         const start = json.indexOf(':') + 2;
         expect(scrub(json.slice(0, start + (cut % (json.length - 1 - start))))).toBe(`{"${key}":${REDACTED}`);
-      })
-    );
-  });
-
-  it('masks a secret in escaped quotes up to the closing one, or all of the rest when the text is cut off before it', async () => {
-    const inside = fc.string({ unit: 'binary' }).filter(secret => !secret.includes('\\"'));
-    await fc.assert(
-      fc.property(fc.constantFrom(...secretKeys), inside, (key, secret) => {
-        expect(scrub(`a ${key}=\\"${secret}\\" z`)).toBe(`a ${key}=${REDACTED} z`);
-        expect(scrub(`a ${key}=\\"${secret}`)).toBe(`a ${key}=${REDACTED}`);
       })
     );
   });

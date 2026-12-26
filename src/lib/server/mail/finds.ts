@@ -1,8 +1,9 @@
 import { addressOf } from '../../address.js';
 import { ago, KIND_NAMES } from '../../finds.js';
-import { ordinaryLines } from '../../tasks.js';
+import { ordinaryLines, progressText } from '../../tasks.js';
 import type { FindType } from '../ai/find-types.js';
 import type { Sender } from '../alerts/send.js';
+import type { Place } from '../communities.js';
 import type { Mail } from './mailer.js';
 import { escapeHtml, linkTo } from './messages.js';
 
@@ -15,7 +16,10 @@ const SUBJECT_TITLE = 80;
 /** A new find as an email shows it. */
 export interface EmailedFind {
   id: string;
-  url: string;
+  /** Null while it is locked. */
+  url: string | null;
+  /** In stealth mode, the community it is in. */
+  place: Pick<Place, 'name' | 'ratio' | 'ordinary'> | null;
   site: string;
   title: string | null;
   publishedAt: Date | null;
@@ -50,6 +54,9 @@ export const listPath = ({ id, client }: Pick<Sender, 'id' | 'client'>) => (clie
 export const listLink = (origin: string, from: Pick<Sender, 'id' | 'client'>) => new URL(listPath(from), origin).href;
 const facts = (find: EmailedFind, now: Date) => [`Score ${find.score}`, KIND_NAMES[find.kind], find.site, find.publishedAt ? `posted ${ago(find.publishedAt, now)}` : `found ${ago(find.foundAt, now)}`].join(' · ');
 
+/** What stands where a locked find's link would. */
+const lockLine = ({ place }: EmailedFind) => (place ? [`Locked: ${progressText(place)}`] : []);
+
 /** What an email calls itself, says first, says of the list it links to, and calls the link that stops others like it. */
 function wording({ client, name }: Pick<Sender, 'client' | 'name'>, { count, more, title }: { count: number; more: number; title: string }) {
   const one = count === 1;
@@ -81,10 +88,11 @@ export function findsMessage({ to, origin, from }: Envelope, finds: readonly Ema
   const [pause, stop] = [alertLink(origin, { emailKey, what: 'pause' }), alertLink(origin, { emailKey, what: 'stop' })];
   const { subject, lead, rest, pause: pauseLabel } = wording({ ...from, name: oneLine(from.name) }, { count: finds.length, more, title: short(titleOf(first)) });
   const before = ordinaryLines(from.first);
-  const texts = listed.map(find => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, `The post: ${find.url}`].join('\n'));
+  const texts = listed.map(find => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, ...(find.url === null ? lockLine(find) : [`The post: ${find.url}`])].join('\n'));
   const items = listed.map(find => {
     const summary = find.title === null ? '' : `<br>${escapeHtml(find.summary)}`;
-    return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(titleOf(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}<br><a href="${escapeHtml(find.url)}">Open the post</a></p>`;
+    const post = find.url === null ? lockLine(find).map(line => `<br>${escapeHtml(line)}`).join('') : `<br><a href="${escapeHtml(find.url)}">Open the post</a>`;
+    return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(titleOf(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}${post}</p>`;
   });
   const paragraphs = [lead, ...before, ...texts, `${rest}: ${list}`, `${pauseLabel}: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
   const opening = [lead, ...before].map(text => `<p>${escapeHtml(text)}</p>`).join('');
