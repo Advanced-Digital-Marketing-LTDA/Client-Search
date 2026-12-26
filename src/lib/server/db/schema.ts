@@ -598,7 +598,7 @@ export const searchFrequency = pgEnum('search_frequency', FREQUENCIES);
 export const emailFrequency = pgEnum('email_frequency', EMAIL_FREQUENCIES);
 
 /** The lowest score a search shows until its user picks another. */
-export const DEFAULT_MIN_SCORE = 40;
+export const DEFAULT_MIN_SCORE = 30;
 
 /** The most sales tasks a client may get a day. */
 export const MOST_TASKS = 10;

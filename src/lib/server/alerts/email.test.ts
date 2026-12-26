@@ -105,8 +105,8 @@ describe('dispatchAlerts', () => {
     const now = nextNow();
     const owner = await newOwner();
     const search = await emailing(owner, { frequency: 'immediate' }, now, { minScore: null });
-    const enough = await found(search, now, { score: 40 });
-    await found(search, now, { score: 39 });
+    const enough = await found(search, now, { score: 30 });
+    await found(search, now, { score: 29 });
     await dispatchAlerts(db, quiet(), now);
     expect(await told(owner.workspaceId)).toEqual([[enough]]);
   });

@@ -1,0 +1,1 @@
+ALTER TABLE "searches" ALTER COLUMN "min_score" SET DEFAULT 30;

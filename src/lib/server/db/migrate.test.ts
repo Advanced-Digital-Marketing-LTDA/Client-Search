@@ -72,6 +72,33 @@ describe('runMigrations', () => {
     }
   });
 
+  it('starts a search saved without a lowest score at 30, and leaves every saved one as it was', async () => {
+    const { migrationUrl, drop } = await emptyDatabase();
+    const { logger } = captureLogs('migrate');
+    const workspace = '5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a11';
+    const add = (client: Parameters<Parameters<typeof withClient>[2]>[0], name: string, minScore?: number) =>
+      client.query(`insert into searches (workspace_id, name, phrases, exclusions, routes, look_back, frequency, charges, language, min_score) values ($1, $2, '{need a pool}', '{}', '[]', '24h', '1h', 'job', 'en', ${minScore ?? 'default'})`, [workspace, name]);
+    try {
+      await runMigrations(migrationUrl, logger, copyWith(journal.entries.filter(({ idx }) => idx < 50), {}));
+      await withClient(migrationUrl, logger, async client => {
+        await client.query('insert into workspaces (id, name) values ($1, $2)', [workspace, 'Pools']);
+        await add(client, 'a started at 40');
+        await add(client, 'b picked 85', 85);
+      });
+      await runMigrations(migrationUrl, logger, 'drizzle');
+      await withClient(migrationUrl, logger, async client => {
+        await add(client, 'c new');
+        expect((await client.query('select name, min_score from searches order by name')).rows).toEqual([
+          { name: 'a started at 40', min_score: 40 },
+          { name: 'b picked 85', min_score: 85 },
+          { name: 'c new', min_score: 30 }
+        ]);
+      });
+    } finally {
+      await drop();
+    }
+  });
+
   it('keeps every smallest budget and every priced find as the dollars they were in', async () => {
     const { migrationUrl, drop } = await emptyDatabase();
     const { logger } = captureLogs('migrate');
