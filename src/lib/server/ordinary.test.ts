@@ -550,6 +550,21 @@ describe('what goes before sales tasks in stealth mode', () => {
     expect(await listed(own)).toEqual(['answered', 'lead', 'left']);
   });
 
+  it('gives an answered post that is a find too no link while that find is locked', async () => {
+    const own = await newCommunity(0);
+    const [locked, elsewhere] = [await addFind(own), await addFind(await newCommunity(0))];
+    const hashOf = async (id: string) => (await db.select({ urlHash: finds.urlHash }).from(finds).where(eq(finds.id, id)))[0]!;
+    const posts = [await addPost(db, own, 'lead', await hashOf(locked)), await addPost(db, own, 'theirs', await hashOf(elsewhere)), await addPost(db, own, 'plain')];
+    for (const postId of posts) await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId }, comment);
+    const links = async () => Object.fromEntries((await postsOf(db, quiet(), own.workspaceId, own.communityId)).answered.map(({ title, url }) => [title, url]));
+    const all = Object.fromEntries(['lead', 'theirs', 'plain'].map(name => [name, `https://www.reddit.com/r/pools/comments/${name}`]));
+    expect(await links()).toEqual(all);
+    await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
+    expect(await links()).toEqual({ ...all, lead: null });
+    await db.update(communities).set({ ratio: posts.length }).where(eq(communities.id, own.communityId));
+    expect(await links()).toEqual(all);
+  });
+
   it('is for the client whose sales tasks were in the community last', async () => {
     const own = await newCommunity(0);
     const other = await joinAt(db, own.workspaceId, 'https://x.com/ana/status/1');

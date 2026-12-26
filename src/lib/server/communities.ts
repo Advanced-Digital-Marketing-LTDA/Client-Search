@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { OrdinaryFirst } from '../tasks.js';
 import { communityKey, communityOf } from '../search/communities.js';
+import type { Target } from './actions.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
 import { actions, communities, communityPosts, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
@@ -149,10 +150,13 @@ export async function guarded<F extends { id: string; url: string }>(db: Queryab
   return shown;
 }
 
-/** Holds the community a workspace's find is in, so sales replies there follow each other and each uses up its own ordinary interactions. */
-export async function holdCommunityOf(tx: Queryable, { workspaceId, findId }: { workspaceId: string; findId: string }): Promise<void> {
-  const ofFind = tx.select({ id: workspaceFinds.communityId }).from(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
-  await tx.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, ofFind))).for('update');
+/** Holds the community a workspace's find or ordinary post is in, so sales replies there follow each other, each uses up its own ordinary interactions, and none of those is undone meanwhile. */
+export async function holdCommunityOf(tx: Queryable, target: Target): Promise<void> {
+  const { workspaceId } = target;
+  const its = 'findId' in target
+    ? tx.select({ id: workspaceFinds.communityId }).from(workspaceFinds).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, target.findId)))
+    : tx.select({ id: communityPosts.communityId }).from(communityPosts).where(and(eq(communityPosts.workspaceId, workspaceId), eq(communityPosts.id, target.postId)));
+  await tx.select({ id: communities.id }).from(communities).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, its))).for('update');
 }
 
 /** Each of these communities once. */

@@ -94,7 +94,7 @@
     <ul class="stack">
       {#each data.answered as post (post.id)}
         <li class="actions">
-          <span>{ACTION_NAMES[post.type]} on <a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>{post.client ? ` for ${post.client}` : ''}, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
+          <span>{ACTION_NAMES[post.type]} on {#if post.url !== null}<a href={post.url} target="_blank" rel="noopener noreferrer nofollow">{nameOf(post)}</a>{:else}{nameOf(post)} (a locked find){/if}{post.client ? ` for ${post.client}` : ''}, {ago(post.doneAt, data.now)}{#if post.ownUrl}&nbsp;· <a href={post.ownUrl} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open yours on {nameOf(post)}">Open yours</a>{/if}</span>
           {#if post.final}
             <span class="muted">In a final report</span>
           {:else}

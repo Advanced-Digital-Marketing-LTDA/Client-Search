@@ -19,7 +19,7 @@ export const load: PageServerLoad = async event => {
   const { id, name, tasksPerDay, hour, timeZone, nextAt, notify } = client;
   const { wait, reachable, standingOf } = await standingsOf(event, workspace);
   const days = await daysOf(db, log, id);
-  // One its user hid, or marked won or lost, needs no reply any more.
+  // One its user hid, or marked won or lost, needs no reply any more, so nothing goes first for it. Its link stays locked all the same, or marking a find lost would open it.
   const open = days.flatMap(({ tasks }) => tasks.filter(({ status }) => status === 'new' || status === 'opened').map(task => task.id));
   const locks = await locksOf(db, log, workspace.id, open);
   const shown = [];

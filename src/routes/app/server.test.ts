@@ -7,7 +7,7 @@ import { createUser, findUserByEmail, type User } from '#lib/server/auth/users.j
 import { saveBusiness } from '#lib/server/business.js';
 import { actions, clientDays, clients, clientTasks, communities, creditEntries, findRatings, finds, findScores, memberships, replyIdeas, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import type { Minimum } from '#lib/search/budgets.js';
-import { actionForm, LINK_LIMIT, markDone } from '#lib/server/actions.js';
+import { actionForm, LINK_LIMIT, markDone, undoDone } from '#lib/server/actions.js';
 import type { Queryable } from '#lib/server/db/client.js';
 import { single } from '#lib/server/db/rows.js';
 import { FINDS_PAGE, findForm, MOST_WON, NOTES_LIMIT, type FindStatus } from '#lib/server/finds.js';
@@ -686,6 +686,21 @@ describe('a find’s reply idea', () => {
     const outcome = await whileHeld(db(), { first: replying, waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id: second, form: { type: 'comment', client: '', link: '' } }) });
     expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions in r/pools. You have done 0.'));
     expect(await db().$count(actions, eq(actions.workspaceId, workspaceId))).toBe(2);
+  });
+
+  it('stays locked for a find marked done while an ordinary interaction it needs is undone', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    const communityId = await joinAt(db(), workspaceId);
+    const id = await addFind(user);
+    await db().update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.workspaceId, workspaceId));
+    await db().update(communities).set({ ratio: 1 }).where(eq(communities.id, communityId));
+    await setStealth({ db: db(), logger: quiet(), now: new Date() }, workspaceId, true);
+    const postId = await addPost(db(), { workspaceId, communityId }, 'one');
+    await markDone({ db: db(), logger: quiet(), now: new Date() }, { workspaceId, postId }, { type: 'comment', clientId: null, ownUrl: null });
+    const outcome = await whileHeld(db(), { first: tx => undoDone(tx, quiet(), { workspaceId, postId }), waiter: 'clientsearch-web', table: communities, later: () => ask(findActions.done, user, { id, form: { type: 'comment', client: '', link: '' } }) });
+    expect(outcome).toEqual(refused(409, 'This find is locked until you have done 1 ordinary interactions in r/pools. You have done 0.'));
+    expect(await db().$count(actions, eq(actions.workspaceId, workspaceId))).toBe(0);
   });
 
   it('takes no credits on the user’s own Claude key', async () => {

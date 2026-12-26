@@ -11,7 +11,7 @@ import { ASSISTANT_TIMEOUT_MS, claudeOf, inTime, type AssistantContext } from '.
 import { holdCredits, lockCredits, POSTS_HOLD, releaseHeld } from './billing/credits.js';
 import type { Books } from './billing/desk.js';
 import { businessOf, type Business } from './business.js';
-import { placesIn, type Place } from './communities.js';
+import { locksOf, placesIn, type Place } from './communities.js';
 import type { Queryable } from './db/client.js';
 import { enqueueJob } from './jobs/queue.js';
 import { actions, clients, clientTasks, communities, communityPosts, creditEntries, finds, workspaceFinds, workspaces } from './db/schema.js';
@@ -330,17 +330,21 @@ export async function clientIn(db: Queryable, logger: Logger, workspaceId: strin
   return last?.clientId ?? null;
 }
 
-/** A community's ordinary posts: those to answer, the newest first, how many there are, and those answered, the last first. */
+/** A community's ordinary posts: those to answer, the newest first, how many there are, and those answered, the last first. An answered one that is a locked find too goes without its link. */
 export async function postsOf(db: Queryable, logger: Logger, workspaceId: string, communityId: string) {
   const toAnswer = await postsToAnswer(db, workspaceId, communityId, POSTS_SHOWN);
-  const answered = await db
-    .select({ ...shownPost, doneAt: actions.doneAt, type: actions.type, ownUrl: actions.ownUrl, client: clients.name, final: inReport })
+  const done = await db
+    .select({ ...shownPost, findId: workspaceFinds.findId, doneAt: actions.doneAt, type: actions.type, ownUrl: actions.ownUrl, client: clients.name, final: inReport })
     .from(communityPosts)
     .innerJoin(actions, ofAction)
     .leftJoin(clients, eq(clients.id, actions.clientId))
+    .leftJoin(finds, eq(finds.urlHash, communityPosts.urlHash))
+    .leftJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, communityPosts.workspaceId), eq(workspaceFinds.findId, finds.id)))
     .where(ownPosts(workspaceId, communityId))
     .orderBy(desc(actions.doneAt), asc(communityPosts.id))
     .limit(POSTS_SHOWN);
+  const locks = await locksOf(db, logger, workspaceId, done.flatMap(({ findId }) => findId ?? []));
+  const answered = done.map(({ findId, url, ...post }) => ({ ...post, url: findId !== null && locks.has(findId) ? null : url }));
   logger.debug({ workspaceId, communityId, toAnswer: toAnswer.length, answered: answered.length }, 'Ordinary posts read');
   return { toAnswer: toAnswer.map(({ waiting: _waiting, ...post }) => post), waiting: toAnswer[0]?.waiting ?? 0, answered };
 }

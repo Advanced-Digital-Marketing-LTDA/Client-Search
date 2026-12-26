@@ -267,8 +267,9 @@ describe('the tasks of a client in stealth mode', () => {
     await setStealth({ db: db(), logger: captureLogs().logger, now: START }, workspaceId, true);
     const locked = await page();
     expect(locked.first).toMatchObject([{ id: pools, name: 'r/pools', ratio: 2, ordinary: 0, posts: [{ title: 'green' }] }]);
-    // A lost one asks for nothing first, but its link stays locked: no status opens it.
-    expect(Object.fromEntries(single(locked.days).tasks.map(({ title, url, place }) => [title, url === null ? place?.name : 'open']))).toMatchObject({ 'Pool 95': 'r/pools', 'Pool 94': 'r/pools', 'Pool 93': 'open', 'Pool 92': 'X' });
+    // A lost one asks for nothing first, but its link stays locked on purpose: no status opens it.
+    const shown = single(locked.days).tasks.map(({ title, url, place }) => ({ title, open: url !== null, place: place?.name ?? null }));
+    expect(shown.slice(0, 4)).toEqual([{ title: 'Pool 95', open: false, place: 'r/pools' }, { title: 'Pool 94', open: false, place: 'r/pools' }, { title: 'Pool 93', open: true, place: null }, { title: 'Pool 92', open: false, place: 'X' }]);
   });
 });
 
