@@ -30,6 +30,8 @@ const PHONE = new RegExp(
     `(?<known>${DATE}|${DOTTED_PRICE})`,
     String.raw`\+\d(?:[\s().-]{0,3}\d){7,14}`,
     String.raw`\d{2}(?:[\s.-]\d{2}){4}`,
+    // A Brazilian mobile number with its first 9 set apart, such as (19) 9 9876-5432.
+    String.raw`\(?\d{2}\)?\s?9\s\d{4}[\s.-]?\d{4}`,
     String.raw`\(?\d{2,5}\)?[\s.-]{0,2}\d{3,5}[\s.-]\d{4}`,
     String.raw`0\d{3,4}[\s.-]\d{5,6}`,
     String.raw`\d{2,5}(?:[\s.-]\d{2,5}){2,4}`,
@@ -53,6 +55,28 @@ function isPhone(match: string, before: string): boolean {
   if (['', ...groups.map(group => group.length)].join(' ').endsWith(' 3 3 4')) return true;
   return !groups.every(group => Number(group) % 50 === 0 && !group.startsWith('0')) && !groups.every(group => YEAR.test(group));
 }
+
+/** The fewest and most digits of a phone number written with its area code, and with its country's or without. */
+const WITH_AREA_CODE = { fewest: 10, most: 13 };
+
+/** A Brazilian tax number, which has as many digits as a phone number: set out as one, or after its name. */
+const TAX_NUMBER = /^\d{3}\.\d{3}\.\d{3}-\d{2}$/;
+const TAX_NUMBER_BEFORE = /\bCPF\W*$/i;
+
+/** The first phone number a text shows with its area code, as it is written there, or null. */
+export function phoneIn(text: string): string | null {
+  for (const match of text.matchAll(PHONE)) {
+    const digits = match[0].replace(/\D/g, '').length;
+    const isWhole = digits >= WITH_AREA_CODE.fewest && digits <= WITH_AREA_CODE.most;
+    const before = text.slice(0, match.index);
+    const isOther = match.groups?.known !== undefined || TAX_NUMBER.test(match[0]) || TAX_NUMBER_BEFORE.test(before);
+    if (!isOther && isWhole && isPhone(match[0], before)) return match[0];
+  }
+  return null;
+}
+
+/** The first email address a text shows, or null. */
+export const emailIn = (text: string): string | null => text.match(EMAIL)?.[0].split('/')[0] ?? null;
 
 const CUES = "[Mm]y name is|[Nn]ame'?s|[Pp]osted by|[Ww]ritten by|[Aa]sk for|[Rr]egards|[Ss]incerely|[Cc]heers|[Mm]eu nome é|[Mm]e chamo|[Aa]tenciosamente|Mr|Mrs|Ms|Dr";
 const NAME = String.raw`\p{Lu}[\p{L}'’-]+`;
