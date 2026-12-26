@@ -93,7 +93,8 @@ export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
       youcom: at('/youcom/v1/search'),
       brave: at('/brave/res/v1/web/search'),
       tavily: at('/tavily/search'),
-      exa: at('/exa/search')
+      exa: at('/exa/search'),
+      googlemaps: origin
     },
     answer: (path, answer) => queued.set(path, [...(queued.get(path) ?? []), answer]),
     respond: (path, respond) => responders.set(path, respond),

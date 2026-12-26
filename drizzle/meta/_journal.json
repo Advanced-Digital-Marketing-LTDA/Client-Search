@@ -362,8 +362,22 @@
     {
       "idx": 51,
       "version": "7",
-      "when": 1798318943422,
-      "tag": "0051_search_rotation",
+      "when": 1798320405750,
+      "tag": "0051_map_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798324565126,
+      "tag": "0052_crowded_map_searches",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798326708628,
+      "tag": "0053_search_rotation",
       "breakpoints": true
     }
   ]

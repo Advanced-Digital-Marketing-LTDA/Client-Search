@@ -5,7 +5,7 @@ import { billingAccounts, checkouts, creditEntries, topUps } from '../db/schema.
 import { eachAlone } from '../jobs/each-alone.js';
 import { isLifetime } from '../providers/keys.js';
 import { accountOf, type BillingAccount } from './accounts.js';
-import { creditBalance, grantPack, lockCredits, SOURCES } from './credits.js';
+import { countsForTopUp, grantPack, lockCredits, SOURCES, topUpBalance } from './credits.js';
 import type { Books, Desk } from './desk.js';
 import { priceOf, PRODUCTS, type PackId } from './products.js';
 import { chargeCard, endCharge, findCharge, paidInVain, savedCard, type Charged, type TopUpCharge } from './top-up-charges.js';
@@ -75,7 +75,7 @@ async function packNeeded({ db, logger, now }: Books, workspaceId: string): Prom
     return null;
   };
   if (!account?.topUpSince || (await isLifetime(db, logger, workspaceId))) return no('automatic top-up is off');
-  if ((await creditBalance(db, workspaceId)) >= account.topUpBelow!) return no('it has credits enough');
+  if ((await topUpBalance(db, workspaceId)) >= account.topUpBelow!) return no('it has credits enough');
   if ((await db.$count(topUps, paidThisMonth(workspaceId, now))) >= account.topUpMost!) return no('it bought its most this month');
   return account.topUpPack!;
 }
@@ -200,7 +200,7 @@ export async function settleTopUp(desk: Desk, topUp: TopUp): Promise<void> {
 export async function topUpCredits(desk: Desk, signal: AbortSignal): Promise<void> {
   const { db, logger } = desk;
   const open = await db.select().from(topUps).where(isNull(topUps.closedAt));
-  const balance = db.select({ total: sql`coalesce(sum(${creditEntries.amount}), 0)` }).from(creditEntries).where(eq(creditEntries.workspaceId, billingAccounts.workspaceId));
+  const balance = db.select({ total: sql`coalesce(sum(${creditEntries.amount}), 0)` }).from(creditEntries).where(and(eq(creditEntries.workspaceId, billingAccounts.workspaceId), countsForTopUp));
   const low = await db.select({ workspaceId: billingAccounts.workspaceId }).from(billingAccounts).where(and(isNotNull(billingAccounts.topUpSince), lt(sql`(${balance})`, billingAccounts.topUpBelow)));
   const started = new Set(open.map(({ workspaceId }) => workspaceId));
   const due = [...open.map(topUp => ({ workspaceId: topUp.workspaceId, topUp })), ...low.filter(({ workspaceId }) => !started.has(workspaceId)).map(({ workspaceId }) => ({ workspaceId, topUp: null }))];

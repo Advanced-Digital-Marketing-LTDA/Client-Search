@@ -12,7 +12,7 @@ const INVISIBLE = /\p{Cf}/gu;
 const PROFILE_HOSTS = 'instagram|facebook|fb|linkedin|tiktok|threads|twitter|x|github|reddit|telegram|t|wa|discord|linktr|calendly';
 const LINK = new RegExp(String.raw`\b(?:https?:\/\/|www\.)\S+|\b(?:${PROFILE_HOSTS})\.(?:com|net|me|gg|ee)\/\S+`, 'gi');
 /** Taken out before links, or the host of an address such as joe@www.com would go as one and leave the name before it. */
-const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,5}(?:\/\S*)?/gu;
+export const EMAIL = /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,5}(?:\/\S*)?/gu;
 /** A word in brackets, as in "ana (at) studio [dot] com". */
 const bracketed = (word: string) => String.raw`\s?[([{]\s?${word}\s?[)\]}]\s?`;
 const SPELLED_EMAIL = new RegExp(String.raw`[\w.%+-]{1,64}(?:${bracketed('at')}[\w-]{1,63}(?:(?:\.|${bracketed('dot')}|\sdot\s)[\w-]{2,63}){1,4}|\sat\s[\w-]{1,63}(?:\sdot\s[\w-]{2,63}){1,4})`, 'gi');
@@ -25,11 +25,13 @@ const THOUSANDS = String.raw`\d{1,3}(?:\.\d{3})+`;
 /** A price, or a range of them, with dots between its thousands, such as R$ 2.500-10.000. */
 const DOTTED_PRICE = String.raw`(?:(?<=${CURRENCY}\s?)PRICE|PRICE(?=\s?${CURRENCY}))`.replaceAll('PRICE', () => String.raw`${THOUSANDS}(?:\s?[-–]\s?${THOUSANDS})?(?![.-]?\d)`);
 /** Digits set out like a phone number. A date or a price is matched first, as `known`, so a number right after it is still read whole. */
-const PHONE = new RegExp(
+export const PHONE = new RegExp(
   [
     `(?<known>${DATE}|${DOTTED_PRICE})`,
     String.raw`\+\d(?:[\s().-]{0,3}\d){7,14}`,
     String.raw`\d{2}(?:[\s.-]\d{2}){4}`,
+    // A Brazilian mobile number with its first 9 set apart, such as (19) 9 9876-5432.
+    String.raw`\(?\d{2}\)?\s?9\s\d{4}[\s.-]?\d{4}`,
     String.raw`\(?\d{2,5}\)?[\s.-]{0,2}\d{3,5}[\s.-]\d{4}`,
     String.raw`0\d{3,4}[\s.-]\d{5,6}`,
     String.raw`\d{2,5}(?:[\s.-]\d{2,5}){2,4}`,
@@ -45,7 +47,7 @@ const CURRENCY_BEFORE = new RegExp(String.raw`${CURRENCY}\s?$`);
 const YEAR = /^(?:19|20)\d{2}$/;
 
 /** Whether digits that are set out like a phone number are one, rather than prices or years. */
-function isPhone(match: string, before: string): boolean {
+export function isPhone(match: string, before: string): boolean {
   if (match.startsWith('+')) return true;
   const groups = match.match(/\d+/g)!;
   if (groups.length === 1) return !CURRENCY_BEFORE.test(before) && (match.length >= 10 || Number(match) % 1000 !== 0);

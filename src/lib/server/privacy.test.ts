@@ -19,6 +19,7 @@ import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
+import { newLead, newMapSearch } from './testing/businesses.js';
 import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
@@ -66,7 +67,7 @@ describe('workspaceName', () => {
   });
 });
 
-/** Gives a workspace a plan, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first. */
+/** Gives a workspace a plan with its credits, a purchase and an automatic top-up, and `elsewhere` its own, and returns those of the first but the credits. */
 async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: string; elsewhere: string; granted: Date; now: Date }) {
   const billing = { customerId: `cus_${randomUUID()}`, subscriptionId: `sub_${randomUUID()}`, subscriptionStatus: 'active', renewsAt: now, endsAt: null, topUpPack: 'credits_5000', topUpBelow: 50, topUpMost: 2, topUpSince: now, createdAt: granted } as const;
   const bought = { product: 'credits_1500', sessionId: `cs_${randomUUID()}`, startedAt: granted, outcome: 'paid', closedAt: now } as const;
@@ -74,6 +75,10 @@ async function billed({ workspaceId, elsewhere, granted, now }: { workspaceId: s
   await db.insert(billingAccounts).values([{ workspaceId, ...billing }, { workspaceId: elsewhere, customerId: `cus_${randomUUID()}` }]);
   await db.insert(checkouts).values([{ workspaceId, ...bought }, { workspaceId: elsewhere, product: 'monthly', startedAt: granted }]);
   await db.insert(topUps).values([{ workspaceId, ...toppedUp }, { workspaceId: elsewhere, pack: 'credits_1500', startedAt: granted, outcome: 'failed', closedAt: now }]);
+  await db.insert(creditEntries).values([
+    { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
+    { workspaceId, amount: -1, reason: 'search run', createdAt: now }
+  ]);
   return { billing, bought, toppedUp };
 }
 
@@ -110,6 +115,21 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
   await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
   await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED, searchLanguage: 'es' }).where(eq(workspaces.id, workspaceId));
+}
+
+/** Gives both workspaces a map search and a business it found, and returns what the first one's copy says of its own. */
+async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; elsewhere: string; now: Date }) {
+  const run = { area: 'Austin, TX, USA', calls: 1, taken: 40, added: 1, outcome: 'done', ranAt: now } as const;
+  const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
+  const search = await newMapSearch(db, workspaceId, { ...run, createdAt: now });
+  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: search.id, status: 'contacted', createdAt: now });
+  const { id: theirs } = await newMapSearch(db, elsewhere);
+  await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
+  // What another workspace searched for stays out of the copy, even beside a business of this one.
+  const foundAt = new Date(now.getTime() + 1_000);
+  await newLead(db, workspaceId, { ...about, websiteKind: 'page' }, { searchId: theirs, createdAt: foundAt });
+  const asked = { kind: 'plumbers', place: 'Austin, TX' };
+  return { mapSearches: [{ ...asked, most: 100, ...run, createdAt: now }], businesses: [{ ...about, status: 'contacted', ...asked, foundAt: now }, { ...about, status: 'new', kind: null, place: null, foundAt }] };
 }
 
 /** The models the workspace's owner picked. */
@@ -156,6 +176,7 @@ describe('accountExport', () => {
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
     const elsewhere = await scoredElsewhere([find.id, unscored.id], score, now);
     await answeredIn({ workspaceId, elsewhere, used, now });
+    const maps = await mapped({ workspaceId, elsewhere, now });
     const { emailed, telegrammed } = await told({ workspaceId, elsewhere, findId: find.id, used, now });
     await db.insert(telegramChats).values([{ userId: user.id, chatId: 77, createdAt: now, failedAt: used }, { userId: (await newOwner(db)).userId, chatId: 78 }]);
     const { subscription } = newPushBrowser('https://fcm.googleapis.com');
@@ -164,10 +185,6 @@ describe('accountExport', () => {
     await saveBusiness(db, captureLogs().logger, workspaceId, business, now);
     await saveBusiness(db, captureLogs().logger, elsewhere, { ...business, industry: 'Theirs' }, now);
     const granted = new Date(now.getTime() - 60_000);
-    await db.insert(creditEntries).values([
-      { workspaceId, amount: 2000, reason: 'monthly plan', expiresAt: now, chargedBefore: 0, createdAt: granted },
-      { workspaceId, amount: -1, reason: 'search run', createdAt: now }
-    ]);
     const { billing, bought, toppedUp } = await billed({ workspaceId, elsewhere, granted, now });
     const usage = await counted({ workspaceId, searchId: saved!.id, elsewhere });
     const other = await newUser();
@@ -209,6 +226,7 @@ describe('accountExport', () => {
           billing,
           checkouts: [bought],
           automaticTopUps: [toppedUp],
+          ...maps,
           ...usage
         }
       ],

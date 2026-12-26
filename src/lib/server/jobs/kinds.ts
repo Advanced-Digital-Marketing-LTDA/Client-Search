@@ -13,6 +13,8 @@ import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
+import { dropLostMapRuns, MAP_JOB } from '../map/searches.js';
+import { runMapSearch } from '../map/sweep.js';
 import type { DeploymentMode } from '../providers/registry.js';
 import { makeReports } from '../reports.js';
 import { sweepRetention } from '../retention.js';
@@ -24,9 +26,10 @@ const DAY_SECONDS = 86_400;
 /** The job that queues the search runs that are due. */
 export const DISPATCH_JOB = 'search-dispatch';
 
-/** The job that gives back the credits of reply ideas and searches for ordinary posts whose server stopped meanwhile. */
+/** The jobs that give back the credits of reply ideas, searches for ordinary posts and map searches whose server stopped meanwhile. */
 const LOST_REPLIES_JOB = 'lost-replies';
 const LOST_POSTS_JOB = 'lost-post-searches';
+const LOST_MAPS_JOB = 'lost-map-searches';
 
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
@@ -87,6 +90,8 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [LOST_POSTS_JOB]: async (_payload, { logger, now }) => {
       await dropLostRefreshes(db, logger, now);
     },
+    [LOST_MAPS_JOB]: (_payload, { logger, now, signal }) => dropLostMapRuns({ db, logger, now }, signal),
+    [MAP_JOB]: (payload, { logger, signal }) => runMapSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.googlemaps, signal, clock: () => new Date() }, payload),
     [TASK_POSTS_JOB]: (payload, { logger, signal }) => findTaskPosts({ db, logger, keys: runner.keys, claude: runner.claude, search: runner.endpoints, timeoutMs: ASSISTANT_TIMEOUT_MS, signal, clock: () => new Date() }, payload),
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
     [ALERTS_JOB]: async (_payload, { logger, now }) => {
@@ -109,6 +114,7 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: REPORTS_JOB, kind: REPORTS_JOB, payload: {}, everySeconds: 600 },
   { key: LOST_REPLIES_JOB, kind: LOST_REPLIES_JOB, payload: {}, everySeconds: 300 },
   { key: LOST_POSTS_JOB, kind: LOST_POSTS_JOB, payload: {}, everySeconds: 300 },
+  { key: LOST_MAPS_JOB, kind: LOST_MAPS_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
   { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },
   { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 },

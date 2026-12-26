@@ -17,9 +17,12 @@
   <p>ClientSearch asks search services for public posts, jobs and gigs where someone wants to hire, and shows you each one with a link. It never visits, logs in to or posts on the sites it reports on. You open the link and reply from your own account on that site.</p>
   <p>Finds come from what the search services return. We do not check what the linked pages say, and a find is not a promise of work.</p>
 
+  <p>Map search lists businesses from Google Maps for you to offer your services to. It shows what Google Maps says about each, and we do not check it.</p>
+
   <h2>3. How you may use it</h2>
   <ul>
     <li>Follow the rules of each site where you reply.</li>
+    <li>Follow the law on marketing messages and calls where the person or business you contact is.</li>
     <li>Do not send spam, harass anyone you find, or contact a person who has asked you not to.</li>
     <li>Do not try to break into ClientSearch, overload it, or get around its limits.</li>
     <li>Do not resell or share access to your account.</li>
@@ -30,7 +33,7 @@
   <p>What you put into ClientSearch stays yours. We use it only to run the service for you, as the Privacy Policy describes. You can download a copy of it or delete your account at any time in <a href="/settings/privacy">Privacy settings</a>.</p>
 
   <h2>5. Plans and credits</h2>
-  <p>On the hosted service, reply ideas, searches and looking for posts to answer on our own provider accounts use credits. The monthly plan costs {dollars(PLAN_CENTS)} a month and gives you {planCredits} credits for each month you pay for. You pay for a credit pack once.</p>
+  <p>On the hosted service, reply ideas, searches, map searches and looking for posts to answer on our own provider accounts use credits. The monthly plan costs {dollars(PLAN_CENTS)} a month and gives you {planCredits} credits for each month you pay for. You pay for a credit pack once.</p>
   <p>You can turn on automatic top-up in <a href="/settings/billing">Plan and credits</a>. You then let us charge the card you saved at Stripe for the pack you picked each time your credits fall below the number you set, and at most as many times a calendar month as you set. It costs what that pack costs when you buy it yourself. It stops when you turn it off, when your card is refused, when we refund a payment for credits, when you buy a lifetime plan and when you delete your account.</p>
   <p>Each month starts at {planCredits} plan credits: the ones you did not use the month before expire. Credits from a pack never expire. Your plan credits are used before them.</p>
   <p>While your workspace has no credits, its searches on paid search services wait. Without a paid plan too, all of its searches wait.</p>

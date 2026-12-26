@@ -1,5 +1,5 @@
 {
-  "id": "1f72286a-6e9e-49c7-b5a1-b2dc88718abf",
+  "id": "1ac56c1d-6263-4e8a-a830-0d419e41eee1",
   "prevId": "71db6c08-b0a4-48a6-add6-1c6ad1f33a78",
   "version": "7",
   "dialect": "postgresql",
@@ -446,6 +446,141 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.businesses": {
+      "name": "businesses",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "source": {
+          "name": "source",
+          "type": "business_source",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_id": {
+          "name": "source_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "address": {
+          "name": "address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "website": {
+          "name": "website",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "website_kind": {
+          "name": "website_kind",
+          "type": "website_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviews": {
+          "name": "reviews",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "closed": {
+          "name": "closed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "fetched_at": {
+          "name": "fetched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "businesses_fetched_at_idx": {
+          "name": "businesses_fetched_at_idx",
+          "columns": [
+            {
+              "expression": "fetched_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "businesses_source_id_unique": {
+          "name": "businesses_source_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "source",
+            "source_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "businesses_reviews": {
+          "name": "businesses_reviews",
+          "value": "\"businesses\".\"reviews\" >= 0"
+        },
+        "businesses_website": {
+          "name": "businesses_website",
+          "value": "(\"businesses\".\"website\" is null) = (\"businesses\".\"website_kind\" = 'none')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.checkouts": {
@@ -2099,6 +2234,184 @@
       },
       "isRLSEnabled": false
     },
+    "public.map_searches": {
+      "name": "map_searches",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "business_source",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "place": {
+          "name": "place",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "most": {
+          "name": "most",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "progressed_at": {
+          "name": "progressed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hold_id": {
+          "name": "hold_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "area": {
+          "name": "area",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "calls": {
+          "name": "calls",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "taken": {
+          "name": "taken",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "added": {
+          "name": "added",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "map_outcome",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ran_at": {
+          "name": "ran_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "map_searches_workspace_id_idx": {
+          "name": "map_searches_workspace_id_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "map_searches_progressed_at_idx": {
+          "name": "map_searches_progressed_at_idx",
+          "columns": [
+            {
+              "expression": "progressed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "map_searches_workspace_id_workspaces_id_fk": {
+          "name": "map_searches_workspace_id_workspaces_id_fk",
+          "tableFrom": "map_searches",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "map_searches_running": {
+          "name": "map_searches_running",
+          "value": "(\"map_searches\".\"run_id\" is null) = (\"map_searches\".\"progressed_at\" is null) and (\"map_searches\".\"run_id\" is not null or \"map_searches\".\"hold_id\" is null)"
+        },
+        "map_searches_ran": {
+          "name": "map_searches_ran",
+          "value": "(\"map_searches\".\"outcome\" is null) = (\"map_searches\".\"ran_at\" is null)"
+        },
+        "map_searches_most": {
+          "name": "map_searches_most",
+          "value": "\"map_searches\".\"most\" between 1 and 1000"
+        },
+        "map_searches_not_negative": {
+          "name": "map_searches_not_negative",
+          "value": "\"map_searches\".\"calls\" >= 0 and \"map_searches\".\"taken\" >= 0 and \"map_searches\".\"added\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.memberships": {
       "name": "memberships",
       "schema": "",
@@ -3451,12 +3764,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "rotates": {
-          "name": "rotates",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
         "exclusions": {
           "name": "exclusions",
           "type": "text[]",
@@ -4771,6 +5078,131 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.workspace_businesses": {
+      "name": "workspace_businesses",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "search_id": {
+          "name": "search_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "lead_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'new'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "workspace_businesses_business_id_idx": {
+          "name": "workspace_businesses_business_id_idx",
+          "columns": [
+            {
+              "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "workspace_businesses_search_id_idx": {
+          "name": "workspace_businesses_search_id_idx",
+          "columns": [
+            {
+              "expression": "search_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "workspace_businesses_workspace_id_workspaces_id_fk": {
+          "name": "workspace_businesses_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_businesses",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "workspace_businesses_business_id_businesses_id_fk": {
+          "name": "workspace_businesses_business_id_businesses_id_fk",
+          "tableFrom": "workspace_businesses",
+          "tableTo": "businesses",
+          "columnsFrom": [
+            "business_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "workspace_businesses_search_id_map_searches_id_fk": {
+          "name": "workspace_businesses_search_id_map_searches_id_fk",
+          "tableFrom": "workspace_businesses",
+          "tableTo": "map_searches",
+          "columnsFrom": [
+            "search_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "workspace_businesses_workspace_id_business_id_pk": {
+          "name": "workspace_businesses_workspace_id_business_id_pk",
+          "columns": [
+            "workspace_id",
+            "business_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.workspace_finds": {
       "name": "workspace_finds",
       "schema": "",
@@ -5088,6 +5520,14 @@
         "telegram"
       ]
     },
+    "public.business_source": {
+      "name": "business_source",
+      "schema": "public",
+      "values": [
+        "google",
+        "instagram"
+      ]
+    },
     "public.challenge_purpose": {
       "name": "challenge_purpose",
       "schema": "public",
@@ -5191,6 +5631,15 @@
         "failed"
       ]
     },
+    "public.lead_status": {
+      "name": "lead_status",
+      "schema": "public",
+      "values": [
+        "new",
+        "contacted",
+        "hidden"
+      ]
+    },
     "public.look_back": {
       "name": "look_back",
       "schema": "public",
@@ -5201,6 +5650,19 @@
         "3d",
         "7d",
         "30d"
+      ]
+    },
+    "public.map_outcome": {
+      "name": "map_outcome",
+      "schema": "public",
+      "values": [
+        "done",
+        "more",
+        "too-large",
+        "no-place",
+        "key-refused",
+        "failed",
+        "lost"
       ]
     },
     "public.membership_role": {
@@ -5233,6 +5695,7 @@
         "brave",
         "tavily",
         "exa",
+        "googlemaps",
         "anthropic",
         "telegram"
       ]
@@ -5276,6 +5739,15 @@
       "values": [
         "second_factor",
         "signed_in"
+      ]
+    },
+    "public.website_kind": {
+      "name": "website_kind",
+      "schema": "public",
+      "values": [
+        "none",
+        "page",
+        "own"
       ]
     }
   },

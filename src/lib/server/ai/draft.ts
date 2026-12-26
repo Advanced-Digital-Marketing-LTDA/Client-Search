@@ -15,9 +15,10 @@ import { forClaude } from './strip.js';
 /** The fewest buyer phrases a draft holds. */
 const FEWEST_DRAFTED = 10;
 
-const unique = (list: readonly string[]) => new Set(list.map(normalPhrase)).size === list.length;
+/** Whether no phrase of a list is there twice. */
+export const unique = (list: readonly string[]) => new Set(list.map(normalPhrase)).size === list.length;
 /** `[name]` and its like stand for what was taken out of the offer, so a phrase that holds one finds nothing. */
-const unmarked = (text: string) => !/[[\]]/.test(text);
+export const unmarked = (text: string) => !/[[\]]/.test(text);
 
 /** What a draft must be to be used. The prompt asks for at least 5 exclusions, but one with fewer still serves. */
 const draft = z.object({

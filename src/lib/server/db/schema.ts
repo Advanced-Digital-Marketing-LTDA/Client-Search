@@ -3,11 +3,12 @@ import { PROVIDER_IDS, type DeploymentMode, type ProviderId } from '../providers
 import { FIND_TYPES } from '../ai/find-types.js';
 import type { ClaudeModels } from '../ai/models.js';
 import type { RatedExample } from '../ai/score.js';
-import type { SearchProviderId } from '../search/adapter.js';
+import type { UsedProvider } from '../search/adapter.js';
 import { CURRENCIES, type Minimum } from '../../search/budgets.js';
 import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
+import { BUSINESS_SOURCES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS } from '../../map.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
@@ -1089,7 +1090,7 @@ export const usageDays = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     day: date('day', { mode: 'string' }).notNull(),
-    provider: text('provider').$type<SearchProviderId>().notNull(),
+    provider: text('provider').$type<UsedProvider>().notNull(),
     calls: integer('calls').notNull(),
     postsFetched: integer('posts_fetched').notNull(),
     credits: integer('credits').notNull()
@@ -1130,4 +1131,96 @@ export const streamCursors = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull()
   },
   table => [check('stream_cursors_cursor_not_negative', sql`${table.cursor} >= 0`)]
+);
+
+export const businessSource = pgEnum('business_source', BUSINESS_SOURCES);
+export const websiteKind = pgEnum('website_kind', WEBSITE_KINDS);
+export const leadStatus = pgEnum('lead_status', LEAD_STATUSES);
+export const mapOutcome = pgEnum('map_outcome', MAP_OUTCOMES);
+
+/** A workspace's search for businesses of a kind in a place. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
+export const mapSearches = pgTable(
+  'map_searches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    source: businessSource('source').notNull(),
+    /** The kind of business and the place, in the user's words. */
+    kind: text('kind').notNull(),
+    place: text('place').notNull(),
+    /** How many businesses one run may get at most. */
+    most: integer('most').notNull(),
+    createdAt: createdAt(),
+    runId: uuid('run_id'),
+    progressedAt: timestamp('progressed_at', { withTimezone: true }),
+    /** The credits set aside for the run; null when it takes none. */
+    holdId: uuid('hold_id'),
+    /** The place as the source names it. */
+    area: text('area'),
+    /** Of the run that goes on, or else of the last: how many paid calls got businesses, how many credits it took and how many businesses the workspace did not have. */
+    calls: integer('calls').notNull().default(0),
+    taken: integer('taken').notNull().default(0),
+    added: integer('added').notNull().default(0),
+    /** How the last run ended, and when; null before the first has. */
+    outcome: mapOutcome('outcome'),
+    ranAt: timestamp('ran_at', { withTimezone: true })
+  },
+  table => [
+    index('map_searches_workspace_id_idx').on(table.workspaceId),
+    index('map_searches_progressed_at_idx').on(table.progressedAt),
+    check('map_searches_running', sql`(${table.runId} is null) = (${table.progressedAt} is null) and (${table.runId} is not null or ${table.holdId} is null)`),
+    check('map_searches_ran', sql`(${table.outcome} is null) = (${table.ranAt} is null)`),
+    check('map_searches_most', sql`${table.most} between 1 and ${sql.raw(String(Math.max(...MOST_BUSINESSES)))}`),
+    check('map_searches_not_negative', sql`${table.calls} >= 0 and ${table.taken} >= 0 and ${table.added} >= 0`)
+  ]
+);
+
+/** A business as its source last gave it, kept once for every workspace that has it. */
+export const businesses = pgTable(
+  'businesses',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    source: businessSource('source').notNull(),
+    /** Its id there: Google's place ID, or its Instagram username. */
+    sourceId: text('source_id').notNull(),
+    name: text('name').notNull(),
+    /** What it does, as the source names it, such as Plumber. */
+    category: text('category'),
+    address: text('address'),
+    phone: text('phone'),
+    website: text('website'),
+    websiteKind: websiteKind('website_kind').notNull(),
+    rating: doublePrecision('rating'),
+    reviews: integer('reviews').notNull(),
+    /** Whether the source says it closed, for now or for good. */
+    closed: boolean('closed').notNull(),
+    createdAt: createdAt(),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    unique('businesses_source_id_unique').on(table.source, table.sourceId),
+    index('businesses_fetched_at_idx').on(table.fetchedAt),
+    check('businesses_reviews', sql`${table.reviews} >= 0`),
+    check('businesses_website', sql`(${table.website} is null) = (${table.websiteKind} = 'none')`)
+  ]
+);
+
+/** The businesses a workspace has, with the map search that brought each first and where it stands with it. */
+export const workspaceBusinesses = pgTable(
+  'workspace_businesses',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    businessId: uuid('business_id')
+      .notNull()
+      .references(() => businesses.id, { onDelete: 'cascade' }),
+    /** Null once that search is deleted. */
+    searchId: uuid('search_id').references(() => mapSearches.id, { onDelete: 'set null' }),
+    status: leadStatus('status').notNull().default('new'),
+    createdAt: createdAt()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.businessId] }), index('workspace_businesses_business_id_idx').on(table.businessId), index('workspace_businesses_search_id_idx').on(table.searchId)]
 );
