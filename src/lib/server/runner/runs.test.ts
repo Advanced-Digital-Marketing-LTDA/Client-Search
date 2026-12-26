@@ -162,13 +162,13 @@ describe('saveSearch', () => {
     expect((await db.select({ phrases: searches.phrases }).from(searches).where(eq(searches.id, id)))[0]).toEqual({ phrases });
   });
 
-  it('shows finds scored 40 or more unless the search says another lowest score, from 0 to 100', async () => {
+  it('shows finds scored 30 or more unless the search says another lowest score, from 0 to 100', async () => {
     const workspaceId = await newWorkspace();
     const saved = async (overrides: Partial<NewSearch>) => {
       const id = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(overrides), nextNow());
       return (await db.select({ minScore: searches.minScore }).from(searches).where(eq(searches.id, id)))[0]!.minScore;
     };
-    expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([40, 0, 100]);
+    expect([await saved({}), await saved({ minScore: 0 }), await saved({ minScore: 100 })]).toEqual([30, 0, 100]);
     const unfit: NewSearch['minBudgets'][] = [[{ amount: 0, currency: 'USD', unit: 'design' }], [{ amount: 50, currency: 'USD', unit: 'Design' }], [{ amount: 50, currency: 'USD', unit: '' }], [{ amount: 50, currency: 'USD', unit: 'design' }, { amount: 60, currency: 'BRL', unit: 'design' }]];
     for (const minBudgets of unfit) await expect(saved({ minBudgets })).rejects.toThrow(/minBudgets/);
     for (const minScore of [-1, 101, 70.5]) await expect(saved({ minScore })).rejects.toThrow(/minScore/);

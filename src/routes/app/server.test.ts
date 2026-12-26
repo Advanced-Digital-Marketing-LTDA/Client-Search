@@ -160,10 +160,10 @@ describe('the list of finds', () => {
     const user = await newUser();
     const [strict, loose] = [await addSearch(user, 'Strict', 80), await addSearch(user, 'Loose', 0)];
     const under = await addFind(user, { searchId: strict, score: 79 });
-    const orphan = await addFind(user, { score: 39, status: 'opened' });
+    const orphan = await addFind(user, { score: 29, status: 'opened' });
     expect((await listOf(user)).inbox).toMatchObject({ finds: [], lower: 2 });
     expect((await listOf(user, 'page=2')).inbox).toMatchObject({ finds: [], lower: 0 });
-    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 40 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'won' })];
+    const kept = [await addFind(user, { searchId: strict, score: 80 }), await addFind(user, { searchId: loose, score: 0 }), await addFind(user, { score: 30 }), await addFind(user, { score: 1, savedAt: new Date() }), await addFind(user, { score: 1, status: 'won' })];
     expect(new Set(await idsOf(user))).toEqual(new Set(kept));
     // Hiding is an action too, so the list of hidden finds holds each of them, whatever it scored.
     const hidden = await addFind(user, { score: 1, status: 'hidden' });
