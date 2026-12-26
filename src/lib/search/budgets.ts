@@ -16,8 +16,10 @@ export interface Minimum {
 /** The most a minimum may be in its currency, the longest unit in characters, and how many minimums a search may have. */
 export const MINIMUM_LIMITS = { amount: 20_000_000, unit: 40, minimums: 10 } as const;
 
-/** A sign, an amount, a euro sign after it, what stands between them and the unit, and the unit. */
-const WRITTEN = /^(us\$|r\$|\$|€)? ?([\d.,]+)( ?€)?(?: ?\/ ?| (?:per|an?|each|every|por|cada) )(.+)$/;
+/** A price, what stands between it and the unit, and the unit. */
+const WRITTEN = /^(.+?)(?: ?\/ ?| (?:per|an?|each|every|por|cada) )(.+)$/;
+/** A price's sign, its amount, and a euro sign after it. */
+const PRICE = /^(us\$|r\$|\$|€)? ?([\d.,]+)( ?€)?$/;
 /** An amount with a comma after every thousand or with none, and cents after a point. */
 const POINT_CENTS = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 /** The same the other way round, as Brazil and much of Europe write it. */
@@ -37,12 +39,13 @@ function currencyOf(before: string | undefined, after: string | undefined): Curr
 function amountOf(text: string, currency: Currency): number {
   if (POINT_CENTS.test(text)) return Number(text.replaceAll(',', ''));
   if (currency !== 'USD' && COMMA_CENTS.test(text)) return Number(text.replaceAll('.', '').replace(',', '.'));
-  return NaN;
+  return Number.NaN;
 }
 
 /** The minimum a line such as "$50 per design", "R$1.500 por mês" or "50 € / hour" gives, or null when it gives none. */
 export function minimumIn(line: string): Minimum | null {
-  const [, before, text = '', after, unit = ''] = WRITTEN.exec(normalPhrase(line)) ?? [];
+  const [, price = '', unit = ''] = WRITTEN.exec(normalPhrase(line)) ?? [];
+  const [, before, text = '', after] = PRICE.exec(price) ?? [];
   const currency = currencyOf(before, after);
   if (currency === null || !isUnit(unit)) return null;
   const amount = amountOf(text, currency);

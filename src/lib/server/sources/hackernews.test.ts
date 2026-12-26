@@ -116,7 +116,7 @@ describe('searchHackerNews', () => {
     answer([comment('901', ago(HOUR_MS), 'Preciso de pool builder', {})]);
     const outcome = await searchHackerNews(contextOf(), query({ language, text: 'pool builder' }));
     expect(outcome).toMatchObject({ finds: [{ url: 'https://news.ycombinator.com/item?id=901' }], failures: [] });
-    expect(sent(before)).toHaveLength(1);
+    expect(sent(before)).toEqual([{ query: 'pool builder', tags: '(story,comment)', numericFilters: `created_at_i>=${seconds(ago(6 * HOUR_MS))},created_at_i<=${seconds(now)}`, hitsPerPage: '1000' }]);
   });
 
   it('keeps a find once when the search and the thread both bring it', async () => {

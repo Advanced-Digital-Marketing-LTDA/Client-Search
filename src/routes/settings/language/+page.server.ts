@@ -12,7 +12,7 @@ const workspaceOf = (event: Pick<RequestEvent, 'locals'>) => ownedWorkspaceOf(we
 
 export const load: PageServerLoad = async event => {
   const workspace = await workspaceOf(event);
-  return { owner: workspace !== null, language: workspace && workspace.searchLanguage, languages: LANGUAGE_OPTIONS };
+  return { owner: workspace !== null, language: workspace === null ? null : workspace.searchLanguage, languages: LANGUAGE_OPTIONS };
 };
 
 export const actions: Actions = {
