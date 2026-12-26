@@ -8,7 +8,7 @@
 </script>
 
 {#if report.platforms.length > 0}
-  <h2>Communities</h2>
+  <h2>Subreddits and platforms</h2>
   <ul>
     {#each report.platforms as platform (platform.key)}<li>{platformText(platform)}</li>{/each}
   </ul>

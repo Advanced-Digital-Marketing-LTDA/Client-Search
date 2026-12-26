@@ -122,7 +122,7 @@ describe('the communities of a workspace', () => {
     const gone = { failure: { status: 404, data: { errors: { form: 'That community is not there any more.' }, values: {} } } };
     expect(await save(user, '3', 'quora.com')).toEqual(gone);
     expect(await save(other.user, '3')).toEqual(gone);
-    for (const none of ['example.com', 'reddit.com', 'reddit.com/r/', 'reddit.com/r/u_ana', 'linkedin.com/groups/1', '']) expect(await save(user, '3', none)).toMatchObject({ failure: { status: 400, data: { errors: { platform: 'Pick a community from the list.' } } } });
+    for (const none of ['example.com', 'reddit.com', 'reddit.com/r/', 'reddit.com/r/u_ana', 'reddit.com/r/U_ana', 'reddit.com/r/Pools', 'linkedin.com/groups/1', '']) expect(await save(user, '3', none)).toMatchObject({ failure: { status: 400, data: { errors: { platform: 'Pick a community from the list.' } } } });
     for (const url of ['https://www.reddit.com/r/tiles/comments/2', 'https://other.example/@ana/1']) await addFind({ workspaceId, url, site: 'mastodon' });
     expect(await ratios()).toEqual({ 'r/pools': 12, 'r/spas': 9, 'r/tiles': 9, Mastodon: 7, X: 5 });
     expect(await db().select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key)).toEqual([['mastodon.example', 7], ['other.example', 7], ['reddit.com/r/pools', 12], ['reddit.com/r/spas', 9], ['reddit.com/r/tiles', 9], ['x.com', 5]].map(([key, ratio]) => ({ key, ratio })));

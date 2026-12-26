@@ -29,5 +29,5 @@ export function ordinaryLines(first: readonly OrdinaryFirst[]): string[] {
   const interactions = `${sum.toLocaleString('en')} ordinary ${sum === 1 ? 'interaction' : 'interactions'}`;
   if (first.length === 0) return [];
   if (first.length === 1) return [`Stealth mode: do ${interactions} ${whereText(first[0]!)} before your next sales reply there.`];
-  return [`Stealth mode: do ${interactions} across ${first.length} communities first. That opens one sales reply in each.`];
+  return [`Stealth mode: do ${interactions} across ${first.length} places first. That opens one sales reply in each.`];
 }

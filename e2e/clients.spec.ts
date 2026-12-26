@@ -163,6 +163,6 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
   await expect(reports).toContainText('1 sales action and 1 ordinary interaction so far');
   await reports.getByRole('link').click();
   await expect(page.getByText('r/pools: 1 ordinary interaction, 1 sales action. Goal: 1 to 1')).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Communities', '1 sales action', '1 ordinary interaction']);
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Subreddits and platforms', '1 sales action', '1 ordinary interaction']);
   await expect(page.getByRole('link', { name: 'Pool wanted in Austin', exact: true })).toHaveAttribute('href', 'https://www.reddit.com/r/pools/comments/0/');
 });

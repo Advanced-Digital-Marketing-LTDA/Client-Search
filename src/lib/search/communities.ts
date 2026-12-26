@@ -62,8 +62,13 @@ export function platformOf(key: string): Platform {
   return name === undefined ? MASTODON : { key: domain, name };
 }
 
-/** Whether a text is the key of a platform. */
-export const isPlatform = (key: string): boolean => key === MASTODON.key || (key !== COUNTS_ALONE && SITE_PLATFORMS.has(key)) || (key.startsWith(`${COUNTS_ALONE}/r/`) && GROUP_NAME.test(key.slice(`${COUNTS_ALONE}/r/`.length)));
+/** Whether a text is the key of a platform. A subreddit's name is in lower case there. */
+export function isPlatform(key: string): boolean {
+  if (key === MASTODON.key) return true;
+  const start = `${COUNTS_ALONE}/r/`;
+  if (!key.startsWith(start)) return key !== COUNTS_ALONE && SITE_PLATFORMS.has(key);
+  return key === key.toLowerCase() && GROUP_NAME.test(key.slice(start.length));
+}
 
 /** A group's name as the grouped sites write it. A subreddit called u_ and a name is one user's own page. */
 const GROUP_NAME = /^(?!u_)[\w.-]{1,100}$/;
@@ -86,7 +91,9 @@ export function communityKey({ url: link, site }: { url: string; site: string })
   }
   const whole = WHOLE.find(({ domains }) => domains.some(domain => isOn(url, domain)));
   if (whole) return JOBS.test(url.pathname) ? null : whole.domains[0];
-  return site === 'mastodon' ? url.hostname : null;
+  // Such as a Reddit user's page a post on Mastodon links to.
+  const grouped = GROUPED.some(({ domain }) => isOn(url, domain));
+  return site === 'mastodon' && !grouped ? url.hostname : null;
 }
 
 /** Whether a link is in the community a key names. A Mastodon server's key is its host, which no other community's is. */

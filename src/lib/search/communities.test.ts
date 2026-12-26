@@ -32,6 +32,9 @@ describe('communityKey', () => {
     ['https://mastodon.example/@ana/1', 'web', null],
     ['https://www.reddit.com/user/ana/comments/1', 'reddit', null],
     ['https://www.reddit.com/r/', 'reddit', null],
+    // Known sites are no Mastodon servers, also when a post was found on one.
+    ['https://reddit.com/user/ana', 'mastodon', null],
+    ['https://www.facebook.com/ana', 'mastodon', null],
     // A user's own page, and what no group is called.
     ['https://www.reddit.com/r/u_ana/comments/1', 'reddit', null],
     ['https://www.reddit.com/r/U_Ana/comments/1', 'reddit', null],
