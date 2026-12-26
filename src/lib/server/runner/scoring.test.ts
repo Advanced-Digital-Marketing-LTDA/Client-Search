@@ -35,7 +35,7 @@ const newSearch = async (workspaceId: string) =>
   (await db.insert(searches).values({ workspaceId, name: 'Pools', offer: 'Custom pools in Austin', phrases: ['need a pool builder'], exclusions: [], routes: [], lookBack: '24h', frequency: '1h', pausedAt: NOW }).returning({ id: searches.id }))[0]!.id;
 const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | null = 'Custom pools in Austin'): Promise<Recipient> => {
   const { id: workspaceId } = await newWorkspace(db);
-  return { workspaceId, searchId: await newSearch(workspaceId), asks: { sells: 'service', offer, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
+  return { workspaceId, searchId: await newSearch(workspaceId), asks: { language: 'en', sells: 'service', offer, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: ['need a pool builder'], examples: null }, charged: false, claudeKey: `claude-${workspaceId}`, ownClaudeKey: false, scoredBy: STANDARD_MODELS.reading, ...overrides };
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
@@ -60,7 +60,7 @@ const scoredFind = (post: FoundPost, scores: ScoredFind['scores']): ScoredFind =
   return { ...kept, urlHash: findLink(post.url).urlHash, scores };
 };
 /** `PLAIN_SCORE` as it is kept. */
-const KEPT_SCORE: Score = { ...PLAIN_SCORE, budgetAmount: null, budgetUnit: null };
+const KEPT_SCORE: Score = { ...PLAIN_SCORE, budgetAmount: null, budgetUnit: null, budgetCurrency: null };
 const give = (recipient: Recipient, post: FoundPost, score: Score = KEPT_SCORE) => deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient, score }])], NOW);
 const findIdOf = async (post: FoundPost) => (await db.select({ id: finds.id }).from(finds).where(eq(finds.url, post.url)))[0]!.id;
 
@@ -230,7 +230,7 @@ describe('deliver', () => {
     const [first, second] = [await newRecipient(), await newRecipient()];
     const [post, expired] = [newPost({ published: { at: NOW, precision: 'time' } }), newPost()];
     await db.insert(expiredFinds).values({ urlHash: findLink(expired.url).urlHash, expiredAt: NOW });
-    const mine: Score = { type: 'gig', intent: 71, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: null, budgetUnit: null };
+    const mine: Score = { type: 'gig', intent: 71, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: null, budgetUnit: null, budgetCurrency: null };
     expect(await deliver(db, captureLogs().logger, [scoredFind(post, [{ recipient: first, score: mine }, { recipient: second, score: KEPT_SCORE }]), scoredFind(expired, [{ recipient: first, score: mine }])], NOW)).toEqual({ stored: 1, given: 2, expired: 1 });
     expect(await give(first, post, { ...mine, intent: 1 })).toEqual({ stored: 1, given: 0, expired: 0 });
     const findId = await findIdOf(post);
@@ -264,7 +264,7 @@ describe('rateFind', () => {
 
   it('has them scored by the marks of its previews too, after the later ones and up to the limit', async () => {
     const previewed: RatedExample[] = Array.from({ length: EXAMPLES_LIMIT }, (_, n) => ({ title: null, summary: `Previewed ${n}`, relevant: n % 2 === 0 }));
-    const recipient = await newRecipient({ asks: { sells: 'service', offer: null, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: [], examples: previewed } });
+    const recipient = await newRecipient({ asks: { language: 'en', sells: 'service', offer: null, audience: null, painPoints: null, charges: 'job', minBudgets: null, phrases: [], examples: previewed } });
     const examplesSent = async () => {
       await run([newPost()], [recipient]).done;
       return claudeRequest(claude.received().at(-1)!).context.examples;

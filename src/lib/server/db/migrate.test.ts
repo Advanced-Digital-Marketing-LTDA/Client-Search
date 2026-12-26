@@ -51,7 +51,8 @@ describe('runMigrations', () => {
 
   it.each([
     { does: 'sell a service', column: 'sells', before: 41, value: 'service' },
-    { does: 'charge by the job', column: 'charges', before: 43, value: 'job' }
+    { does: 'charge by the job', column: 'charges', before: 43, value: 'job' },
+    { does: 'look for posts in English', column: 'language', before: 46, value: 'en' }
   ])('has every search saved before the choice $does, and refuses one that does not say', async ({ column, before, value }) => {
     const { migrationUrl, drop } = await emptyDatabase();
     const { logger } = captureLogs('migrate');
@@ -65,6 +66,37 @@ describe('runMigrations', () => {
       await withClient(migrationUrl, logger, async client => {
         expect((await client.query(`select ${column} from searches`)).rows).toEqual([{ [column]: value }]);
         await expect(client.query(`update searches set ${column} = null`)).rejects.toMatchObject({ code: '23502', column });
+      });
+    } finally {
+      await drop();
+    }
+  });
+
+  it('keeps every smallest budget and every priced find as the dollars they were in', async () => {
+    const { migrationUrl, drop } = await emptyDatabase();
+    const { logger } = captureLogs('migrate');
+    const [workspace, priced, unpriced] = ['5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a11', '5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a12', '5f0f7a4e-6f0b-4a53-9d0e-0c6a3f3c1a13'];
+    try {
+      await runMigrations(migrationUrl, logger, copyWith(journal.entries.filter(({ idx }) => idx < 46), {}));
+      await withClient(migrationUrl, logger, async client => {
+        await client.query('insert into workspaces (id, name) values ($1, $2)', [workspace, 'Pools']);
+        const saved: [string, string | null][] = [['two', '[{"amount": 900, "unit": "project"}, {"amount": 49.5, "unit": "design"}]'], ['none', '[]'], ['old', null]];
+        for (const [name, budgets] of saved) await client.query("insert into searches (workspace_id, name, phrases, exclusions, routes, look_back, frequency, min_budgets) values ($1, $2, '{need a pool}', '{}', '[]', '24h', '1h', $3)", [workspace, name, budgets]);
+        for (const [id, amount, unit] of [[priced, 30, 'design'], [unpriced, null, null]]) {
+          await client.query("insert into finds (id, url, url_hash, site) values ($1, $2, $3, 'reddit')", [id, `https://www.reddit.com/${id}`, String(id).replaceAll('-', '').repeat(2)]);
+          await client.query('insert into workspace_finds (workspace_id, find_id) values ($1, $2)', [workspace, id]);
+          await client.query("insert into find_scores (workspace_id, find_id, type, intent, summary, budget_amount, budget_unit, scored_at) values ($1, $2, 'gig', 80, 'Wants logos.', $3, $4, now())", [workspace, id, amount, unit]);
+        }
+      });
+      await runMigrations(migrationUrl, logger, 'drizzle');
+      await withClient(migrationUrl, logger, async client => {
+        expect((await client.query('select name, min_budgets from searches order by name')).rows).toEqual([
+          { name: 'none', min_budgets: [] },
+          { name: 'old', min_budgets: null },
+          { name: 'two', min_budgets: [{ amount: 900, unit: 'project', currency: 'USD' }, { amount: 49.5, unit: 'design', currency: 'USD' }] }
+        ]);
+        expect((await client.query('select budget_amount, budget_currency from find_scores order by find_id')).rows).toEqual([{ budget_amount: 30, budget_currency: 'USD' }, { budget_amount: null, budget_currency: null }]);
+        await expect(client.query('update find_scores set budget_currency = null')).rejects.toMatchObject({ code: '23514', constraint: 'find_scores_priced_in' });
       });
     } finally {
       await drop();

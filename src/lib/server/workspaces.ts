@@ -1,6 +1,8 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
+import { z } from 'zod';
+import { LANGUAGES, type Language } from '../search/languages.js';
 import { signedIn } from './auth/requests.js';
 import type { Queryable } from './db/client.js';
 import { memberships, workspaces } from './db/schema.js';
@@ -16,6 +18,8 @@ export interface OwnedWorkspace {
   previewed: boolean;
   /** Whether stealth mode is on. */
   stealth: boolean;
+  /** The language its new searches start with. */
+  searchLanguage: Language;
 }
 
 /**
@@ -24,7 +28,7 @@ export interface OwnedWorkspace {
  */
 export async function ownedWorkspaceOf(db: Queryable, logger: Logger, userId: string): Promise<OwnedWorkspace | null> {
   const rows = await db
-    .select({ id: workspaces.id, name: workspaces.name, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince })
+    .select({ id: workspaces.id, name: workspaces.name, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince, searchLanguage: workspaces.searchLanguage })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(and(eq(memberships.userId, userId), eq(memberships.role, 'owner')));
@@ -34,7 +38,20 @@ export async function ownedWorkspaceOf(db: Queryable, logger: Logger, userId: st
   }
   const [row] = rows;
   logger.debug({ userId, workspaceId: row?.id ?? null }, 'Owned workspace read');
-  return row ? { id: row.id, name: row.name, lifetime: row.lifetimeAt !== null, previewed: row.previewedAt !== null, stealth: row.stealthSince !== null } : null;
+  return row ? { id: row.id, name: row.name, lifetime: row.lifetimeAt !== null, previewed: row.previewedAt !== null, stealth: row.stealthSince !== null, searchLanguage: row.searchLanguage } : null;
+}
+
+/** A language as a form holds it. */
+export const languageField = z.enum(LANGUAGES, 'Pick a language from the list.');
+
+/** Sets the language a workspace's new searches start with. Those it saved keep theirs. Throws, after logging, when there is no such workspace. */
+export async function setSearchLanguage(db: Queryable, logger: Logger, workspaceId: string, language: Language): Promise<void> {
+  const updated = await db.update(workspaces).set({ searchLanguage: language }).where(eq(workspaces.id, workspaceId)).returning({ id: workspaces.id });
+  if (updated.length === 0) {
+    logger.error({ workspaceId }, 'Search language not saved: no such workspace');
+    throw new Error(`Search language not saved: workspace ${workspaceId} does not exist`);
+  }
+  logger.debug({ workspaceId, language }, 'Search language saved');
 }
 
 /** Whether a user belongs to a workspace, their own or another's. */

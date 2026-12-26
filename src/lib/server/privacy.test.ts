@@ -109,7 +109,7 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   const answered = single(await db.insert(communityPosts).values({ ...ordinary, workspaceId, communityId: pools }).returning({ id: communityPosts.id }));
   await db.insert(communityPosts).values({ ...ordinary, title: 'Theirs', workspaceId: elsewhere, communityId: theirs });
   await db.insert(actions).values({ workspaceId, postId: answered.id, type: 'comment', doneAt: used, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' });
-  await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED }).where(eq(workspaces.id, workspaceId));
+  await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED, searchLanguage: 'es' }).where(eq(workspaces.id, workspaceId));
 }
 
 /** The models the workspace's owner picked. */
@@ -142,7 +142,7 @@ describe('accountExport', () => {
     await db.insert(recoveryCodes).values([{ userId: user.id, codeHash: `${user.id}-a`.padEnd(64, '0') }, { userId: user.id, codeHash: `${user.id}-b`.padEnd(64, '0'), usedAt: now }]);
     await db.insert(accessLogs).values({ userId: user.id, ip: '203.0.113.9', method: 'GET', route: '/app', createdAt: now });
     await db.insert(providerKeys).values({ workspaceId, provider: 'brave', sealed: Buffer.from('sealed-key-bytes'), savedAt: now });
-    const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'monthly', minBudgets: [{ amount: 100, unit: 'month' }], phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }] }, now);
+    const searchId = await saveSearch(db, captureLogs().logger, { mode: 'hosted', appKeys: { perplexity: { apiKey: 'pplx-app' }, anthropic: { apiKey: 'claude-app' } }, sealKey: Buffer.alloc(32) }, workspaceId, { name: 'Pools', language: 'es', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'monthly', minBudgets: [{ amount: 100, currency: 'EUR', unit: 'month' }], phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }] }, now);
     // Paused, so the runner's tests, which dispatch every search due by their own dates, leave it alone.
     const emails = { emailFrequency: '7d', emailHour: 9, emailWeekday: 1, emailTimeZone: 'UTC', emailSince: now, emailPausedAt: now, notifySince: now } as const;
     await db.update(searches).set({ pausedAt: now, ...emails, emailNextAt: now }).where(eq(searches.id, searchId));
@@ -150,7 +150,7 @@ describe('accountExport', () => {
     const unscored = await newFind(db);
     await db.insert(workspaceFinds).values({ workspaceId, findId: unscored.id, status: 'hidden', statusBeforeHidden: 'contacted' });
     await db.update(finds).set({ firstSeenAt: new Date(find.firstSeenAt.getTime() + 1_000) }).where(eq(finds.id, unscored.id));
-    const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: 50_000, budgetUnit: 'project', scoredAt: now } as const;
+    const score = { type: 'request', intent: 85, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', budgetAmount: 50_000, budgetUnit: 'project', budgetCurrency: 'EUR', scoredAt: now } as const;
     await db.insert(findScores).values({ workspaceId, findId: find.id, ...score });
     await db.insert(replyIdeas).values({ workspaceId, findId: find.id, text: 'Ask about permits.', startedAt: now, writtenAt: now });
     expect(await rateFind(db, captureLogs().logger, workspaceId, { searchId, findId: find.id, relevant: true }, now)).toBe(true);
@@ -193,10 +193,10 @@ describe('accountExport', () => {
           createdAt: workspace!.createdAt,
           lifetimeAt: null,
           previewedAt: null,
-          stealthSince: used, claudeModels: PICKED,
+          stealthSince: used, claudeModels: PICKED, searchLanguage: 'es',
           business: { ...business, updatedAt: now },
           providerKeys: [{ provider: 'brave', savedAt: now }],
-          searches: [{ name: 'Pools', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'monthly', minBudgets: [{ amount: 100, unit: 'month' }], phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 40, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
+          searches: [{ name: 'Pools', language: 'es', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['no builder calls back'], charges: 'monthly', minBudgets: [{ amount: 100, currency: 'EUR', unit: 'month' }], phrases: ['need a pool builder'], exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit'] }], lookBack: '24h', frequency: '1h', minScore: 40, examples: [{ title: 'Pool wanted', summary: 'Wants a pool.', relevant: true }], createdAt: saved!.createdAt, pausedAt: now, ...emails, client: null }],
           clients: [], clientDays: [], clientReports: [],
           communities: [{ community: 'reddit.com/r/pools', ordinaryBeforeEachReply: 12, topic: 'pool care', postsLookedForAt: used, createdAt: now }, { community: 'x.com', ordinaryBeforeEachReply: 5, topic: null, postsLookedForAt: null, createdAt: now }],
           ordinaryPosts: [{ community: 'reddit.com/r/pools', url: 'https://www.reddit.com/r/pools/comments/9', title: 'Green water', summary: 'Asks why the water is green.', publishedAt: used, foundAt: now, dismissedAt: null, doneAt: used, doneAs: 'comment', doneFor: null, ownUrl: 'https://www.reddit.com/r/pools/comments/9/mine' }],

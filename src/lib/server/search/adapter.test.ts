@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { credential, domainsOf, envelope, operatorQuery, parseItems, postJson, publishedField, publishedOf, webUrl, type ProviderCall } from './adapter.js';
 
 const window = { kind: 'recency', value: 'day' } as const;
-const call = (filters: ProviderCall['filters'], exclusions: string[] = []): ProviderCall => ({ text: 'need a pool builder', exclusions, filters, window });
+const call = (filters: ProviderCall['filters'], exclusions: string[] = []): ProviderCall => ({ text: 'need a pool builder', language: null, exclusions, filters, window });
 
 describe('operatorQuery', () => {
   it('adds one site, or several joined with OR, and never the phrases to leave out, which a reply on a buyer’s page may hold', () => {

@@ -4,7 +4,8 @@ import { FIND_TYPES } from '../ai/find-types.js';
 import type { ClaudeModels } from '../ai/models.js';
 import type { RatedExample } from '../ai/score.js';
 import type { SearchProviderId } from '../search/adapter.js';
-import type { Minimum } from '../../search/budgets.js';
+import { CURRENCIES, type Minimum } from '../../search/budgets.js';
+import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
@@ -16,6 +17,9 @@ import { bigint, boolean, check, customType, date, doublePrecision, foreignKey, 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+
+export const searchLanguage = pgEnum('search_language', LANGUAGES);
+export const currency = pgEnum('currency', CURRENCIES);
 
 /** The account that owns all data. Every row a user can see belongs to one workspace. */
 export const workspaces = pgTable('workspaces', {
@@ -29,7 +33,9 @@ export const workspaces = pgTable('workspaces', {
   /** When its owner turned stealth mode on, which holds sales replies in a community back until they took part in it; null while it is off. */
   stealthSince: timestamp('stealth_since', { withTimezone: true }),
   /** The Claude models its owner picked for its own key; null until they pick. */
-  claudeModels: jsonb('claude_models').$type<ClaudeModels>()
+  claudeModels: jsonb('claude_models').$type<ClaudeModels>(),
+  /** The language its new searches start with. */
+  searchLanguage: searchLanguage('search_language').notNull().default(DEFAULT_LANGUAGE)
 });
 
 /** The most ordinary interactions a user can ask of themselves before each sales reply in a community. */
@@ -163,16 +169,18 @@ export const findScores = pgTable(
     summary: text('summary').notNull(),
     location: text('location'),
     budget: text('budget'),
-    /** The budget in dollars for one of `budgetUnit`, which is one of the units its search had a smallest budget for; both null when it is in none of them. */
+    /** The budget for one of `budgetUnit`, which is one of the units its search had a smallest budget for, in that budget's currency; all null when it is in none of them. */
     budgetAmount: doublePrecision('budget_amount'),
     budgetUnit: text('budget_unit'),
+    budgetCurrency: currency('budget_currency'),
     scoredAt: timestamp('scored_at', { withTimezone: true }).notNull()
   },
   table => [
     primaryKey({ columns: [table.workspaceId, table.findId] }),
     foreignKey({ name: 'find_scores_workspace_find_fk', columns: [table.workspaceId, table.findId], foreignColumns: [workspaceFinds.workspaceId, workspaceFinds.findId] }).onDelete('cascade'),
     check('find_scores_intent_in_range', sql`${table.intent} between 0 and 100`),
-    check('find_scores_priced', sql`(${table.budgetAmount} is null) = (${table.budgetUnit} is null)`)
+    check('find_scores_priced', sql`(${table.budgetAmount} is null) = (${table.budgetUnit} is null)`),
+    check('find_scores_priced_in', sql`(${table.budgetUnit} is null) = (${table.budgetCurrency} is null)`)
   ]
 );
 
@@ -725,6 +733,8 @@ export const searches = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
+    /** The language of the posts it looks for. */
+    language: searchLanguage('language').notNull().default(DEFAULT_LANGUAGE),
     /** Whether it sells a service or a product, which decides how its phrases are drafted and its finds scored and replied to. */
     sells: offerKind('sells').notNull().default(DEFAULT_OFFER_KIND),
     /** What the search is for, in the user's words: what they sell and where. Null for a search saved before searches had one. */
@@ -848,6 +858,7 @@ export const queries = pgTable(
     workspaceId: uuid('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
     provider: text('provider').$type<QueryProvider>().notNull(),
     text: text('text').notNull(),
+    language: searchLanguage('language').notNull().default(DEFAULT_LANGUAGE),
     exclusions: text('exclusions').array().notNull(),
     sites: text('sites').array().$type<SiteId[]>().notNull(),
     frequency: searchFrequency('frequency').notNull(),

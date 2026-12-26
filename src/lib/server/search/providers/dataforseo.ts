@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { credential, envelope, operatorQuery, parseItems, postJson, ProviderRefusal, publishedField, webUrl, type SearchAdapter } from '../adapter.js';
-import { GOOGLE_WINDOW, tbsOf } from './google.js';
+import { DEFAULT_LANGUAGE, type Language } from '../../../search/languages.js';
+import { GOOGLE_LANGUAGE, GOOGLE_WINDOW, tbsOf } from './google.js';
 
 const OK = 20000;
-/** Google results for the United States in English: DataForSEO needs a location and a language on every task. */
-const UNITED_STATES = 2840;
+/** Where Google is asked from for each language: the United States, Spain and Brazil. DataForSEO needs a location and a language on every task. */
+const LOCATION: Record<Language, number> = { en: 2840, es: 2724, pt: 2076 };
 
 const status = { status_code: z.number(), status_message: z.string() };
 const answered = z.object(status);
@@ -22,8 +23,10 @@ export const dataforseo: SearchAdapter = {
   window: GOOGLE_WINDOW,
   request(call, credentials, endpoints) {
     const basic = Buffer.from(`${credential(credentials, 'login')}:${credential(credentials, 'password')}`).toString('base64');
+    // A search for posts in any language still has to name one.
+    const language = call.language ?? DEFAULT_LANGUAGE;
     return postJson(endpoints.dataforseo, { authorization: `Basic ${basic}` }, [
-      { keyword: operatorQuery(call, true), location_code: UNITED_STATES, language_code: 'en', depth: 10, search_param: `&tbs=${tbsOf(call.window)}` }
+      { keyword: operatorQuery(call, true), location_code: LOCATION[language], language_code: GOOGLE_LANGUAGE[language], depth: 10, search_param: `&tbs=${tbsOf(call.window)}` }
     ]);
   },
   async parse(body) {

@@ -15,8 +15,9 @@ afterAll(() => standIn.close());
 
 const good = { type: 'request', intent: 85, summary: 'Wants a pool built.', location: 'Austin, Texas', budget: '$50,000' };
 /** What is returned for a post whose budget is in none of the search's units. */
-const unpriced = { budgetAmount: null, budgetUnit: null };
+const unpriced = { budgetAmount: null, budgetUnit: null, budgetCurrency: null };
 const brief: ScoringBrief = {
+  language: 'en',
   sells: 'service',
   offer: 'I’m John Smith (john@pools.com). Custom pools in Austin',
   audience: 'Homeowners, ask dave@pools.com',
@@ -72,6 +73,11 @@ describe('scorePost', () => {
     expect(standIn.received().slice(-1).map(call => claudeRequest(call).system)).toEqual([expect.stringMatching(/they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points[^.]*even when they ask for nothing[^.]*would not be the one to pay[^.]*unless they sell[^]*by what they mean, not by their words[^]*only the site, app or place differs[^.]*give 50 to 69[^.]*take nothing off for it/)]);
   });
 
+  it.each([['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese']] as const)('has a post that is not in the language of a search in %s scored low, whatever it asks for', async (language, name) => {
+    await scored(good, 1, { ...brief, language });
+    expect(claudeRequest(standIn.received().at(-1)!).system).toMatch(new RegExp(`Above all of that, give under 10 to a post that is not written in ${name}`));
+  });
+
   it('scores for a search saved without an audience or pain points', async () => {
     await scored(good, 1, { ...brief, audience: null, painPoints: null });
     expect(standIn.received().slice(-1).map(call => claudeRequest(call).context)).toMatchObject([{ audience: null, painPoints: null }]);
@@ -86,17 +92,17 @@ describe('scorePost', () => {
     expect([await scoreFor('service'), await scoreFor('product')]).toEqual([lowered, intent]);
   });
 
-  const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design' }, { amount: 700, unit: 'month' }] };
+  const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design', currency: 'BRL' }, { amount: 700, unit: 'month', currency: 'EUR' }] } satisfies ScoringBrief;
 
-  it('asks which of the search’s units a budget is in, without telling the minimums, and keeps the amount', async () => {
+  it('asks which of the search’s units a budget is in and for its currency, without telling the minimums, and keeps the amount', async () => {
     const answer = { ...good, budget: '$120 for 4 designs', priced: { unit: 1, amount: 30 } };
-    expect(await scored(answer, 1, priced)).toEqual({ ...good, budget: '$120 for 4 designs', budgetAmount: 30, budgetUnit: 'design' });
+    expect(await scored(answer, 1, priced)).toEqual({ ...good, budget: '$120 for 4 designs', budgetAmount: 30, budgetUnit: 'design', budgetCurrency: 'BRL' });
     const asked = claudeRequest(standIn.received().at(-1)!);
-    expect(asked.context.units).toEqual([{ number: 1, unit: 'design' }, { number: 2, unit: 'month' }]);
+    expect(asked.context.units).toEqual([{ number: 1, unit: 'design', currency: 'Brazilian reais' }, { number: 2, unit: 'month', currency: 'euros' }]);
     expect(JSON.stringify(asked.context)).not.toContain('700');
     expect(asked.system).toMatch(/- priced: the budget in one of the units/);
     expect(asked.output_config.format.schema.required).toContain('priced');
-    expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month' });
+    expect(await scored({ ...answer, priced: { unit: 2, amount: 0 } }, 1, priced)).toMatchObject({ budgetAmount: 0, budgetUnit: 'month', budgetCurrency: 'EUR' });
   });
 
   it('keeps a budget that is in none of the units as the post writes it, and asks for none without units', async () => {

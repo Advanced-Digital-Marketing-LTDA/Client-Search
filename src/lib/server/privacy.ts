@@ -70,6 +70,7 @@ const findsOf = (db: Queryable, workspaceIds: string[]) =>
       budget: findScores.budget,
       budgetAmount: findScores.budgetAmount,
       budgetUnit: findScores.budgetUnit,
+      budgetCurrency: findScores.budgetCurrency,
       scoredAt: findScores.scoredAt,
       replyIdea: replyIdeas.text,
       replyIdeaWrittenAt: replyIdeas.writtenAt,
@@ -183,7 +184,7 @@ const byCommunity = (ratios: ReadonlyMap<string, number>, rows: readonly { id: s
 /** The user's workspaces with what each holds. */
 async function workspacesOf(db: Queryable, user: User) {
   const workspaceRows = await db
-    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince, claudeModels: workspaces.claudeModels })
+    .select({ id: workspaces.id, name: workspaces.name, role: memberships.role, createdAt: workspaces.createdAt, lifetimeAt: workspaces.lifetimeAt, previewedAt: workspaces.previewedAt, stealthSince: workspaces.stealthSince, claudeModels: workspaces.claudeModels, searchLanguage: workspaces.searchLanguage })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
     .where(eq(memberships.userId, user.id))
@@ -210,7 +211,7 @@ async function workspacesOf(db: Queryable, user: User) {
     .where(inArray(providerKeys.workspaceId, workspaceIds))
     .orderBy(asc(providerKeys.provider));
   const searchRows = await db
-    .select({ workspaceId: searches.workspaceId, name: searches.name, sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince, client: clients.name })
+    .select({ workspaceId: searches.workspaceId, name: searches.name, language: searches.language, sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, exclusions: searches.exclusions, routes: searches.routes, lookBack: searches.lookBack, frequency: searches.frequency, minScore: searches.minScore, examples: searches.examples, createdAt: searches.createdAt, pausedAt: searches.pausedAt, emailFrequency: searches.emailFrequency, emailHour: searches.emailHour, emailWeekday: searches.emailWeekday, emailTimeZone: searches.emailTimeZone, emailSince: searches.emailSince, emailPausedAt: searches.emailPausedAt, notifySince: searches.notifySince, client: clients.name })
     .from(searches)
     .leftJoin(clients, eq(clients.id, searches.clientId))
     .where(inArray(searches.workspaceId, workspaceIds))

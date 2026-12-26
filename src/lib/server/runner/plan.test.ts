@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
 import { SITE_IDS, siteGroups } from '../../search/sites.js';
+import { LANGUAGES } from '../../search/languages.js';
 import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, nextSlot, queryHash, queryPlan } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
@@ -67,9 +69,9 @@ describe('queryPlan and queryHash', () => {
 
   it('shares a query whatever the case, spacing and order of what it asks', async () => {
     await fc.assert(
-      fc.property(fc.array(word, { minLength: 1, maxLength: 4 }), exclusions, route, fc.constantFrom(...FREQUENCIES), (words, left, each, frequency) => {
-        const plain = queryPlan(words.join(' '), left, each, frequency);
-        const messy = queryPlan(`  ${words.join('   ').toUpperCase()} `, [...left].reverse().map(phrase => ` ${phrase.toUpperCase()}`).concat(left), { ...each, sites: [...each.sites].reverse() }, frequency);
+      fc.property(fc.array(word, { minLength: 1, maxLength: 4 }), exclusions, route, fc.constantFrom(...FREQUENCIES), fc.constantFrom(...LANGUAGES), (words, left, each, frequency, language) => {
+        const plain = queryPlan({ language, exclusions: left }, words.join(' '), each, frequency);
+        const messy = queryPlan({ language, exclusions: [...left].reverse().map(phrase => ` ${phrase.toUpperCase()}`).concat(left) }, `  ${words.join('   ').toUpperCase()} `, { ...each, sites: [...each.sites].reverse() }, frequency);
         expect(messy).toEqual(plain);
         expect(queryHash(messy, null)).toBe(queryHash(plain, null));
         expect(queryHash(plain, null)).toMatch(/^[0-9a-f]{64}$/);
@@ -78,22 +80,29 @@ describe('queryPlan and queryHash', () => {
   });
 
   it('sorts the phrases to leave out and the sites by code unit', () => {
-    expect(queryPlan('x', ['zebra', 'Apple', 'mango'], { provider: 'perplexity', sites: ['web', 'reddit', 'jobBoards'] }, '1h')).toMatchObject({ exclusions: ['apple', 'mango', 'zebra'], sites: ['jobBoards', 'reddit', 'web'] });
+    expect(queryPlan({ language: 'en', exclusions: ['zebra', 'Apple', 'mango'] }, 'x', { provider: 'perplexity', sites: ['web', 'reddit', 'jobBoards'] }, '1h')).toMatchObject({ exclusions: ['apple', 'mango', 'zebra'], sites: ['jobBoards', 'reddit', 'web'] });
   });
 
-  it('keeps apart queries that ask another thing, on another provider, as often, or for a workspace on its own keys', () => {
-    const plan = queryPlan('need a pool builder', ['for hire'], { provider: 'perplexity', sites: ['reddit'] }, '1h');
+  it('keeps apart queries that ask another thing, in another language, on another provider, as often, or for a workspace on its own keys', () => {
+    const plan = queryPlan({ language: 'en', exclusions: ['for hire'] }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
     const hashes = [
       queryHash(plan, null),
       queryHash({ ...plan, text: 'need a pool cleaner' }, null),
       queryHash({ ...plan, exclusions: [] }, null),
       queryHash({ ...plan, sites: ['reddit', 'web'] }, null),
+      queryHash({ ...plan, language: 'es' }, null),
+      queryHash({ ...plan, language: 'pt' }, null),
       queryHash({ ...plan, provider: 'brave' }, null),
       queryHash({ ...plan, frequency: '15m' }, null),
       queryHash(plan, '0b9f6a52-7c1c-4f39-9a57-4a3a8f0d5e11'),
       queryHash(plan, '5d2b1c33-1e0a-4a7b-8f0e-2b6f9c4d7a10')
     ];
     expect(new Set(hashes).size).toBe(hashes.length);
+  });
+
+  it('keeps the key an English query had before searches had a language, so those saved then go on where they were', () => {
+    const plan = queryPlan({ language: 'en', exclusions: ['for hire'] }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
+    expect(queryHash(plan, null)).toBe(createHash('sha256').update('[null,"perplexity","need a pool builder",["for hire"],["reddit"],"1h"]').digest('hex'));
   });
 });
 
@@ -140,5 +149,10 @@ describe('findLink', () => {
   it('keeps apart posts on other paths, sites and query values', () => {
     const hashes = ['https://reddit.com/r/a', 'https://reddit.com/r/b', 'https://reddit.com/r/a?id=1', 'https://reddit.com/r/a?id=2', 'https://old.reddit.com/r/a', 'https://reddit.com:8443/r/a'].map(link => findLink(link).urlHash);
     expect(new Set(hashes).size).toBe(hashes.length);
+  });
+
+  it('keeps the key an English query had before searches had a language, so those saved then go on where they were', () => {
+    const plan = queryPlan({ language: 'en', exclusions: ['for hire'] }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
+    expect(queryHash(plan, null)).toBe(createHash('sha256').update('[null,"perplexity","need a pool builder",["for hire"],["reddit"],"1h"]').digest('hex'));
   });
 });

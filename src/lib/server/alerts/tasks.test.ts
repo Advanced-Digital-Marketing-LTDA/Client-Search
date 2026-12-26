@@ -95,7 +95,7 @@ describe('dispatchTasks', () => {
       const owner = await newOwner(tx);
       const client = await newClient(tx, owner, { tasksPerDay: 10 });
       const other = await newClient(tx, owner, { name: 'Best', nextAt: after(NINE, DAY_MS) });
-      const search = await searchFor(tx, client, { minScore: 80, minBudgets: [{ amount: 50, unit: 'design' }] });
+      const search = await searchFor(tx, client, { minScore: 80, minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] });
       const oldest = after(NINE, -FRESH_DAYS * DAY_MS);
       const good = [await found(tx, search, oldest, { score: 80 }), await found(tx, search, after(NINE, -1), { score: 95, pays: [50, 'design'] })].sort();
       await found(tx, search, oldest, { pays: [49, 'design'] });

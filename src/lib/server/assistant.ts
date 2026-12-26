@@ -150,7 +150,7 @@ const replyOf = ({ workspaceId, findId }: Ask) => and(eq(replyIdeas.workspaceId,
 /** What a reply to the find is written from, or null when the workspace has no such find. */
 async function findAsked(db: Queryable, ask: Ask) {
   const [find] = await db
-    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer, charges: searches.charges })
+    .select({ title: finds.title, type: findScores.type, summary: findScores.summary, location: findScores.location, budget: findScores.budget, sells: searches.sells, offer: searches.offer, charges: searches.charges, language: searches.language })
     .from(findScores)
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, findScores.workspaceId), eq(workspaceFinds.findId, findScores.findId)))
     .innerJoin(finds, eq(finds.id, findScores.findId))

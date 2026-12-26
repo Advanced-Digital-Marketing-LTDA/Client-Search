@@ -100,7 +100,7 @@ export interface Recipient {
   workspaceId: string;
   searchId: string;
   /** What the search is for, its phrases and the finds marked in its previews as the run started, since its user may delete it before its finds are scored. */
-  asks: Pick<typeof searches.$inferSelect, 'sells' | 'offer' | 'audience' | 'painPoints' | 'charges' | 'minBudgets' | 'phrases' | 'examples'>;
+  asks: Pick<typeof searches.$inferSelect, 'language' | 'sells' | 'offer' | 'audience' | 'painPoints' | 'charges' | 'minBudgets' | 'phrases' | 'examples'>;
   charged: boolean;
   /** The key its finds are scored on, which is never logged, and whether it is the workspace's own. */
   claudeKey: string;
@@ -156,7 +156,7 @@ interface Taking {
 /** The searches on the query that are not paused, or only `searchId`, oldest first, with whose they are. */
 const linkedTo = (db: Queryable, query: Query, searchId: string | null) =>
   db
-    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, examples: searches.examples } })
+    .select({ searchId: searches.id, workspaceId: searches.workspaceId, lifetimeAt: workspaces.lifetimeAt, claudeModels: workspaces.claudeModels, asks: { language: searches.language, sells: searches.sells, offer: searches.offer, audience: searches.audience, painPoints: searches.painPoints, charges: searches.charges, minBudgets: searches.minBudgets, phrases: searches.phrases, examples: searches.examples } })
     .from(searchQueries)
     .innerJoin(searches, eq(searches.id, searchQueries.searchId))
     .innerJoin(workspaces, eq(workspaces.id, searches.workspaceId))
@@ -529,7 +529,7 @@ const FREE_SEARCHES = { hackernews: searchHackerNews, mastodon: searchMastodon }
 /** Calls the query's provider or free source from the run's start up to now. */
 async function callQuery(db: Database, settings: RunnerSettings, { logger, signal, now }: Pick<JobContext, 'logger' | 'signal' | 'now'>, query: Query, run: typeof queryRuns.$inferSelect, firstWorkspaceId: string): Promise<Called> {
   // Up to now, which every provider's filters can reach: Google's and Parallel's take no end time.
-  const span = { text: query.text, exclusions: query.exclusions, since: run.since, until: null };
+  const span = { text: query.text, language: query.language, exclusions: query.exclusions, since: run.since, until: null };
   const { provider } = query;
   if (isFreeSource(provider)) {
     if (provider === LIVE_SOURCE) throw new Error(`Query ${query.id} is on ${provider}, which is read live, not in runs`);

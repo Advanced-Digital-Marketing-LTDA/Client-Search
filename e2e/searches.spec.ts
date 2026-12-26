@@ -117,14 +117,37 @@ test('say how you charge and your smallest budgets in any unit, and the saved se
   const budgets = page.getByLabel('Smallest budgets you take');
   await budgets.fill('$100 per month\n$50');
   await page.getByRole('button', { name: 'Save search', exact: true }).click();
-  await expect(page.getByText('Write “$50” as an amount and its unit, such as $50 per design.')).toBeVisible();
+  await expect(page.getByText('Write “$50” as an amount in $, R$ or € and its unit, such as $50 per design.')).toBeVisible();
   await expect(budgets).toHaveValue('$100 per month\n$50');
   await expect(page.getByRole('radio', { name: 'Every month, with the build free' })).toBeChecked();
-  await budgets.fill('100/month\n$50 a design');
+  await budgets.fill('100/month\nR$ 1.500,50 por design\n50 € per hour');
   await page.getByRole('button', { name: 'Save search', exact: true }).click();
   await page.getByRole('link', { name: 'Edit Sites' }).click();
-  await expect(budgets).toHaveValue('$100 per month\n$50 per design');
+  await expect(budgets).toHaveValue('$100 per month\nR$1,500.50 per design\n€50 per hour');
   await expect(page.getByRole('radio', { name: 'Every month, with the build free' })).toBeChecked();
+});
+
+test('new searches start in the language of the settings, and each can have its own', async ({ page }) => {
+  await newSearchWithKeys(page, 'searches-language');
+  const language = page.getByLabel('Language to search in');
+  await expect(language).toHaveValue('en');
+  await page.goto('/app');
+  await page.getByRole('link', { name: 'Search language' }).click();
+  await language.selectOption('Portuguese');
+  await page.getByRole('button', { name: 'Save search language' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved. Build a search');
+  await expect(language).toHaveValue('pt');
+  await page.getByRole('link', { name: 'Build a search' }).click();
+  // Both pages have a field of this name, so the one left must be gone first.
+  await expect(page).toHaveURL(/\/app\/searches\/new$/);
+  await expect(language).toHaveValue('pt');
+  await language.selectOption('Spanish');
+  await describeSearch(page, { name: 'Piscinas', phrases: 'necesito una piscina' });
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await page.getByRole('link', { name: 'Edit Piscinas' }).click();
+  await expect(language).toHaveValue('es');
+  await page.goto('/app/searches/new');
+  await expect(language).toHaveValue('pt');
 });
 
 test('an error while a search is built keeps what was typed, with a reference', async ({ page, browserProblems }) => {
