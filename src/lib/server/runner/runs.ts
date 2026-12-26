@@ -21,8 +21,8 @@ import { isoDay } from '../search/window.js';
 import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
-import { isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
-import { creditsFor, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, LOOK_BACK_MS, nextSlot, type LookBack } from './plan.js';
+import { awaitsFirstTurn, isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
+import { creditsFor, firstSince, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, nextSlot } from './plan.js';
 import { expiredAmong, languageUntried, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
@@ -307,14 +307,18 @@ async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Q
     logger.debug({ queryId: query.id }, 'Run not queued: the query was deleted or moved on meanwhile');
     return null;
   }
-  await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
   const recipients = await recipientsOf(tx, logger, keys, query, null);
+  if (recipients.length === 0 && (await awaitsFirstTurn(tx, query.id))) {
+    logger.debug({ queryId: query.id }, 'First turn waits: the search cannot take it yet');
+    return 'skipped';
+  }
+  await tx.update(queries).set({ nextRunAt: nextSlot(now, query.frequency) }).where(eq(queries.id, query.id));
   if (recipients.length === 0) {
     logger.debug({ queryId: query.id }, 'Run skipped: no search on the query can take it');
     return 'skipped';
   }
   if (!(await isWanted(tx, query, recipients.map(each => each.workspaceId), now))) {
-    logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing');
+    logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing, or asks for another phrase this time');
     return 'skipped';
   }
   const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
@@ -357,18 +361,10 @@ async function queueFirstRun(tx: Queryable, { logger, keys, now }: Dispatch, lin
   return 'backfills';
 }
 
-/** Where a search link's first run starts: its look-back before it joined, or where the query it replaced left off when that is earlier or it resumes that query, at most 30 days before. */
-function firstSince({ joinedAt, lookBack, leftOffAt, resumes }: { joinedAt: Date; lookBack: LookBack; leftOffAt: Date | null; resumes: boolean | null }): Date {
-  const start = joinedAt.getTime() - LOOK_BACK_MS[lookBack];
-  if (leftOffAt === null) return new Date(start);
-  const left = Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS);
-  return new Date(resumes ? left : Math.min(start, left));
-}
-
 /**
  * Records and queues the runs that are due: each query whose time has come and that has no run going, from where its
  * last run left off, and the first run of each new search link over the search's look-back. A query no workspace can
- * take a run of, or whose searches all wait longer as they found nothing, is moved to its next time without one. A run whose job failed for good is marked failed and gives back
+ * take a run of, or whose searches all wait longer as they found nothing or ask for another phrase this time, is moved to its next time without one. A run whose job failed for good is marked failed and gives back
  * the credits it set aside, so its query runs again and covers the span. A first run that failed is queued again once a
  * run of its query's frequency has passed. A query no search runs any more is deleted, and credits set aside for a run deleted
  * with its query or search are given back. Each query is dispatched on its own:

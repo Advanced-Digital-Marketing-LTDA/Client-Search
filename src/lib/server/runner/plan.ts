@@ -74,14 +74,44 @@ export function nextSlot(now: Date, frequency: Frequency): Date {
   return new Date((Math.floor(now.getTime() / every) + 1) * every);
 }
 
-/** The most times each frequency's wait can double with one run still able to cover it, also when the first try fails and the next comes a run later. */
-const mostDoublings = (every: number) => Math.floor(Math.log2((LONGEST_CATCH_UP_MS - every) / every));
+/** The latest time up to `now` that a query run every `frequency` was due. */
+const slotOf = (now: Date, frequency: Frequency): Date => new Date(nextSlot(now, frequency).getTime() - FREQUENCY_MS[frequency]);
 
-/** How long a search waits between runs after this many in a row found nothing: twice as long after each, but never longer than one run can cover. */
-export const waitAfterEmpty = (frequency: Frequency, emptyRuns: number): number => FREQUENCY_MS[frequency] * 2 ** Math.min(emptyRuns, mostDoublings(FREQUENCY_MS[frequency]));
+/** How many phrases can rotate at this frequency, one a run, with each still searched again within the span one run covers, also when its first try fails and the next comes a run later. */
+export const mostRotating = (frequency: Frequency): number => Math.floor(LONGEST_CATCH_UP_MS / FREQUENCY_MS[frequency]) - 1;
+export const canRotate = (frequency: Frequency, phrases: number): boolean => phrases <= mostRotating(frequency);
+
+/** How many runs of a search it takes for each of its phrases to be searched: one, or as many as it has when they rotate. */
+export const runsARound = ({ rotates, phrases }: { rotates: boolean | null; phrases: readonly string[] }): number => (rotates ? phrases.length : 1);
+
+/**
+ * The phrase a search whose phrases rotate asks an engine for now, given when each was last searched there: the one
+ * searched since the latest time it was due, so there is one each time, or else the one searched longest ago. One never
+ * searched comes before those, and the first of the list before the rest.
+ */
+export function phraseOfTurn(phrases: readonly string[], searchedAt: ReadonlyMap<string, Date>, frequency: Frequency, now: Date): string | undefined {
+  const at = (phrase: string) => searchedAt.get(phrase)?.getTime() ?? -Infinity;
+  const slot = slotOf(now, frequency).getTime();
+  const longestAgo = Math.min(...phrases.map(at));
+  return phrases.find(phrase => at(phrase) >= slot) ?? phrases.find(phrase => at(phrase) === longestAgo);
+}
+
+/** The most times each frequency's wait can double with one run still able to cover the `round` of runs until its phrase is searched again, also when the first try fails and the next comes a run later. */
+const mostDoublings = (every: number, round: number) => Math.floor(Math.log2((LONGEST_CATCH_UP_MS - every) / (every * round)));
+
+/** How long a search waits between runs after this many in a row found nothing: twice as long after each, but never so long that one run cannot cover the time since its phrase was last searched, `round` runs ago. */
+export const waitAfterEmpty = (frequency: Frequency, emptyRuns: number, round: number): number => FREQUENCY_MS[frequency] * 2 ** Math.min(emptyRuns, mostDoublings(FREQUENCY_MS[frequency], round));
 
 /** When a search runs next after this many runs in a row found nothing, the last of them queued at `startedAt`. */
-export const slotAfterEmpty = (startedAt: Date, frequency: Frequency, emptyRuns: number): Date => new Date(nextSlot(startedAt, frequency).getTime() - FREQUENCY_MS[frequency] + waitAfterEmpty(frequency, emptyRuns));
+export const slotAfterEmpty = (startedAt: Date, frequency: Frequency, emptyRuns: number, round: number): Date => new Date(slotOf(startedAt, frequency).getTime() + waitAfterEmpty(frequency, emptyRuns, round));
+
+/** Where a search first looks for a phrase from: its look-back before it joined, or where the query it replaced left off when that is earlier or it resumes that query, at most 30 days before. */
+export function firstSince({ joinedAt, lookBack, leftOffAt, resumes }: { joinedAt: Date; lookBack: LookBack; leftOffAt: Date | null; resumes: boolean | null }): Date {
+  const start = joinedAt.getTime() - LOOK_BACK_MS[lookBack];
+  if (leftOffAt === null) return new Date(start);
+  const left = Math.max(leftOffAt.getTime(), joinedAt.getTime() - LONGEST_CATCH_UP_MS);
+  return new Date(resumes ? left : Math.min(start, left));
+}
 
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {
@@ -109,11 +139,13 @@ export const freeQueryPlan = (wanted: Wanted, phrase: string, source: FreeSource
 
 /**
  * The key a query is shared by. Searches on the app's keys (`owner` null) share a query when they ask the same thing as
- * often; a workspace on its own keys keeps its own. An English query has the key it had before searches had a language.
+ * often; a workspace on its own keys keeps its own, and so does each search whose phrases rotate (`rotating` its id), since
+ * its turns are its own. An English query has the key it had before searches had a language.
  */
-export function queryHash(plan: QueryPlan, owner: string | null): string {
+export function queryHash(plan: QueryPlan, owner: string | null, rotating: string | null = null): string {
   const language = plan.language === DEFAULT_LANGUAGE ? [] : [plan.language];
-  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency, ...language])).digest('hex');
+  const turns = rotating === null ? [] : [{ rotating }];
+  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency, ...language, ...turns])).digest('hex');
 }
 
 /** Query parameters that only say where a click came from, dropped so one post is stored once. */

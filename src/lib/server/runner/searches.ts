@@ -17,7 +17,7 @@ import { CHARGE_KINDS, OFFER_KINDS } from '../../search/offers.js';
 import { SITE_IDS, SITES, type SiteId } from '../../search/sites.js';
 import { holdsWord } from '../sources/text.js';
 import { chosenPace } from './pace.js';
-import { FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type QueryPlan } from './plan.js';
+import { canRotate, firstSince, FREE_SOURCES, FREQUENCIES, freeQueryPlan, LIVE_SOURCE, LOOK_BACKS, nextSlot, queryHash, queryPlan, type LookBack, type QueryPlan } from './plan.js';
 
 const providerIds = Object.keys(ADAPTERS) as [SearchProviderId, ...SearchProviderId[]];
 
@@ -66,6 +66,8 @@ export const newSearch = z
     name: z.string().trim().min(1).max(100),
     ...soldOffer.shape,
     phrases: z.array(buyerPhrase).min(1).max(MOST_PHRASES),
+    /** Whether each run asks the paid providers for one phrase, the next of the list, rather than for all of them. */
+    rotates: z.boolean().default(false),
     exclusions: queryFields.exclusions,
     routes: z.array(route).min(1).max(10),
     lookBack: z.enum(LOOK_BACKS),
@@ -80,6 +82,7 @@ export const newSearch = z
     clientId: z.uuid().nullable().default(null)
   })
   .refine(value => value.clientId === null || (value.email === null && !value.notify), { message: 'tells of its finds although a client does', path: ['clientId'] })
+  .refine(value => !value.rotates || canRotate(value.frequency, value.phrases.length), { message: 'rotates more phrases than can each be searched within 30 days', path: ['rotates'] })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
 
@@ -154,38 +157,40 @@ async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPla
 }
 
 /** What of a search its queries are made from. */
-type Asking = Pick<ValidSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'frequency'> & { id: string };
+type Asking = Pick<ValidSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'lookBack' | 'frequency'> & { id: string; rotates: boolean | null };
 
 /** A query that searches ask, whose keys it runs on, or null for the app's, and those searches. */
 interface Asked {
   plan: QueryPlan;
   owner: string | null;
+  /** Whether it is of a search whose phrases rotate, which shares it with no other. */
+  rotating: boolean;
   searchIds: Set<string>;
 }
 
 /** The queries these searches of a workspace ask, by their hash: one for each of a search's buyer phrases on each of its providers and each free source. */
 function askedBy(mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[]): Map<string, Asked> {
   const asked = new Map<string, Asked>();
-  const ask = (plan: QueryPlan, owner: string | null, searchId: string) => {
-    const hash = queryHash(plan, owner);
+  const ask = (plan: QueryPlan, owner: string | null, searchId: string, rotating = false) => {
+    const hash = queryHash(plan, owner, rotating ? searchId : null);
     const { searchIds } = asked.get(hash) ?? { searchIds: new Set<string>() };
-    asked.set(hash, { plan, owner, searchIds: searchIds.add(searchId) });
+    asked.set(hash, { plan, owner, rotating, searchIds: searchIds.add(searchId) });
   };
-  for (const { id, phrases, routes, frequency, ...wanted } of saved)
+  for (const { id, phrases, rotates, routes, frequency, ...wanted } of saved)
     for (const phrase of phrases) {
-      for (const each of routes) ask(queryPlan(wanted, phrase, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId, id);
+      for (const each of routes) ask(queryPlan(wanted, phrase, each, frequency), keySourceFor(mode, lifetime, each.provider) === 'app' ? null : workspaceId, id, rotates === true);
       for (const source of FREE_SOURCES) ask(freeQueryPlan(wanted, phrase, source), null, id);
     }
   return asked;
 }
 
-/** Stores a query, or finds the one that asks the same, and returns its id. */
-async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, now: Date): Promise<string> {
+/** Stores a query, first run at `nextRunAt` from `coveredUntil` on, or finds the one that asks the same, and returns its id. */
+async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, starts: { coveredUntil: Date; nextRunAt: Date }): Promise<string> {
   // The update changes nothing, but locks a query that is there already, so a dispatch cannot delete it as unused before its link is saved.
   const query = single(
     await tx
       .insert(queries)
-      .values({ hash, workspaceId: owner, ...plan, coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) })
+      .values({ hash, workspaceId: owner, ...plan, ...starts })
       .onConflictDoUpdate({ target: queries.hash, set: { hash } })
       .returning({ id: queries.id })
   );
@@ -197,22 +202,27 @@ async function queryIdOf(tx: Queryable, hash: string, { plan, owner }: Asked, no
  * query another search on the app's keys, or any search on a free source, already runs, and unlinks the queries it no
  * longer asks. A new link's first run looks back over the search's look-back, and from where the query it takes the
  * place of left off when that is earlier, or with `resume` from there alone; one it already had goes on as it was. Bluesky is read live, so its links
- * have no first run. Returns how many queries they ask.
+ * have no first run. Nor have those of a search whose phrases rotate: its queries are its own, so each starts where a first
+ * run would and waits for its turn, the first of which comes at once. Returns how many queries they ask.
  */
 async function linkQueries(tx: Queryable, mode: DeploymentMode, workspaceId: string, lifetime: boolean, saved: readonly Asking[], now: Date, resume = false): Promise<number> {
   const asked = askedBy(mode, workspaceId, lifetime, saved);
-  const linked = new Map<string, { before: Awaited<ReturnType<typeof leftOff>>; queryIds: string[] }>();
-  for (const { id } of saved) linked.set(id, { before: await leftOff(tx, id), queryIds: [] });
+  const linked = new Map<string, { before: Awaited<ReturnType<typeof leftOff>>; lookBack: LookBack; queryIds: string[] }>();
+  for (const { id, lookBack } of saved) linked.set(id, { before: await leftOff(tx, id), lookBack, queryIds: [] });
   // In one order, so two saves at once wait for each other rather than deadlock.
   for (const [hash, each] of [...asked].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const { plan, searchIds } = each;
-    const queryId = await queryIdOf(tx, hash, each, now);
-    const backfilledAt = plan.provider === LIVE_SOURCE ? now : null;
-    for (const searchId of searchIds) {
-      const { before, queryIds } = linked.get(searchId)!;
-      queryIds.push(queryId);
+    const { plan, rotating, searchIds } = each;
+    const joining = [...searchIds].map(searchId => {
+      const { before, lookBack } = linked.get(searchId)!;
       const replaced = before(plan);
-      await tx.insert(searchQueries).values({ searchId, queryId, joinedAt: now, backfilledAt, leftOffAt: replaced?.coveredUntil, resumes: resume && replaced?.lookedBack }).onConflictDoNothing();
+      return { searchId, lookBack, joinedAt: now, leftOffAt: replaced?.coveredUntil ?? null, resumes: resume && (replaced?.lookedBack ?? null) };
+    });
+    const starts = rotating ? { coveredUntil: firstSince(joining[0]!), nextRunAt: now } : { coveredUntil: now, nextRunAt: nextSlot(now, plan.frequency) };
+    const queryId = await queryIdOf(tx, hash, each, starts);
+    const backfilledAt = rotating || plan.provider === LIVE_SOURCE ? now : null;
+    for (const { lookBack: _lookBack, ...link } of joining) {
+      linked.get(link.searchId)!.queryIds.push(queryId);
+      await tx.insert(searchQueries).values({ ...link, queryId, backfilledAt }).onConflictDoNothing();
     }
   }
   for (const [searchId, { queryIds }] of linked) await tx.delete(searchQueries).where(and(eq(searchQueries.searchId, searchId), notInArray(searchQueries.queryId, queryIds)));

@@ -30,6 +30,7 @@ export const load: PageServerLoad = async event => {
       name: search.name,
       offer: search.offer,
       phrases: search.phrases.length,
+      rotates: search.rotates === true,
       frequency: FREQUENCY_LABELS[search.frequency],
       slowed: slowedText(search),
       paused: search.pausedAt !== null,

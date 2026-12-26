@@ -5,7 +5,7 @@
   import RefusedFields from '#lib/components/RefusedFields.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
-  import { asksTheSame, expectedFinds, monthlyEstimate, queryCredits } from '#lib/search/estimate.js';
+  import { asksTheSame, expectedFinds, monthlyEstimate, phrasesEachRun, queryCredits } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
   import type { Preview } from '#lib/server/preview.js';
@@ -25,6 +25,7 @@
   let charges = $derived(start.charges);
   let minBudgets = $derived(start.minBudgets);
   let phrases = $derived(start.phrases);
+  let rotates = $derived(start.rotates);
   let exclusions = $derived(start.exclusions);
   let sites = $derived(start.sites);
   let providers = $derived(start.providers);
@@ -71,9 +72,9 @@
     providers: builder.providers.filter(provider => picked.includes(provider.id)),
     sites: knownSites
   });
-  const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phraseList.length });
+  const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phrasesEachRun(phraseList.length, rotates) });
   const estimate = $derived(estimateOf(providers));
-  const queries = $derived(queryCredits({ ...searchOn(providers), language, phrases: phraseList, exclusions: phrasesIn(exclusions) }));
+  const queries = $derived(queryCredits({ ...searchOn(providers), language, phrases: phraseList, exclusions: phrasesIn(exclusions), rotating: rotates ? 'this search' : null }));
   // The last preview stays on the page through a later draft or a refused save, since a workspace may have only one.
   let last: { preview: Preview; values: SearchValues } | undefined;
   const shown = $derived.by(() => {
@@ -171,8 +172,11 @@
     {@render errorOf('language')}
     {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1, in the language you picked. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
-    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. Every run searches each phrase on the platforms you pick.</p>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. {rotates ? 'Each run searches one phrase' : 'Every run searches each phrase'} on the platforms you pick.</p>
     {@render errorOf('phrases')}
+    <label class="choice"><input type="checkbox" name="rotates" bind:checked={rotates} aria-invalid={errors.rotates ? 'true' : undefined} aria-describedby={describedBy('rotates', 'rotates-hint')} /> Rotate keywords</label>
+    <p class="muted" id="rotates-hint">Each run searches only the next phrase in your list and starts over after the last, so it takes fewer paid searches. Bluesky, Hacker News and Mastodon are still searched for every phrase, free.</p>
+    {@render errorOf('rotates')}
     <label>Leave out posts that say, one on each line <textarea name="exclusions" rows="5" bind:value={exclusions} aria-invalid={errors.exclusions ? 'true' : undefined} aria-describedby={describedBy('exclusions', 'exclusions-hint')}></textarea></label>
     <p class="muted" id="exclusions-hint">Search engines’ results are checked by their title, since their text may quote a seller’s reply to a buyer. One without a title is checked by its text. Claude scores sellers low either way.</p>
     {@render errorOf('exclusions')}
@@ -180,7 +184,7 @@
 
   <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', 'platforms-hint', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
-    <p class="muted" id="platforms-hint">With most search engines, each platform adds at least one search for each phrase on every run{builder.takesCredits ? ', and searches take credits' : ''}.</p>
+    <p class="muted" id="platforms-hint">With most search engines, each platform adds at least one search {rotates ? 'to every run' : 'for each phrase on every run'}{builder.takesCredits ? ', and searches take credits' : ''}.</p>
     {#if sells === 'product'}<p class="muted" id="sites-hint">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
     {#each builder.siteGroups as group (group.name)}
       <div role="group" aria-label={group.name} class="choices">
