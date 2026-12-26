@@ -9,7 +9,7 @@ import { saveBusiness } from '#lib/server/business.js';
 import { single } from '#lib/server/db/rows.js';
 import { actions as marks, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, findScores, memberships, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
-import { addPost } from '#lib/server/testing/communities.js';
+import { addPost, joinAt } from '#lib/server/testing/communities.js';
 import type { Queryable } from '#lib/server/db/client.js';
 import { whileHeld } from '#lib/server/testing/locks.js';
 import { newWorkspaceFind } from '#lib/server/testing/finds.js';
@@ -209,6 +209,17 @@ describe('the ordinary posts of a community', () => {
   }
   const refused = ({ status, message, values = {}, field = 'form' }: Refusal) => ({ failure: { status, data: { errors: { [field]: message }, values } } });
   const GONE = refused({ status: 404, message: 'That post is not on your list any more.' });
+
+  it('are also shown for the other groups of a platform that counts together, never for another subreddit', async () => {
+    const { user, workspaceId } = await newOwner();
+    const at = (url: string) => joinAt(db(), workspaceId, url);
+    const [one, two] = [await at('https://www.linkedin.com/groups/1'), await at('https://www.linkedin.com/groups/2')];
+    const [pools, spas] = [await at('https://www.reddit.com/r/pools'), await at('https://www.reddit.com/r/spas')];
+    for (const communityId of [two, spas]) await addPost(db(), { workspaceId, communityId }, communityId);
+    const elsewhere = async (id: string) => ((await ask(loadPosts, user, undefined, id)) as { data: { elsewhere: unknown[] } }).data.elsewhere;
+    expect(await elsewhere(one)).toEqual([{ id: two, name: 'LinkedIn group 2', waiting: 1 }]);
+    expect(await elsewhere(pools)).toEqual([]);
+  });
 
   it('are looked for on what the user can talk about, answered by hand and counted', async () => {
     const { user, workspaceId, id } = await newCommunity();

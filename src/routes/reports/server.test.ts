@@ -379,16 +379,23 @@ describe('a client’s report', () => {
       expect(await shared()).toMatchObject({ data: { report: { platforms: [{ ratio: null }, { ratio: null }, { ratio: null }] } } });
     });
 
-    it('shows the highest number kept for a platform whose communities held different ones, also of one where nothing was done that month', async () => {
+    it('adds up what was done in all communities of a platform, against the highest number kept for one, also where nothing was done that month', async () => {
       const owner = await newOwner();
       const client = await newClient(owner);
       const { workspaceId } = owner;
-      const [group, quietOne] = [await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/1'), await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/2')];
-      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId, postId: await addPost(db(), { workspaceId, communityId: group }, 'one') }, { type: 'comment', clientId: client, ownUrl: null });
+      const [group, second, quietOne] = [await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/1'), await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/2'), await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/3')];
+      for (const communityId of [group, second, second]) {
+        await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId, postId: await addPost(db(), { workspaceId, communityId }, randomUUID()) }, { type: 'comment', clientId: client, ownUrl: null });
+      }
+      for (const communityId of [group, second]) {
+        const sale = await addFind(owner);
+        await db().update(workspaceFinds).set({ communityId }).where(eq(workspaceFinds.findId, sale));
+        await mark(owner, sale, client, '1967-05-11T12:00:00Z');
+      }
       await make('1967-06-02T12:00:00Z');
       for (const [ratios, ratio] of [[{ [group]: 3, [quietOne]: 11 }, 11], [{ [group]: 7, [quietOne]: 2 }, 7]] as const) {
         await db().update(clientReports).set({ ratios }).where(eq(clientReports.clientId, client));
-        expect((await shownTo(owner.user, client, MAY)).report.platforms).toEqual([{ key: 'linkedin.com', name: 'LinkedIn', sales: 0, ordinary: 1, ratio }]);
+        expect((await shownTo(owner.user, client, MAY)).report.platforms).toEqual([{ key: 'linkedin.com', name: 'LinkedIn', sales: 2, ordinary: 3, ratio }]);
       }
     });
 
