@@ -32,6 +32,7 @@ A search emails nothing until the user turns it on in the search builder.
 Daily and weekly emails follow the clocks of the time zone (`schedule.ts`): an hour the clocks skip becomes the moment after the skip, and an hour they show twice counts the first time.
 
 - **Length.** An email lists up to 25 finds, best scores first, and links to the inbox for the rest. With no finds, none is sent.
+- **Searches that slow down.** A search that finds nothing waits longer between runs ([SEARCH.md](SEARCH.md#runs)). Its emails keep the times above.
 - **Pausing.** On the list of searches the user pauses and resumes a search's emails apart from the search. Once resumed, it emails only finds that come from then on; earlier ones it had not emailed yet stay in the inbox, also those in an email that waited to be sent again.
 - **Editing.** Changing a search keeps an email that is already due; the new schedule counts after it.
 

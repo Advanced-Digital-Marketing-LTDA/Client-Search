@@ -78,7 +78,7 @@ async function ask(handler: unknown, user: User | undefined, { id, form, logs }:
   return outcomeOf(() => (handler as Handler)(event as never));
 }
 const builderIn = (outcome: Outcome) => (outcome as { data: { builder: Builder } }).data.builder;
-const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string }[] } }).data.searches);
+const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string; slowed: string | null }[] } }).data.searches);
 const draftPains = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.painPoints, user, { form: pairs(values), logs });
 const draft = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.draft, user, { form: pairs(values), logs });
 /** Saves a search through the page and returns its row. */
@@ -511,7 +511,7 @@ describe('the list of searches', () => {
     const first = await saved(user);
     const second = await saved(user, fields({ name: 'Spas', phrases: `hot tub ${randomWord()}`, frequency: '1d' }));
     await ask(listActions.pause, user, { form: { search: second.id } });
-    const noEmails = { client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
+    const noEmails = { slowed: null, client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
       { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
       { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
@@ -519,6 +519,21 @@ describe('the list of searches', () => {
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);
     expect(await listOf(own)).toMatchObject([{ estimate: null }]);
+  });
+
+  it('says how long a search that found nothing waits between runs, until it is resumed', async () => {
+    const user = await newUser();
+    const search = await saved(user, fields({ frequency: '15m' }));
+    const waits = async (emptyRuns: number) => {
+      await db().update(searches).set({ emptyRuns, slowedUntil: new Date() }).where(eq(searches.id, search.id));
+      return (await listOf(user))[0]!.slowed;
+    };
+    expect([await waits(1), await waits(2), await waits(4), await waits(8)]).toEqual(['30 minutes', '1 hour', '4 hours', '64 hours']);
+    await db().update(searches).set({ frequency: '12h' }).where(eq(searches.id, search.id));
+    expect([await waits(1), await waits(2)]).toEqual(['1 day', '2 days']);
+    await ask(listActions.pause, user, { form: { search: search.id } });
+    await ask(listActions.resume, user, { form: { search: search.id } });
+    expect((await listOf(user))[0]!.slowed).toBeNull();
   });
 
   it('pauses, resumes and deletes a search', async () => {

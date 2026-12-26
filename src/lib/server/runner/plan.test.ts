@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
 import { SITE_IDS, siteGroups } from '../../search/sites.js';
 import { LANGUAGES } from '../../search/languages.js';
-import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, nextSlot, queryHash, queryPlan } from './plan.js';
+import { creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
 const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('2100-01-01T00:00:00Z'), noInvalidDate: true });
@@ -43,6 +43,30 @@ describe('creditsFor', () => {
     expect(leastCreditsFor('perplexity', callsOf(20))).toBe(3);
     expect(leastCreditsFor('xai', [reddit])).toBe(5);
     expect(leastCreditsFor('xai', [reddit, reddit, reddit])).toBe(5);
+  });
+});
+
+describe('waitAfterEmpty', () => {
+  it('doubles with every run in a row that found nothing, as long as one run can still cover the wait and a failed try after it', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...FREQUENCIES), fc.nat(40), (frequency, empty) => {
+        const [wait, next] = [waitAfterEmpty(frequency, empty), waitAfterEmpty(frequency, empty + 1)];
+        const longest = LONGEST_CATCH_UP_MS - FREQUENCY_MS[frequency];
+        expect(wait).toBeLessThanOrEqual(longest);
+        expect(next).toBe(wait * 2 <= longest ? wait * 2 : wait);
+      })
+    );
+    for (const frequency of FREQUENCIES) expect(waitAfterEmpty(frequency, 0)).toBe(FREQUENCY_MS[frequency]);
+    expect([1, 2, 3].map(empty => waitAfterEmpty('7d', empty) / FREQUENCY_MS['1d'])).toEqual([14, 14, 14]);
+  });
+
+  it('counts the wait from the slot the run was due at, not from when it was made', async () => {
+    await fc.assert(
+      fc.property(time, fc.constantFrom(...FREQUENCIES), fc.nat(12), (now, frequency, empty) => {
+        const slot = Math.floor(now.getTime() / FREQUENCY_MS[frequency]) * FREQUENCY_MS[frequency];
+        expect(slotAfterEmpty(now, frequency, empty).getTime()).toBe(slot + waitAfterEmpty(frequency, empty));
+      })
+    );
   });
 });
 

@@ -74,6 +74,15 @@ export function nextSlot(now: Date, frequency: Frequency): Date {
   return new Date((Math.floor(now.getTime() / every) + 1) * every);
 }
 
+/** The most times each frequency's wait can double with one run still able to cover it, also when the first try fails and the next comes a run later. */
+const mostDoublings = (every: number) => Math.floor(Math.log2((LONGEST_CATCH_UP_MS - every) / every));
+
+/** How long a search waits between runs after this many in a row found nothing: twice as long after each, but never longer than one run can cover. */
+export const waitAfterEmpty = (frequency: Frequency, emptyRuns: number): number => FREQUENCY_MS[frequency] * 2 ** Math.min(emptyRuns, mostDoublings(FREQUENCY_MS[frequency]));
+
+/** When a search runs next after this many runs in a row found nothing, the last of them queued at `startedAt`. */
+export const slotAfterEmpty = (startedAt: Date, frequency: Frequency, emptyRuns: number): Date => new Date(nextSlot(startedAt, frequency).getTime() - FREQUENCY_MS[frequency] + waitAfterEmpty(frequency, emptyRuns));
+
 /** What a query asks of a provider, in one form whatever order or case its parts came in. */
 export interface QueryPlan {
   provider: QueryProvider;

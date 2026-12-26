@@ -37,6 +37,7 @@
         {search.paused ? 'Paused.' : `${search.frequency}.`}
         {search.phrases} {search.phrases === 1 ? 'phrase' : 'phrases'}{#if search.estimate}, about {credits(search.estimate.credits)} credits a month{search.estimate.perPost > 0 ? `, plus ${search.estimate.perPost} for each X post read` : ''}{search.paused ? ', when it runs' : ''}{/if}.
       </p>
+      {#if search.slowed && !search.paused}<p class="muted">Found nothing new lately, so it waits {search.slowed} between runs until it does.</p>{/if}
       <MissingKeys names={search.keyless} />
       {#if search.client}<p class="muted">Finds the <a href="/app/clients">sales tasks</a> of {search.client}.</p>{/if}
       {#if search.notifies}<p class="muted">Notifies your <a href="/settings/notifications">devices</a> of new finds.</p>{/if}

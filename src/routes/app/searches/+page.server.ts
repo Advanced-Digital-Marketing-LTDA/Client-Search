@@ -8,7 +8,7 @@ import { formError, readForm } from '#lib/server/forms.js';
 import { clientsOf } from '#lib/server/clients.js';
 import { deleteSearch, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
 import { searchWorkspace } from '#lib/server/search-actions.js';
-import { creditsOf, emailText, FREQUENCY_LABELS, takesCredits, waitsOf } from '#lib/server/search-builder.js';
+import { creditsOf, emailText, FREQUENCY_LABELS, slowedText, takesCredits, waitsOf } from '#lib/server/search-builder.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
@@ -31,6 +31,7 @@ export const load: PageServerLoad = async event => {
       offer: search.offer,
       phrases: search.phrases.length,
       frequency: FREQUENCY_LABELS[search.frequency],
+      slowed: slowedText(search),
       paused: search.pausedAt !== null,
       keyless: keylessFor(search),
       estimate: credits ? estimateOf(search) : null,

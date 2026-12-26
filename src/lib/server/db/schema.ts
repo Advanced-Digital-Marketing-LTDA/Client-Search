@@ -775,7 +775,12 @@ export const searches = pgTable(
     /** When it was last set to notify its owner of new finds, on their devices and in Telegram: it tells of no find that came before. Null when it notifies none. */
     notifySince: timestamp('notify_since', { withTimezone: true }),
     /** The client its finds are sales tasks for; it then tells of none itself. Null when it is for none. */
-    clientId: uuid('client_id')
+    clientId: uuid('client_id'),
+    /** When it last brought a new find it shows, or some of what it found went unscored. Null when neither happened since this was kept. */
+    notEmptyAt: timestamp('not_empty_at', { withTimezone: true }),
+    /** How many runs in a row found nothing, and when it runs next for that. Both null while it runs at its chosen frequency. */
+    emptyRuns: integer('empty_runs'),
+    slowedUntil: timestamp('slowed_until', { withTimezone: true })
   },
   table => [
     index('searches_workspace_id_idx').on(table.workspaceId),
@@ -785,6 +790,7 @@ export const searches = pgTable(
     index('searches_client_id_idx').on(table.clientId),
     check('searches_client_alerts', sql`${table.clientId} is null or (${table.emailFrequency} is null and ${table.notifySince} is null)`),
     unique('searches_id_workspace_id_unique').on(table.id, table.workspaceId),
+    check('searches_slowed', sql`(${table.emptyRuns} is null) = (${table.slowedUntil} is null) and ${table.emptyRuns} >= 1`),
     check('searches_min_score', sql`${table.minScore} between 0 and 100`),
     check('searches_has_phrases', sql`cardinality(${table.phrases}) >= 1`),
     check('searches_email_times', sql`(${table.emailFrequency} is null) = (${table.emailNextAt} is null) and (${table.emailFrequency} is null) = (${table.emailSince} is null) and (${table.emailFrequency} is not null or ${table.emailPausedAt} is null)`),
