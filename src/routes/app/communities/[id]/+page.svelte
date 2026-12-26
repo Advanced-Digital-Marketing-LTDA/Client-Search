@@ -3,6 +3,7 @@
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
+  import { progressText, whereText } from '#lib/tasks.js';
 
   let { data, form } = $props();
   let busy = $state(false);
@@ -11,7 +12,7 @@
   const community = $derived(data.community);
   /** The post whose form was refused. */
   const refused = $derived(form?.errors && !form.errors.form ? form.values?.post : undefined);
-  const DID = $derived({ done: `Marked done. It counts towards your next sales reply on ${community.platform.name}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
+  const DID = $derived({ done: `Marked done. It counts towards your next sales reply ${whereText(community.platform)}.`, undo: 'Not done any more.', dismiss: 'Taken off your list.' });
   const added = $derived(form?.added === undefined ? undefined : form.added === 0 ? 'No new posts to answer this time. Try other words, or look again in a few days.' : `${form.added} new ${form.added === 1 ? 'post' : 'posts'} to answer.`);
   const said = $derived(broken ? undefined : form?.did ? DID[form.did] : added);
   const nameOf = (post: { title: string | null; summary: string }) => post.title ?? post.summary;
@@ -23,12 +24,12 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{community.ordinary.toLocaleString('en')} of {community.ratio} ordinary interactions done on {community.platform.name}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p>{progressText(community)}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
     <h2 id="look-title">Find posts to answer</h2>
-    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer on ${community.platform.name}, once a day at most.` : ''}</p>
+    <p class="muted">ClientSearch looks for posts of the last 7 days here, and Claude picks the ones you can answer from experience without selling.{data.credits > 0 ? ` Each search takes ${data.credits} credit${data.credits === 1 ? '' : 's'}.` : ''}{data.stealth ? ` Once you have looked here, ClientSearch also looks by itself on a day with a sales task here when you have too few posts to answer ${whereText(community.platform)}, once a day at most.` : ''}</p>
     <form method="POST" action="?/refresh" class="stack" {@attach submitting(on => (busy = looking = on), error => (broken = error))}>
       <label>
         What you can talk about here

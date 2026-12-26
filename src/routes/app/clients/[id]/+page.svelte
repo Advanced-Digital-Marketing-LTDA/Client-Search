@@ -42,7 +42,7 @@
   {#if data.first.length > 0}
     <section aria-labelledby="first">
       <h2 id="first">Take part first</h2>
-      <p class="muted">Stealth mode keeps the sales tasks on these platforms locked until you have done this.</p>
+      <p class="muted">Stealth mode keeps the sales tasks in these communities locked until you have done this.</p>
       {#each data.first as platform (platform.key)}
         <section class="card stack" aria-labelledby="first-{platform.key}">
           <h3 id="first-{platform.key}">{platform.name}</h3>

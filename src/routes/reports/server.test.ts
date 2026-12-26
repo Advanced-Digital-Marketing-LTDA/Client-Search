@@ -355,32 +355,41 @@ describe('a client’s report', () => {
         { sales: false, day: '1967-05-03', site: 'reddit', community: 'r/spas', title: 'Asks about tiles.', url: 'https://www.reddit.com/r/spas/comments/tiles', ownUrl: null },
         { sales: false, day: '1967-05-04', site: 'x', community: null, title: 'On X', url: 'https://x.com/ana/status/2', ownUrl: null }
       ]);
-      expect(report.platforms).toEqual([{ key: 'reddit.com', name: 'Reddit', sales: 1, ordinary: 2, ratio: 9 }, { key: 'x.com', name: 'X', sales: 0, ordinary: 1, ratio: 5 }]);
+      expect(report.platforms).toEqual([{ key: 'reddit.com/r/pools', name: 'r/pools', sales: 1, ordinary: 1, ratio: 9 }, { key: 'reddit.com/r/spas', name: 'r/spas', sales: 0, ordinary: 1, ratio: 9 }, { key: 'x.com', name: 'X', sales: 0, ordinary: 1, ratio: 5 }]);
       expect(await ask(loadClient, owner.user, { id: client })).toMatchObject({ data: { months: [{ month: MAY, sales: 1, ordinary: 3, final: false }] } });
     });
 
     it('keeps the goals it was made with, and shows none for a report from before they were kept', async () => {
       const { owner, client, pools, spas } = await mixed();
       const ratios = async () => (await shownTo(owner.user, client, MAY)).report.platforms.map(({ ratio }) => ratio);
-      await setRatio(db(), quiet(), { workspaceId: owner.workspaceId, platform: 'reddit.com', ratio: 4 });
-      expect(await ratios()).toEqual([4, 5]);
+      await setRatio(db(), quiet(), { workspaceId: owner.workspaceId, platform: 'reddit.com/r/pools', ratio: 4 });
+      expect(await ratios()).toEqual([4, 9, 5]);
       await make('1967-06-02T12:00:00Z');
-      await setRatio(db(), quiet(), { workspaceId: owner.workspaceId, platform: 'reddit.com', ratio: 20 });
-      expect(await ratios()).toEqual([4, 5]);
+      await setRatio(db(), quiet(), { workspaceId: owner.workspaceId, platform: 'reddit.com/r/pools', ratio: 20 });
+      expect(await ratios()).toEqual([4, 9, 5]);
       await ask(reportActions.share, owner.user, { id: client, month: MAY }, {});
       const { report, link } = await shownTo(owner.user, client, MAY);
       const shared = async () => (link === null ? 'not shared' : (await open(link)).outcome);
       expect(await shared()).toEqual({ data: { report } });
       // One from when each community had its own.
       await db().update(clientReports).set({ ratios: { [pools]: 3, [spas]: 7 } }).where(eq(clientReports.clientId, client));
-      expect(await ratios()).toEqual([7, null]);
-      // The highest may be of one where nothing was done for the client that month.
-      const quietOne = await joinAt(db(), owner.workspaceId, 'https://www.reddit.com/r/saunas/comments/1');
-      await db().update(clientReports).set({ ratios: { [pools]: 3, [spas]: 7, [quietOne]: 11 } }).where(eq(clientReports.clientId, client));
-      expect(await ratios()).toEqual([11, null]);
+      expect(await ratios()).toEqual([3, 7, null]);
       await db().update(clientReports).set({ ratios: null }).where(eq(clientReports.clientId, client));
-      expect(await ratios()).toEqual([null, null]);
-      expect(await shared()).toMatchObject({ data: { report: { platforms: [{ ratio: null }, { ratio: null }] } } });
+      expect(await ratios()).toEqual([null, null, null]);
+      expect(await shared()).toMatchObject({ data: { report: { platforms: [{ ratio: null }, { ratio: null }, { ratio: null }] } } });
+    });
+
+    it('shows the highest number kept for a platform whose communities held different ones, also of one where nothing was done that month', async () => {
+      const owner = await newOwner();
+      const client = await newClient(owner);
+      const { workspaceId } = owner;
+      const [group, quietOne] = [await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/1'), await joinAt(db(), workspaceId, 'https://www.linkedin.com/groups/2')];
+      await markDone({ db: db(), logger: quiet(), now: new Date('1967-05-10T12:00:00Z') }, { workspaceId, postId: await addPost(db(), { workspaceId, communityId: group }, 'one') }, { type: 'comment', clientId: client, ownUrl: null });
+      await make('1967-06-02T12:00:00Z');
+      for (const [ratios, ratio] of [[{ [group]: 3, [quietOne]: 11 }, 11], [{ [group]: 7, [quietOne]: 2 }, 7]] as const) {
+        await db().update(clientReports).set({ ratios }).where(eq(clientReports.clientId, client));
+        expect((await shownTo(owner.user, client, MAY)).report.platforms).toEqual([{ key: 'linkedin.com', name: 'LinkedIn', sales: 0, ordinary: 1, ratio }]);
+      }
     });
 
     it('is final for them too', async () => {

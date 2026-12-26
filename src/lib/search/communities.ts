@@ -6,7 +6,7 @@ export interface Community {
   url: string;
   /** Its own rules, or those of its site; null for a site whose rules have no public page. */
   rulesUrl: string | null;
-  /** How many ordinary interactions go before each sales reply on its platform, until the user picks another number. */
+  /** How many ordinary interactions go before each sales reply where it counts them, until the user picks another number. */
   ratio: number;
   /** The part of the web its posts are on. */
   filter: SiteFilter;
@@ -14,7 +14,7 @@ export interface Community {
   group: string | null;
 }
 
-/** The site or network a community is on, where what its user does without selling counts for every community. */
+/** Where a community counts what its user does: a subreddit alone, and any other on the whole site or network it is on, with the others there. */
 export interface Platform {
   key: string;
   name: string;
@@ -51,12 +51,19 @@ export const PLATFORM_DOMAINS: readonly string[] = [...SITE_PLATFORMS.keys()];
 /** All Mastodon servers are one platform. */
 export const MASTODON: Platform = { key: 'mastodon', name: 'Mastodon' };
 
+/** The site whose groups each count alone. */
+export const COUNTS_ALONE = 'reddit.com';
+
 /** The platform of the community a key names. */
 export function platformOf(key: string): Platform {
+  if (key.startsWith(`${COUNTS_ALONE}/`)) return { key, name: communityOf(key).name };
   const domain = key.replace(/\/.*/, '');
   const name = SITE_PLATFORMS.get(domain);
   return name === undefined ? MASTODON : { key: domain, name };
 }
+
+/** Whether a text is the key of a platform. */
+export const isPlatform = (key: string): boolean => key === MASTODON.key || (key !== COUNTS_ALONE && SITE_PLATFORMS.has(key)) || (key.startsWith(`${COUNTS_ALONE}/r/`) && GROUP_NAME.test(key.slice(`${COUNTS_ALONE}/r/`.length)));
 
 /** A group's name as the grouped sites write it. A subreddit called u_ and a name is one user's own page. */
 const GROUP_NAME = /^(?!u_)[\w.-]{1,100}$/;

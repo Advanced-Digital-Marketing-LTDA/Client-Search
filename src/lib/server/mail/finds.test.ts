@@ -109,7 +109,7 @@ describe('alertLink', () => {
     const one = findsMessage({ to: TO, origin: ORIGIN, from: CLIENT }, [find(1)], NOW);
     expect(one.subject).toBe('Sales task: Need pool 1');
     expect(one.text).toMatch(/^Today’s sales task for “Acme & co”\.\n/);
-    const first = findsMessage({ to: TO, origin: ORIGIN, from: { ...CLIENT, first: [{ name: 'Tom & co', left: 9 }] } }, [find(1), find(2)], NOW);
+    const first = findsMessage({ to: TO, origin: ORIGIN, from: { ...CLIENT, first: [{ key: 'tom', name: 'Tom & co', left: 9 }] } }, [find(1), find(2)], NOW);
     expect(first.text).toMatch(/^Today’s 2 sales tasks for “Acme & co”, best first\.\n\nStealth mode: do 9 ordinary interactions on Tom & co before your next sales reply there\.\n\n/);
     expect(first.html).toContain('<p>Stealth mode: do 9 ordinary interactions on Tom &amp; co before your next sales reply there.</p>');
   });

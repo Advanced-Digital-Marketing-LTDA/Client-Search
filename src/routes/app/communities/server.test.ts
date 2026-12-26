@@ -62,7 +62,7 @@ const listedTo = async (user: User) => ((await ask(load, user)) as { data: { pla
 const onlyOf = async (user: User) => single(single(await listedTo(user)).communities).id;
 
 describe('the communities of a workspace', () => {
-  it('are those its finds come from, by platform with the replies there, the last replied on first', async () => {
+  it('are those its finds come from, each subreddit alone and others by platform, with the replies there, the last replied on first', async () => {
     const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
     expect(await listedTo(user)).toEqual([]);
     const [first, second] = [await addFind({ workspaceId, url: 'https://www.reddit.com/r/Pools/comments/1' }), await addFind({ workspaceId, url: 'https://www.reddit.com/r/spas/comments/2' })];
@@ -76,14 +76,15 @@ describe('the communities of a workspace', () => {
     await db().insert(workspaceFinds).values({ workspaceId: other.workspaceId, findId: first, communityId: community });
     await db().insert(findScores).values({ workspaceId: other.workspaceId, findId: first, type: 'request', intent: 90, summary: 'Wants a pool.', scoredAt: new Date() });
     await reply({ ...other, findId: first, at: '2026-12-05T12:00:00Z' });
-    expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'Reddit' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
+    expect(await listedTo(user)).toMatchObject([{ name: 'Hacker News' }, { name: 'X' }, { name: 'r/spas' }, { name: 'r/pools' }].map(each => ({ ...each, replies: 0, lastReplyAt: null })));
     await reply({ workspaceId, findId: first, at: '2026-12-01T12:00:00Z' });
     await reply({ workspaceId, findId: second, at: '2026-12-02T12:00:00Z' });
     await reply({ workspaceId, findId: onX, at: '2026-12-03T12:00:00Z' });
     const place = (name: string, url: string, rulesUrl: string) => ({ id: expect.any(String) as string, name, url, rulesUrl });
     expect(await listedTo(user)).toEqual([
       { key: 'x.com', name: 'X', ratio: 5, ordinary: 0, replies: 1, lastReplyAt: new Date('2026-12-03T12:00:00Z'), communities: [place('X', 'https://x.com/', 'https://help.x.com/en/rules-and-policies/x-rules')] },
-      { key: 'reddit.com', name: 'Reddit', ratio: 9, ordinary: 0, replies: 2, lastReplyAt: new Date('2026-12-02T12:00:00Z'), communities: [place('r/spas', 'https://www.reddit.com/r/spas/', 'https://www.reddit.com/r/spas/about/rules/'), place('r/pools', 'https://www.reddit.com/r/pools/', 'https://www.reddit.com/r/pools/about/rules/')] },
+      { key: 'reddit.com/r/spas', name: 'r/spas', ratio: 9, ordinary: 0, replies: 1, lastReplyAt: new Date('2026-12-02T12:00:00Z'), communities: [place('r/spas', 'https://www.reddit.com/r/spas/', 'https://www.reddit.com/r/spas/about/rules/')] },
+      { key: 'reddit.com/r/pools', name: 'r/pools', ratio: 9, ordinary: 0, replies: 1, lastReplyAt: new Date('2026-12-01T12:00:00Z'), communities: [place('r/pools', 'https://www.reddit.com/r/pools/', 'https://www.reddit.com/r/pools/about/rules/')] },
       { key: 'news.ycombinator.com', name: 'Hacker News', ratio: 5, ordinary: 0, replies: 0, lastReplyAt: null, communities: [place('Hacker News', 'https://news.ycombinator.com/', 'https://news.ycombinator.com/newsguidelines.html')] }
     ]);
   });
@@ -106,44 +107,44 @@ describe('the communities of a workspace', () => {
   it('take the number of ordinary interactions their user picks for a platform, also those that come later', async () => {
     const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
     for (const url of ['https://www.reddit.com/r/pools/comments/1', 'https://www.reddit.com/r/spas/comments/1', 'https://mastodon.example/@ana/1', 'https://x.com/ana/status/1']) await addFind({ workspaceId, url, site: 'mastodon' });
-    const save = (as: User | undefined, ratio: string, platform = 'reddit.com') => ask(actions.ratio, as, { platform, ratio });
+    const save = (as: User | undefined, ratio: string, platform = 'reddit.com/r/pools') => ask(actions.ratio, as, { platform, ratio });
     const ratios = async () => Object.fromEntries((await listedTo(user)).map(({ name, ratio }) => [name, ratio]));
-    expect(await ratios()).toEqual({ Reddit: 9, Mastodon: 5, X: 5 });
+    expect(await ratios()).toEqual({ 'r/pools': 9, 'r/spas': 9, Mastodon: 5, X: 5 });
     for (const ratio of ['1', ' 50 ', '12']) {
-      expect(await save(user, ratio)).toEqual({ data: { changed: 'reddit.com' } });
-      expect(await ratios()).toEqual({ Reddit: Number(ratio), Mastodon: 5, X: 5 });
+      expect(await save(user, ratio)).toEqual({ data: { changed: 'reddit.com/r/pools' } });
+      expect(await ratios()).toEqual({ 'r/pools': Number(ratio), 'r/spas': 9, Mastodon: 5, X: 5 });
     }
     expect(await save(user, '7', 'mastodon')).toEqual({ data: { changed: 'mastodon' } });
-    for (const ratio of ['0', '51', '-1', '1.5', '', 'nine']) expect(await save(user, ratio)).toEqual({ failure: { status: 400, data: { errors: { ratio: 'Use a whole number from 1 to 50.' }, values: { platform: 'reddit.com', ratio } } } });
-    const gone = { failure: { status: 404, data: { errors: { form: 'You have no communities on that platform any more.' }, values: {} } } };
+    for (const ratio of ['0', '51', '-1', '1.5', '', 'nine']) expect(await save(user, ratio)).toEqual({ failure: { status: 400, data: { errors: { ratio: 'Use a whole number from 1 to 50.' }, values: { platform: 'reddit.com/r/pools', ratio } } } });
+    const gone = { failure: { status: 404, data: { errors: { form: 'That community is not there any more.' }, values: {} } } };
     expect(await save(user, '3', 'quora.com')).toEqual(gone);
     expect(await save(other.user, '3')).toEqual(gone);
-    expect(await save(user, '3', 'example.com')).toMatchObject({ failure: { status: 400, data: { errors: { platform: 'Pick a platform from the list.' } } } });
+    for (const none of ['example.com', 'reddit.com', 'reddit.com/r/', 'reddit.com/r/u_ana', 'linkedin.com/groups/1', '']) expect(await save(user, '3', none)).toMatchObject({ failure: { status: 400, data: { errors: { platform: 'Pick a community from the list.' } } } });
     for (const url of ['https://www.reddit.com/r/tiles/comments/2', 'https://other.example/@ana/1']) await addFind({ workspaceId, url, site: 'mastodon' });
-    expect(await ratios()).toEqual({ Reddit: 12, Mastodon: 7, X: 5 });
-    expect(await db().select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key)).toEqual([['mastodon.example', 7], ['other.example', 7], ['reddit.com/r/pools', 12], ['reddit.com/r/spas', 12], ['reddit.com/r/tiles', 12], ['x.com', 5]].map(([key, ratio]) => ({ key, ratio })));
+    expect(await ratios()).toEqual({ 'r/pools': 12, 'r/spas': 9, 'r/tiles': 9, Mastodon: 7, X: 5 });
+    expect(await db().select({ key: communities.key, ratio: communities.ratio }).from(communities).where(eq(communities.workspaceId, workspaceId)).orderBy(communities.key)).toEqual([['mastodon.example', 7], ['other.example', 7], ['reddit.com/r/pools', 12], ['reddit.com/r/spas', 9], ['reddit.com/r/tiles', 9], ['x.com', 5]].map(([key, ratio]) => ({ key, ratio })));
     await expect(save(undefined, '3')).rejects.toThrow(SIGNED_OUT);
   });
 
   it('go by the highest number on their platform while they hold different ones, and share one once their user saves it', async () => {
     const { user, workspaceId } = await newOwner();
-    for (const [group, ratio] of [['pools', 4], ['spas', 11], ['tiles', 9]] as const) {
-      await addFind({ workspaceId, url: `https://www.reddit.com/r/${group}/comments/1` });
-      await db().update(communities).set({ ratio }).where(and(eq(communities.workspaceId, workspaceId), eq(communities.key, `reddit.com/r/${group}`)));
+    for (const [group, ratio] of [['1', 4], ['2', 11], ['3', 9]] as const) {
+      await addFind({ workspaceId, url: `https://www.linkedin.com/groups/${group}` });
+      await db().update(communities).set({ ratio }).where(and(eq(communities.workspaceId, workspaceId), eq(communities.key, `linkedin.com/groups/${group}`)));
     }
     expect(single(await listedTo(user)).ratio).toBe(11);
-    await ask(actions.ratio, user, { platform: 'reddit.com', ratio: '4' });
+    await ask(actions.ratio, user, { platform: 'linkedin.com', ratio: '4' });
     expect(single(await listedTo(user)).ratio).toBe(4);
   });
 
   it('share the number saved while one of them is joining', async () => {
     const { user, workspaceId } = await newOwner();
-    await addFind({ workspaceId, url: 'https://www.reddit.com/r/pools/comments/1' });
+    await addFind({ workspaceId, url: 'https://www.linkedin.com/groups/1' });
     const joining = async (tx: Queryable) => {
       await holdWorkspace(tx, workspaceId);
-      await joinCommunities(tx, quiet(), [{ url: 'https://www.reddit.com/r/spas/comments/1', site: 'reddit', workspaceIds: [workspaceId] }]);
+      await joinCommunities(tx, quiet(), [{ url: 'https://www.linkedin.com/groups/2', site: 'linkedin', workspaceIds: [workspaceId] }]);
     };
-    expect(await whileHeld(db(), { first: joining, waiter: 'clientsearch-web', table: workspaces, later: () => ask(actions.ratio, user, { platform: 'reddit.com', ratio: '3' }) })).toEqual({ data: { changed: 'reddit.com' } });
+    expect(await whileHeld(db(), { first: joining, waiter: 'clientsearch-web', table: workspaces, later: () => ask(actions.ratio, user, { platform: 'linkedin.com', ratio: '3' }) })).toEqual({ data: { changed: 'linkedin.com' } });
     expect(single(await listedTo(user))).toMatchObject({ ratio: 3, communities: [{}, {}] });
   });
 

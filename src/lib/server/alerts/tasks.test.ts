@@ -311,7 +311,7 @@ describe('the message of a client’s tasks', () => {
       await setStealth({ db: tx, logger: quiet(), now: NINE }, owner.workspaceId, true);
       const before = service.received().length;
       await send();
-      const FIRST = 'Stealth mode: do 9 ordinary interactions on Reddit before your next sales reply there.';
+      const FIRST = 'Stealth mode: do 9 ordinary interactions in r/pools before your next sales reply there.';
       expect(catcher.messages().find(each => each.to.includes(owner.email))!.text).toContain(FIRST);
       const received = service.received().slice(before);
       const pushed = received.find(request => request.path === phone.path)!;

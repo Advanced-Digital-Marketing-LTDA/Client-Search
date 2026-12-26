@@ -389,7 +389,7 @@ async function addFind({ workspaceId, communityId }: { workspaceId: string; comm
   return id;
 }
 
-const REDDIT = { key: 'reddit.com', name: 'Reddit' };
+const POOLS = { key: 'reddit.com/r/pools', name: 'r/pools' };
 
 describe('the lock of a find in stealth mode', () => {
   it('holds only finds of a community, not marked done, while stealth mode is on', async () => {
@@ -398,7 +398,7 @@ describe('the lock of a find in stealth mode', () => {
     const lock = (id: string, { workspaceId } = own) => lockOf(db, quiet(), workspaceId, id);
     expect(await lock(find)).toBeNull();
     await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
-    expect(await lock(find)).toEqual({ id: own.communityId, name: 'r/pools', platform: REDDIT, ratio: 9, ordinary: 0, topic: null });
+    expect(await lock(find)).toEqual({ id: own.communityId, name: 'r/pools', platform: POOLS, ratio: 9, ordinary: 0, topic: null });
     expect(await lock(elsewhere)).toBeNull();
     expect(await lock(find, await newCommunity(0))).toBeNull();
     await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, findId: find }, comment);
@@ -409,23 +409,28 @@ describe('the lock of a find in stealth mode', () => {
     expect(await lock(next)).toBeNull();
   });
 
-  it('opens exactly when the ordinary interactions anywhere on its platform since the last sales reply there reach the ratio, whatever order things are done in', async () => {
-    const steps = fc.array(fc.record({ sale: fc.boolean(), where: fc.constantFrom('pools', 'spas', 'x') }), { maxLength: 9 });
+  it('opens exactly when the ordinary interactions in its subreddit, or anywhere on another platform, since the last sales reply there reach the ratio, whatever order things are done in', async () => {
+    const steps = fc.array(fc.record({ sale: fc.boolean(), where: fc.constantFrom('pools', 'spas', 'group', 'other') }), { maxLength: 9 });
     await fc.assert(
       fc.asyncProperty(steps, fc.integer({ min: 1, max: 4 }), async (done, ratio) => {
         const own = await newCommunity(0);
-        const places = { pools: own, spas: { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') }, x: { ...own, communityId: await joinAt(db, own.workspaceId, 'https://x.com/ana/status/1') } };
-        await setRatio(db, quiet(), { ...own, platform: 'reddit.com', ratio });
+        const places = { pools: own, spas: { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') }, group: { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.linkedin.com/groups/1') }, other: { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.linkedin.com/groups/2') } };
+        /** Where each counts: the two groups together, each subreddit alone. */
+        const counts = { pools: 'reddit.com/r/pools', spas: 'reddit.com/r/spas', group: 'linkedin.com', other: 'linkedin.com' };
+        for (const platform of new Set(Object.values(counts))) await setRatio(db, quiet(), { ...own, platform, ratio });
         await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
-        const waiting = await addFind(own);
-        let since = 0;
+        const waiting = { pools: await addFind(places.pools), group: await addFind(places.group) };
+        const since = new Map<string, number>();
         for (const [at, { sale, where }] of done.entries()) {
           const target = sale ? { findId: await addFind(places[where]) } : { postId: await addPost(db, places[where], `p${at}`) };
           await markDone({ db, logger: quiet(), now: after(at) }, { workspaceId: own.workspaceId, ...target }, comment);
-          if (where !== 'x') since = sale ? 0 : since + 1;
+          since.set(counts[where], sale ? 0 : (since.get(counts[where]) ?? 0) + 1);
         }
-        expect(await communityWith(db, quiet(), own.workspaceId, own.communityId)).toMatchObject({ ordinary: since, replies: done.filter(({ sale, where }) => sale && where !== 'x').length });
-        expect((await lockOf(db, quiet(), own.workspaceId, waiting))?.ordinary).toBe(since >= ratio ? undefined : since);
+        for (const at of ['pools', 'group'] as const) {
+          const ordinary = since.get(counts[at]) ?? 0;
+          expect(await communityWith(db, quiet(), own.workspaceId, places[at].communityId)).toMatchObject({ ordinary, replies: done.filter(({ sale, where }) => sale && counts[where] === counts[at]).length });
+          expect((await lockOf(db, quiet(), own.workspaceId, waiting[at]))?.ordinary).toBe(ordinary >= ratio ? undefined : ordinary);
+        }
       }),
       { numRuns: 25 }
     );
@@ -434,16 +439,16 @@ describe('the lock of a find in stealth mode', () => {
   it('takes the link away from exactly the finds it holds, and says how many ordinary interactions each platform has', async () => {
     const own = await newCommunity(0);
     const elsewhere = { workspaceId: own.workspaceId, communityId: await joinAt(db, own.workspaceId, 'https://x.com/ana/status/1') };
-    for (const platform of ['reddit.com', 'x.com']) await setRatio(db, quiet(), { ...own, platform, ratio: 1 });
+    for (const platform of ['reddit.com/r/pools', 'x.com']) await setRatio(db, quiet(), { ...own, platform, ratio: 1 });
     const ids = { pools: await addFind(own), x: await addFind(elsewhere), loose: await addFind({ ...own, communityId: null }) };
     const listed = Object.entries(ids).map(([title, id]) => ({ id, title, url: `https://example.com/${title}` }));
     const shown = async () => (await guarded(db, quiet(), own.workspaceId, listed)).map(({ title, url, place }) => [title, url, place && `${place.platform.name} ${place.ordinary}/${place.ratio}`]);
     const open = (title: string) => [title, `https://example.com/${title}`, null];
     expect(await shown()).toEqual([open('pools'), open('x'), open('loose')]);
     await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
-    expect(await shown()).toEqual([['pools', null, 'Reddit 0/1'], ['x', null, 'X 0/1'], open('loose')]);
+    expect(await shown()).toEqual([['pools', null, 'r/pools 0/1'], ['x', null, 'X 0/1'], open('loose')]);
     await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: await addPost(db, own, 'one') }, comment);
-    expect(await shown()).toEqual([['pools', 'https://example.com/pools', 'Reddit 1/1'], ['x', null, 'X 0/1'], open('loose')]);
+    expect(await shown()).toEqual([['pools', 'https://example.com/pools', 'r/pools 1/1'], ['x', null, 'X 0/1'], open('loose')]);
     await markDone({ db, logger: quiet(), now: after(1) }, { workspaceId: own.workspaceId, findId: ids.pools }, comment);
     expect((await shown())[0]).toEqual(open('pools'));
   });
@@ -509,26 +514,27 @@ describe('what goes before sales tasks in stealth mode', () => {
   }
 
   it('is the rest of a set before the next reply, and what replies to all tasks take is found by making them', async () => {
-    // Two communities on Reddit, which share what is done there, and X.
-    const places = [['reddit.com', 'Reddit', 'https://www.reddit.com/r/pools'], ['reddit.com', 'Reddit', 'https://www.reddit.com/r/spas'], ['x.com', 'X', 'https://x.com/ana']] as const;
+    // Two groups on LinkedIn, which share what is done there, and two subreddits, which do not.
+    const places = [['linkedin.com', 'https://www.linkedin.com/groups/1'], ['linkedin.com', 'https://www.linkedin.com/groups/2'], ['reddit.com/r/pools', 'https://www.reddit.com/r/pools'], ['reddit.com/r/spas', 'https://www.reddit.com/r/spas']] as const;
+    const names = { 'linkedin.com': 'LinkedIn', 'reddit.com/r/pools': 'r/pools', 'reddit.com/r/spas': 'r/spas' };
     const work = fc.tuple(...places.map(() => fc.record({ done: fc.integer({ min: 0, max: 3 }), finds: fc.integer({ min: 0, max: 2 }) })));
     const ratio = fc.integer({ min: 1, max: 3 });
     await fc.assert(
-      fc.asyncProperty(work, fc.record({ 'reddit.com': ratio, 'x.com': ratio }), fc.boolean(), async (each, ratios, stealth) => {
+      fc.asyncProperty(work, fc.record({ 'linkedin.com': ratio, 'reddit.com/r/pools': ratio, 'reddit.com/r/spas': ratio }), fc.boolean(), async (each, ratios, stealth) => {
         const { id: workspaceId } = await newWorkspace(db);
         await setStealth({ db, logger: quiet(), now: NOW }, workspaceId, stealth);
         const { answer, clear } = repliesIn(workspaceId);
         const tasks: Task[] = [];
-        for (const [at, [platform, , url]] of places.entries()) tasks.push(...(await workIn({ workspaceId, platform, url }, each[at]!, answer)));
+        for (const [at, [platform, url]] of places.entries()) tasks.push(...(await workIn({ workspaceId, platform, url }, each[at]!, answer)));
         for (const [platform, wanted] of Object.entries(ratios)) await setRatio(db, quiet(), { workspaceId, platform, ratio: wanted });
         const all = tasks.map(({ findId }) => findId);
         const [first, needed] = [await ordinaryFirst(db, quiet(), workspaceId, all), await ordinaryNeeded(db, quiet(), workspaceId, all)];
-        for (const [platform, name] of [['reddit.com', 'Reddit'], ['x.com', 'X']] as const) {
+        for (const [platform, name] of Object.entries(names)) {
           const there = tasks.filter(task => task.platform === platform);
           const taken = [];
           for (const { communityId, findId } of there) taken.push(await clear(communityId, findId));
           const [next = 0, total] = [taken[0], taken.reduce((sum, count) => sum + count, 0)];
-          expect(first.filter(line => line.name === name)).toEqual(next > 0 ? [{ name, left: next }] : []);
+          expect(first.filter(line => line.key === platform)).toEqual(next > 0 ? [{ key: platform, name, left: next }] : []);
           for (const { communityId } of there) expect(needed.get(communityId)).toBe(total > 0 ? total : undefined);
         }
         expect([...needed.keys()].every(id => tasks.some(({ communityId }) => communityId === id))).toBe(true);
@@ -538,11 +544,12 @@ describe('what goes before sales tasks in stealth mode', () => {
   });
 
   it('lists each platform with locked finds once, with its newest posts to answer for the next reply and no more, and where to do it', async () => {
-    const own = await newCommunity(0);
-    const spas = { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') };
-    const tiles = { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/tiles') };
-    const [pool, spa, tile] = [{ id: own.communityId, name: 'r/pools' }, { id: spas.communityId, name: 'r/spas' }, { id: tiles.communityId, name: 'r/tiles' }];
-    const setTo = (ratio: number) => setRatio(db, quiet(), { ...own, platform: 'reddit.com', ratio });
+    const reddit = await newCommunity(0);
+    const at = async (url: string) => ({ ...reddit, communityId: await joinAt(db, reddit.workspaceId, url) });
+    const [own, spas, tiles] = [await at('https://www.linkedin.com/groups/pools'), await at('https://www.linkedin.com/groups/spas'), await at('https://www.linkedin.com/groups/tiles')];
+    const [pool, spa, tile] = [{ id: own.communityId, name: 'LinkedIn group pools' }, { id: spas.communityId, name: 'LinkedIn group spas' }, { id: tiles.communityId, name: 'LinkedIn group tiles' }];
+    const LINKEDIN = { key: 'linkedin.com', name: 'LinkedIn' };
+    const setTo = (ratio: number) => setRatio(db, quiet(), { ...own, platform: 'linkedin.com', ratio });
     await setTo(3);
     await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
     const locked = [await addFind(own), await addFind(own), await addFind(tiles)];
@@ -550,9 +557,21 @@ describe('what goes before sales tasks in stealth mode', () => {
     await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: done! }, comment);
     const tasks = async () => ordinaryTasks(db, quiet(), own.workspaceId, (await locksOf(db, quiet(), own.workspaceId, locked)).values());
     const listed = (...posts: [string, string][]) => posts.map(([title, community]) => ({ id: expect.any(String), url: `https://www.reddit.com/r/pools/comments/${title}`, title, summary: 'Asks.', community }));
-    expect(await tasks()).toEqual([{ ...REDDIT, ratio: 3, ordinary: 1, left: 2, posts: listed(['new', 'r/spas'], ['mid', 'r/pools']), holding: [pool, spa], more: [] }]);
+    expect(await tasks()).toEqual([{ ...LINKEDIN, ratio: 3, ordinary: 1, left: 2, posts: listed(['new', spa.name], ['mid', pool.name]), holding: [pool, spa], more: [] }]);
     await setTo(5);
-    expect(await tasks()).toEqual([{ ...REDDIT, ratio: 5, ordinary: 1, left: 4, posts: listed(['new', 'r/spas'], ['mid', 'r/pools'], ['old', 'r/pools']), holding: [pool, spa], more: [{ ...tile, topic: null }] }]);
+    expect(await tasks()).toEqual([{ ...LINKEDIN, ratio: 5, ordinary: 1, left: 4, posts: listed(['new', spa.name], ['mid', pool.name], ['old', pool.name]), holding: [pool, spa], more: [{ ...tile, topic: null }] }]);
+  });
+
+  it('lists each subreddit with locked finds alone, with its own posts and none of another', async () => {
+    const own = await newCommunity(0);
+    const spas = { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') };
+    await setStealth({ db, logger: quiet(), now: NOW }, own.workspaceId, true);
+    const locked = [await addFind(own), await addFind(spas)];
+    await addPost(db, own, 'mine');
+    const tasks = await ordinaryTasks(db, quiet(), own.workspaceId, (await locksOf(db, quiet(), own.workspaceId, locked)).values());
+    const [pool, spa] = [{ id: own.communityId, name: 'r/pools' }, { id: spas.communityId, name: 'r/spas' }];
+    const byName = tasks.sort((a, b) => a.name.localeCompare(b.name)).map(({ name, left, posts, holding, more }) => ({ name, left, posts: posts.map(({ title }) => title), holding, more }));
+    expect(byName).toEqual([{ name: 'r/pools', left: 9, posts: ['mine'], holding: [pool], more: [] }, { name: 'r/spas', left: 9, posts: [], holding: [], more: [{ ...spa, topic: null }] }]);
   });
 
   it('lists no post that was marked done, nor one that is a find of the workspace too', async () => {
@@ -623,8 +642,8 @@ describe('findTaskPosts', () => {
   it('looks for posts on the community’s subject when too few wait for the day’s tasks, once a day', async () => {
     const own = await ready();
     await addPost(db, own, 'waiting');
-    // One on another platform is of no use here.
-    await addPost(db, { ...own, communityId: await joinAt(db, own.workspaceId, 'https://x.com/ana/status/1') }, 'elsewhere');
+    // One in another subreddit is of no use here.
+    await addPost(db, { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') }, 'elsewhere');
     outside.answer(PERPLEXITY, found('a', 'b'));
     outside.answer(MESSAGES_PATH, pick(1, 2));
     await findTaskPosts(contextOf(), { ...own, needed: 2 });
@@ -641,7 +660,7 @@ describe('findTaskPosts', () => {
   });
 
   it.each([
-    ['enough posts wait on its platform', async (own: { workspaceId: string; communityId: string }) => void (await addPost(db, own, 'one'), await addPost(db, { ...own, communityId: await joinAt(db, own.workspaceId, 'https://www.reddit.com/r/spas') }, 'two'))],
+    ['enough posts wait there', async (own: { workspaceId: string; communityId: string }) => void (await addPost(db, own, 'one'), await addPost(db, own, 'two'))],
     ['stealth mode was turned off', async ({ workspaceId }: { workspaceId: string }) => setStealth({ db, logger: quiet(), now: NOW }, workspaceId, false)],
     ['the user never said what to talk about', async ({ communityId }: { communityId: string }) => db.update(communities).set({ topic: null }).where(eq(communities.id, communityId))],
     ['it was searched less than a day ago', async ({ communityId }: { communityId: string }) => db.update(communities).set({ refreshedAt: after(1 - LOOK_AGAIN_MS) }).where(eq(communities.id, communityId))]
@@ -652,6 +671,16 @@ describe('findTaskPosts', () => {
     await findTaskPosts(contextOf(), { ...own, needed: 2 });
     expect(outside.received()).toHaveLength(calls);
     expect(await creditBalance(db, own.workspaceId)).toBe(5);
+  });
+
+  it('looks for none in a LinkedIn group when enough posts wait in another one', async () => {
+    const own = await ready();
+    const [group, other] = [await joinAt(db, own.workspaceId, 'https://www.linkedin.com/groups/1'), await joinAt(db, own.workspaceId, 'https://www.linkedin.com/groups/2')];
+    await db.update(communities).set({ topic: 'pool care' }).where(eq(communities.id, group));
+    await addPost(db, { ...own, communityId: other }, 'one');
+    const calls = outside.received().length;
+    await findTaskPosts(contextOf(), { workspaceId: own.workspaceId, communityId: group, needed: 1 });
+    expect(outside.received()).toHaveLength(calls);
   });
 
   it('is not tried again when the credits are gone, and the logs say why', async () => {
@@ -702,16 +731,16 @@ describe('findTaskPosts', () => {
 
 describe('waitingElsewhere', () => {
   it('counts the posts to answer in the other communities of the platform alone, the most first', async () => {
-    const own = await newCommunity(0);
-    const at = async (url: string) => ({ ...own, communityId: await joinAt(db, own.workspaceId, url) });
-    const [spas, tiles, empty, onX] = [await at('https://www.reddit.com/r/spas'), await at('https://www.reddit.com/r/tiles'), await at('https://www.reddit.com/r/empty'), await at('https://x.com/ana/status/1')];
-    for (const [place, name] of [[own, 'own'], [spas, 'one'], [tiles, 'two'], [tiles, 'three'], [onX, 'x'], [await newCommunity(0), 'theirs']] as const) await addPost(db, place, name);
+    const pools = await newCommunity(0);
+    const at = async (url: string) => ({ ...pools, communityId: await joinAt(db, pools.workspaceId, url) });
+    const [own, spas, tiles, empty, subreddit] = [await at('https://www.linkedin.com/groups/pools'), await at('https://www.linkedin.com/groups/spas'), await at('https://www.linkedin.com/groups/tiles'), await at('https://www.linkedin.com/groups/empty'), await at('https://www.reddit.com/r/spas')];
+    for (const [place, name] of [[own, 'own'], [spas, 'one'], [tiles, 'two'], [tiles, 'three'], [pools, 'pools'], [subreddit, 'subreddit'], [await newCommunity(0), 'theirs']] as const) await addPost(db, place, name);
     const [done, gone] = [await addPost(db, spas, 'done'), await addPost(db, empty, 'gone')];
     await markDone({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: done }, comment);
     await dismissPost({ db, logger: quiet(), now: NOW }, { workspaceId: own.workspaceId, postId: gone });
     const elsewhere = (from: Own, platform: string) => waitingElsewhere(db, quiet(), { ...from, platform });
-    expect(await elsewhere(own, 'reddit.com')).toEqual([{ id: tiles.communityId, name: 'r/tiles', waiting: 2 }, { id: spas.communityId, name: 'r/spas', waiting: 1 }]);
-    expect(await elsewhere(onX, 'x.com')).toEqual([]);
+    expect(await elsewhere(own, 'linkedin.com')).toEqual([{ id: tiles.communityId, name: 'LinkedIn group tiles', waiting: 2 }, { id: spas.communityId, name: 'LinkedIn group spas', waiting: 1 }]);
+    expect(await elsewhere(pools, 'reddit.com/r/pools')).toEqual([]);
   });
 });
 

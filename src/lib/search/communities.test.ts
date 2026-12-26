@@ -59,7 +59,7 @@ describe('isIn', () => {
 
 describe('platformOf', () => {
   it.each([
-    ['reddit.com/r/pools', 'reddit.com', 'Reddit'],
+    ['reddit.com/r/pools', 'reddit.com/r/pools', 'r/pools'],
     ['facebook.com/groups/123', 'facebook.com', 'Facebook'],
     ['linkedin.com/groups/9', 'linkedin.com', 'LinkedIn'],
     ['linkedin.com', 'linkedin.com', 'LinkedIn'],
