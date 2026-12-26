@@ -175,7 +175,7 @@ describe('map searches', () => {
   it('need a Google Maps key of its own on the lifetime plan, and show no credits there', async () => {
     const { user, workspaceId } = await newOwner();
     await db().update(workspaces).set({ lifetimeAt: new Date() }).where(eq(workspaces.id, workspaceId));
-    expect(await searchesOf(user)).toMatchObject({ left: null, choices: [{ most: 100, credits: null }, {}, {}, {}] });
+    expect(await searchesOf(user)).toMatchObject({ left: null, choices: [100, 200, 500, 1_000].map(most => ({ most, credits: null })) });
     expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'Save your Google Maps key in Provider keys first.' } } } });
   });
 
