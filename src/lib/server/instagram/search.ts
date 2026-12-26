@@ -1,3 +1,4 @@
+import type { Logger } from 'pino';
 import { z } from 'zod';
 import { unique } from '../../search/phrases.js';
 import { googlePage, PRISMCRAWL, type GoogleResult, type PrismCrawl } from '../search/providers/prismcrawl.js';
@@ -39,19 +40,22 @@ async function readPages(provider: PrismCrawl, ask: { query: string; country: st
   return true;
 }
 
+/** What a search looks for, once it is valid. Throws, after logging, when it is not. */
+function validSearch(logger: Logger, input: CompanySearch): z.output<typeof companySearch> {
+  const parsed = companySearch.safeParse(input);
+  if (parsed.success) return parsed.data;
+  const reason = z.prettifyError(parsed.error);
+  logger.warn({ reason }, 'Instagram search refused');
+  throw new Error(`Instagram search refused: ${reason}`);
+}
+
 /**
  * Finds companies on Instagram through Google's results, each account once. Instagram itself is never opened. Throws,
  * after logging, when the search is not valid, and when any page cannot be read, so part of a search never passes for all of it.
  */
 export async function findCompanies(provider: PrismCrawl, input: CompanySearch): Promise<CompaniesFound> {
   const { logger } = provider;
-  const parsed = companySearch.safeParse(input);
-  if (!parsed.success) {
-    const reason = z.prettifyError(parsed.error);
-    logger.warn({ reason }, 'Instagram search refused');
-    throw new Error(`Instagram search refused: ${reason}`);
-  }
-  const { words, place, country } = parsed.data;
+  const { words, place, country } = validSearch(logger, input);
   const results: GoogleResult[] = [];
   let calls = 0;
   let cut = 0;
