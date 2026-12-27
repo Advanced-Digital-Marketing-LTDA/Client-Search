@@ -1,7 +1,10 @@
+import { setTimeout } from 'node:timers/promises';
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { captureLogs } from '../testing/log-capture.js';
-import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { findCompanies, MOST_PAGES, MOST_WORDS } from './search.js';
+import { resultsAnswer, type AskedResults } from '../testing/prismcrawl.js';
+import { startSearchStandIn, type Answer, type SearchStandIn } from '../testing/search-stand-in.js';
+import { findCompanies, MOST_PAGES, MOST_RETRIES, MOST_WORDS } from './search.js';
 
 let standIn: SearchStandIn;
 beforeAll(async () => {
@@ -21,7 +24,7 @@ async function searched(words: string[], pages: (query: string, start: number) =
   });
   const logs = captureLogs();
   const asked = () => standIn.received().filter(request => request.path === path).map(({ body }) => JSON.parse(body) as { query: string; start: number; gl: string });
-  const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words, place: 'Campinas, SP', country: 'BR', ...input });
+  const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words, place: 'Campinas, SP', country: 'BR', ...input });
   return { outcome, asked, logs };
 }
 
@@ -50,7 +53,7 @@ describe('findCompanies', () => {
 
   it('finds no company, and warns of nothing, when Google has no results', async () => {
     const { outcome, logs } = await searched(['estamparia'], () => ({ handles: [], more: false }));
-    expect(await outcome).toEqual({ companies: [], calls: 1 });
+    expect(await outcome).toEqual({ companies: [], calls: 1, used: 1, unread: 0 });
     expect(logs.lines().filter(({ level }) => level === 40)).toEqual([]);
   });
 
@@ -58,7 +61,7 @@ describe('findCompanies', () => {
     const path = '/prismcrawl/goto';
     standIn.answer(path, { body: { success: true, data: { content: { has_next_page: false, results: [{ url: 'https://google.com/goto?url=CAES', title: 'Kong (@kong)', snippet: '' }] } } } });
     const redirected = captureLogs();
-    const search = findCompanies({ logger: redirected.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words: ['silk'], place: 'Austin', country: 'us' });
+    const search = findCompanies({ logger: redirected.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words: ['silk'], place: 'Austin', country: 'us' });
     await expect(search).rejects.toThrow(/^PrismCrawl gave no link to Instagram among 1 results$/);
     expect(redirected.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped' });
   });
@@ -69,31 +72,121 @@ describe('findCompanies', () => {
     page(['https://www.instagram.com/kong/', 'https://google.com/goto?url=CAES'], true);
     page(['https://help.instagram.com/1'], false);
     const logs = captureLogs();
-    expect(await findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words: ['silk'], place: 'Austin', country: 'us' })).toMatchObject({ calls: 2, companies: [{ handle: 'kong' }] });
+    expect(await findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words: ['silk'], place: 'Austin', country: 'us' })).toMatchObject({ calls: 2, companies: [{ handle: 'kong' }] });
     expect(logs.lines().filter(({ level }) => level === 40)).toMatchObject([{ msg: 'Instagram search results left out: their links are not on Instagram', offSite: 1, results: 3 }]);
   });
 
-  it('stops, logged, when a call fails, so no part of a search passes for the whole', async () => {
-    const { outcome, logs } = await searched(['silk'], (_, start) => (start === 0 ? { handles: ['kong'], more: true } : null));
-    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', provider: 'PrismCrawl', calls: 1 });
-    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', calls: 1, err: { message: 'PrismCrawl answered 503' } });
-  });
-
-  it('stops when a page of one word fails, and counts the page read of another but not the one still awaited', async () => {
-    const path = '/prismcrawl/apart';
-    const [awaited, over] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  /** A search of `words` at a path of its own, whose calls `answer` answers. */
+  const askedOf = (words: string[], answer: (asked: { word: string; start: number }) => Answer, { timeoutMs = 2_000, retryWaitMs = 1, signal = new AbortController().signal } = {}) => {
+    const path = `/prismcrawl/${(paths += 1)}`;
+    const calls: string[] = [];
     standIn.respond(path, ({ body }) => {
-      const { query, start } = JSON.parse(body) as { query: string; start: number };
-      if (query.includes('silk')) return { status: 503, body: {}, after: awaited.promise };
-      if (start > 0) awaited.resolve();
-      const page = { body: { success: true, data: { content: { has_next_page: true, results: [{ url: 'https://www.instagram.com/kong', title: 'Kong', snippet: '' }] } } } };
-      return start > 0 ? { ...page, after: over.promise } : page;
+      const { query, start } = JSON.parse(body) as AskedResults;
+      const word = words.find(each => query.includes(` ${each} `))!;
+      calls.push(`${word} ${start}`);
+      return answer({ word, start });
     });
     const logs = captureLogs();
-    const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words: ['estamparia', 'silk'], place: 'Campinas, SP', country: 'BR' });
-    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', calls: 1 });
+    return { outcome: findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal, timeoutMs, retryWaitMs }, { words, place: 'Campinas, SP', country: 'BR' }), calls, logs };
+  };
+  const shop = (handle: string) => ({ url: `https://www.instagram.com/${handle}`, title: handle, snippet: '' });
+
+  it('asks again for a page that takes too long, and goes on from there', async () => {
+    let slow = true;
+    const never = Promise.withResolvers<void>();
+    const { outcome, calls, logs } = askedOf(['silk'], ({ start }) => {
+      const page = resultsAnswer([shop(`shop${start}`)], start === 0);
+      if (start === 0 || !slow) return page;
+      slow = false;
+      return { ...page, after: never.promise };
+    }, { timeoutMs: 1_000 });
+    expect(await outcome).toMatchObject({ calls: 2, unread: 0, companies: [{ handle: 'shop0' }, { handle: 'shop10' }] });
+    never.resolve();
+    expect(calls).toEqual(['silk 0', 'silk 10', 'silk 10']);
+    expect(logs.lines().filter(({ msg }) => msg === 'Page of Google’s results asked for again')).toMatchObject([{ level: 30, word: 0, page: 1, retries: 1, err: { message: 'PrismCrawl could not be reached' } }]);
+  });
+
+  it('keeps every page that was read, tries a word once more at most, and tells which words were not all read', async () => {
+    const failures = fc.array(fc.nat(3), { minLength: MOST_PAGES, maxLength: MOST_PAGES });
+    await fc.assert(
+      fc.asyncProperty(fc.array(failures, { minLength: 1, maxLength: 4 }), async byWord => {
+        const words = byWord.map((_, at) => `word${at}`);
+        const left = new Map<string, number>(byWord.flatMap((pages, at) => pages.map((times, page) => [`word${at} ${page * 10}`, times] as const)));
+        // The pages of a word that come before it has failed too often.
+        const readOf = byWord.map(pages => pages.filter((_, page) => pages.slice(0, page + 1).reduce((sum, times) => sum + times, 0) <= MOST_RETRIES).length);
+        const { outcome, calls } = askedOf(words, ({ word, start }) => {
+          const key = `${word} ${start}`;
+          const times = left.get(key)!;
+          left.set(key, times - 1);
+          return times > 0 ? { status: 500, body: {} } : resultsAnswer([shop(`${word}.${start}`)], true);
+        });
+        const read = readOf.reduce((sum, pages) => sum + pages, 0);
+        if (read === 0) await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 500', calls: 0 });
+        else {
+          const found = await outcome;
+          expect(found).toMatchObject({ calls: read, used: read, unread: readOf.filter(pages => pages < MOST_PAGES).length });
+          expect(found.companies.map(({ handle }) => handle)).toEqual(readOf.flatMap((pages, at) => Array.from({ length: pages }, (_, page) => `word${at}.${page * 10}`)));
+        }
+        for (const word of words) expect(calls.filter(call => call.startsWith(word)).length).toBeLessThanOrEqual(MOST_PAGES + MOST_RETRIES);
+      }),
+      { numRuns: 30 }
+    );
+  });
+
+  it('asks only once for a page whose failure would come again, and goes on with the other words', async () => {
+    for (const [answer, read, message] of [[{ status: 429, body: {} }, 1, 'PrismCrawl answered 429'], [resultsAnswer([{ url: 'https://google.com/goto?url=CAES', title: 'Kong', snippet: '' }]), 2, 'PrismCrawl gave no link to Instagram among 1 results']] as const) {
+      const { outcome, calls, logs } = askedOf(['silk', 'dtf'], ({ word }) => (word === 'silk' ? answer : resultsAnswer([shop('kong')])));
+      expect(await outcome).toMatchObject({ calls: read, used: 1, unread: 1, companies: [{ handle: 'kong' }] });
+      expect(calls.toSorted()).toEqual(['dtf 0', 'silk 0']);
+      expect(logs.lines().filter(({ level }) => level === 40).at(-1)).toMatchObject({ msg: 'Google’s results for a word not all read', word: 0, page: 0, results: 0, err: { message } });
+    }
+  });
+
+  it('asks again, a little later, for a page that breaks off', async () => {
+    const at: number[] = [];
+    const { outcome } = askedOf(['silk'], () => (at.push(performance.now()) <= MOST_RETRIES ? { ...resultsAnswer([shop('kong')]), cutBody: true } : resultsAnswer([shop('kong')])), { retryWaitMs: 60 });
+    expect(await outcome).toMatchObject({ calls: 1, unread: 0, companies: [{ handle: 'kong' }] });
+    expect(at).toHaveLength(MOST_RETRIES + 1);
+    expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(55);
+  });
+
+  it('fails when a word cannot be read and Google has nothing for the others', async () => {
+    const { outcome } = askedOf(['silk', 'dtf'], ({ word }) => (word === 'silk' ? resultsAnswer([]) : { status: 503, body: {} }));
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', keyRefused: false, calls: 1 });
+  });
+
+  it.each([
+    ['a page is awaited', { body: {}, after: new Promise<void>(() => {}) }],
+    ['it waits to ask again', { status: 503, body: {} }]
+  ])('stops, rather than give a part of the search, when it is told to while %s', async (_, unread) => {
+    const [stop, asked] = [new AbortController(), Promise.withResolvers<void>()];
+    const { outcome, calls, logs } = askedOf(['silk', 'dtf'], ({ word }) => {
+      if (word === 'silk') return resultsAnswer([shop('kong')]);
+      asked.resolve();
+      return unread;
+    }, { timeoutMs: 60_000, retryWaitMs: 60_000, signal: stop.signal });
+    const stopped = expect(outcome).rejects.toMatchObject({ provider: 'PrismCrawl', calls: 1 });
+    await asked.promise;
+    // The other word's page is read, and the page that failed has been seen to.
+    await setTimeout(100);
+    stop.abort(new Error('The job is over'));
+    await stopped;
+    expect(calls).toHaveLength(2);
+    expect(logs.lines().filter(({ msg }) => msg === 'Google’s results for a word not all read')).toEqual([]);
+  });
+
+  it('stops every word when the key is refused, and counts the page read of another but not the one still awaited', async () => {
+    const [awaited, over] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const { outcome, calls, logs } = askedOf(['estamparia', 'silk'], ({ word, start }) => {
+      if (word === 'silk') return { status: 402, body: {}, after: awaited.promise };
+      if (start === 0) return resultsAnswer([shop('kong')], true);
+      awaited.resolve();
+      return { ...resultsAnswer([shop('kong')], true), after: over.promise };
+    });
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 402', keyRefused: true, calls: 1 });
     over.resolve();
-    expect(logs.lines().filter(({ msg }) => msg === 'Instagram search stopped')).toMatchObject([{ level: 40, words: 2, calls: 1, err: { message: 'PrismCrawl answered 503' } }]);
+    expect(calls).toHaveLength(3);
+    expect(logs.lines().filter(({ msg }) => msg === 'Instagram search stopped')).toMatchObject([{ level: 40, words: 2, calls: 1, err: { message: 'PrismCrawl answered 402' } }]);
   });
 
   it('refuses, before any call, a search it cannot run', async () => {

@@ -14,6 +14,7 @@ import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
 import { runInstagramSearch } from '../instagram/runs.js';
+import { RETRY_WAIT_MS } from '../instagram/search.js';
 import { CHECK_JOB, dropLostChecks, RETRY_JOB } from '../map/checks.js';
 import { retryWebsite, runWebsiteCheck } from '../map/look.js';
 import { dropLostMapRuns, INSTAGRAM_JOB, MAP_JOB } from '../map/searches.js';
@@ -96,7 +97,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     },
     [LOST_MAPS_JOB]: (_payload, { logger, now, signal }) => dropLostMapRuns({ db, logger, now }, signal),
     [MAP_JOB]: (payload, { logger, signal }) => runMapSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.googlemaps, signal, clock: () => new Date() }, payload),
-    [INSTAGRAM_JOB]: (payload, { logger, signal }) => runInstagramSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.prismcrawl, claude: runner.claude, signal, clock: () => new Date() }, payload),
+    [INSTAGRAM_JOB]: (payload, { logger, signal }) => runInstagramSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.prismcrawl, claude: runner.claude, signal, retryWaitMs: RETRY_WAIT_MS, clock: () => new Date() }, payload),
     [LOST_CHECKS_JOB]: (_payload, { logger, now, signal }) => dropLostChecks({ db, logger, now }, signal),
     [CHECK_JOB]: (payload, { logger, signal }) => runWebsiteCheck({ db, logger, keys: runner.keys, camera: runner.camera, claude: runner.claude, signal, clock: () => new Date() }, payload),
     [RETRY_JOB]: (payload, { logger, signal }) => retryWebsite({ db, logger, camera: runner.camera, signal, clock: () => new Date() }, payload),

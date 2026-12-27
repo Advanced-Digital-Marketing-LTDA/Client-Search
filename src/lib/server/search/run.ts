@@ -70,6 +70,9 @@ export interface SearchOutcome<Site extends string = SiteId> {
 /** What providers answer a key or an account they do not take. Some answer 400 to a bad key. */
 const KEY_REFUSED = new Set([400, 401, 402, 403]);
 
+/** Whether a provider's answer points to the key or its account, rather than to the provider. */
+export const refusesKey = (err: unknown): boolean => err instanceof CallRefused && KEY_REFUSED.has(err.status);
+
 /** A call of a search failed: its provider refused it, could not be reached or gave an answer that cannot be used. */
 export class SearchStopped extends Error {
   /** Whether the provider's answer points to the key or its account, rather than to the provider. */
@@ -80,7 +83,7 @@ export class SearchStopped extends Error {
     cause: unknown
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.keyRefused = cause instanceof CallRefused && KEY_REFUSED.has(cause.status);
+    this.keyRefused = refusesKey(cause);
   }
 }
 

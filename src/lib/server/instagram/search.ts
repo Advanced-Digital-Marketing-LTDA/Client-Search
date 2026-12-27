@@ -1,8 +1,10 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { unique } from '../../search/phrases.js';
-import { SearchStopped } from '../search/run.js';
-import { googlePage, PRISMCRAWL, type GoogleResult, type PrismCrawl } from '../search/providers/prismcrawl.js';
+import { CallRefused, CallUnanswered } from '../search/http.js';
+import { refusesKey, SearchStopped } from '../search/run.js';
+import { googlePage, PRISMCRAWL, type GooglePage, type GoogleResult, type PrismCrawl } from '../search/providers/prismcrawl.js';
 import { companiesIn, companyIn, onInstagram, type InstagramCompany } from './profiles.js';
 import { together } from '../together.js';
 
@@ -10,6 +12,12 @@ import { together } from '../together.js';
 export const MOST_WORDS = 8;
 /** The most pages read for each word: Google shows no more to someone not signed in. */
 export const MOST_PAGES = 3;
+/** How long PrismCrawl gets to answer with a page: many take it 15 to 30 seconds. */
+export const PAGE_TIMEOUT_MS = 60_000;
+/** How often a word asks again for a page PrismCrawl did not answer with. More would let slow pages outlast the 5 minutes of the run's job. */
+export const MOST_RETRIES = 1;
+/** How long a word waits before it asks again, so a short outage can pass. */
+export const RETRY_WAIT_MS = 2_000;
 
 /** The longest word for a kind of company and the longest place, in characters. */
 export const LONGEST_WORD = 80;
@@ -28,8 +36,12 @@ export type CompanySearch = z.input<typeof companySearch>;
 
 export interface CompaniesFound {
   companies: InstagramCompany[];
-  /** Pages of results read. */
+  /** Pages PrismCrawl gave. */
   calls: number;
+  /** Pages of those whose results can be used. */
+  used: number;
+  /** Words whose results were not all read, since a page of them failed or could not be used. */
+  unread: number;
 }
 
 /** A search of Instagram stopped, after `calls` pages of results were read. */
@@ -42,18 +54,63 @@ export class InstagramStopped extends SearchStopped {
   }
 }
 
-/** The results on a query's pages, until Google has no more or `MOST_PAGES` are read, and whether Google has more. */
-async function readPages(provider: PrismCrawl, ask: { query: string; country: string }, wasRead: () => void): Promise<{ results: GoogleResult[]; more: boolean }> {
+/** Whether a call that failed so may well be answered when it is made again. */
+const passes = (err: unknown) => err instanceof CallUnanswered || (err instanceof CallRefused && err.status >= 500);
+
+/** PrismCrawl, and how long to wait before a page is asked for again. */
+export interface PatientPrismCrawl extends PrismCrawl {
+  retryWaitMs: number;
+}
+
+/** What a word looks for: the query, and the two-letter code of the country it is searched from. */
+type Ask = Omit<GooglePage, 'page'>;
+
+/** Reads a word's pages, asking again for those PrismCrawl did not answer with, `MOST_RETRIES` times for the whole word. */
+function pageReader(provider: PatientPrismCrawl, ask: Ask): (page: number) => ReturnType<typeof googlePage> {
+  let retries = 0;
+  return async page => {
+    for (;;) {
+      try {
+        return await googlePage(provider, { ...ask, page });
+      } catch (err) {
+        if (provider.signal.aborted || !passes(err) || retries === MOST_RETRIES) throw err;
+        retries += 1;
+        provider.logger.info({ page, retries, err }, 'Page of Google’s results asked for again');
+        await sleep(provider.retryWaitMs, undefined, { signal: provider.signal });
+      }
+    }
+  };
+}
+
+/** What was read of a word: its results, on how many pages, whether Google has more, and why its other pages were not read, when they were not. */
+interface WordRead {
+  results: GoogleResult[];
+  used: number;
+  more: boolean;
+  failure?: unknown;
+}
+
+/** The results on a word's pages, until Google has no more, `MOST_PAGES` are read or one cannot be. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
+async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => void): Promise<WordRead> {
   const results: GoogleResult[] = [];
-  for (let page = 0; page < MOST_PAGES; page += 1) {
-    const read = await googlePage(provider, { ...ask, page });
-    wasRead();
-    // Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them.
-    if (read.results.length > 0 && !read.results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${read.results.length} results`);
-    results.push(...read.results);
-    if (!read.more) return { results, more: false };
+  const readPage = pageReader(provider, ask);
+  let used = 0;
+  try {
+    while (used < MOST_PAGES) {
+      const read = await readPage(used);
+      wasRead();
+      // Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them.
+      if (read.results.length > 0 && !read.results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${read.results.length} results`);
+      results.push(...read.results);
+      used += 1;
+      if (!read.more) return { results, used, more: false };
+    }
+    return { results, used, more: true };
+  } catch (err) {
+    if (provider.signal.aborted || refusesKey(err)) throw err;
+    provider.logger.warn({ page: used, results: results.length, err }, 'Google’s results for a word not all read');
+    return { results, used, more: false, failure: err };
   }
-  return { results, more: true };
 }
 
 /** What a search looks for, once it is valid. Throws, after logging, when it is not. */
@@ -67,28 +124,33 @@ function validSearch(logger: Logger, input: CompanySearch): z.output<typeof comp
 
 /**
  * Finds companies on Instagram through Google's results, each account once, looking for every word at the same time.
- * Instagram itself is never opened. Throws, after logging, when the search is not valid, and an InstagramStopped when any page
- * cannot be read, so part of a search never passes for all of it.
+ * Instagram itself is never opened. Tells how many words were not all read, so part of a search never passes for all of it.
+ * Throws, after logging, when the search is not valid, and an InstagramStopped when the key is refused or no result could be read.
  */
-export async function findCompanies(provider: PrismCrawl, input: CompanySearch): Promise<CompaniesFound> {
+export async function findCompanies(provider: PatientPrismCrawl, input: CompanySearch): Promise<CompaniesFound> {
   const { logger } = provider;
   const { words, place, country } = validSearch(logger, input);
-  let results: GoogleResult[];
   let calls = 0;
-  let cut = 0;
+  let read: WordRead[];
   try {
-    const read = await together(logger, provider.signal, words, (word, signal) => readPages({ ...provider, signal }, { query: `site:instagram.com ${word} ${place}`, country }, () => (calls += 1)));
-    results = read.flatMap(({ results }) => results);
-    cut = read.filter(({ more }) => more).length;
+    // The log names a word by its place in the search, since its text is the user's own.
+    const numbered = words.map((word, at) => ({ query: `site:instagram.com ${word} ${place}`, logger: logger.child({ word: at }) }));
+    read = await together(logger, provider.signal, numbered, ({ query, logger }, signal) => readWord({ ...provider, logger, signal }, { query, country }, () => (calls += 1)));
+    const failed = read.find(({ failure }) => failure !== undefined);
+    if (failed && read.every(({ results }) => results.length === 0)) throw failed.failure;
   } catch (err) {
     logger.warn({ words: words.length, calls, err }, 'Instagram search stopped');
     throw new InstagramStopped(err, calls);
   }
+  const results = read.flatMap(word => word.results);
+  const used = read.reduce((sum, word) => sum + word.used, 0);
+  const unread = read.filter(({ failure }) => failure !== undefined).length;
+  const cut = read.filter(({ more }) => more).length;
   if (cut > 0) logger.info({ words: words.length, cut, pages: MOST_PAGES }, 'Google has more results for some words than are read');
   const companies = companiesIn(results);
   const offSite = results.filter(({ url }) => !onInstagram(url)).length;
   if (offSite > 0) logger.warn({ offSite, results: results.length }, 'Instagram search results left out: their links are not on Instagram');
   const unnamed = results.filter(result => companyIn(result) === null).length;
-  logger.debug({ words: words.length, calls, results: results.length, companies: companies.length, unnamed }, 'Instagram companies found');
-  return { companies, calls };
+  logger.debug({ words: words.length, calls, used, results: results.length, companies: companies.length, unnamed, unread }, 'Instagram companies found');
+  return { companies, calls, used, unread };
 }

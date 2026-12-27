@@ -1,0 +1,1 @@
+ALTER TYPE "public"."map_outcome" ADD VALUE 'partial';
