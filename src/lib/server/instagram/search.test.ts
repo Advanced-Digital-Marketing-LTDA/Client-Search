@@ -82,7 +82,7 @@ describe('findCompanies', () => {
   it('stops when the pages of one word fail and those of another do not', async () => {
     const { outcome, logs } = await searched(['estamparia', 'silk'], query => (query.includes('silk') ? null : { handles: ['kong'], more: false }));
     await expect(outcome).rejects.toThrow(/^PrismCrawl answered 503$/);
-    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', words: 2 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', words: 2, err: { message: 'PrismCrawl answered 503' } });
   });
 
   it('refuses, before any call, a search it cannot run', async () => {
