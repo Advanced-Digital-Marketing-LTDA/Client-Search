@@ -210,6 +210,9 @@ describe('withDraft', () => {
 });
 
 describe('creditsOf', () => {
+  /** Perplexity at 1 credit a call and Brave at 5, each on one platform of its own. */
+  const apart = [{ provider: 'perplexity' as const, sites: ['reddit' as const] }, { provider: 'brave' as const, sites: ['upwork' as const] }];
+
   it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
     // Perplexity: 2 phrases, a call for social sites and one for job sites, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 5 credits. xAI charges by the post.
     const routes = [
@@ -226,20 +229,11 @@ describe('creditsOf', () => {
   });
 
   it('counts each engine only on the platforms the search saved for it', () => {
-    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 5, each on one platform of its own.
-    const routes = [
-      { provider: 'perplexity' as const, sites: ['reddit' as const] },
-      { provider: 'brave' as const, sites: ['upwork' as const] }
-    ];
-    expect(creditsOf([{ id: 's1', rotates: null, subreddits: null, language: 'en', phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
+    expect(creditsOf([{ id: 's1', rotates: null, subreddits: null, language: 'en', phrases: ['a'], exclusions: [], routes: apart, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
   });
 
   it('counts a call more for each phrase and subreddit, only on the engines that search Reddit', () => {
-    const routes = [
-      { provider: 'perplexity' as const, sites: ['reddit' as const] },
-      { provider: 'brave' as const, sites: ['upwork' as const] }
-    ];
-    const hourly = { id: 's1', rotates: null, subreddits: ['localseo', 'seo'], language: 'en' as const, phrases: ['a'], exclusions: [], routes, frequency: '1h' as const };
+    const hourly = { id: 's1', rotates: null, subreddits: ['localseo', 'seo'], language: 'en' as const, phrases: ['a'], exclusions: [], routes: apart, frequency: '1h' as const };
     expect(creditsOf([hourly]).credits).toBe(720 * (3 + 5));
     expect(['perplexity' as const, 'brave' as const].map(engine => searchesOn([hourly], engine))).toEqual([2_160, 720]);
   });

@@ -1,5 +1,6 @@
 import { normalPhrase, phrasesIn, sortedUnique } from './phrases.js';
 import { siteGroups, type SiteFilter, type SiteId, type SiteLimits } from './sites.js';
+import { subredditIn } from './subreddits.js';
 
 /** The days a month of an estimate has. */
 export const MONTH_DAYS = 30;
@@ -89,9 +90,12 @@ interface Asked {
   providers: readonly string[];
 }
 
+/** The subreddits a search looks in on their own, however each is written, and any line that names none as it is. */
+const subredditsAsked = ({ sites, subreddits }: Asked) => (sites.includes('reddit') ? phrasesIn(subreddits).map(line => subredditIn(line) ?? normalPhrase(line)) : []);
+
 /** Whether two searches ask their engines for the same posts in the same language and score them against the same offer of the same kind, for the same audience and pain points, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
-  const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions, search.sites.includes('reddit') ? search.subreddits : ''].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), subredditsAsked(search), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
   const texts = ['language', 'sells', 'offer', 'audience', 'charges'] as const;
   return texts.every(field => one[field].trim() === other[field].trim()) && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));

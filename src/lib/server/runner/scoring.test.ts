@@ -127,12 +127,8 @@ describe('scoreFound', () => {
     const [stays, gone] = [await newRecipient(), await newRecipient()];
     const [bad, good] = [newPost({ title: 'bad' }), newPost()];
     claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'bad' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
-    const store = async () => {
-      await db.delete(workspaces).where(eq(workspaces.id, gone.workspaceId));
-      return { stored: 1, given: 1, expired: 0 };
-    };
-    const context = { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, store };
-    expect(await scoreFound(db, context, [bad, good], [stays, gone])).toMatchObject({ declined: 2 });
+    await db.delete(workspaces).where(eq(workspaces.id, gone.workspaceId));
+    expect(await run([bad, good], [stays, gone]).done).toMatchObject({ declined: 2 });
     const [before, joining] = [claude.received().length, await newRecipient()];
     expect(await run([bad], [stays]).done).toMatchObject({ declined: 0, repeated: 1 });
     expect(await run([bad], [stays, joining]).done).toMatchObject({ declined: 1, repeated: 0 });
@@ -199,6 +195,17 @@ describe('scoreFound', () => {
     await expect(run([newPost({ title: 'bad' }), newPost(), newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeKeyRefused);
     await new Promise(resolve => setTimeout(resolve, 400));
     expect(callsOn(recipient, before)).toBe(3);
+  });
+
+  it('never asks again about a post refused before a failure', async () => {
+    const recipient = await newRecipient();
+    const [bad, ...posts] = Array.from({ length: SCORES_AT_A_TIME + 1 }, (_, n) => newPost({ title: n === 0 ? 'bad' : n < SCORES_AT_A_TIME ? 'good' : 'last' }));
+    const answers: Record<string, ReturnType<typeof claudeAnswer>> = { bad: claudeAnswer('', { stop_reason: 'refusal' }), good: claudeAnswer(PLAIN_SCORE) };
+    claude.respond(MESSAGES_PATH, request => answers[String(claudeRequest(request).input.title)] ?? down);
+    await expect(run([bad!, ...posts], [recipient]).done).rejects.toBeInstanceOf(ClaudeUnavailable);
+    const before = claude.received().length;
+    expect(await run([bad!], [recipient]).done).toMatchObject({ declined: 0, repeated: 1 });
+    expect(callsOn(recipient, before)).toBe(0);
   });
 
   it('hands over what it scored in groups, so a failure loses only its own group', async () => {

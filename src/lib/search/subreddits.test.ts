@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { isSubreddit, subredditIn, subredditPath } from './subreddits.js';
 
-const name = fc.stringMatching(/^[a-zA-Z0-9][a-zA-Z0-9_]{2,20}$/).filter(each => !/^u_/i.test(each));
+const name = fc.stringMatching(/^[a-zA-Z0-9][a-zA-Z0-9_]{1,20}$/).filter(each => !/^u_/i.test(each));
 
 describe('subredditIn', () => {
   it('reads a name however it is written, in lower case, and again from what it gives', async () => {
@@ -17,7 +17,7 @@ describe('subredditIn', () => {
     );
   });
 
-  it.each(['', 'a', 'local seo', 'local-seo', 'r/', 'r/u_someone', 'a'.repeat(22), 'https://www.reddit.com/user/someone', 'https://example.com/r/localseo', 'https://www.reddit.com/r/localseo/comments/1', 'localseo/../seo', 'localseo?x=1'])('reads none in %j', text => {
+  it.each(['', 'a', 'local seo', 'local-seo', 'r/', 'r/u_someone', '__', 'r/_seo', 'a'.repeat(22), 'https://www.reddit.com/user/someone', 'https://example.com/r/localseo', 'https://www.reddit.com/r/localseo/comments/1', 'localseo/../seo', 'localseo?x=1'])('reads none in %j', text => {
     expect(subredditIn(text)).toBeNull();
   });
 });

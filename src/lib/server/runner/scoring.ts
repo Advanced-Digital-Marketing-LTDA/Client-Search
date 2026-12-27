@@ -261,7 +261,9 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   const given: Given = { stored: 0, given: 0, expired };
   try {
     for (const group of grouped(tasks)) {
+      const before = scoring.declined.length;
       await eachAtOnce(group, SCORING_AT_ONCE, context.signal, (task, signal) => scoreOne(scoring, task, signal));
+      await keepDeclined(db, scoring.declined.slice(before));
       const scored = [...new Set(group.map(task => task.find))].filter(find => find.scores.length > 0);
       if (scored.length === 0) continue;
       const kept = await context.store(scored);
@@ -272,7 +274,6 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
     throw err;
   }
   const leftOutFor = (fault: KeyFault) => [...scoring.leftOut].filter(([, why]) => why === fault).map(([workspaceId]) => workspaceId);
-  await keepDeclined(db, scoring.declined);
   const { scored, skipped } = scoring.counts;
   const result: Scored = { ...given, repeated, declined: scoring.declined.length, skipped, turnedDown: leftOutFor('turnedDown'), noModel: leftOutFor('noModel'), limited: leftOutFor('limited'), tooSlow: leftOutFor('tooSlow') };
   logger.debug({ posts, scored, ...result, turnedDown: result.turnedDown.length, noModel: result.noModel.length, limited: result.limited.length, tooSlow: result.tooSlow.length }, 'Finds scored');
