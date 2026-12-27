@@ -154,7 +154,8 @@ test('an error while a search is built keeps what was typed, with a reference', 
   await signInByLink(page, email('searches-error'), 'new account');
   await page.goto('/app/searches/new');
   await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
-  await page.getByRole('checkbox', { name: 'LinkedIn posts' }).uncheck();
+  // With no engine key a new search starts with the free platforms alone, which have no preview.
+  await page.getByRole('checkbox', { name: 'LinkedIn posts' }).check();
   // The connection drops while the form is on its way.
   await page.route('**/app/searches/new?/preview', route => route.abort());
   const preview = page.getByRole('button', { name: 'Preview this search' });
@@ -162,7 +163,7 @@ test('an error while a search is built keeps what was typed, with a reference', 
   const alert = page.getByRole('alert');
   await expect(alert).toHaveText(/^Something went wrong\. Nothing you typed was lost, so try again\. Reference: [0-9a-f-]{36}$/);
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
-  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).toBeChecked();
   browserProblems.length = 0;
   // With the connection back, the next answer takes the error's place.
   await page.unroute('**/app/searches/new?/preview');
@@ -176,6 +177,7 @@ test('an error that comes once the user has gone to another page is shown there'
   await page.goto('/app/searches');
   await page.getByRole('link', { name: 'Build your first one' }).click();
   await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
+  await page.getByRole('checkbox', { name: 'Reddit', exact: true }).check();
   const drop = Promise.withResolvers<void>();
   await page.route('**/app/searches/new?/preview', async route => {
     await drop.promise;
