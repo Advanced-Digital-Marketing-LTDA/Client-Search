@@ -21,7 +21,7 @@ export interface InstagramContext extends MapContext {
 
 const runPayload: z.ZodType<RunId> = z.object({ searchId: z.uuid(), runId: z.uuid() });
 
-/** The companies a workspace does not have yet, so none is checked twice for it. */
+/** The companies a workspace does not have yet, so none on its list is checked again. Those Claude turned down are not kept, so a later run checks them again. */
 async function notYetOf({ context: { db }, search: { workspaceId } }: Run, companies: readonly InstagramCompany[]): Promise<InstagramCompany[]> {
   const handles = companies.map(({ handle }) => handle);
   const has = await db
@@ -48,20 +48,21 @@ const store = (tx: Queryable, found: readonly CheckedCompany<InstagramCompany>[]
 
 /**
  * Runs a search of Instagram: finds the accounts Google shows for its words, has Claude check those the workspace does not
- * have, and puts the companies on its list. The credits are charged with that, so a run that fails takes none. Throws, after ending the run, when it fails.
+ * have, and puts the companies on its list. The credits are charged with that, so a run that fails takes none, but the pages read count as its usage as soon as they are. Throws, after ending the run, when it fails.
  */
 export async function runInstagramSearch(context: InstagramContext, job: unknown): Promise<void> {
   const { db, logger, clock, signal } = context;
   await inRun(context, runPayload.parse(job), async ({ apiKey, ...run }) => {
     const { workspaceId, kind, place, words, country } = run.search;
     const { companies, calls } = await findCompanies({ logger, endpoint: context.endpoint, apiKey, signal, timeoutMs: CALL_TIMEOUT_MS }, { words: [kind, ...words!], place, country: country! });
+    await record({ ...run, context }, { paid: calls, pages: calls, credits: 0 }, async () => ({}));
     const claude = await claudeOf(context, workspaceId);
     if (claude === null) throw new UnreadableKey(`The Claude key of workspace ${workspaceId} was deleted while its search ran`);
     const checked = await checkCompanies(claude.reading, logger, signal, { kind, place, companies: await notYetOf(run, companies) });
     // In one go, so a run that does not end as done has kept and taken nothing.
     await db.transaction(async tx => {
       await lockCredits(tx, workspaceId);
-      await record({ ...run, context: { ...context, db: tx } }, { paid: calls, pages: calls, credits: calls * RESULTS_CREDITS }, async step => ({ added: await give(step, run, await store(step, checked, clock())) }));
+      await record({ ...run, context: { ...context, db: tx } }, { paid: 0, pages: 0, credits: calls * RESULTS_CREDITS }, async step => ({ added: await give(step, run, await store(step, checked, clock())) }));
       await endRun({ db: tx, logger, now: clock() }, run.payload, 'done');
     });
   });

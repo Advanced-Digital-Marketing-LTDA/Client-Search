@@ -41,7 +41,7 @@ test('find companies on Instagram with words Claude suggests, and mark one conta
     await expect(kind).toHaveValue('print shop');
     await expect(country).toHaveValue('us');
   }
-  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await place.press('Enter');
   await expect(page.getByRole('status')).toHaveText('Searching for print shop in Austin, TX. Companies show up when the search ends.');
   await expect(kind).toHaveValue('');
   await expect(country).toHaveValue('us');

@@ -37,7 +37,7 @@ export async function record({ context: { db, clock }, payload: { searchId, runI
     const { added = 0, ...kept } = await keep(tx);
     const taken = charged ? credits : 0;
     await tx.update(mapSearches).set({ ...kept, added: sql`${mapSearches.added} + ${added}`, calls: sql`${mapSearches.calls} + ${pages}`, taken: sql`${mapSearches.taken} + ${taken}`, progressedAt: clock() }).where(eq(mapSearches.id, searchId));
-    if (paid > 0) await countUsage(tx, workspaceId, RUN_KINDS[source].providers[0], { calls: paid, postsFetched: 0, credits: taken }, clock());
+    if (paid > 0 || taken > 0) await countUsage(tx, workspaceId, RUN_KINDS[source].providers[0], { calls: paid, postsFetched: 0, credits: taken }, clock());
   });
 }
 

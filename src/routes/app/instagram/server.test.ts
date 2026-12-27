@@ -15,7 +15,7 @@ import { askPage, newPageOwner, type PageAsk, type PageHandler } from '#lib/serv
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { startWebApp, type WebApp } from '#lib/server/testing/web.js';
 import { load as loadMap } from '../map/+page.server.js';
-import { load as loadMapSearches } from '../map/searches/+page.server.js';
+import { actions as mapSearchActions, load as loadMapSearches } from '../map/searches/+page.server.js';
 import { actions, load } from './+page.server.js';
 import { actions as searchActions, load as loadSearches } from './searches/+page.server.js';
 
@@ -136,6 +136,8 @@ describe('Instagram searches', () => {
     const { id } = await newSearch(workspaceId, { outcome: 'done', ranAt: new Date(), most: 60 });
     const press = (who: User, action: PageHandler) => ask(action, who, { form: { search: id } });
     for (const action of [searchActions.run, searchActions.delete]) expect(await press(other.user, action)).toMatchObject(wrong({ form: 'That search is not there any more.' }, 404));
+    // The pages of map searches know nothing of it.
+    for (const action of [mapSearchActions.run, mapSearchActions.delete]) expect(await press(user, action)).toMatchObject(wrong({ form: 'That search is not there any more.' }, 404));
     expect(await press(user, searchActions.run)).toEqual({ data: { began: 'print shop in Austin, TX' } });
     expect(await ask(loadSearches, user)).toMatchObject({ data: { left: 94 } });
     expect(await press(user, searchActions.delete)).toEqual({ data: { deleted: true } });

@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { normalPhrase, unique } from '../../search/phrases.js';
+import { besides, normalPhrase, unique } from '../../search/phrases.js';
 import { companyWord, MOST_WORDS } from '../instagram/search.js';
 import type { InstagramCompany } from '../instagram/profiles.js';
 import { askClaude, type Claude } from './claude.js';
@@ -88,8 +88,6 @@ export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 
   return kept;
 }
 
-/** The words other than the kind typed. */
-const besides = (kind: string, words: readonly string[]) => words.filter(word => normalPhrase(word) !== normalPhrase(kind));
 const suggestionFor = (kind: string) =>
   z.object({ words: z.array(companyWord.refine(unmarked, { message: 'holds a mark' })).max(MOST_SUGGESTED).refine(unique, { message: 'repeats a word' }).refine(words => besides(kind, words).length > 0, { message: 'has no other word' }) });
 
