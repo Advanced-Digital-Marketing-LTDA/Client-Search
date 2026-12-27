@@ -1,9 +1,11 @@
 import { and, eq, sql, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { holdWorkspace } from '../billing/credits.js';
 import { ClaudeKeyRefused, ClaudeModelRefused } from '../ai/claude.js';
 import type { Queryable } from '../db/client.js';
 import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
 import { UnreadableKey } from '../providers/keys.js';
+import type { UsedProvider } from '../search/adapter.js';
 import { countUsage } from '../runner/runs.js';
 import { SearchStopped } from '../search/run.js';
 import { endRun, RUN_KINDS, runKeyOf, type MapContext, type RunId } from './searches.js';
@@ -28,16 +30,50 @@ export interface Step {
   credits: number;
 }
 
-/** Adds what a step took to the run and does `keep` with it, in one go. Throws a RunOver, which keeps nothing, when the run is over. */
-export async function record({ context: { db, clock }, payload: { searchId, runId }, search: { workspaceId, source }, charged }: Run, { paid, pages, credits }: Step, keep: (tx: Queryable) => Promise<{ added?: number; area?: string }>): Promise<void> {
-  await db.transaction(async tx => {
+type Counter = 'added' | 'calls' | 'taken';
+
+/** Where the steps of a run or a look are counted, and what tells that it is over. */
+export interface Tally<Kept> {
+  workspaceId: string;
+  provider: UsedProvider;
+  /** Whether it takes credits. */
+  charged: boolean;
+  columns: Record<Counter, AnyPgColumn>;
+  /** Locks its row, and gives none when it is over. */
+  lock: (tx: Queryable) => PromiseLike<unknown[]>;
+  put: (tx: Queryable, set: Kept & Record<Counter, SQL> & { progressedAt: Date }) => PromiseLike<unknown>;
+  Over: new () => Error;
+}
+
+/** Counts what a step took and does `keep` with it, in one go, and returns how many it added. Throws an `Over`, which keeps nothing, when the run or look is over. */
+export function count<Kept extends object>({ db, clock }: Pick<MapContext, 'db' | 'clock'>, { workspaceId, provider, charged, columns, lock, put, Over }: Tally<Kept>, { paid, calls, credits }: { paid: number; calls: number; credits: number }, keep: (tx: Queryable) => Promise<{ added?: number; kept: Kept }>): Promise<number> {
+  return db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
-    const [search] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId))).for('no key update');
-    if (!search) throw new RunOver();
-    const { added = 0, ...kept } = await keep(tx);
+    if ((await lock(tx)).length === 0) throw new Over();
+    const { added = 0, kept } = await keep(tx);
     const taken = charged ? credits : 0;
-    await tx.update(mapSearches).set({ ...kept, added: sql`${mapSearches.added} + ${added}`, calls: sql`${mapSearches.calls} + ${pages}`, taken: sql`${mapSearches.taken} + ${taken}`, progressedAt: clock() }).where(eq(mapSearches.id, searchId));
-    if (paid > 0 || taken > 0) await countUsage(tx, workspaceId, RUN_KINDS[source].providers[0], { calls: paid, postsFetched: 0, credits: taken }, clock());
+    const more = (column: Counter, by: number) => sql`${columns[column]} + ${by}`;
+    await put(tx, { ...kept, added: more('added', added), calls: more('calls', calls), taken: more('taken', taken), progressedAt: clock() });
+    if (paid > 0 || taken > 0) await countUsage(tx, workspaceId, provider, { calls: paid, postsFetched: 0, credits: taken }, clock());
+    return added;
+  });
+}
+
+/** Adds what a step took to the run and does `keep` with it, in one go. Throws a RunOver, which keeps nothing, when the run is over. */
+export async function record({ context, payload: { searchId, runId }, search: { workspaceId, source }, charged }: Run, { paid, pages, credits }: Step, keep: (tx: Queryable) => Promise<{ added?: number; area?: string }>): Promise<void> {
+  const tally: Tally<{ area?: string }> = {
+    workspaceId,
+    provider: RUN_KINDS[source].providers[0],
+    charged,
+    columns: mapSearches,
+    // Not `for update`: that would wait for every write that points at the search, such as those of a look at its place.
+    lock: tx => tx.select({ id: mapSearches.id }).from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId))).for('no key update'),
+    put: (tx, set) => tx.update(mapSearches).set(set).where(eq(mapSearches.id, searchId)),
+    Over: RunOver
+  };
+  await count(context, tally, { paid, calls: pages, credits }, async tx => {
+    const { added, ...kept } = await keep(tx);
+    return { added, kept };
   });
 }
 

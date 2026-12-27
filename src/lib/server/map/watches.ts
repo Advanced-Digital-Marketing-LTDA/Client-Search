@@ -13,7 +13,7 @@ import { enqueueJob } from '../jobs/queue.js';
 import { DAY_MS } from '../search/window.js';
 import type { Box } from './boxes.js';
 import { searchName } from './leads.js';
-import { dropWatch, isLost, isOwn, LOOK_CHARGE, PLACE_CREDITS, runKeyOf, settle, withKey, type MapContext, type NotBegun, type OwnSearch } from './searches.js';
+import { dropWatch, end, isLost, isOwn, LOOK_CHARGE, PLACE_CREDITS, runKeyOf, withKey, type MapContext, type NotBegun, type OwnSearch } from './searches.js';
 
 /** The job that gets on with a look for new listings. */
 export const LOOK_JOB = 'map-look';
@@ -140,23 +140,19 @@ export async function dispatchLooks(context: MapContext, signal: AbortSignal): P
 }
 
 /** Ends a look, unless it is over already, and charges what it took. Returns whether it did. */
-export function endLook({ db, logger, now }: Books, { searchId, lookId }: LookId, outcome: LookOutcome): Promise<boolean> {
-  return db.transaction(async tx => {
-    const isLook = and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId));
-    const [found] = await tx.select({ workspaceId: mapWatches.workspaceId }).from(mapWatches).where(isLook);
-    if (found) await lockCredits(tx, found.workspaceId);
-    // Read again once its turn has come, since it may have ended or taken more meanwhile.
-    const [watch] = await tx.select().from(mapWatches).where(isLook).for('update');
-    if (!watch) {
-      logger.info({ searchId, lookId, outcome }, 'Look for new listings not ended: it is over already');
-      return false;
+export function endLook(books: Books, { searchId, lookId }: LookId, outcome: LookOutcome): Promise<boolean> {
+  const { now } = books;
+  const rows = (tx: Queryable) => tx.select().from(mapWatches).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId)));
+  return end(books, {
+    name: 'Look for new listings',
+    about: { searchId, lookId, outcome },
+    read: rows,
+    lock: tx => rows(tx).for('update'),
+    chargeOf: () => LOOK_CHARGE,
+    close: (tx, { since }) => {
+      const whole = since ?? (WHOLE.has(outcome) ? now : null);
+      return tx.update(mapWatches).set({ lookId: null, progressedAt: null, holdId: null, outcome, lookedAt: now, since: whole, ...(FINAL.has(outcome) && { nextLookAt: null }) }).where(eq(mapWatches.searchId, searchId));
     }
-    await settle(tx, watch, LOOK_CHARGE, now);
-    const since = watch.since ?? (WHOLE.has(outcome) ? now : null);
-    await tx.update(mapWatches).set({ lookId: null, progressedAt: null, holdId: null, outcome, lookedAt: now, since, ...(FINAL.has(outcome) && { nextLookAt: null }) }).where(eq(mapWatches.searchId, searchId));
-    const { workspaceId, calls, taken, added } = watch;
-    logger.info({ workspaceId, searchId, outcome, calls, taken, added }, 'Look for new listings ended');
-    return true;
   });
 }
 

@@ -12,7 +12,7 @@ import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapWatches, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, mapWatches, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -126,6 +126,7 @@ async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; el
   const lead = { ...about, source: 'instagram', websiteKind: 'page' } as const;
   const { sourceId } = await newLead(db, workspaceId, lead, { searchId: search.id, status: 'contacted', createdAt: now, listedAt: now });
   await db.insert(mapWatches).values({ searchId: search.id, workspaceId, most: 25, createdAt: now });
+  await db.insert(mapSightings).values(['seen-b', 'seen-a'].map(sourceId => ({ searchId: search.id, sourceId })));
   const { id: theirs } = await newMapSearch(db, elsewhere);
   await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
   // What another workspace searched for stays out of the copy, even beside a business of this one.
@@ -135,7 +136,7 @@ async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; el
   for (const [owner, left] of [[workspaceId, 'https://a.example/'], [elsewhere, 'https://b.example/']] as const) await db.insert(websiteChecks).values({ ...check, workspaceId: owner, total: 2, remaining: [left], progressedAt: now });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
   return {
-    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25 }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null }],
+    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25, idsSeen: ['seen-a', 'seen-b'] }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null, idsSeen: [] }],
     businesses: [{ ...about, source: 'instagram', sourceId, status: 'contacted', ...asked, foundAt: now, listedAt: now }, { ...about, source: 'google', sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt, listedAt: null }],
     websiteChecks: [{ ...check, websites: 2, left: ['https://a.example/'] }]
   };

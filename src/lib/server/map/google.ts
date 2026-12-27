@@ -130,7 +130,7 @@ export async function businessOf(maps: GoogleMaps, id: string): Promise<Business
     return 'unreadable';
   } catch (err) {
     if (!isOffMap(err)) throw err;
-    maps.logger.info({ id }, 'A business is off Google Maps again');
+    maps.logger.warn({ id, err }, 'A business is off Google Maps again');
     return 'gone';
   }
 }

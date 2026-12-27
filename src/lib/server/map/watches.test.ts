@@ -212,15 +212,15 @@ describe('a later look', () => {
   });
 
   it.each([
-    ['is off the map again', { status: 404 }, 1],
-    ['does not fit the documented shape', { body: { id: 'x' } }, 2]
-  ])('passes over a business that %s, for no credits, and does not ask for it again', async (_what, answer, calls) => {
+    ['is off the map again', { status: 404 }, { outcome: 'done', calls: 1 }],
+    ['does not fit the documented shape', { body: { id: 'x' } }, { outcome: 'failed', calls: 2 }]
+  ])('passes over a business that %s, for no credits, and does not ask for it again', async (_what, answer, ended) => {
     const own = await watched(5);
     onMap = [at(undefined, 30.1), at(undefined, 30.2)];
     outside.answer(`${DETAILS_PATH}${onMap[0]!.id}`, answer);
     await lookOn(own, 1);
     expect([...(await listedOf(own)).keys()]).toEqual([onMap[1]!.id]);
-    expect(await watchOf(own)).toMatchObject({ outcome: 'done', calls, taken: 20 });
+    expect(await watchOf(own)).toMatchObject({ ...ended, taken: 20 });
     await lookOn(own, 2);
     expect(await watchOf(own)).toMatchObject({ outcome: 'done', calls: 0 });
   });
@@ -275,6 +275,18 @@ describe('a later look', () => {
     const [next] = await taken(own);
     await expect(runLook(contextOf(dayAt(2)), { ...next, passed: ['a', 'b'] })).rejects.toThrow('Google Maps answered 500');
     expect(await listedOf(own)).toEqual(new Map());
+  });
+
+  it('stops at the third business whose answer does not fit, and pays for none of them again', async () => {
+    const own = await watched(5);
+    onMap = [30.1, 30.2, 30.3, 30.4].map(lat => at(undefined, lat));
+    const odd = onMap.slice(0, 3);
+    for (const { id } of odd) outside.answer(`${DETAILS_PATH}${id}`, { body: { id } });
+    await expect(lookOn(own, 1)).rejects.toThrow('does not fit');
+    expect(await watchOf(own)).toMatchObject({ outcome: 'failed', calls: 3, taken: 0 });
+    await lookOn(own, 2);
+    expect([...(await listedOf(own)).keys()]).toEqual([onMap[3]!.id]);
+    expect(await watchOf(own)).toMatchObject({ outcome: 'done', calls: 1 });
   });
 
   it('reads no more than it held credits for when its user raises the most halfway', async () => {

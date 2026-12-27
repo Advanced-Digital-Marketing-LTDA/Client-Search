@@ -1,14 +1,12 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { LookOutcome } from '../../map.js';
-import { holdWorkspace } from '../billing/credits.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { mapSearches, mapSightings, mapWatches, workspaceBusinesses } from '../db/schema.js';
-import { countUsage } from '../runner/runs.js';
 import { boxShape, canSplit, quarters, type Box } from './boxes.js';
 import { businessOf, locate, type Business, type GoogleMaps } from './google.js';
-import { keyRefused } from './runs.js';
+import { count, keyRefused, type Tally } from './runs.js';
 import { PLACE_CREDITS, runKeyOf } from './searches.js';
 import { idsIn, knownAmong, MOST_IDS, SLICE_MS, store, walkBoxes, type Known, type SweepContext } from './sweep.js';
 import { endLook, LISTING_CREDITS, queueLook, type LookPayload } from './watches.js';
@@ -43,19 +41,21 @@ interface Took {
 const NOTHING: Took = { paid: 0, calls: 0, credits: 0 };
 
 /** Adds what a step took to the look and does `keep` with it, in one go. Throws a LookOver, which keeps nothing, when the look is over. */
-async function record({ context: { db, clock }, payload: { searchId, lookId }, watch }: Look, { paid, calls, credits }: Took, keep: (tx: Queryable) => Promise<{ added?: number; box?: Box }>): Promise<void> {
-  const { workspaceId, holdId } = watch;
-  watch.added += await db.transaction(async tx => {
-    await holdWorkspace(tx, workspaceId);
-    const [going] = await tx.select({ id: mapWatches.searchId }).from(mapWatches).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId))).for('update');
-    if (!going) throw new LookOver();
-    const { added = 0, ...kept } = await keep(tx);
-    const taken = holdId === null ? 0 : credits;
-    await tx.update(mapWatches).set({ ...kept, added: sql`${mapWatches.added} + ${added}`, calls: sql`${mapWatches.calls} + ${calls}`, taken: sql`${mapWatches.taken} + ${taken}`, progressedAt: clock() }).where(eq(mapWatches.searchId, searchId));
-    if (paid > 0) await countUsage(tx, workspaceId, 'googlemaps', { calls: paid, postsFetched: 0, credits: taken }, clock());
-    return added;
+async function record({ context, payload: { searchId, lookId }, watch }: Look, took: Took, keep: (tx: Queryable) => Promise<{ added?: number; box?: Box }>): Promise<void> {
+  const tally: Tally<{ box?: Box }> = {
+    workspaceId: watch.workspaceId,
+    provider: 'googlemaps',
+    charged: watch.holdId !== null,
+    columns: mapWatches,
+    lock: tx => tx.select({ id: mapWatches.searchId }).from(mapWatches).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId))).for('update'),
+    put: (tx, set) => tx.update(mapWatches).set(set).where(eq(mapWatches.searchId, searchId)),
+    Over: LookOver
+  };
+  watch.added += await count(context, tally, took, async tx => {
+    const { added, ...kept } = await keep(tx);
+    return { added, kept };
   });
-  watch.calls += calls;
+  watch.calls += took.calls;
 }
 
 /** Notes that a watch saw these businesses. */
@@ -81,15 +81,20 @@ async function give(tx: Queryable, { context: { clock }, payload: { searchId }, 
   return put?.listedAt ? 1 : 0;
 }
 
+/** Notes that Google failed to tell of a business, and goes on. Throws once too many failed. */
+function passOver({ context: { logger }, payload: { searchId, passed } }: Look, id: string, err: unknown): void {
+  passed.push(id);
+  if (passed.length >= MOST_FAILED) throw err;
+  logger.error({ searchId, id, err }, 'A business was passed over: Google Maps failed to tell of it');
+}
+
 /** What Google tells of a business, or null, after logging, when it fails to. Throws when its key is refused, the look has to stop or too many failed. */
-async function ask({ context: { logger, signal }, maps, payload }: Look, id: string): Promise<Business | 'gone' | 'unreadable' | null> {
+async function ask(look: Look, id: string): Promise<Business | 'gone' | 'unreadable' | null> {
   try {
-    return await businessOf(maps, id);
+    return await businessOf(look.maps, id);
   } catch (err) {
-    if (signal.aborted || keyRefused(err)) throw err;
-    payload.passed.push(id);
-    if (payload.passed.length >= MOST_FAILED) throw err;
-    logger.error({ searchId: payload.searchId, id, err }, 'A business was passed over: Google Maps failed to tell of it');
+    if (look.context.signal.aborted || keyRefused(err)) throw err;
+    passOver(look, id, err);
     return null;
   }
 }
@@ -97,7 +102,7 @@ async function ask({ context: { logger, signal }, maps, payload }: Look, id: str
 /** What it takes to have read a business: a call that told of none that fits is paid for, but not by the workspace. */
 const tookFor = (found: Business | 'gone' | 'unreadable'): Took => (found === 'gone' ? NOTHING : { paid: 1, calls: 1, credits: found === 'unreadable' ? 0 : LISTING_CREDITS });
 
-/** Reads a business the watch never saw, and keeps it. One that Google fails to tell of stays unseen, for the next look. */
+/** Reads a business the watch never saw, and keeps it. One that Google fails to tell of stays unseen, for the next look. One whose answer does not fit failed too, but counts as seen: another look would only pay for the same. */
 async function read(look: Look, id: string): Promise<void> {
   const found = await ask(look, id);
   if (found === null) return;
@@ -107,6 +112,7 @@ async function read(look: Look, id: string): Promise<void> {
     if (typeof found === 'string') return {};
     return { added: await give(tx, look, { ...found, id: single(await store(tx, [found], look.context.clock())) }) };
   });
+  if (found === 'unreadable') passOver(look, id, new Error('What Google Maps told of a business does not fit its documented shape'));
 }
 
 /** Whether a look got as many businesses as it may: it read that many, or listed them. */

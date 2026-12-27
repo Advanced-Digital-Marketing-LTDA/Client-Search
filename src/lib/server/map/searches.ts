@@ -199,23 +199,47 @@ export async function settle(tx: Queryable, { workspaceId, holdId, taken }: Pick
 export const isLost = ({ kinds, field, id, progressedAt }: { kinds: readonly string[]; field: string; id: AnyPgColumn; progressedAt: AnyPgColumn }, now: Date) =>
   and(lte(progressedAt, new Date(now.getTime() - LOST_MS)), sql`not exists (select 1 from ${jobs} where ${inArray(jobs.kind, [...kinds])} and ${jobs.status} in ('queued', 'running') and ${jobs.payload}->>${field} = ${id}::text)`);
 
-/** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
-export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+/** How a run or a look is ended. */
+interface Ending<Row> {
+  /** What the log calls it and tells of it. */
+  name: string;
+  about: object;
+  /** Its row, or none when it is over. */
+  read: (tx: Queryable) => PromiseLike<Row[]>;
+  lock: (tx: Queryable) => PromiseLike<Row[]>;
+  chargeOf: (row: Row) => Pick<RunKind, 'hold' | 'reason'>;
+  close: (tx: Queryable, row: Row) => PromiseLike<unknown>;
+}
+
+/** Ends a run or a look, unless it is over already, and charges what it took. Returns whether it did. */
+export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'calls' | 'taken' | 'added'>>({ db, logger, now }: Books, { name, about, read, lock, chargeOf, close }: Ending<Row>): Promise<boolean> {
   return db.transaction(async tx => {
-    const isRun = and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId));
-    const [found] = await tx.select({ workspaceId: mapSearches.workspaceId }).from(mapSearches).where(isRun);
+    const [found] = await read(tx);
     if (found) await lockCredits(tx, found.workspaceId);
     // Read again once its turn has come, since it may have ended or taken more meanwhile.
-    const [search] = await tx.select().from(mapSearches).where(isRun).for('update');
-    if (!search) {
-      logger.info({ searchId, runId, outcome }, 'Map search run not ended: it is over already');
+    const [row] = await lock(tx);
+    if (!row) {
+      logger.info(about, `${name} not ended: it is over already`);
       return false;
     }
-    await settle(tx, search, RUN_KINDS[search.source], now);
-    await tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: now }).where(eq(mapSearches.id, searchId));
-    const { workspaceId, calls, taken, added } = search;
-    logger.info({ workspaceId, searchId, outcome, calls, taken, added }, 'Map search run ended');
+    await settle(tx, row, chargeOf(row), now);
+    await close(tx, row);
+    const { workspaceId, calls, taken, added } = row;
+    logger.info({ ...about, workspaceId, calls, taken, added }, `${name} ended`);
     return true;
+  });
+}
+
+/** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
+export function endRun(books: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+  const rows = (tx: Queryable) => tx.select().from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId)));
+  return end(books, {
+    name: 'Map search run',
+    about: { searchId, runId, outcome },
+    read: rows,
+    lock: tx => rows(tx).for('update'),
+    chargeOf: ({ source }) => RUN_KINDS[source],
+    close: tx => tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: books.now }).where(eq(mapSearches.id, searchId))
   });
 }
 

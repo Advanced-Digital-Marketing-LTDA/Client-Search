@@ -140,7 +140,7 @@ describe('businessOf', () => {
     expect(await businessOf(client(logs), 'gone')).toBe('gone');
     outside.answer(`${DETAILS_PATH}odd`, { body: { id: 'odd' } });
     expect(await businessOf(client(logs), 'odd')).toBe('unreadable');
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, id: 'gone' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, id: 'gone' }));
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, id: 'odd' }));
   });
 
