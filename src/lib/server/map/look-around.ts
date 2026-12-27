@@ -109,22 +109,27 @@ async function read(look: Look, id: string): Promise<void> {
 /** Whether a look got as many businesses as it may: it read that many, or listed them. */
 const isFull = ({ payload: { most }, watch: { calls, added } }: Look): boolean => Math.max(calls, added) >= most;
 
+/** Does `keep` with one after the other until the look got as many businesses as it may. Returns whether it came to the end. */
+async function untilFull<T>(look: Look, all: readonly T[], keep: (each: T) => Promise<void>): Promise<boolean> {
+  for (const each of all) {
+    if (isFull(look)) return false;
+    await keep(each);
+  }
+  return true;
+}
+
 /** Keeps the businesses the watch never saw: those that were read lately as they are, and the others once it read them. Returns whether it might get them all. */
 async function take(look: Look, unseen: readonly string[]): Promise<boolean> {
   const { payload: { searchId } } = look;
   const known = await knownAmong(look.context, unseen);
-  for (const [id, business] of known) {
-    if (isFull(look)) return false;
-    await record(look, NOTHING, async tx => {
+  const tookKnown = await untilFull(look, [...known], ([id, business]) =>
+    record(look, NOTHING, async tx => {
       await sight(tx, searchId, [id]);
       return { added: await give(tx, look, business) };
-    });
-  }
-  for (const id of unseen.filter(each => !known.has(each))) {
-    if (isFull(look)) return false;
-    await read(look, id);
-  }
-  return true;
+    })
+  );
+  const unknown = unseen.filter(id => !known.has(id));
+  return tookKnown && untilFull(look, unknown, id => read(look, id));
 }
 
 /** Goes through one box: cuts it when it may hold more than Google lists, or else reads the businesses in it that the watch never saw. Returns the boxes to go through in its place, or null when the look may get no more. */

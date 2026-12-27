@@ -76,6 +76,19 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, watch: Pick<W
 /** Rolls a transaction back: the workspace has too few credits. */
 class TooFewCredits extends Error {}
 
+/** Saves a watch and begins its first look. Returns false when its search was deleted meanwhile, and throws, which keeps nothing, when the workspace has too few credits. The caller has locked them. */
+async function saveWatch(tx: Queryable, context: MapContext, own: OwnSearch, { most, charged }: { most: number; charged: boolean }): Promise<boolean> {
+  const { workspaceId, searchId } = own;
+  const [saved] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own)).for('no key update');
+  if (!saved) return false;
+  const watch = single(await tx.insert(mapWatches).values({ searchId, workspaceId, most, createdAt: context.clock() }).onConflictDoUpdate({ target: mapWatches.searchId, set: { most } }).returning());
+  // Only a new watch, or one whose last look was its last, has no next look.
+  const isNew = watch.nextLookAt === null;
+  if (isNew && !(await begin(tx, context, watch, charged))) throw new TooFewCredits();
+  context.logger.info({ workspaceId, searchId, most, isNew }, 'Map search watched');
+  return true;
+}
+
 /** Watches the place of a saved search from now on, or changes how many businesses a day it may get from its next look on. Says what it looks for, or tells why it does not. */
 export async function watchSearch(context: MapContext, own: OwnSearch, most: number): Promise<{ kind: string; place: string } | 'missing' | NotBegun> {
   const { db, logger } = context;
@@ -83,16 +96,7 @@ export async function watchSearch(context: MapContext, own: OwnSearch, most: num
   const [search] = await db.select({ kind: mapSearches.kind, place: mapSearches.place }).from(mapSearches).where(isOwn(own));
   if (!search) return 'missing';
   try {
-    return await withKey(context, workspaceId, await runKeyOf(context, workspaceId, 'google'), async (tx, charged) => {
-      const [saved] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own)).for('no key update');
-      if (!saved) return 'missing';
-      const watch = single(await tx.insert(mapWatches).values({ searchId, workspaceId, most, createdAt: context.clock() }).onConflictDoUpdate({ target: mapWatches.searchId, set: { most } }).returning());
-      // Only a new watch, or one whose last look was its last, has no next look.
-      const isNew = watch.nextLookAt === null;
-      if (isNew && !(await begin(tx, context, watch, charged))) throw new TooFewCredits();
-      logger.info({ workspaceId, searchId, most, isNew }, 'Map search watched');
-      return search;
-    });
+    return await withKey(context, workspaceId, await runKeyOf(context, workspaceId, 'google'), async (tx, charged) => ((await saveWatch(tx, context, own, { most, charged })) ? search : 'missing'));
   } catch (err) {
     if (!(err instanceof TooFewCredits)) throw err;
     logger.info({ workspaceId, searchId }, 'Map search not watched: the workspace has too few credits');

@@ -26,7 +26,7 @@ type Listed = { data: { leads: { name: string }[]; total: number; watches: { id:
 const listed = async (user: User, query = '') => ((await ask(load, user, { path: `/app/map/new${query}` })) as Listed).data;
 const namesOf = async (user: User, query = '') => (await listed(user, query)).leads.map(({ name }) => name);
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS + 60_000);
-const newListing = (workspaceId: string, name: string, days: number, fields: Parameters<typeof newLead>[2] = {}, lead: Parameters<typeof newLead>[3] = {}) => newLead(db(), workspaceId, { name, ...fields }, { listedAt: daysAgo(days), ...lead });
+const newListing = (workspaceId: string, name: string, days: number, { lead, ...fields }: Parameters<typeof newLead>[2] & { lead?: Parameters<typeof newLead>[3] } = {}) => newLead(db(), workspaceId, { name, ...fields }, { listedAt: daysAgo(days), ...lead });
 const watchOf = async (searchId: string) => (await db().select().from(mapWatches).where(eq(mapWatches.searchId, searchId)))[0];
 
 describe('the list of new listings', () => {
@@ -34,7 +34,7 @@ describe('the list of new listings', () => {
     const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
     const search = await newMapSearch(db(), workspaceId);
     await newListing(workspaceId, 'Week', 7);
-    await newListing(workspaceId, 'Today', 0, { opening: true, sourceId: 'place-new' }, { searchId: search.id });
+    await newListing(workspaceId, 'Today', 0, { opening: true, sourceId: 'place-new', lead: { searchId: search.id } });
     await newLead(db(), workspaceId, { name: 'Was there' });
     await newListing(workspaceId, 'Closed', 1, { closed: true });
     await newListing(other.workspaceId, 'Another’s', 1);
@@ -51,11 +51,11 @@ describe('the list of new listings', () => {
     await db().insert(websites).values([['bad', 50], ['good', 49]].map(([name, score]) => ({ homepage: `https://${name}-${workspaceId}.example.com/`, state: 'scored' as const, score: score as number, reasons: [], desktop: Buffer.from('a'), phone: Buffer.from('b'), checkedAt: new Date() })));
     await newListing(workspaceId, 'none', 1, { phone: '1' });
     await newListing(workspaceId, 'page', 7, { website: 'https://facebook.com/x', websiteKind: 'page' });
-    await newListing(workspaceId, 'bad', 30, own(`https://bad-${workspaceId}.example.com/`), { searchId: search.id });
+    await newListing(workspaceId, 'bad', 30, { ...own(`https://bad-${workspaceId}.example.com/`), lead: { searchId: search.id } });
     await newListing(workspaceId, 'good', 90, own(`https://good-${workspaceId}.example.com/`));
     await newListing(workspaceId, 'last year', 365);
     await newListing(workspaceId, 'long ago', 400);
-    await newListing(workspaceId, 'contacted', 1, {}, { status: 'contacted' });
+    await newListing(workspaceId, 'contacted', 1, { lead: { status: 'contacted' } });
     const expected: [string, string[]][] = [
       ['', ['none', 'page', 'bad']],
       ['?days=7', ['none', 'page']],

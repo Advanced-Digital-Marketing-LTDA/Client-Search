@@ -118,6 +118,9 @@ export const businessPage = (maps: GoogleMaps, query: MapQuery, pageToken: strin
 /** Asks for some of what Google Maps knows of a place, by its id there. */
 const placeOf = <T>(maps: GoogleMaps, id: string, fields: string, shape: z.ZodType<T>) => ask(maps, { url: new URL(addressOf(['v1', 'places', id]), maps.endpoint), method: 'GET', headers: authOf(maps, fields), body: null }, shape);
 
+/** Whether Google Maps said that it has no such place. */
+const isOffMap = (err: unknown): boolean => err instanceof SearchStopped && err.cause instanceof CallRefused && err.cause.status === 404;
+
 /** One business by its id, which takes `LISTING_CREDITS`. Or, after logging, `gone` when it is off the map again and `unreadable` when what Google told in a paid call does not fit. */
 export async function businessOf(maps: GoogleMaps, id: string): Promise<Business | 'gone' | 'unreadable'> {
   try {
@@ -126,7 +129,7 @@ export async function businessOf(maps: GoogleMaps, id: string): Promise<Business
     maps.logger.warn({ id }, 'A business that does not fit Google Maps’ documented shape was left out');
     return 'unreadable';
   } catch (err) {
-    if (!(err instanceof SearchStopped && err.cause instanceof CallRefused && err.cause.status === 404)) throw err;
+    if (!isOffMap(err)) throw err;
     maps.logger.info({ id }, 'A business is off Google Maps again');
     return 'gone';
   }

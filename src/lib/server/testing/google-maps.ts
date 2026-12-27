@@ -51,6 +51,19 @@ interface Asked {
 /** Whether a business is in the rectangle a search is for. */
 const isIn = ({ low, high }: Rectangle, { lat, lng }: Listed): boolean => lat >= low.latitude && lat <= high.latitude && lng >= low.longitude && lng <= high.longitude;
 
+/** The businesses on a map that a search is for, as many as Google Maps gives for one. */
+function foundOn(map: readonly Listed[], { textQuery, includeFutureOpeningBusinesses: soon = false }: Asked, rectangle: Rectangle): Listed[] {
+  const isKind = ({ kind = textQuery }: Listed) => kind === textQuery;
+  const isShown = ({ fields }: Listed) => soon || fields?.businessStatus !== 'FUTURE_OPENING';
+  return map.filter(business => isIn(rectangle, business) && isKind(business) && isShown(business)).slice(0, MOST);
+}
+
+/** The page of the found businesses that a token is for, and the token of the next one when there is one. */
+function pageOf(found: readonly Listed[], token = '0') {
+  const until = Number(token) + PAGE;
+  return { page: found.slice(Number(token), until), next: until < found.length ? { nextPageToken: String(until) } : {} };
+}
+
 /**
  * Answers as Google Maps does for a map with one city, `Austin, TX`, on `box`, and these businesses in it: at most 60 for
  * one search, 20 on a page. `asked` counts its calls: those for ids alone, those for pages of businesses and those for one.
@@ -59,13 +72,9 @@ export function answerAsGoogleMaps(outside: SearchStandIn, box: Box, listed: () 
   const asked = { ids: 0, businesses: 0, details: 0 };
   outside.respond(`${DETAILS_PATH}austin`, () => ({ body: { formattedAddress: 'Austin, TX, USA', types: ['locality', 'political'], viewport: { low: { latitude: box.south, longitude: box.west }, high: { latitude: box.north, longitude: box.east } } } }));
   outside.respond(SEARCH_PATH, ({ body, headers }: Received) => {
-    const { textQuery, pageToken, locationRestriction, includeFutureOpeningBusinesses: soon = false } = JSON.parse(body) as Asked;
-    if (locationRestriction === undefined) return { body: textQuery.startsWith('Austin') ? { places: [{ id: 'austin' }] } : {} };
-    const { rectangle } = locationRestriction;
-    const here = listed().filter(business => isIn(rectangle, business) && (business.kind ?? textQuery) === textQuery && (soon || business.fields?.businessStatus !== 'FUTURE_OPENING')).slice(0, MOST);
-    const from = Number(pageToken ?? 0);
-    const page = here.slice(from, from + PAGE);
-    const next = from + PAGE < here.length ? { nextPageToken: String(from + PAGE) } : {};
+    const search = JSON.parse(body) as Asked;
+    if (search.locationRestriction === undefined) return { body: search.textQuery.startsWith('Austin') ? { places: [{ id: 'austin' }] } : {} };
+    const { page, next } = pageOf(foundOn(listed(), search, search.locationRestriction.rectangle), search.pageToken);
     const detailed = headers['x-goog-fieldmask'] === FIELDS.businesses;
     for (const { id, fields } of page) {
       outside.respond(`${DETAILS_PATH}${id}`, request => {
