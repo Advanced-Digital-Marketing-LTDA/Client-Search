@@ -273,7 +273,7 @@ describe('a later look', () => {
     expect(await watchOf(own)).toMatchObject({ outcome: 'failed', calls: 0, taken: 0 });
     await dispatchLooks(contextOf(dayAt(2)), NEVER);
     const [next] = await taken(own);
-    await expect(runLook(contextOf(dayAt(2)), { ...next, failed: 2 })).rejects.toThrow('Google Maps answered 500');
+    await expect(runLook(contextOf(dayAt(2)), { ...next, passed: ['a', 'b'] })).rejects.toThrow('Google Maps answered 500');
     expect(await listedOf(own)).toEqual(new Map());
   });
 
@@ -328,8 +328,8 @@ describe('a later look', () => {
     // Its time is over once it went through the first box.
     const clock = () => dayAt(1, outside.received().length > before && (calls += 1) > 0 ? SLICE_MS : 0);
     const before = outside.received().length;
-    await runLook(contextOf(dayAt(1), { clock }), { ...payload, lookups: 7, crowded: true, failed: 1, boxes });
-    expect(await taken(own)).toEqual([{ ...payload, lookups: 8, crowded: true, failed: 1, boxes: boxes.slice(1) }]);
+    await runLook(contextOf(dayAt(1), { clock }), { ...payload, lookups: 7, crowded: true, passed: ['a'], boxes });
+    expect(await taken(own)).toEqual([{ ...payload, lookups: 8, crowded: true, passed: ['a'], boxes: boxes.slice(1) }]);
   });
 
   it('looks for none in a spot with more businesses than Google lists', async () => {
@@ -391,6 +391,35 @@ describe('credits and keys', () => {
     expect(await watchSearch(contextOf(), { ...poor, workspaceId: other.workspaceId }, 5)).toBe('missing');
     expect(await db.select().from(mapWatches).where(eq(mapWatches.searchId, poor.searchId))).toEqual([]);
     expect(await db.select().from(mapWatches).where(eq(mapWatches.searchId, other.searchId))).toEqual([]);
+  });
+
+  it('stops between two businesses when its slice of time is over, and goes on with the rest, asking again for none it passed over', async () => {
+    const own = await watched(10);
+    onMap = spread(5);
+    const [broken] = onMap;
+    outside.answer(`${DETAILS_PATH}${broken!.id}`, { status: 500 });
+    await dispatchLooks(contextOf(dayAt(1)), NEVER);
+    const asks = () => outside.received().filter(({ path }) => path.startsWith(DETAILS_PATH)).length;
+    const before = asks();
+    // Reading a business takes a whole slice, so each job reads one.
+    const slow = contextOf(dayAt(1), { clock: () => dayAt(1, (asks() - before) * SLICE_MS) });
+    expect(await runAll(own, slow)).toBe(5);
+    expect(asks() - before).toBe(5);
+    expect([...(await listedOf(own)).keys()].toSorted()).toEqual(onMap.slice(1).map(({ id }) => id).toSorted());
+    expect(await watchOf(own)).toMatchObject({ outcome: 'failed', added: 4, taken: 80 });
+  });
+
+  it('counts no business that another watch of the workspace listed as new already', async () => {
+    const own = await watched();
+    const { id: searchId } = await newMapSearch(db, own.workspaceId, { kind: 'drains' });
+    const other = { ...own, searchId };
+    await watchSearch(contextOf(), other, 5);
+    await runAll(other, contextOf());
+    onMap = [at()];
+    await dispatchLooks(contextOf(dayAt(1)), NEVER);
+    for (const watch of [own, other]) await runAll(watch, contextOf(dayAt(1)));
+    expect([await watchOf(own), await watchOf(other)]).toMatchObject([{ outcome: 'done', added: 1 }, { outcome: 'done', added: 0 }]);
+    expect(await listedOf(own)).toEqual(new Map([[onMap[0]!.id, dayAt(1)]]));
   });
 
   it('says of a watch that failed to begin why, not that credits are short', async () => {

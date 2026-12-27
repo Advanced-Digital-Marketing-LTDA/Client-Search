@@ -45,10 +45,10 @@ export interface LookId {
   lookId: string;
 }
 
-/** What a job of a look is told: the look, the most businesses it may get, which its credits are held for, how many looks at the map it took so far, how many businesses it could not read, whether a spot held more than Google lists, and the boxes left to go through, or null before its place is found. */
+/** What a job of a look is told: the look, the most businesses it may get, which its credits are held for, how many looks at the map it took so far, which businesses it could not read, whether a spot held more than Google lists, and the boxes left to go through, or null before its place is found. */
 export interface LookPayload extends LookId {
   most: number;
-  failed: number;
+  passed: string[];
   lookups: number;
   crowded: boolean;
   boxes: Box[] | null;
@@ -68,7 +68,7 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, watch: Pick<W
   if (charged && holdId === null) return false;
   const lookId = randomUUID();
   await tx.update(mapWatches).set({ lookId, progressedAt: now, holdId, calls: 0, taken: 0, added: 0, nextLookAt: new Date(now.getTime() + LOOK_EVERY_MS) }).where(eq(mapWatches.searchId, searchId));
-  await queueLook(tx, logger, { searchId, lookId, most: watch.most, failed: 0, lookups: 0, crowded: false, boxes: null }, now);
+  await queueLook(tx, logger, { searchId, lookId, most: watch.most, passed: [], lookups: 0, crowded: false, boxes: null }, now);
   logger.info({ workspaceId, searchId, first: watch.since === null }, 'Look for new listings begun');
   return true;
 }

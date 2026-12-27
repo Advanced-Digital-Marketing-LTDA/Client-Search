@@ -63,7 +63,7 @@
                 <input type="hidden" name="search" value={id} />
                 <label>
                   Most businesses a day
-                  <select name="most" value={String(watch?.most ?? data.choices[0]?.most)}>
+                  <select name="most" aria-label="Most businesses a day: {name}" value={String(watch?.most ?? data.choices[0]?.most)}>
                     {#each data.choices as { most, credits: takes } (most)}<option value={String(most)}>{count(most)}{takes === null ? '' : `, up to ${credits(takes)}`}</option>{/each}
                   </select>
                 </label>
