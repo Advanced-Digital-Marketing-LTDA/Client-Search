@@ -8,9 +8,10 @@ import { CURRENCIES, type Minimum } from '../../search/budgets.js';
 import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
-import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
+import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, LOOK_OUTCOMES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
+import type { Box } from '../map/boxes.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
 import { bigint, boolean, check, customType, date, doublePrecision, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
@@ -1139,6 +1140,7 @@ export const leadStatus = pgEnum('lead_status', LEAD_STATUSES);
 export const mapOutcome = pgEnum('map_outcome', MAP_OUTCOMES);
 export const websiteState = pgEnum('website_state', WEBSITE_STATES);
 export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
+export const lookOutcome = pgEnum('look_outcome', LOOK_OUTCOMES);
 
 /** A workspace's search for businesses of a kind in a place. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
 export const mapSearches = pgTable(
@@ -1207,6 +1209,8 @@ export const businesses = pgTable(
     reviews: integer('reviews').notNull(),
     /** Whether the source says it closed, for now or for good. */
     closed: boolean('closed').notNull(),
+    /** Whether the source says it is still to open. Null for one read before this was asked. */
+    opening: boolean('opening'),
     createdAt: createdAt(),
     fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull()
   },
@@ -1268,6 +1272,59 @@ export const websiteChecks = pgTable(
   ]
 );
 
+/** The map searches whose place is looked through each day for businesses that were not on the map before. */
+export const mapWatches = pgTable(
+  'map_watches',
+  {
+    searchId: uuid('search_id')
+      .primaryKey()
+      .references(() => mapSearches.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** How many new listings one look may get at most. */
+    most: integer('most').notNull(),
+    /** Where the place is, once it was found. */
+    box: jsonb('box').$type<Box>(),
+    createdAt: createdAt(),
+    /** When it had seen every business there once: those it sees first after this are new. */
+    since: timestamp('since', { withTimezone: true }),
+    /** When the next look begins; null when no other can help. */
+    nextLookAt: timestamp('next_look_at', { withTimezone: true }),
+    lookId: uuid('look_id'),
+    progressedAt: timestamp('progressed_at', { withTimezone: true }),
+    /** The credits set aside for the look; null when it takes none. */
+    holdId: uuid('hold_id'),
+    /** Of the look that goes on, or else of the last: how many businesses it paid for, how many credits it took and how many new listings it found. */
+    calls: integer('calls').notNull().default(0),
+    taken: integer('taken').notNull().default(0),
+    added: integer('added').notNull().default(0),
+    /** How the last look ended, and when; null before the first has. */
+    outcome: lookOutcome('outcome'),
+    lookedAt: timestamp('looked_at', { withTimezone: true })
+  },
+  table => [
+    index('map_watches_workspace_id_idx').on(table.workspaceId),
+    index('map_watches_next_look_at_idx').on(table.nextLookAt),
+    index('map_watches_progressed_at_idx').on(table.progressedAt),
+    check('map_watches_looking', sql`(${table.lookId} is null) = (${table.progressedAt} is null) and (${table.lookId} is not null or ${table.holdId} is null)`),
+    check('map_watches_looked', sql`(${table.outcome} is null) = (${table.lookedAt} is null)`),
+    check('map_watches_counts', sql`${table.most} > 0 and ${table.calls} >= 0 and ${table.taken} >= 0 and ${table.added} >= 0`)
+  ]
+);
+
+/** The businesses a watched search saw on the map, by their ids there. */
+export const mapSightings = pgTable(
+  'map_sightings',
+  {
+    searchId: uuid('search_id')
+      .notNull()
+      .references(() => mapWatches.searchId, { onDelete: 'cascade' }),
+    sourceId: text('source_id').notNull()
+  },
+  table => [primaryKey({ columns: [table.searchId, table.sourceId] })]
+);
+
 /** The businesses a workspace has, with the map search that brought each first and where it stands with it. */
 export const workspaceBusinesses = pgTable(
   'workspace_businesses',
@@ -1281,7 +1338,9 @@ export const workspaceBusinesses = pgTable(
     /** Null once that search is deleted. */
     searchId: uuid('search_id').references(() => mapSearches.id, { onDelete: 'set null' }),
     status: leadStatus('status').notNull().default('new'),
-    createdAt: createdAt()
+    createdAt: createdAt(),
+    /** When a look for new listings first saw it, for one that was new on the map. */
+    listedAt: timestamp('listed_at', { withTimezone: true })
   },
   table => [primaryKey({ columns: [table.workspaceId, table.businessId] }), index('workspace_businesses_business_id_idx').on(table.businessId), index('workspace_businesses_search_id_idx').on(table.searchId)]
 );

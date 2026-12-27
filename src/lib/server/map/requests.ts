@@ -58,8 +58,9 @@ export const markAction = (source: SearchSource) => async (event: RequestEvent) 
   return { marked: status };
 };
 
-const searchForm = z.object({ search: z.uuid('Pick a search from the list.') });
-const GONE = 'That search is not there any more.';
+/** What the buttons of a saved search must send. */
+export const searchForm = z.object({ search: z.uuid('Pick a search from the list.') });
+export const GONE = 'That search is not there any more.';
 
 /** Begins another run of a saved search. */
 export const runAction = (source: SearchSource) => async (event: RequestEvent) => {

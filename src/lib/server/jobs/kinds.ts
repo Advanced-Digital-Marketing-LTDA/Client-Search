@@ -17,7 +17,9 @@ import { runInstagramSearch } from '../instagram/runs.js';
 import { CHECK_JOB, dropLostChecks, RETRY_JOB } from '../map/checks.js';
 import { retryWebsite, runWebsiteCheck } from '../map/look.js';
 import { dropLostMapRuns, INSTAGRAM_JOB, MAP_JOB } from '../map/searches.js';
+import { runLook } from '../map/look-around.js';
 import { runMapSearch } from '../map/sweep.js';
+import { dispatchLooks, dropLostLooks, LOOK_JOB } from '../map/watches.js';
 import type { DeploymentMode } from '../providers/registry.js';
 import { makeReports } from '../reports.js';
 import { sweepRetention } from '../retention.js';
@@ -29,11 +31,15 @@ const DAY_SECONDS = 86_400;
 /** The job that queues the search runs that are due. */
 export const DISPATCH_JOB = 'search-dispatch';
 
-/** The jobs that give back the credits of reply ideas, searches for ordinary posts, map searches and checks of websites whose server stopped meanwhile. */
+/** The jobs that give back the credits of reply ideas, searches for ordinary posts, map searches, checks of websites and looks for new listings whose server stopped meanwhile. */
 const LOST_REPLIES_JOB = 'lost-replies';
 const LOST_POSTS_JOB = 'lost-post-searches';
 const LOST_MAPS_JOB = 'lost-map-searches';
 const LOST_CHECKS_JOB = 'lost-website-checks';
+const LOST_LOOKS_JOB = 'lost-map-looks';
+
+/** The job that begins the looks for new listings that are due. */
+export const LOOKS_JOB = 'map-look-dispatch';
 
 /** The job that queues the emails, notifications and Telegram messages of new finds that are due. */
 export const ALERTS_JOB = 'alert-dispatch';
@@ -99,6 +105,9 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [INSTAGRAM_JOB]: (payload, { logger, signal }) => runInstagramSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.prismcrawl, claude: runner.claude, signal, clock: () => new Date() }, payload),
     [LOST_CHECKS_JOB]: (_payload, { logger, now, signal }) => dropLostChecks({ db, logger, now }, signal),
     [CHECK_JOB]: (payload, { logger, signal }) => runWebsiteCheck({ db, logger, keys: runner.keys, camera: runner.camera, claude: runner.claude, signal, clock: () => new Date() }, payload),
+    [LOST_LOOKS_JOB]: (_payload, { logger, now, signal }) => dropLostLooks({ db, logger, now }, signal),
+    [LOOKS_JOB]: (_payload, { logger, now, signal }) => dispatchLooks({ db, logger, keys: runner.keys, clock: () => now }, signal),
+    [LOOK_JOB]: (payload, { logger, signal }) => runLook({ db, logger, keys: runner.keys, endpoint: runner.endpoints.googlemaps, signal, clock: () => new Date() }, payload),
     [RETRY_JOB]: (payload, { logger, signal }) => retryWebsite({ db, logger, camera: runner.camera, signal, clock: () => new Date() }, payload),
     [TASK_POSTS_JOB]: (payload, { logger, signal }) => findTaskPosts({ db, logger, keys: runner.keys, claude: runner.claude, search: runner.endpoints, timeoutMs: ASSISTANT_TIMEOUT_MS, signal, clock: () => new Date() }, payload),
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
@@ -124,6 +133,8 @@ export const builtInSchedules: readonly Schedule[] = [
   { key: LOST_POSTS_JOB, kind: LOST_POSTS_JOB, payload: {}, everySeconds: 300 },
   { key: LOST_MAPS_JOB, kind: LOST_MAPS_JOB, payload: {}, everySeconds: 300 },
   { key: LOST_CHECKS_JOB, kind: LOST_CHECKS_JOB, payload: {}, everySeconds: 300 },
+  { key: LOST_LOOKS_JOB, kind: LOST_LOOKS_JOB, payload: {}, everySeconds: 300 },
+  { key: LOOKS_JOB, kind: LOOKS_JOB, payload: {}, everySeconds: 300 },
   { key: EXPIRY_JOB, kind: EXPIRY_JOB, payload: {}, everySeconds: 600 },
   { key: CHECKOUTS_JOB, kind: CHECKOUTS_JOB, payload: {}, everySeconds: 600 },
   { key: RENEWALS_JOB, kind: RENEWALS_JOB, payload: {}, everySeconds: 3_600 },

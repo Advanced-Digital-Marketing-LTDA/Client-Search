@@ -1,0 +1,233 @@
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import type { LookOutcome } from '../../map.js';
+import { holdWorkspace } from '../billing/credits.js';
+import type { Queryable } from '../db/client.js';
+import { single } from '../db/rows.js';
+import { mapSearches, mapSightings, mapWatches, workspaceBusinesses } from '../db/schema.js';
+import { countUsage } from '../runner/runs.js';
+import { boxShape, canSplit, quarters, type Box } from './boxes.js';
+import { businessOf, locate, type Business, type GoogleMaps } from './google.js';
+import { keyRefused } from './runs.js';
+import { PLACE_CREDITS, runKeyOf } from './searches.js';
+import { idsIn, knownAmong, MOST_IDS, SLICE_MS, store, walkBoxes, type Known, type SweepContext } from './sweep.js';
+import { endLook, LISTING_CREDITS, queueLook, type LookPayload } from './watches.js';
+
+/** The most reviews a business that was not on the map before may have to count as new: one with more was there, and Google Maps only did not list it. */
+export const NEW_REVIEWS = 10;
+/** The most businesses in a look that Google may fail to tell of. With that many, more is wrong than a business. */
+const MOST_FAILED = 3;
+
+const lookPayload: z.ZodType<LookPayload> = z.object({ searchId: z.uuid(), lookId: z.uuid(), most: z.int().positive(), failed: z.int().nonnegative(), lookups: z.int().nonnegative(), crowded: z.boolean(), boxes: z.array(boxShape).nullable() });
+
+/** A look that goes on: what it works with and how far it got. */
+interface Look {
+  context: SweepContext;
+  maps: GoogleMaps;
+  payload: LookPayload;
+  watch: typeof mapWatches.$inferSelect;
+  search: Pick<typeof mapSearches.$inferSelect, 'kind' | 'place'>;
+}
+
+/** A look is over: it was ended or its search no longer watched while it worked. */
+class LookOver extends Error {}
+
+/** What a step of a look took: how many calls Google bills, how many businesses it paid for, and the credits when they are charged. */
+interface Took {
+  paid: number;
+  calls: number;
+  credits: number;
+}
+const NOTHING: Took = { paid: 0, calls: 0, credits: 0 };
+
+/** Adds what a step took to the look and does `keep` with it, in one go. Throws a LookOver, which keeps nothing, when the look is over. */
+async function record({ context: { db, clock }, payload: { searchId, lookId }, watch }: Look, { paid, calls, credits }: Took, keep: (tx: Queryable) => Promise<{ added?: number; box?: Box }>): Promise<void> {
+  const { workspaceId, holdId } = watch;
+  watch.added += await db.transaction(async tx => {
+    await holdWorkspace(tx, workspaceId);
+    const [going] = await tx.select({ id: mapWatches.searchId }).from(mapWatches).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId))).for('update');
+    if (!going) throw new LookOver();
+    const { added = 0, ...kept } = await keep(tx);
+    const taken = holdId === null ? 0 : credits;
+    await tx.update(mapWatches).set({ ...kept, added: sql`${mapWatches.added} + ${added}`, calls: sql`${mapWatches.calls} + ${calls}`, taken: sql`${mapWatches.taken} + ${taken}`, progressedAt: clock() }).where(eq(mapWatches.searchId, searchId));
+    if (paid > 0) await countUsage(tx, workspaceId, 'googlemaps', { calls: paid, postsFetched: 0, credits: taken }, clock());
+    return added;
+  });
+  watch.calls += calls;
+}
+
+/** Notes that a watch saw these businesses. */
+const sight = (tx: Queryable, searchId: string, sourceIds: readonly string[]) => tx.insert(mapSightings).values(sourceIds.map(sourceId => ({ searchId, sourceId }))).onConflictDoNothing();
+
+/** Which of these businesses the watch never saw. */
+async function unseenAmong({ context: { db }, payload: { searchId } }: Look, sourceIds: readonly string[]): Promise<string[]> {
+  const seen = await db.select({ sourceId: mapSightings.sourceId }).from(mapSightings).where(and(eq(mapSightings.searchId, searchId), inArray(mapSightings.sourceId, [...sourceIds])));
+  const known = new Set(seen.map(({ sourceId }) => sourceId));
+  return sourceIds.filter(id => !known.has(id));
+}
+
+/** Puts a business on the workspace's list unless it is closed, as a new listing when it is one. Returns how many new listings that made. */
+async function give(tx: Queryable, { context: { clock }, payload: { searchId }, watch: { workspaceId } }: Look, { id: businessId, reviews, closed }: Known): Promise<number> {
+  if (closed) return 0;
+  const isNew = reviews <= NEW_REVIEWS;
+  const listedAt = isNew ? clock() : null;
+  await tx
+    .insert(workspaceBusinesses)
+    .values({ workspaceId, businessId, searchId, createdAt: clock(), listedAt })
+    .onConflictDoUpdate({ target: [workspaceBusinesses.workspaceId, workspaceBusinesses.businessId], set: { listedAt: sql`coalesce(${workspaceBusinesses.listedAt}, excluded.listed_at)` } });
+  return isNew ? 1 : 0;
+}
+
+/** What Google tells of a business, or null, after logging, when it fails to. Throws when its key is refused, the look has to stop or too many failed. */
+async function ask({ context: { logger, signal }, maps, payload }: Look, id: string): Promise<Business | 'gone' | 'unreadable' | null> {
+  try {
+    return await businessOf(maps, id);
+  } catch (err) {
+    if (signal.aborted || keyRefused(err)) throw err;
+    payload.failed += 1;
+    if (payload.failed >= MOST_FAILED) throw err;
+    logger.error({ searchId: payload.searchId, id, err }, 'A business was passed over: Google Maps failed to tell of it');
+    return null;
+  }
+}
+
+/** What it takes to have read a business: a call that told of none that fits is paid for, but not by the workspace. */
+const tookFor = (found: Business | 'gone' | 'unreadable'): Took => (found === 'gone' ? NOTHING : { paid: 1, calls: 1, credits: found === 'unreadable' ? 0 : LISTING_CREDITS });
+
+/** Reads a business the watch never saw, and keeps it. One that Google fails to tell of stays unseen, for the next look. */
+async function read(look: Look, id: string): Promise<void> {
+  const found = await ask(look, id);
+  if (found === null) return;
+  await record(look, tookFor(found), async tx => {
+    // Google may answer with another id than it was asked for, once a business has a new one.
+    await sight(tx, look.payload.searchId, typeof found === 'string' ? [id] : [id, found.sourceId]);
+    if (typeof found === 'string') return {};
+    return { added: await give(tx, look, { ...found, id: single(await store(tx, [found], look.context.clock())) }) };
+  });
+}
+
+/** Whether a look got as many businesses as it may: it read that many, or listed them. */
+const isFull = ({ payload: { most }, watch: { calls, added } }: Look): boolean => Math.max(calls, added) >= most;
+
+/** Keeps the businesses the watch never saw: those that were read lately as they are, and the others once it read them. Returns whether it might get them all. */
+async function take(look: Look, unseen: readonly string[]): Promise<boolean> {
+  const { payload: { searchId } } = look;
+  const known = await knownAmong(look.context, unseen);
+  for (const [id, business] of known) {
+    if (isFull(look)) return false;
+    await record(look, NOTHING, async tx => {
+      await sight(tx, searchId, [id]);
+      return { added: await give(tx, look, business) };
+    });
+  }
+  for (const id of unseen.filter(each => !known.has(each))) {
+    if (isFull(look)) return false;
+    await read(look, id);
+  }
+  return true;
+}
+
+/** Goes through one box: cuts it when it may hold more than Google lists, or else reads the businesses in it that the watch never saw. Returns the boxes to go through in its place, or null when the look may get no more. */
+async function lookIn(look: Look, box: Box): Promise<Box[] | null> {
+  const { context: { logger }, payload, watch, search: { kind } } = look;
+  const { searchId } = payload;
+  const ids = await idsIn(look.maps, payload, { kind, box, soon: true });
+  const isCrowded = ids.length >= MOST_IDS;
+  if (isCrowded && canSplit(box)) return quarters(box);
+  const unseen = await unseenAmong(look, ids);
+  logger.debug({ searchId, found: ids.length, unseen: unseen.length }, 'Part of a watched place gone through');
+  if (isCrowded) {
+    // Google picks which of them it lists, so one it lists for the first time need not be new.
+    logger.warn({ searchId }, 'More businesses in one spot than Google Maps lists: no new listings are looked for there');
+    payload.crowded = true;
+  }
+  if (unseen.length === 0) return [];
+  if (isCrowded || watch.since === null) {
+    await record(look, NOTHING, async tx => {
+      await sight(tx, searchId, unseen);
+      return {};
+    });
+    return [];
+  }
+  return (await take(look, unseen)) ? [] : null;
+}
+
+/** The look's place on the map, as the one box to go through, or null when there is none by its name. It is looked up once. */
+async function placeOf(look: Look): Promise<Box[] | null> {
+  if (look.watch.box !== null) return [look.watch.box];
+  const place = await locate(look.maps, look.search.place);
+  if (place === 'unknown') return null;
+  if (place === 'business') {
+    await record(look, { ...NOTHING, paid: 1 }, async () => ({}));
+    return null;
+  }
+  await record(look, { paid: 1, calls: 0, credits: PLACE_CREDITS }, async () => ({ box: place.box }));
+  return [place.box];
+}
+
+/** How a look ended that went on past businesses Google failed to tell of. */
+const outcomeOf = ({ payload: { failed } }: Look, reached: LookOutcome): LookOutcome => (failed > 0 && reached !== 'too-large' ? 'failed' : reached);
+
+/** Works on a look until it ends, which gives its outcome, or its slice of time is over, which gives the boxes left. */
+async function goThrough(look: Look): Promise<LookOutcome | Box[]> {
+  const { payload, context: { clock } } = look;
+  const until = clock().getTime() + SLICE_MS;
+  const boxes = payload.boxes ?? (await placeOf(look));
+  return boxes === null ? 'no-place' : walkBoxes({ walk: payload, clock, until }, boxes, box => lookIn(look, box));
+}
+
+/** The look a job is for, or null, after logging, when the key it was begun on is gone or another's now. Throws a LookOver when it is over. */
+async function lookOf(context: SweepContext, payload: LookPayload): Promise<Look | null> {
+  const { db, logger, endpoint, signal } = context;
+  const { searchId, lookId } = payload;
+  const [row] = await db.select({ watch: mapWatches, kind: mapSearches.kind, place: mapSearches.place }).from(mapWatches).innerJoin(mapSearches, eq(mapSearches.id, mapWatches.searchId)).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.lookId, lookId)));
+  if (!row) throw new LookOver();
+  const { watch, ...search } = row;
+  const key = await runKeyOf(context, watch.workspaceId, 'google');
+  if (typeof key === 'string' || key.source !== (watch.holdId === null ? 'workspace' : 'app')) {
+    logger.warn({ workspaceId: watch.workspaceId, searchId }, 'Look for new listings stopped: the key it was begun on is gone');
+    return null;
+  }
+  return { context, payload, watch, search, maps: { logger, endpoint, apiKey: key.apiKey, signal } };
+}
+
+/** Gets on with a look, and ends it or queues what is left of it. */
+async function work(context: SweepContext, payload: LookPayload): Promise<void> {
+  const { db, logger, clock } = context;
+  const look = await lookOf(context, payload);
+  if (look === null) {
+    await endLook({ db, logger, now: clock() }, payload, 'key-refused');
+    return;
+  }
+  const reached = await goThrough(look);
+  if (typeof reached === 'string') {
+    await endLook({ db, logger, now: clock() }, payload, outcomeOf(look, reached));
+    return;
+  }
+  await record(look, NOTHING, async tx => {
+    await queueLook(tx, logger, { ...payload, boxes: reached }, clock());
+    return {};
+  });
+}
+
+/**
+ * Gets on with a look for new listings. It goes through the watched place asking for ids alone, which takes no credits,
+ * and reads only the businesses the watch never saw. The first look only notes which are there. What it reads is kept one
+ * by one, so a look that breaks off keeps and charges what it got. Throws, after ending the look, when it fails.
+ */
+export async function runLook(context: SweepContext, job: unknown): Promise<void> {
+  const { db, logger, clock } = context;
+  const payload = lookPayload.parse(job);
+  const { searchId, lookId } = payload;
+  try {
+    await work(context, payload);
+  } catch (err) {
+    if (err instanceof LookOver) {
+      logger.info({ searchId, lookId }, 'Look for new listings stopped: it was ended or its search is no longer watched');
+      return;
+    }
+    logger.error({ searchId, lookId, err }, 'Look for new listings failed');
+    await endLook({ db, logger, now: clock() }, payload, keyRefused(err) ? 'key-refused' : 'failed');
+    throw err;
+  }
+}

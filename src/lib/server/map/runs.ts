@@ -32,7 +32,7 @@ export interface Step {
 export async function record({ context: { db, clock }, payload: { searchId, runId }, search: { workspaceId, source }, charged }: Run, { paid, pages, credits }: Step, keep: (tx: Queryable) => Promise<{ added?: number; area?: string }>): Promise<void> {
   await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
-    const [search] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId))).for('update');
+    const [search] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId))).for('no key update');
     if (!search) throw new RunOver();
     const { added = 0, ...kept } = await keep(tx);
     const taken = charged ? credits : 0;

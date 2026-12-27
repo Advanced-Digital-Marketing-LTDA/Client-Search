@@ -20,7 +20,9 @@ export const PAIN_POINTS = ['no builder calls back', 'prices keep changing', 'th
 const BUSINESSES = [
   { id: 'e2e-joes', fields: { displayName: { text: 'Joe’s Plumbing' }, rating: 4.5, userRatingCount: 12 } },
   { id: 'e2e-anns', fields: { displayName: { text: 'Ann’s Plumbing' }, websiteUri: 'https://www.facebook.com/anns-plumbing', userRatingCount: 30 } },
-  { id: 'e2e-big', fields: { displayName: { text: 'Big Plumbing' }, websiteUri: 'https://big-plumbing.example/', rating: 5, userRatingCount: 900 } }
+  { id: 'e2e-big', fields: { displayName: { text: 'Big Plumbing' }, websiteUri: 'https://big-plumbing.example/', rating: 5, userRatingCount: 900 } },
+  // Listed only to a look for new listings.
+  { id: 'e2e-soon', fields: { displayName: { text: 'Soon Plumbing' }, businessStatus: 'FUTURE_OPENING' } }
 ].map((business, at) => ({ ...business, lat: 30.2 + at / 10, lng: -97.5 }));
 
 /** The accounts the stand-in for PrismCrawl finds for every word, of which Claude takes the ones that print. */

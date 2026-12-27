@@ -17,7 +17,7 @@
   <p>O ClientSearch pede a serviços de busca posts, vagas e trabalhos públicos em que alguém quer contratar, e mostra cada um com um link. Ele nunca visita, entra ou publica nos sites em que eles estão. Você abre o link e responde com a sua própria conta naquele site.</p>
   <p>Os resultados vêm do que os serviços de busca retornam. Não verificamos o que as páginas dos links dizem, e um resultado não é promessa de trabalho.</p>
 
-  <p>A busca no mapa lista empresas do Google Maps para você oferecer seus serviços a elas. Ela mostra o que o Google Maps diz sobre cada uma, e nós não verificamos isso.</p>
+  <p>A busca no mapa lista empresas do Google Maps para você oferecer seus serviços a elas. Ela mostra o que o Google Maps diz sobre cada uma, e nós não verificamos isso. Quando você acompanha uma busca no mapa, o ClientSearch percorre o lugar dela uma vez por dia e usa créditos para cada empresa que lê e que antes não aparecia lá, até o máximo que você definir, até você deixar de acompanhá-la.</p>
   <p>Quando você verifica sites, o ClientSearch abre a página inicial de cada empresa e uma IA dá uma nota ao design dela a partir de duas imagens. A nota é a opinião da IA, e ela pode errar. Adicione apenas sites de empresas a que você possa oferecer seus serviços.</p>
   <p>A busca no Instagram lista empresas das contas públicas do Instagram que o Google mostra. Uma IA as escolhe pelo que o Google mostra de cada uma, e ela pode errar.</p>
 

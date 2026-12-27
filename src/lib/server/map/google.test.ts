@@ -3,7 +3,7 @@ import { SearchStopped } from '../search/run.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { DETAILS_PATH, FIELDS, placeAnswer, SEARCH_PATH } from '../testing/google-maps.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { businessPage, idPage, locate, type GoogleMaps } from './google.js';
+import { businessOf, businessPage, idPage, locate, type GoogleMaps } from './google.js';
 
 let outside: SearchStandIn;
 beforeAll(async () => {
@@ -67,6 +67,13 @@ describe('locate', () => {
 });
 
 describe('idPage', () => {
+  it('lists those that are still to open only when asked to', async () => {
+    for (const soon of [undefined, false, true]) {
+      outside.answer(SEARCH_PATH, { body: {} });
+      await idPage(client(), { ...query, soon }, null);
+      expect((JSON.parse(last().body) as Record<string, unknown>).includeFutureOpeningBusinesses).toBe(soon || undefined);
+    }
+  });
   it('asks for the ids alone and gives the next page’s token', async () => {
     outside.answer(SEARCH_PATH, { body: { places: [{ id: 'a' }, { id: 'b' }], nextPageToken: 'next' } });
     expect(await idPage(client(), query, null)).toEqual({ items: ['a', 'b'], next: 'next' });
@@ -102,8 +109,8 @@ describe('businessPage', () => {
     const { items, next } = await businessPage(client(), query, null);
     expect(next).toBeNull();
     expect(items.slice(0, 2)).toEqual([
-      { sourceId: 'a', name: 'Business a', category: 'Plumber', address: '1 a St, Austin, TX', phone: '+1 512-555-0100', website: 'https://joe.example/', websiteKind: 'own', rating: 4.5, reviews: 12, closed: false },
-      { sourceId: 'b', name: 'Ann’s', category: null, address: null, phone: null, website: null, websiteKind: 'none', rating: null, reviews: 0, closed: false }
+      { sourceId: 'a', name: 'Business a', category: 'Plumber', address: '1 a St, Austin, TX', phone: '+1 512-555-0100', website: 'https://joe.example/', websiteKind: 'own', rating: 4.5, reviews: 12, closed: false, opening: false },
+      { sourceId: 'b', name: 'Ann’s', category: null, address: null, phone: null, website: null, websiteKind: 'none', rating: null, reviews: 0, closed: false, opening: false }
     ]);
     expect(items.map(({ websiteKind, closed }) => [websiteKind, closed])).toEqual([['own', false], ['none', false], ['page', true], ['none', true], ['none', false]]);
     expect(last().headers['x-goog-fieldmask']).toBe(FIELDS.businesses);
@@ -117,5 +124,28 @@ describe('businessPage', () => {
   it('fails on an answer that is no list', async () => {
     outside.answer(SEARCH_PATH, { body: { places: 'none' } });
     await expect(businessPage(client(), query, null)).rejects.toThrow('does not fit its documented shape');
+  });
+});
+
+describe('businessOf', () => {
+  it('reads one business by its id, whatever is in it', async () => {
+    outside.answer(`${DETAILS_PATH}a%2Fb`, { body: placeAnswer('a/b', { businessStatus: 'FUTURE_OPENING' }) });
+    expect(await businessOf(client(), 'a/b')).toMatchObject({ sourceId: 'a/b', name: 'Business a/b', phone: '+1 512-555-0100', opening: true, closed: false });
+    expect([last().method, last().headers['x-goog-fieldmask'], last().headers['x-goog-api-key']]).toEqual(['GET', FIELDS.business, 'maps-key']);
+  });
+
+  it('gives none for one that is off the map or does not fit, and logs which', async () => {
+    const logs = captureLogs();
+    outside.answer(`${DETAILS_PATH}gone`, { status: 404 });
+    expect(await businessOf(client(logs), 'gone')).toBe('gone');
+    outside.answer(`${DETAILS_PATH}odd`, { body: { id: 'odd' } });
+    expect(await businessOf(client(logs), 'odd')).toBe('unreadable');
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, id: 'gone' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, id: 'odd' }));
+  });
+
+  it.each([[403], [429], [500]])('fails when Google answers %i', async status => {
+    outside.answer(`${DETAILS_PATH}x`, { status });
+    await expect(businessOf(client(), 'x')).rejects.toThrow(SearchStopped);
   });
 });
