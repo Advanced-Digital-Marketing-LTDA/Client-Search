@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { captureLogs, type CapturedLogs } from '../testing/log-capture.js';
 import { JETSTREAM_COMMIT as COMMIT, jetstreamPost as event, JETSTREAM_TIME as time, startJetstreamStandIn, type JetstreamStandIn } from '../testing/jetstream-stand-in.js';
@@ -117,6 +118,7 @@ describe('listenToJetstream', () => {
     const connection = await standIn.connection();
     expect(logged(listening.logs, 'Bluesky stream closed').map(line => line.retryInMs)).toEqual([10, 20, 40, 40]);
     expect(logged(listening.logs, 'Bluesky stream closed')[0]).toMatchObject({ code: 1006, reason: '' });
+    expect(logged(listening.logs, 'Bluesky connection failed')[0]).toMatchObject({ level: 40, source: 'bluesky', err: { message: 'Unexpected server response: 503' } });
     connection.send('not json');
     await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky event left out')).toHaveLength(1));
     connection.close(1001);
@@ -188,7 +190,7 @@ describe('listenToJetstream', () => {
     await new Promise(resolve => setTimeout(resolve, 30));
     listening.stop.abort();
     await listening.done;
-    expect(logged(listening.logs, 'Bluesky stream closed')).toEqual([]);
+    expect(listening.logs.lines().filter(line => Number(line.level) >= 40)).toEqual([]);
   });
 
   it('stops, logged, when the stream sends nothing it can read', async () => {
@@ -207,20 +209,7 @@ describe('listenToJetstream', () => {
     expect(await connection.closed).toEqual({ code: 4001, reason: 'failed' });
   });
 
-  it('stops, logged, when posts arrive faster than they are handled', async () => {
-    const listening = listen({ onPost: () => new Promise(() => {}) });
-    const connection = await standIn.connection();
-    // The first post is taken up at once and never finishes; the ones after it wait.
-    for (let seq = 1; seq <= MAX_PENDING + 2; seq += 1) connection.send(event(seq));
-    const failed = await listening.done.then(
-      () => null,
-      (err: unknown) => err
-    );
-    expect(failed).toMatchObject({ cursor: null, cause: { message: `More than ${MAX_PENDING} Bluesky events are waiting to be handled` } });
-    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([expect.objectContaining({ level: 50, source: 'bluesky', cursor: null })]);
-  });
-
-  it('lets as many posts wait as it allows, and hands each on once the handler catches up', async () => {
+  it('has the stream wait while its posts are handled, however many come at once, and leaves none out', async () => {
     let release = () => {};
     const gate = new Promise<void>(resolve => (release = resolve));
     const seen: number[] = [];
@@ -231,14 +220,101 @@ describe('listenToJetstream', () => {
       }
     });
     const connection = await standIn.connection();
-    for (let seq = 1; seq <= MAX_PENDING + 1; seq += 1) connection.send(event(seq));
-    await vi.waitFor(() => expect(listening.logs.lines().length).toBeGreaterThan(0));
+    const opened = standIn.connections();
+    // More than the buffers between the two hold, so what is not read stays with the sender.
+    const posts = MAX_PENDING * 4;
+    const text = 'need a pool builder '.repeat(500);
+    for (let seq = 1; seq <= posts; seq += 1) connection.send(event(seq, {}, text));
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky stream held back')).toEqual([expect.objectContaining({ level: 20, source: 'bluesky', unhandled: MAX_PENDING })]));
     await new Promise(resolve => setTimeout(resolve, 200));
+    expect(connection.unsent()).toBeGreaterThan(0);
     release();
-    await vi.waitFor(() => expect(seen).toHaveLength(MAX_PENDING + 1));
-    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([]);
+    await vi.waitFor(() => expect(seen).toHaveLength(posts), { timeout: 5_000 });
+    expect(seen).toEqual(Array.from({ length: posts }, (_, at) => at + 1));
+    expect(standIn.connections()).toBe(opened);
     listening.stop.abort();
     await listening.done;
+    expect(listening.logs.lines().filter(line => Number(line.level) >= 40)).toEqual([]);
+  });
+
+  it('hands on every post once and in order, whatever the size of each burst and wherever the handler is slow', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.integer({ min: 1, max: MAX_PENDING * 2 }), { minLength: 1, maxLength: 3 }), fc.integer({ min: 1, max: MAX_PENDING }), async (bursts, slowAt) => {
+        const seen: number[] = [];
+        const listening = listen({
+          onPost: async post => {
+            if (post.seq % slowAt === 0 && post.seq <= slowAt * 3) await new Promise(resolve => setTimeout(resolve, 10));
+            seen.push(post.seq);
+          }
+        });
+        const connection = await standIn.connection();
+        let sent = 0;
+        for (const burst of bursts) {
+          for (let n = 0; n < burst; n += 1) connection.send(event((sent += 1)));
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        await vi.waitFor(() => expect(seen).toHaveLength(sent), { timeout: 5_000 });
+        listening.stop.abort();
+        await listening.done;
+        expect(seen).toEqual(Array.from({ length: sent }, (_, at) => at + 1));
+      }),
+      { numRuns: 10 }
+    );
+  }, 30_000);
+
+  it('stops, logged, when a post is not handled in time', async () => {
+    const listening = listen({ idleMs: 100, onPost: () => new Promise(() => {}) });
+    const connection = await standIn.connection();
+    for (let seq = 1; seq <= MAX_PENDING * 2; seq += 1) connection.send(event(seq));
+    await expect(listening.done).rejects.toMatchObject({ cursor: null, cause: { message: 'No Bluesky event was handled in 100 ms' } });
+    expect(await connection.closed).toEqual({ code: 4001, reason: 'failed' });
+    expect(logged(listening.logs, 'Bluesky stream failed')).toEqual([expect.objectContaining({ level: 50, source: 'bluesky', cursor: null })]);
+    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
+  });
+
+  it('stops, logged, when a post is not handled in time after its connection has closed', async () => {
+    const listening = listen({ idleMs: 100, onPost: () => new Promise(() => {}) });
+    const connection = await standIn.connection();
+    connection.send(event(1));
+    connection.close(1001);
+    await expect(listening.done).rejects.toMatchObject({ cursor: null, cause: { message: 'No Bluesky event was handled in 100 ms' } });
+  });
+
+  it('gives a handler time for each post, not for all that wait', async () => {
+    const listening = listen({
+      idleMs: 150,
+      onPost: async post => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        listening.posts.push(post);
+      }
+    });
+    const connection = await standIn.connection();
+    for (let seq = 1; seq <= 6; seq += 1) connection.send(event(seq));
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(6), { timeout: 2_000 });
+    expect(listening.logs.lines().filter(line => Number(line.level) >= 40)).toEqual([]);
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('closes the stream when told to stop while it is held back, and handles nothing that comes after', async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const listening = listen({
+      onPost: async post => {
+        await gate;
+        listening.posts.push(post);
+      }
+    });
+    const connection = await standIn.connection();
+    const posts = MAX_PENDING * 4;
+    for (let seq = 1; seq <= posts; seq += 1) connection.send(event(seq, {}, 'need a pool builder '.repeat(500)));
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky stream held back')).toHaveLength(1));
+    listening.stop.abort();
+    expect(await connection.closed).toEqual({ code: 1000, reason: 'stopped' });
+    release();
+    await listening.done;
+    expect(listening.posts.length).toBeLessThan(posts);
+    expect(listening.logs.lines().at(-1)).toMatchObject({ msg: 'Bluesky stream stopped', cursor: listening.posts.length });
   });
 
   it('stops, logged, when a post fails after its connection has closed', async () => {

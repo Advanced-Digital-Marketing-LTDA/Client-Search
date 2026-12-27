@@ -19,7 +19,7 @@ export interface LiveSettings {
   keys: KeySettings;
   /** Where Claude, which scores the finds, is called. */
   claude: string;
-  /** The wait before reconnecting a closed stream, and how long it may stay silent; see `listenToJetstream`. */
+  /** The wait before reconnecting a closed stream, and how long it may stay silent or one post may take to be read; see `listenToJetstream`. */
   retry: { firstMs: number; maxMs: number };
   idleMs: number;
   /** The wait before listening again after the stream failed, and before a post is tried again. */
@@ -177,7 +177,7 @@ export async function listenToBluesky(db: Database, logger: Logger, settings: Li
       if (err === null) continue;
       // Before any post was read there is no place to go back to but the post it failed on, which Jetstream sends again.
       cursor = err.cursor ?? cursor ?? reading;
-      // With no room for more posts the stream runs over, which is not the stream's fault.
+      // With no room for more posts the one being read is not handled in time, which is not the stream's fault.
       stuck = waiting.length >= settings.mostWaiting ? null : failedAgain(stuck, cursor);
       if (stuck !== null && stuck.failures >= settings.giveUpAfter) {
         logger.error({ err, cursor, failures: stuck.failures }, 'Bluesky listener gave up: its stream failed again and again');

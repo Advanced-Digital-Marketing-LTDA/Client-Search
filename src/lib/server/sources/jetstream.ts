@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { matchOf, type SourceFind, type ValidSourceQuery } from './source.js';
 
@@ -10,8 +11,11 @@ const QUIET = 4000;
 const FAILED = 4001;
 /** Events in a row that cannot be read before the stream is taken as one this listener does not understand. */
 export const MAX_UNREADABLE = 100;
-/** Posts waiting for `onPost` before the listener stops, rather than fall ever further behind. */
+/** Events that wait to be handled before the stream is held back, until all of them are. */
 export const MAX_PENDING = 1000;
+
+/** How a connection is opened. A stream that does not answer a close is dropped after `closeTimeout`, well within the time a deploy gives the worker to stop. */
+const CONNECTION = { perMessageDeflate: true, closeTimeout: 5_000 };
 
 const envelope = z.object({ $type: z.literal('message'), payload: z.looseObject({ $type: z.string(), seq: z.number().int().nonnegative() }) });
 const commit = z.object({
@@ -46,7 +50,7 @@ export interface JetstreamOptions {
   onPost: (post: BlueskyPost) => Promise<void>;
   /** The wait before reconnecting: `firstMs`, doubling while connections bring nothing, up to `maxMs`. */
   retry: { firstMs: number; maxMs: number };
-  /** How long the stream may stay silent before the connection is taken as dead. */
+  /** How long the stream may stay silent before the connection is taken as dead, and how long one event may take to be handled before the listener stops. */
   idleMs: number;
 }
 
@@ -74,7 +78,13 @@ function socketOf(endpoint: string, cursor: number | null): WebSocket {
   url.searchParams.set('collections', POSTS);
   url.searchParams.set('kinds', 'commit');
   if (cursor !== null) url.searchParams.set('cursor', String(cursor));
-  return new WebSocket(url, ['xrpc.v1.json']);
+  return new WebSocket(url, ['xrpc.v1.json'], CONNECTION);
+}
+
+/** Closes a connection. One that is held back is read again first, since its answer to the close comes after what still waits. */
+function close(socket: WebSocket, code: number, reason: string): void {
+  socket.resume();
+  socket.close(code, reason);
 }
 
 /** Thrown when the listener stops on a failure. `cursor` is the last event it handled, to start again from. */
@@ -90,10 +100,11 @@ export class JetstreamStopped extends Error {
 /**
  * Listens to Bluesky's Jetstream for new posts until the signal stops it, and hands each to `onPost`. A closed or
  * silent connection is logged and opened again from the last event handled, after a wait that grows while connections
- * bring nothing readable. Throws a JetstreamStopped, after logging, when `onPost` fails, when the stream sends
- * MAX_UNREADABLE events in a row that cannot be read, or when more than MAX_PENDING events wait to be handled. A stop
- * waits for the post handler that is running; a failure does not, so `onPost` must be safe to run twice for one post,
- * even at the same time.
+ * bring nothing readable. After a reconnect Jetstream sends everything missed at once, far faster than live, so while
+ * MAX_PENDING events wait to be handled the stream is held back rather than read. Throws a JetstreamStopped, after
+ * logging, when `onPost` fails or takes longer than `idleMs`, or when the stream sends MAX_UNREADABLE events in a row
+ * that cannot be read. A stop waits for the post handler that is running; a failure does not, so `onPost` must be safe
+ * to run twice for one post, even at the same time.
  */
 export async function listenToJetstream(options: JetstreamOptions): Promise<void> {
   const { logger, signal, retry } = options;
@@ -103,7 +114,7 @@ export async function listenToJetstream(options: JetstreamOptions): Promise<void
     return;
   }
   let socket = socketOf(options.endpoint, cursor);
-  signal.addEventListener('abort', () => socket.close(STOPPED, 'stopped'));
+  signal.addEventListener('abort', () => close(socket, STOPPED, 'stopped'));
   let quietStreak = 0;
   for (;;) {
     let closed: Closed;
@@ -116,7 +127,6 @@ export async function listenToJetstream(options: JetstreamOptions): Promise<void
     if (signal.aborted) break;
     quietStreak = closed.received ? 1 : quietStreak + 1;
     const retryInMs = Math.min(retry.firstMs * 2 ** (quietStreak - 1), retry.maxMs);
-    // Node's WebSocket gives no detail on a failed connection beyond code 1006.
     logger.warn({ source: 'bluesky', code: closed.code, reason: closed.reason, cursor, retryInMs }, 'Bluesky stream closed');
     await waitFor(retryInMs, signal);
     if (signal.aborted) break;
@@ -130,43 +140,68 @@ function connection(options: JetstreamOptions, socket: WebSocket, cursor: number
   return new Promise((resolve, reject) => {
     let received = false;
     let unreadable = 0;
-    let pending = 0;
+    /** Events that came and are not handled yet, the one being handled included. */
+    let unhandled = 0;
     let failure: { err: unknown } | null = null;
     let work = Promise.resolve();
     const fail = (err: unknown) => {
       failure ??= { err };
-      socket.close(FAILED, 'failed');
+      if (socket.readyState === WebSocket.CLOSED) reject(failure.err);
+      else close(socket, FAILED, 'failed');
     };
     // Started before the socket opens, so a connection that never opens is given up on too.
     const idle = setTimeout(() => {
-      if (options.signal.aborted) return;
+      if (options.signal.aborted || failure !== null) return;
+      if (unhandled > 0) {
+        fail(new Error(`No Bluesky event was handled in ${options.idleMs} ms`));
+        return;
+      }
       logger.warn({ source: 'bluesky', idleMs: options.idleMs }, 'Bluesky stream went quiet');
-      socket.close(QUIET, 'quiet');
+      close(socket, QUIET, 'quiet');
     }, options.idleMs);
     socket.addEventListener('open', () => logger.debug({ source: 'bluesky', cursor }, 'Bluesky stream opened'));
-    socket.addEventListener('message', event => {
+    // A close always follows, and is what the listener acts on.
+    socket.addEventListener('error', ({ error }) => {
+      if (!options.signal.aborted) logger.warn({ source: 'bluesky', cursor, err: error }, 'Bluesky connection failed');
+    });
+    const handleNext = async (data: unknown) => {
+      if (failure !== null) return;
+      try {
+        const readable = await handle(options, data, advance);
+        received ||= readable;
+        unreadable = readable ? 0 : unreadable + 1;
+        if (unreadable === MAX_UNREADABLE) fail(new Error(`Bluesky sent ${MAX_UNREADABLE} events in a row that could not be read`));
+      } catch (err) {
+        fail(err);
+      }
       idle.refresh();
-      pending += 1;
-      if (pending > MAX_PENDING) fail(new Error(`More than ${MAX_PENDING} Bluesky events are waiting to be handled`));
-      work = work.then(async () => {
-        pending -= 1;
-        if (failure !== null) return;
-        try {
-          const readable = await handle(options, event.data, advance);
-          received ||= readable;
-          unreadable = readable ? 0 : unreadable + 1;
-          if (unreadable === MAX_UNREADABLE) fail(new Error(`Bluesky sent ${MAX_UNREADABLE} events in a row that could not be read`));
-        } catch (err) {
-          fail(err);
-        }
-      });
+      unhandled -= 1;
+      if (unhandled === 0 && socket.isPaused) socket.resume();
+    };
+    socket.addEventListener('message', event => {
+      // What still arrives once the connection is closing is sent again to the next one.
+      if (socket.readyState !== WebSocket.OPEN) return;
+      idle.refresh();
+      unhandled += 1;
+      if (unhandled >= MAX_PENDING && !socket.isPaused) {
+        logger.debug({ source: 'bluesky', unhandled }, 'Bluesky stream held back');
+        socket.pause();
+      }
+      work = work.then(() => handleNext(event.data));
     });
     socket.addEventListener('close', event => {
-      clearTimeout(idle);
       // A failure ends the connection at once, even with a post handler still running; a plain close lets the posts
       // already received be handled first, so the cursor covers them.
-      if (failure === null) void work.then(() => (failure === null ? resolve({ received, code: event.code, reason: event.reason }) : reject(failure.err)));
-      else reject(failure.err);
+      if (failure !== null) {
+        clearTimeout(idle);
+        reject(failure.err);
+        return;
+      }
+      void work.then(() => {
+        clearTimeout(idle);
+        if (failure === null) resolve({ received, code: event.code, reason: event.reason });
+        else reject(failure.err);
+      });
     });
   });
 }
