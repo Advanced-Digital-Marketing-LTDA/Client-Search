@@ -18,6 +18,7 @@ test('watch a map search, see and be emailed what is new on the map the day afte
   await page.getByLabel('Kind of business').fill('plumbers');
   await page.getByLabel('Place', { exact: true }).fill('Austin, TX');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Searching for plumbers in Austin, TX. Businesses show up as they are found.');
   await runMapNext(user);
 
   await page.goto('/app/map');

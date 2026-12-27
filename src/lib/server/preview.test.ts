@@ -77,6 +77,14 @@ describe('previewSearch', () => {
     expect((await shown(searchFor())).titles).toEqual(['Post buyer']);
   });
 
+  it('searches each subreddit on its own too', async () => {
+    const phrase = `pool ${randomWord()}`;
+    engines.respond(PERPLEXITY, () => found([]));
+    const before = engines.received().length;
+    await shown(searchFor({ phrases: [phrase], subreddits: ['localseo'] }));
+    expect(engines.received().slice(before).map(call => (JSON.parse(call.body) as { query: string }).query)).toEqual([phrase, `localseo ${phrase}`]);
+  });
+
   it('scores and shows the newest posts, those with no date last, and tells how many there are', async () => {
     const days = fc.uniqueArray(fc.integer({ min: 1, max: 27 }), { maxLength: 27 });
     await fc.assert(
@@ -139,7 +147,7 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => claudeAnswer({ inLanguage: true, ...score }));
     const logs = captureLogs();
     const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
-    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
+    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, good: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
     expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ context: { offer: 'Custom pools', examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }, input: { title: `Post ${id}`, text: 'Call [name] at [phone]' } });
     expect(claudeRequest(claude.received().at(-1)!).context.business).toBeNull();
     for (const table of [searches, queries, workspaceFinds, findScores, creditEntries, usageDays]) expect(await db.select().from(table).where(eq(table.workspaceId, workspaceId))).toEqual([]);
@@ -167,7 +175,7 @@ describe('previewSearch', () => {
     engines.respond(PERPLEXITY, () => found([{ id: 'low', date: '2026-12-21' }, { id: 'enough', date: '2026-12-20' }]));
     claude.respond(MESSAGES_PATH, request => claudeAnswer({ ...PLAIN_SCORE, priced: { unit: 1, amount: claudeRequest(request).input.title === 'Post low' ? 49 : 50 } }));
     const { finds: marked, groups } = await shown(searchFor({ minBudgets: [{ amount: 50, currency: 'USD', unit: 'design' }] }));
-    expect(marked.map(({ title, low }) => [title, low])).toEqual([['Post low', true], ['Post enough', false]]);
+    expect(marked.map(({ title, low, good }) => [title, low, good])).toEqual([['Post low', true, false], ['Post enough', false, true]]);
     expect(groups).toEqual([{ found: 2, scored: 2, scores: [80] }]);
   });
 

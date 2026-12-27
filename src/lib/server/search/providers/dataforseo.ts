@@ -4,6 +4,8 @@ import type { Language } from '../../../search/languages.js';
 import { GOOGLE_LANGUAGE, GOOGLE_WINDOW, tbsOf } from './google.js';
 
 const OK = 20000;
+/** A task whose search has no results, as one in a quiet subreddit may have. */
+const NO_RESULTS = 40102;
 /** Where Google is asked from for each language, and in which: the United States, Spain and Brazil. */
 const ASKED_IN: Record<Language, { location_code: number; language_code: string }> = {
   en: { location_code: 2840, language_code: GOOGLE_LANGUAGE.en },
@@ -40,6 +42,7 @@ export const dataforseo: SearchAdapter = {
     const [first] = envelope('DataForSEO', body, response).tasks;
     if (first === undefined) throw new Error('DataForSEO answered with no task');
     const state = envelope('DataForSEO', first, answered);
+    if (state.status_code === NO_RESULTS) return { results: [], skipped: 0, postsFetched: 0 };
     if (state.status_code !== OK) throw new ProviderRefusal(`DataForSEO’s task answered ${state.status_code}`, state.status_message);
     // Other result types (ads, maps, related searches) are not posts, so only organic items count; a malformed one is skipped.
     const all = envelope('DataForSEO', first, task).result.flatMap(result => result.items ?? []);

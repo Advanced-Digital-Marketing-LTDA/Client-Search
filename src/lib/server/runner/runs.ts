@@ -22,7 +22,7 @@ import { searchHackerNews } from '../sources/hackernews.js';
 import { searchMastodon } from '../sources/mastodon.js';
 import type { SourceEndpoints } from '../sources/source.js';
 import { awaitsFirstTurn, isWanted, noteFound, slowDown, type Bringer, type Brought } from './pace.js';
-import { creditsFor, firstSince, FREE_SOURCES, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, nextSlot } from './plan.js';
+import { creditsFor, firstSince, FREE_SOURCES, FREQUENCY_MS, isFreeSource, leastCreditsFor, LIVE_SOURCE, LONGEST_CATCH_UP_MS, nextSlot, withLate } from './plan.js';
 import { expiredAmong, languageUntried, scoreFound, type FoundPost, type Given, type Scored, type ScoredFind } from './scoring.js';
 
 /** The job that runs one query run. */
@@ -99,6 +99,9 @@ async function keep(tx: Queryable, owned: readonly Owned[]): Promise<{ workspace
 }
 
 type Query = typeof queries.$inferSelect;
+
+/** The site filters of each call a run of the query makes. */
+const callsOf = (provider: SearchProviderId, { sites, subreddits }: Pick<Query, 'sites' | 'subreddits'>) => siteGroups(ADAPTERS[provider], sites, subreddits ?? []);
 
 /** A workspace a run is made for: the first of its searches on the query, and whether the run takes its credits. */
 export interface Recipient {
@@ -188,7 +191,7 @@ async function recipientOf({ db, logger, keys, query, hold }: Taking, link: Awai
   const claude = await keyFor(db, logger, keys, query.id, workspaceId, 'anthropic');
   if (claude === null) return null;
   const charged = keys.mode === 'hosted' && source === 'app';
-  const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, siteGroups(ADAPTERS[provider], query.sites));
+  const least = isFreeSource(provider) ? 0 : leastCreditsFor(provider, callsOf(provider, query));
   if (charged && !(await setAside(db, logger, query.id, workspaceId, least, hold))) return null;
   return { workspaceId, searchId, alongside: [], asks, charged, claudeKey: claude.credentials.apiKey!, ownClaudeKey: claude.source === 'workspace', scoredBy: modelsOn(claude.source, link.claudeModels).reading };
 }
@@ -310,10 +313,10 @@ interface Dispatch {
 /** What came of a run that was due: which count it adds to, or null when another dispatch took it. */
 type Dispatched = 'runs' | 'backfills' | 'skipped' | null;
 
-/** Where a query's next run starts: where its last one left off, at most 30 days back. */
-function nextSince(logger: Logger, { id, coveredUntil }: Query, now: Date): Date {
+/** Where a query's next run starts: where its last one left off, or before that for what its engine lists late, at most 30 days back. */
+function nextSince(logger: Logger, { id, provider, coveredUntil }: Query, now: Date): Date {
   const earliest = new Date(now.getTime() - LONGEST_CATCH_UP_MS);
-  if (coveredUntil >= earliest) return coveredUntil;
+  if (coveredUntil >= earliest) return new Date(Math.max(withLate(provider, coveredUntil).getTime(), earliest.getTime()));
   logger.warn({ queryId: id, coveredUntil, since: earliest }, 'Run picks up only 30 days back: the span before was never searched');
   return earliest;
 }
@@ -339,11 +342,11 @@ async function queueRun(tx: Queryable, { logger, keys, now }: Dispatch, query: Q
     logger.debug({ queryId: query.id }, 'Run skipped: every search on the query waits longer, as it found nothing, or asks for another phrase this time');
     return 'skipped';
   }
-  const since = nextSince(logger, query, now);
-  if (since >= now) {
+  if (query.coveredUntil >= now) {
     logger.debug({ queryId: query.id, coveredUntil: query.coveredUntil }, 'Run skipped: the query has covered up to now');
     return 'skipped';
   }
+  const since = nextSince(logger, query, now);
   const runId = await recordRun(tx, logger, { queryId: query.id, searchId: null, since, until: now }, now);
   logger.debug({ queryId: query.id, runId, since, until: now }, 'Run queued');
   return 'runs';
@@ -371,7 +374,7 @@ async function queueFirstRun(tx: Queryable, { logger, keys, now }: Dispatch, lin
     logger.debug({ queryId: link.query.id, searchId: link.searchId }, 'First run not queued: another dispatch queued it');
     return null;
   }
-  const since = firstSince(link);
+  const since = firstSince({ ...link, leftOffAt: link.leftOffAt && withLate(link.query.provider, link.leftOffAt) });
   const runId = await recordRun(tx, logger, { queryId: link.query.id, searchId: link.searchId, since, until: now }, now);
   logger.debug({ queryId: link.query.id, searchId: link.searchId, runId, since, until: now }, 'First run queued');
   return 'backfills';
@@ -543,7 +546,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
   }
   try {
     const { found, ...called } = await callQuery(db, settings, { logger, signal, now }, query, run, first.workspaceId);
-    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, store: finds => db.transaction(tx => giveGroup(tx, attempt, recipients, finds)) }, found, recipients);
+    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, now, startedAt: run.startedAt, store: finds => db.transaction(tx => giveGroup(tx, attempt, recipients, finds)) }, found, recipients);
     checkLeftOut(scored, recipients.length, last);
     await db.transaction(tx => endRun(tx, { ...attempt, recipients, scored, ...called }));
   } catch (err) {
@@ -584,7 +587,7 @@ async function callQuery(db: Database, settings: RunnerSettings, { logger, signa
   }
   // Every recipient of a query on the app's keys was on them when the run began, and pays for it as it was then. If the one whose key is asked for has its own since, this attempt fails, so no one's own key pays for others.
   const keySource = query.workspaceId === null ? 'app' : 'workspace';
-  const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now, keySource }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites });
+  const outcome = await searchProvider({ db, logger, keys: settings.keys, endpoints: settings.endpoints, signal, timeoutMs: CALL_TIMEOUT_MS, now, keySource }, query.workspaceId ?? firstWorkspaceId, provider, { ...span, sites: query.sites, subreddits: query.subreddits ?? [] });
   return { found: outcome.finds, calls: outcome.calls, postsFetched: outcome.postsFetched, unread: [] };
 }
 
@@ -662,7 +665,7 @@ async function countSearchUsage(tx: Queryable, searchId: string, used: Used, now
 /** The credits a run takes from each workspace: none when every new find went unscored, in this attempt and those before it, as it brought nothing. */
 function creditsOfRun(provider: SearchProviderId, { run, query, scored, postsFetched }: Results): number {
   const nothing = scored.declined > 0 && scored.stored === 0 && !run.finds;
-  return nothing ? 0 : creditsFor(provider, { groups: siteGroups(ADAPTERS[provider], query.sites), postsFetched });
+  return nothing ? 0 : creditsFor(provider, { groups: callsOf(provider, query), postsFetched });
 }
 
 /** Takes a run's credits from each of the workspaces and counts its usage, on the search it was made for too if that still exists. Free sources take no credits and make no paid calls, so they count none. */

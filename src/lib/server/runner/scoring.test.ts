@@ -7,7 +7,7 @@ import { STANDARD_MODELS } from '../ai/models.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
 import { joinCommunities } from '../communities.js';
-import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
+import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds, workspaces } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { appConnection } from '../testing/database.js';
@@ -40,12 +40,12 @@ const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | 
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
-const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = []) => {
+const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = [], startedAt = new Date()) => {
   const store = async (group: readonly ScoredFind[]) => {
     groups.push([...group]);
     return { stored: group.length, given: group.flatMap(find => find.scores).length, expired: 0 };
   };
-  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, store }, posts, recipients);
+  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, now: new Date(), startedAt, store }, posts, recipients);
   return { ...scored, finds: groups.flat(), groups };
 };
 const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoring(posts, recipients, logs) });
@@ -123,6 +123,22 @@ describe('scoreFound', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out: Claude could not score it', workspaceId: recipient.workspaceId, searchId: recipient.searchId, site: 'reddit', urlHash: findLink(bad.url).urlHash, err: expect.anything() }));
   });
 
+  it('asks about a refused post once for each workspace, and goes on when one was deleted meanwhile', async () => {
+    const [stays, gone] = [await newRecipient(), await newRecipient()];
+    const [bad, good] = [newPost({ title: 'bad' }), newPost()];
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'bad' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
+    await db.delete(workspaces).where(eq(workspaces.id, gone.workspaceId));
+    expect(await run([bad, good], [stays, gone]).done).toMatchObject({ declined: 2 });
+    const [before, joining] = [claude.received().length, await newRecipient()];
+    expect(await run([bad], [stays]).done).toMatchObject({ declined: 0, repeated: 0, refused: 1 });
+    expect(await run([bad], [stays, joining]).done).toMatchObject({ declined: 1, repeated: 0, refused: 0 });
+    expect([callsOn(stays, before), callsOn(joining, before)]).toEqual([0, 1]);
+    // Every workspace it was refused for is gone.
+    const alone = await newRecipient();
+    await db.delete(workspaces).where(eq(workspaces.id, alone.workspaceId));
+    expect(await run([bad], [alone]).done).toMatchObject({ declined: 1 });
+  });
+
   it.each([
     ['turns down', refusedKey, 'turnedDown', 'Workspace left out: Claude turned down its own key'],
     ['has no picked model for', noModel, 'noModel', 'Workspace left out: its Claude account does not have its picked model'],
@@ -179,6 +195,29 @@ describe('scoreFound', () => {
     await expect(run([newPost({ title: 'bad' }), newPost(), newPost()], [recipient]).done).rejects.toBeInstanceOf(ClaudeKeyRefused);
     await new Promise(resolve => setTimeout(resolve, 400));
     expect(callsOn(recipient, before)).toBe(3);
+  });
+
+  it('never asks again about a post refused before a failure', async () => {
+    const recipient = await newRecipient();
+    const [bad, ...posts] = Array.from({ length: SCORES_AT_A_TIME + 1 }, (_, n) => newPost({ title: n === 0 ? 'bad' : n < SCORES_AT_A_TIME ? 'good' : 'last' }));
+    const answers: Record<string, ReturnType<typeof claudeAnswer>> = { bad: claudeAnswer('', { stop_reason: 'refusal' }), good: claudeAnswer(PLAIN_SCORE) };
+    claude.respond(MESSAGES_PATH, request => answers[String(claudeRequest(request).input.title)] ?? down);
+    const startedAt = new Date();
+    await expect(run([bad!, ...posts], [recipient]).done).rejects.toBeInstanceOf(ClaudeUnavailable);
+    const before = claude.received().length;
+    expect(await run([bad!], [recipient]).done).toMatchObject({ declined: 0, repeated: 0, refused: 1 });
+    // The next attempt of the run it was refused in counts it as its own.
+    expect(await scoring([bad!], [recipient], captureLogs(), [], startedAt)).toMatchObject({ declined: 1, repeated: 0, refused: 1 });
+    expect(callsOn(recipient, before)).toBe(0);
+  });
+
+  it('asks again about a post whose request Claude turned down, as that tells nothing of the post', async () => {
+    const recipient = await newRecipient();
+    const posts = [newPost(), newPost()];
+    claude.respond(MESSAGES_PATH, () => ({ status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long' } } }));
+    expect(await run(posts, [recipient]).done).toMatchObject({ declined: 2, stored: 0 });
+    answerScores(claude);
+    expect(await run(posts, [recipient]).done).toMatchObject({ declined: 0, refused: 0, stored: 2 });
   });
 
   it('hands over what it scored in groups, so a failure loses only its own group', async () => {
@@ -239,7 +278,7 @@ describe('deliver', () => {
     const runFor = async (recipient: Recipient, minute: number) => {
       const before = claude.received().length;
       const at = new Date(NOW.getTime() + minute * 60_000);
-      const { given } = await scoreFound(db, { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, store: found => deliver(db, captureLogs().logger, found, at) }, [post], [recipient]);
+      const { given } = await scoreFound(db, { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, now: at, startedAt: at, store: found => deliver(db, captureLogs().logger, found, at) }, [post], [recipient]);
       const kept = await db
         .select({ searchId: workspaceFinds.searchId, foundAt: workspaceFinds.createdAt, notes: workspaceFinds.notes, intent: findScores.intent, notIn: findScores.notIn, scoredAt: findScores.scoredAt })
         .from(findScores)

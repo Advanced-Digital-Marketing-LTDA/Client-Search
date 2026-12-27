@@ -10,7 +10,7 @@ import { creditsOf, emailText, searchesOn, searchIn, slowedText, takesCredits, v
 import { ADAPTERS } from './search/run.js';
 import { captureLogs } from './testing/log-capture.js';
 
-const filled: SearchValues = { name: ' Pools ', language: 'pt', sells: 'product', offer: ' Custom pools ', audience: ' Homeowners ', painPoints: 'No builder calls back\n\nno builder  calls back\nprices keep changing', charges: 'free_build', minBudgets: 'R$50 por Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', rotates: false, exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
+const filled: SearchValues = { name: ' Pools ', language: 'pt', sells: 'product', offer: ' Custom pools ', audience: ' Homeowners ', painPoints: 'No builder calls back\n\nno builder  calls back\nprices keep changing', charges: 'free_build', minBudgets: 'R$50 por Design\n\n100/month', phrases: 'need a pool\n\nNeed a  POOL\npool builder', rotates: false, exclusions: 'for hire\nFor hire', sites: ['reddit', 'x'], subreddits: '', providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '70', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]' };
 const quiet = captureLogs().logger;
 const providerIds = Object.keys(ADAPTERS);
 
@@ -32,7 +32,7 @@ describe('searchIn', () => {
   it('reads the fields as the search they describe', () => {
     expect(searchIn(filled, quiet)).toEqual({
       ok: true,
-      search: { name: 'Pools', language: 'pt', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['No builder calls back', 'prices keep changing'], charges: 'free_build', minBudgets: [{ amount: 50, currency: 'BRL', unit: 'design' }, { amount: 100, currency: 'USD', unit: 'month' }], phrases: ['need a pool', 'pool builder'], rotates: false, exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
+      search: { name: 'Pools', language: 'pt', sells: 'product', offer: 'Custom pools', audience: 'Homeowners', painPoints: ['No builder calls back', 'prices keep changing'], charges: 'free_build', minBudgets: [{ amount: 50, currency: 'BRL', unit: 'design' }, { amount: 100, currency: 'USD', unit: 'month' }], phrases: ['need a pool', 'pool builder'], rotates: false, exclusions: ['for hire'], routes: [{ provider: 'perplexity', sites: ['reddit', 'x'] }], subreddits: [], lookBack: '7d', frequency: '1d', minScore: 70, examples: [], email: null, notify: false, clientId: null }
     });
     expect(searchIn({ ...filled, sites: ['reddit', 'x', 'reddit'], providers: ['perplexity', 'xai', 'xai'], minScore: ' 0 ' }, quiet)).toMatchObject({
       ok: true,
@@ -68,6 +68,17 @@ describe('searchIn', () => {
     refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
     for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
     expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: ['myspace'], providers: ['anthropic'], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('reads subreddits as they may be typed, each once, and refuses what is not one, too many, or any without Reddit', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, n) => `r/pools${n}`).join('\n');
+    const read = searchIn({ ...filled, subreddits: 'r/LocalSEO\n\nhttps://www.reddit.com/r/smallbusiness/\nlocalseo' }, quiet);
+    expect(read).toMatchObject({ ok: true, search: { subreddits: ['localseo', 'smallbusiness'] } });
+    expect(errorsOf({ subreddits: many(10) })).toBeUndefined();
+    refusal({ subreddits: many(11) }, { subreddits: 'Use at most 10 subreddits, one on each line.' });
+    refusal({ subreddits: 'r/pools\nlocal seo' }, { subreddits: '“local seo” is not a subreddit. Write its name, such as r/localseo.' });
+    refusal({ subreddits: '1!' }, { subreddits: '“1!” is not a subreddit. Write its name, such as r/localseo.' });
+    refusal({ subreddits: 'r/pools', sites: ['x'] }, { subreddits: 'Pick Reddit to look in subreddits, or clear them.' });
   });
 
   it('takes a search of the free platforms alone, keeping whether more phrases rotate than an engine would take', () => {
@@ -170,7 +181,7 @@ describe('valuesIn', () => {
     form.append('sites', 'x');
     form.append('sites', new File(['x'], 'x.txt'));
     form.append('offer', new File(['x'], 'x.txt'));
-    expect(valuesIn(form)).toEqual({ name: 'Pools', language: '', sells: '', offer: '', audience: '', painPoints: '', charges: '', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: ['reddit', 'x'], providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
+    expect(valuesIn(form)).toEqual({ name: 'Pools', language: '', sells: '', offer: '', audience: '', painPoints: '', charges: '', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: ['reddit', 'x'], subreddits: '', providers: [], lookBack: '', frequency: '', minScore: '', emailFrequency: '', emailHour: '', emailWeekday: '', emailTimeZone: '', notify: false, client: '', examples: '[]' });
   });
 });
 
@@ -199,6 +210,9 @@ describe('withDraft', () => {
 });
 
 describe('creditsOf', () => {
+  /** Perplexity at 1 credit a call and Brave at 5, each on one platform of its own. */
+  const apart = [{ provider: 'perplexity' as const, sites: ['reddit' as const] }, { provider: 'brave' as const, sites: ['upwork' as const] }];
+
   it('is what the search’s calls take in 30 days, by each engine’s credits a call', () => {
     // Perplexity: 2 phrases, a call for social sites and one for job sites, 1 credit. Brave: 2 phrases, a call for each of 2 sites, 5 credits. xAI charges by the post.
     const routes = [
@@ -206,8 +220,8 @@ describe('creditsOf', () => {
       { provider: 'brave' as const, sites: ['reddit' as const, 'upwork' as const] },
       { provider: 'xai' as const, sites: ['x' as const] }
     ];
-    const daily = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
-    const often = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
+    const daily = { id: 's1', rotates: null, subreddits: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: ['c'], routes, frequency: '1d' as const };
+    const often = { id: 's1', rotates: null, subreddits: null, language: 'en' as const, phrases: ['a', 'b'], exclusions: [], routes: routes.slice(0, 1), frequency: '15m' as const };
     expect(creditsOf([daily])).toMatchObject({ credits: 30 * (4 + 20), perPost: 5 });
     expect(creditsOf([often])).toMatchObject({ credits: 11_520, perPost: 0 });
     expect(creditsOf([daily, often])).toMatchObject({ credits: 11_520 + 30 * (4 + 20), perPost: 5 });
@@ -215,16 +229,17 @@ describe('creditsOf', () => {
   });
 
   it('counts each engine only on the platforms the search saved for it', () => {
-    // An hourly phrase, on Perplexity at 1 credit a call and on Brave at 5, each on one platform of its own.
-    const routes = [
-      { provider: 'perplexity' as const, sites: ['reddit' as const] },
-      { provider: 'brave' as const, sites: ['upwork' as const] }
-    ];
-    expect(creditsOf([{ id: 's1', rotates: null, language: 'en', phrases: ['a'], exclusions: [], routes, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
+    expect(creditsOf([{ id: 's1', rotates: null, subreddits: null, language: 'en', phrases: ['a'], exclusions: [], routes: apart, frequency: '1h' }]).credits).toBe(720 * (1 + 5));
+  });
+
+  it('counts a call more for each phrase and subreddit, only on the engines that search Reddit', () => {
+    const hourly = { id: 's1', rotates: null, subreddits: ['localseo', 'seo'], language: 'en' as const, phrases: ['a'], exclusions: [], routes: apart, frequency: '1h' as const };
+    expect(creditsOf([hourly]).credits).toBe(720 * (3 + 5));
+    expect(['perplexity' as const, 'brave' as const].map(engine => searchesOn([hourly], engine))).toEqual([2_160, 720]);
   });
 
   it('takes the credits of a query two searches share once, as a run does', () => {
-    const hourly = { id: 's1', rotates: null, language: 'en' as const, phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    const hourly = { id: 's1', rotates: null, subreddits: null, language: 'en' as const, phrases: ['a'], exclusions: [], routes: [{ provider: 'perplexity' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
     const shared = creditsOf([hourly, { ...hourly, phrases: ['A', 'b'] }]);
     expect(shared.credits).toBe(1_440);
     expect(Object.values(shared.queries)).toEqual([720, 720]);
@@ -233,7 +248,7 @@ describe('creditsOf', () => {
   });
 
   it('counts one phrase a run for a search that rotates them, which shares no query', () => {
-    const hourly = { id: 's1', rotates: true, language: 'en' as const, phrases: ['a', 'b', 'c'], exclusions: [], routes: [{ provider: 'brave' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
+    const hourly = { id: 's1', rotates: true, subreddits: null, language: 'en' as const, phrases: ['a', 'b', 'c'], exclusions: [], routes: [{ provider: 'brave' as const, sites: ['reddit' as const] }], frequency: '1h' as const };
     expect(creditsOf([hourly]).credits).toBe(720 * 5);
     expect(creditsOf([hourly, { ...hourly, id: 's2' }, { ...hourly, id: 's3', rotates: false }]).credits).toBe(720 * 5 * 5);
     expect(searchesOn([hourly, { ...hourly, id: 's2' }], 'brave')).toBe(1_440);

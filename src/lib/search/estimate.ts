@@ -1,5 +1,6 @@
 import { normalPhrase, phrasesIn, sortedUnique } from './phrases.js';
 import { siteGroups, type SiteFilter, type SiteId, type SiteLimits } from './sites.js';
+import { subredditIn } from './subreddits.js';
 
 /** The days a month of an estimate has. */
 export const MONTH_DAYS = 30;
@@ -85,12 +86,16 @@ interface Asked {
   phrases: string;
   exclusions: string;
   sites: readonly string[];
+  subreddits: string;
   providers: readonly string[];
 }
 
+/** The subreddits a search looks in on their own, however each is written, and any line that names none as it is. */
+const subredditsAsked = ({ sites, subreddits }: Asked) => (sites.includes('reddit') ? phrasesIn(subreddits).map(line => subredditIn(line) ?? normalPhrase(line)) : []);
+
 /** Whether two searches ask their engines for the same posts in the same language and score them against the same offer of the same kind, for the same audience and pain points, charged for alike and with the same smallest budgets, whatever their look-back, schedule and lowest score. A preview tells what to expect only of a search that does. */
 export function asksTheSame(one: Asked, other: Asked): boolean {
-  const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), search.sites, search.providers].map(list => new Set(list));
+  const lists = (search: Asked) => [...[search.painPoints, search.minBudgets, search.phrases, search.exclusions].map(text => phrasesIn(text).map(normalPhrase)), subredditsAsked(search), search.sites, search.providers].map(list => new Set(list));
   const others = lists(other);
   const texts = ['language', 'sells', 'offer', 'audience', 'charges'] as const;
   return texts.every(field => one[field].trim() === other[field].trim()) && lists(one).every((list, at) => list.size === others[at]!.size && [...list].every(item => others[at]!.has(item)));
@@ -100,11 +105,11 @@ export function asksTheSame(one: Asked, other: Asked): boolean {
 export const phrasesEachRun = (phrases: number, rotates: boolean) => (rotates ? Math.min(phrases, 1) : phrases);
 
 /** What a search takes in a month of `MONTH_DAYS` days: each run asks each provider for each of its `phrases`, in as many calls as its sites need. */
-export function monthlyEstimate(search: { phrases: number; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[] }): Estimate {
+export function monthlyEstimate(search: { phrases: number; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[]; subreddits?: readonly string[] }): Estimate {
   const runs = MONTH_MS / search.everyMs;
   const routes = routesFor(search.providers, search.sites);
   const providers = routes.map(({ provider, sites }) => {
-    const groups = siteGroups(provider, sites);
+    const groups = siteGroups(provider, sites, search.subreddits);
     const searchesPerRun = search.phrases * groups.length;
     return { id: provider.id, searchesPerRun, creditsPerRun: search.phrases * callCredits(provider, groups), searches: runs * searchesPerRun };
   });
@@ -130,14 +135,15 @@ export type QueryCredits = Record<string, number>;
  * the same provider as often share one query, which takes its credits once. One whose phrases rotate, `rotating` its id,
  * shares none, and each run takes the credits of one phrase on each provider.
  */
-export function queryCredits(search: { language: string; phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[]; rotating: string | null }): QueryCredits {
+export function queryCredits(search: { language: string; phrases: readonly string[]; exclusions: readonly string[]; everyMs: number; providers: readonly EstimatedProvider[]; sites: readonly SiteId[]; subreddits?: readonly string[]; rotating: string | null }): QueryCredits {
   const { language, phrases, everyMs, providers, rotating } = search;
   const exclusions = sortedUnique(search.exclusions.map(normalPhrase));
   return Object.fromEntries(
     routesFor(providers, search.sites).flatMap(({ provider, sites }) => {
-      const credits = (MONTH_MS / everyMs) * callCredits(provider, siteGroups(provider, sites));
+      const credits = (MONTH_MS / everyMs) * callCredits(provider, siteGroups(provider, sites, search.subreddits));
+      const alone = sites.includes('reddit') ? sortedUnique(search.subreddits ?? []) : [];
       if (rotating !== null) return phrases.slice(0, 1).map(() => [JSON.stringify([provider.id, { rotating }]), credits]);
-      return phrases.map(phrase => [JSON.stringify([provider.id, language, normalPhrase(phrase), exclusions, sortedUnique(sites), everyMs]), credits]);
+      return phrases.map(phrase => [JSON.stringify([provider.id, language, normalPhrase(phrase), exclusions, sortedUnique(sites), alone, everyMs]), credits]);
     })
   );
 }

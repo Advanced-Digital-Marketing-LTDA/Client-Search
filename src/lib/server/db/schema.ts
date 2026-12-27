@@ -455,6 +455,19 @@ export const accessLogs = pgTable(
   table => [index('access_logs_created_at_idx').on(table.createdAt), index('access_logs_user_id_created_at_idx').on(table.userId, table.createdAt)]
 );
 
+/** URL hashes of posts Claude gave no usable score for, each for the workspace it was asked for, so no later run asks again while an engine still lists them. */
+export const declinedPosts = pgTable(
+  'declined_posts',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    urlHash: text('url_hash').notNull(),
+    declinedAt: timestamp('declined_at', { withTimezone: true }).notNull()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.urlHash] }), index('declined_posts_declined_at_idx').on(table.declinedAt), check('declined_posts_url_hash_is_sha256', sql`${table.urlHash} ~ '^[0-9a-f]{64}$'`)]
+);
+
 /** URL hashes of unsaved finds and unanswered ordinary posts the retention sweep deleted, kept so the same post is never shown or emailed again. */
 export const expiredFinds = pgTable(
   'expired_finds',
@@ -756,6 +769,8 @@ export const searches = pgTable(
     rotates: boolean('rotates'),
     exclusions: text('exclusions').array().notNull(),
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
+    /** The subreddits its engines that search Reddit also look in on their own. Null on a search saved before searches could. */
+    subreddits: text('subreddits').array(),
     lookBack: lookBack('look_back').notNull(),
     frequency: searchFrequency('frequency').notNull(),
     /** The lowest score, from 0 to 100, of a find this search shows and alerts about. */
@@ -875,6 +890,8 @@ export const queries = pgTable(
     language: searchLanguage('language').notNull().default(DEFAULT_LANGUAGE),
     exclusions: text('exclusions').array().notNull(),
     sites: text('sites').array().$type<SiteId[]>().notNull(),
+    /** The subreddits it also looks in on their own. Null on a query from before queries could. */
+    subreddits: text('subreddits').array(),
     frequency: searchFrequency('frequency').notNull(),
     createdAt: createdAt(),
     coveredUntil: timestamp('covered_until', { withTimezone: true }).notNull(),

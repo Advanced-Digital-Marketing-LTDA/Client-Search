@@ -62,6 +62,17 @@ export interface PricedBudget {
   budgetCurrency: Currency | null;
 }
 
+/** The minimum for a budget's own unit in its own currency, if there is one. */
+const minimumFor = (minimums: readonly Minimum[], { budgetUnit, budgetCurrency }: PricedBudget) => minimums.find(({ unit, currency }) => unit === budgetUnit && currency === budgetCurrency);
+
 /** Whether a budget is under the minimum for its own unit in its own currency. `paysEnough` tells the same of stored finds. */
-export const isLow = (minimums: readonly Minimum[], { budgetAmount, budgetUnit, budgetCurrency }: PricedBudget) =>
-  budgetAmount !== null && minimums.filter(({ unit, currency }) => unit === budgetUnit && currency === budgetCurrency).some(({ amount }) => budgetAmount < amount);
+export function isLow(minimums: readonly Minimum[], priced: PricedBudget): boolean {
+  const minimum = minimumFor(minimums, priced);
+  return minimum !== undefined && priced.budgetAmount !== null && priced.budgetAmount < minimum.amount;
+}
+
+/** Whether a budget is at or over the minimum for its own unit in its own currency. `goodBudget` tells the same of stored finds. */
+export function isGood(minimums: readonly Minimum[], priced: PricedBudget): boolean {
+  const minimum = minimumFor(minimums, priced);
+  return minimum !== undefined && priced.budgetAmount !== null && priced.budgetAmount >= minimum.amount;
+}

@@ -16,7 +16,8 @@ import { tavily } from './providers/tavily.js';
 import { xai } from './providers/xai.js';
 import { youcom } from './providers/youcom.js';
 import { LANGUAGES } from '../../search/languages.js';
-import { SITE_IDS, siteGroups, SITES, siteOf, type SiteId } from '../../search/sites.js';
+import { isSubreddit, MOST_SUBREDDITS } from '../../search/subreddits.js';
+import { SITE_IDS, siteGroups, SITES, siteOf, type SiteFilter, type SiteId } from '../../search/sites.js';
 import { communityOf, isIn } from '../../search/communities.js';
 import { chooseWindow, DAY_MS, inSpan, spanRefusal, type Window } from './window.js';
 
@@ -35,9 +36,12 @@ export const queryFields = {
 export const endingAfterStart = <S extends z.ZodType<{ since: Date; until: Date | null }>>(schema: S) =>
   schema.refine(query => query.until === null || query.since < query.until, { message: 'must end after it starts', path: ['until'] });
 
-/** What one provider search looks for: the shared fields and the sites to search. */
+/** The subreddits a search looks in on their own, besides all of Reddit. */
+export const subredditNames = z.array(z.string().refine(isSubreddit, { message: 'is not a subreddit' })).max(MOST_SUBREDDITS).default([]);
+
+/** What one provider search looks for: the shared fields, the sites to search and the subreddits to look in on their own. */
 export const searchQuery = endingAfterStart(
-  z.object({ ...queryFields, sites: z.array(z.enum(SITE_IDS as [SiteId, ...SiteId[]])).min(1) }).refine(query => new Set(query.sites).size === query.sites.length, { message: 'names a site twice', path: ['sites'] })
+  z.object({ ...queryFields, sites: z.array(z.enum(SITE_IDS as [SiteId, ...SiteId[]])).min(1), subreddits: subredditNames }).refine(query => new Set(query.sites).size === query.sites.length, { message: 'names a site twice', path: ['sites'] })
 );
 export type SearchQuery = z.input<typeof searchQuery>;
 
@@ -87,9 +91,15 @@ export class SearchStopped extends Error {
   }
 }
 
+/** A call's text as a provider is asked for it: one that takes no paths searches the whole site, so the name of the group to look in goes before the text. */
+const textIn = ({ paths }: SearchAdapter, group: string | null, text: string) => (!paths && group !== null ? `${group} ${text}` : text);
+
+/** The subreddit a call's filters limit it to, or null for none. */
+const subredditOf = ([filter]: readonly SiteFilter[]) => (filter?.domain === 'reddit.com' && filter.path !== null ? filter.path.split('/')[2]! : null);
+
 /** The calls a search takes on a provider, one for each of its site groups. */
-export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'language' | 'exclusions' | 'sites'>, window: Window): ProviderCall[] {
-  return siteGroups(adapter, query.sites).map(group => ({ text: query.text, language: query.language, exclusions: query.exclusions, filters: group, window }));
+export function planCalls(adapter: SearchAdapter, query: Pick<z.output<typeof searchQuery>, 'text' | 'language' | 'exclusions' | 'sites' | 'subreddits'>, window: Window): ProviderCall[] {
+  return siteGroups(adapter, query.sites, query.subreddits).map(group => ({ text: textIn(adapter, subredditOf(group), query.text), language: query.language, exclusions: query.exclusions, filters: group, window }));
 }
 
 /** The picked sites a provider does not search; none when it searches all of them. */
@@ -165,6 +175,8 @@ async function makeCalls<Site extends string>(context: SearchContext, { workspac
       logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
       throw new SearchStopped(name, err);
     }
+    // Tells which site or subreddit brings nothing.
+    logger.debug({ workspaceId, provider, filters: call.filters, results: answer.results.length }, 'Search call read');
     dropped.skipped += answer.skipped;
     postsFetched += answer.postsFetched;
     for (const found of answer.results) {
@@ -204,12 +216,11 @@ export const looksForAny = (provider: SearchProviderId) => !ADAPTERS[provider].b
 export async function searchCommunity(context: SearchContext, workspaceId: string, provider: SearchProviderId, { key, texts }: { key: string; texts: readonly string[] }): Promise<SearchOutcome<string>> {
   if (!looksForAny(provider)) failing(context.logger, workspaceId, provider)('it does not look for ordinary posts');
   const { filter, group } = communityOf(key);
-  const { paths } = ADAPTERS[provider];
-  const within = !paths && group !== null ? `${group} ` : '';
-  const filters = [paths ? filter : { ...filter, path: null }];
+  const adapter = ADAPTERS[provider];
+  const filters = [adapter.paths ? filter : { ...filter, path: null }];
   return runSearch(context, workspaceId, provider, {
     query: { since: new Date(context.now.getTime() - ORDINARY_SPAN_MS), until: null, exclusions: [] },
-    callsIn: window => texts.map(text => ({ text: `${within}${text}`, language: null, exclusions: [], filters, window })),
+    callsIn: window => texts.map(text => ({ text: textIn(adapter, group, text), language: null, exclusions: [], filters, window })),
     siteOf: url => (isIn(key, url) ? key : null)
   });
 }

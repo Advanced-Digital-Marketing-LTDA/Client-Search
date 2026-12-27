@@ -337,6 +337,7 @@ describe('DataForSEO', () => {
     await expect(dataforseo.parse({ ...answer([]), status_code: 40100, status_message: 'You are not authorized.' }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40100', detail: 'You are not authorized.' });
     await expect(dataforseo.parse({ status_code: 40200, status_message: 'Payment Required.', tasks: null }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40200', detail: 'Payment Required.' });
     await expect(dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40501, status_message: 'Invalid Field.', result: null }] }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
+    expect(await dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40102, status_message: 'No Search Results.', result: null }] }, noRedirects)).toEqual({ results: [], skipped: 0, postsFetched: 0 });
     await expect(dataforseo.parse(answer([], { status_code: 40501, status_message: 'Invalid Field.' }), noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
     await expect(dataforseo.parse({ ...answer([]), tasks: [] }, noRedirects)).rejects.toThrow('DataForSEO answered with no task');
     await expect(dataforseo.parse({ status_code: 20000 }, noRedirects)).rejects.toThrow(/^DataForSEO answered with a body that does not fit/);
@@ -546,7 +547,7 @@ describe('every provider', () => {
   it('takes as many calls as its site filter needs for every site but the open web', () => {
     const sites = SITE_IDS.filter(id => id !== 'web' && id !== 'x');
     const window = { kind: 'recency', value: 'day' } as const;
-    const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', language: 'en', exclusions: [], sites }, window).length]));
+    const calls = Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.sites === null).map(adapter => [adapter.provider, planCalls(adapter, { text: 'q', language: 'en', exclusions: [], sites, subreddits: [] }, window).length]));
     expect(calls).toEqual({ perplexity: 9, brightdata: 16, dataforseo: 16, gemini: 1, parallel: 9, youcom: 9, brave: 15, tavily: 9, exa: 9 });
     expect(ADAPTERS.xai.sites).toEqual(['x']);
   });
@@ -555,7 +556,7 @@ describe('every provider', () => {
 describe('a search on Indeed', () => {
   it('asks the providers that take paths for job ads alone, not for Indeed’s lists of jobs', () => {
     const asked = [brightdata, dataforseo, exa].map(adapter => {
-      const [only, ...more] = planCalls(adapter, { text: 'pool', language: 'en', exclusions: [], sites: ['indeed'] }, adapter === exa ? toNow : recency('qdr:d'));
+      const [only, ...more] = planCalls(adapter, { text: 'pool', language: 'en', exclusions: [], sites: ['indeed'], subreddits: [] }, adapter === exa ? toNow : recency('qdr:d'));
       expect(more).toEqual([]);
       return bodyOf(adapter.request(only!, { apiKey: key, zone: 'serp', login: 'l', password: 'p' }, SEARCH_ENDPOINTS));
     }) as [{ url: string }, [{ keyword: string }], { includeDomains: string[] }];

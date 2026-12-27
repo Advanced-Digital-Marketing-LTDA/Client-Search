@@ -9,6 +9,7 @@ import { clientsOf } from '#lib/server/clients.js';
 import { deleteSearch, pauseSearch, searchesOf, type SavedSearch } from '#lib/server/runner/searches.js';
 import { searchWorkspace } from '#lib/server/search-actions.js';
 import { creditsOf, emailText, FREQUENCY_LABELS, slowedText, takesCredits, waitsOf } from '#lib/server/search-builder.js';
+import { suggestedSubreddits } from '#lib/server/subreddits.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async event => {
@@ -19,6 +20,7 @@ export const load: PageServerLoad = async event => {
   const { wait, keylessFor } = await waitsOf(db, event.locals.log, appServices().keys, workspace);
   const clients = await clientsOf(db, event.locals.log, workspace.id);
   const failed = await failedEmails(db, event.locals.log, workspace.id, new Date());
+  const suggested = await suggestedSubreddits(db, event.locals.log, workspace.id);
   const estimateOf = (search: SavedSearch) => {
     const { credits, perPost } = creditsOf([search]);
     return { credits, perPost };
@@ -40,6 +42,7 @@ export const load: PageServerLoad = async event => {
       estimate: credits && search.routes.length > 0 ? estimateOf(search) : null,
       client: clients.find(client => client.id === search.clientId)?.name ?? null,
       notifies: search.notifySince !== null,
+      subreddits: suggested.get(search.id) ?? [],
       emails: emailText(search),
       emailsPaused: search.emailPausedAt !== null,
       emailFailedAt: failed.get(search.id) ?? null

@@ -370,7 +370,7 @@ describe('searchProvider', () => {
 describe('planCalls', () => {
   const window = { kind: 'recency', value: 'day' } as const;
   const adapter = (sitesPerCall: number | null, paths: boolean): SearchAdapter => ({ ...ADAPTERS.perplexity, sitesPerCall, paths });
-  const plan = (sitesPerCall: number | null, paths: boolean, sites: SiteId[]) => planCalls(adapter(sitesPerCall, paths), { text: 't', language: 'pt', exclusions: ['e'], sites }, window).map(call => call.filters);
+  const plan = (sitesPerCall: number | null, paths: boolean, sites: SiteId[], subreddits: string[] = []) => planCalls(adapter(sitesPerCall, paths), { text: 't', language: 'pt', exclusions: ['e'], sites, subreddits }, window).map(call => call.filters);
 
   it('groups the sites’ filters as the provider takes them, and adds an unfiltered call for the open web', () => {
     const linkedin = SITES.linkedin.filters;
@@ -383,7 +383,16 @@ describe('planCalls', () => {
     expect(plan(20, true, ['forums', 'upwork', 'web', 'reddit'])).toEqual([[quora, hackers], [upwork], [reddit], []]);
     expect(plan(null, true, ['forums', 'upwork', 'reddit'])).toEqual([[quora, hackers, upwork, reddit]]);
     expect(plan(null, true, ['web'])).toEqual([[]]);
-    expect(planCalls(adapter(2, false), { text: 't', language: 'pt', exclusions: ['e'], sites: ['x'] }, window)).toEqual([{ text: 't', language: 'pt', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+    expect(planCalls(adapter(2, false), { text: 't', language: 'pt', exclusions: ['e'], sites: ['x'], subreddits: [] }, window)).toEqual([{ text: 't', language: 'pt', exclusions: ['e'], filters: [{ domain: 'x.com', path: null }], window }]);
+  });
+
+  it('asks for each subreddit in a call of its own besides all of Reddit, by its path or, where the provider takes none, by its name too', () => {
+    const calls = (paths: boolean, sites: SiteId[]) => planCalls(adapter(20, paths), { text: 't', language: 'pt', exclusions: ['e'], sites, subreddits: ['localseo', 'seo'] }, window);
+    const reddit = { domain: 'reddit.com', path: null };
+    const alone = ['/r/localseo/', '/r/seo/'].map(path => [{ domain: 'reddit.com', path }]);
+    expect(calls(true, ['reddit', 'web']).map(({ text, filters }) => [text, filters])).toEqual([['t', [reddit]], ['t', alone[0]], ['t', alone[1]], ['t', []]]);
+    expect(calls(false, ['facebookGroups', 'reddit']).map(({ text }) => text)).toEqual(['t', 't', 'localseo t', 'seo t']);
+    expect(calls(true, ['x', 'web'])).toHaveLength(2);
   });
 
   it('gives every platform a call of its own, so none takes up another’s results', async () => {

@@ -171,12 +171,12 @@ function placeOf({ id, url }: { id: string; url: string }, { subreddit, onX = fa
 
 /**
  * Stores finds with these titles in the workspace a user owns, as the worker would after its search "Pools", newest
- * first, and returns their links, in a subreddit when one is given or else on X with `onX`, kept under `platform` or else where the link is, with those in `low` under the search's smallest budget. The search is paused, unless it is to email each find at once or to notify the user's
+ * first, and returns their links, in a subreddit when one is given or else on X with `onX`, kept under `platform` or else where the link is, with those in `low` under the search's smallest budget. They are of the user's own search named `of` instead when one is given. The search is paused, unless it is to email each find at once or to notify the user's
  * devices.
  */
-export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', low = [], platform, ...where }: { emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string; onX?: boolean; low?: readonly string[]; platform?: PlatformId } = {}): Promise<string[]> {
+export async function giveFinds(email: string, titles: readonly string[], { emailed = false, notified = false, status = 'new', low = [], platform, of, ...where }: { of?: string; emailed?: boolean; notified?: boolean; status?: FindStatus; subreddit?: string; onX?: boolean; low?: readonly string[]; platform?: PlatformId } = {}): Promise<string[]> {
   return inWorkspaceOf(email, async (db, owned) => {
-    const search = single(await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', minBudgets: [{ amount: 1_000, currency: 'USD', unit: 'project' }], phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id }));
+    const search = of ? single(await db.select({ id: searches.id }).from(searches).where(and(eq(searches.workspaceId, owned.workspaceId), eq(searches.name, of)))) : single(await db.insert(searches).values({ ...owned, name: 'Pools', offer: 'Custom pools', minBudgets: [{ amount: 1_000, currency: 'USD', unit: 'project' }], phrases: ['need a pool'], exclusions: [], routes: [], lookBack: '24h', frequency: '1d', ...(emailed ? emailFields({ frequency: 'immediate' }, new Date()) : {}), notifySince: notified ? new Date() : null, pausedAt: emailed || notified ? null : new Date() }).returning({ id: searches.id }));
     const links: string[] = [];
     for (const [at, title] of titles.entries()) {
       const { id, url } = await newFind(db);

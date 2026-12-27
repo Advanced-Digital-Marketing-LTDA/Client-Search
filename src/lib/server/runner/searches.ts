@@ -10,7 +10,7 @@ import { clients, DEFAULT_MIN_SCORE, queries, queryRuns, searches, searchQueries
 import { providerKeyStatus, type KeySettings, type ProviderKeyStatus } from '../providers/keys.js';
 import { keySourceFor, PROVIDERS, type DeploymentMode, type ProviderId } from '../providers/registry.js';
 import type { SearchProviderId } from '../search/adapter.js';
-import { ADAPTERS, queryFields, unsearchedSites } from '../search/run.js';
+import { ADAPTERS, queryFields, subredditNames, unsearchedSites } from '../search/run.js';
 import { CURRENCIES, isUnit, MINIMUM_LIMITS } from '../../search/budgets.js';
 import { LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, OFFER_KINDS } from '../../search/offers.js';
@@ -70,6 +70,7 @@ export const newSearch = z
     rotates: z.boolean().default(false),
     exclusions: queryFields.exclusions,
     routes: z.array(route).max(10),
+    subreddits: subredditNames,
     lookBack: z.enum(LOOK_BACKS),
     frequency: z.enum(FREQUENCIES),
     minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE),
@@ -83,6 +84,8 @@ export const newSearch = z
   })
   .refine(value => value.clientId === null || (value.email === null && !value.notify), { message: 'tells of its finds although a client does', path: ['clientId'] })
   .refine(value => !value.rotates || value.routes.length === 0 || canRotate(value.frequency, value.phrases.length), { message: 'rotates more phrases than can each be searched within 30 days', path: ['rotates'] })
+  .refine(value => new Set(value.subreddits).size === value.subreddits.length, { message: 'names a subreddit twice', path: ['subreddits'] })
+  .refine(value => value.subreddits.length === 0 || value.routes.some(({ sites }) => sites.includes('reddit')), { message: 'looks in subreddits but not on Reddit', path: ['subreddits'] })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
 
@@ -157,7 +160,7 @@ async function leftOff(tx: Queryable, searchId: string): Promise<(plan: QueryPla
 }
 
 /** What of a search its queries are made from. */
-type Asking = Pick<ValidSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'lookBack' | 'frequency'> & { id: string; rotates: boolean | null };
+type Asking = Pick<ValidSearch, 'language' | 'phrases' | 'exclusions' | 'routes' | 'lookBack' | 'frequency'> & { id: string; rotates: boolean | null; subreddits: string[] | null };
 
 /** A query that searches ask, whose keys it runs on, or null for the app's, and those searches. */
 interface Asked {

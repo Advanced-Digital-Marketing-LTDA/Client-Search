@@ -1,4 +1,5 @@
 import type { FreeSourceId } from '../server/sources/source.js';
+import { subredditPath } from './subreddits.js';
 
 /** A part of the web a search can be limited to: a domain and its subdomains, and optionally only paths under one prefix. */
 export interface SiteFilter {
@@ -111,11 +112,13 @@ export function callFor({ sitesPerCall }: SiteLimits): 'site' | 'platform' | 'al
  * The site filters of each call a search takes on a provider: each site's filters in groups as large as one call takes,
  * by domain where the provider takes no paths, and one call with no site filter when the open web is picked. A call
  * returns only so many results, so no site shares one with another, whose posts could take them all up, unless the
- * provider takes every site but the open web in one.
+ * provider takes every site but the open web in one. Where Reddit is picked, each of the subreddits gets a call of its
+ * own besides, with its path also for a provider that takes none.
  */
-export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[]): SiteFilter[][] {
+export function siteGroups(adapter: SiteLimits, sites: readonly SiteId[], subreddits: readonly string[] = []): SiteFilter[][] {
   const { sitesPerCall } = adapter;
   const all = filtersOf(adapter, sites);
   const limited = sitesPerCall === null ? inGroups(all, Math.max(1, all.length)) : sites.flatMap(site => inGroups(filtersOf(adapter, [site]), sitesPerCall));
-  return sites.includes('web') ? [...limited, []] : limited;
+  const alone = sites.includes('reddit') ? subreddits.map(name => [under('reddit.com', subredditPath(name))]) : [];
+  return [...limited, ...alone, ...(sites.includes('web') ? [[]] : [])];
 }

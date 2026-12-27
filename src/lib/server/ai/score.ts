@@ -108,6 +108,9 @@ const PRICED = `
 /** Whose posts count, and that telling of a problem is enough. It comes after the ranges for each kind of offer, which it goes before. */
 const AIMED = ' When "audience" and "painPoints" are not null, they go before those ranges: give at least 70 to a writer in that audience who tells of one of those pain points as a problem they have or are bothered by, even when they ask for nothing, only complain or would not be the one to pay, unless they sell or promote something themselves. Judge the audience and the pain points by what they mean, not by their words: a smaller or everyday form of a pain point counts as that pain point, and a venting post counts as much as a question. When the writer would be in that audience with that pain point and only the site, app or place differs from the one the offer names, give 50 to 69 and take nothing off for it. Otherwise, take off up to 30 for a writer who is plainly outside that audience.';
 
+/** The app hides what pays under a smallest budget, so one that pays it is as good as any however low the seller's rates make it look. */
+const SMALLEST_SET = ' The seller has set the smallest budget they take for each of the "units", and the app checks it: take nothing off for a budget in one of them, however far under their rates or prices it is.';
+
 /** How Claude is told a currency. */
 const CURRENCY_NAMES: Record<Currency, string> = { USD: 'US dollars', BRL: 'Brazilian reais', EUR: 'euros' };
 
@@ -120,7 +123,7 @@ The first JSON object describes the seller's search: "offer" is what they sell, 
 Answer with:
 - inLanguage: true when the post is written in ${LANGUAGE_NAMES[language]}, or mostly in it, or is too short to tell. False when it is written in another language.
 - type: "request" when the writer ${request}; "job" for an employment opening; "gig" for a freelance or one-off project listing; "discussion" when the post is about the subject but the writer ${discussion}; "seller" when the writer ${seller}.
-- intent: a whole number from 0 to 100, ${intent}${AIMED}${CHARGED[charges]} Take nothing off because the post gives no budget. Follow the seller's examples where they show what is relevant to them.
+- intent: a whole number from 0 to 100, ${intent}${AIMED}${CHARGED[charges]}${units.length > 0 ? SMALLEST_SET : ''} Take nothing off because the post gives no budget. Follow the seller's examples where they show what is relevant to them.
 - summary: one or two plain sentences in English, at most 300 characters, saying what the writer wants. Leave out people's names, usernames and contact details.
 - location: ${place}, in a few words as the post says it, or null when it does not say.
 - budget: the price, rate or salary as the post writes it, or null when it gives none.${units.length > 0 ? PRICED : ''}
