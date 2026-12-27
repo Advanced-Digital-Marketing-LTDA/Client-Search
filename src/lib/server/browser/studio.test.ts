@@ -118,7 +118,7 @@ describe('the sockets', () => {
   });
 
   it('have a door for the browser, which closes with what is behind it', async () => {
-    const behind = await impostor((asked, answer) => answer.end(`behind ${asked.url}`));
+    const behind = await impostor((asked, answer) => answer.writeHead(200, { 'content-type': 'text/plain' }).end(`behind ${asked.url}`));
     const { address, door } = await openDoor(logger, behind);
     open.push(door);
     expect(new URL(address).hostname).toBe('127.0.0.1');
