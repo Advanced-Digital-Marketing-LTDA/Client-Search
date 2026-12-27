@@ -181,7 +181,7 @@ describe('saveSearch', () => {
     const refusals: [NewSearch, RegExp][] = [
       [search({ phrases: [] }), /phrases/],
       [search({ phrases: Array.from({ length: 21 }, newPhrase) }), /phrases/],
-      [search({ routes: [] }), /routes/],
+      [search({ routes: [{ provider: 'perplexity', sites: [] }] }), /sites/],
       [search({ routes: [{ provider: 'xai', sites: ['reddit'] }] }), /xAI does not search Reddit/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit', 'reddit'] }] }), /names a site twice/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'perplexity', sites: ['web'] }] }), /names a provider twice/],

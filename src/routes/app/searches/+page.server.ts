@@ -30,7 +30,9 @@ export const load: PageServerLoad = async event => {
       name: search.name,
       offer: search.offer,
       phrases: search.phrases.length,
-      rotates: search.rotates === true,
+      rotates: search.rotates === true && search.routes.length > 0,
+      /** Whether it has no search engine, so its schedule counts for nothing. */
+      freeOnly: search.routes.length === 0,
       frequency: FREQUENCY_LABELS[search.frequency],
       slowed: slowedText(search),
       paused: search.pausedAt !== null,

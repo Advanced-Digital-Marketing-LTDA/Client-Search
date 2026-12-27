@@ -1,6 +1,6 @@
 # Free sources
 
-Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search will read them (`src/lib/server/sources`). This module reads them and returns finds; the search runner calls them ([Runs](#runs)). A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
+Hacker News, Mastodon and Bluesky need no key and cost no credits, so every search reads them (`src/lib/server/sources`), also one with no search engine. This module reads them and returns finds; the search runner calls them ([Runs](#runs)). A find from a free source has the same shape as a search find (link, title, snippet, date) and names its source.
 
 | Source | How it is read | What counts as a find |
 | --- | --- | --- |
