@@ -38,8 +38,6 @@ export interface StandInConnection {
   /** Sends a frame: a string as text, a Buffer as binary, anything else as JSON text. */
   send: (frame: unknown) => void;
   close: (code: number) => void;
-  /** How many bytes of what was sent still wait here, since the listener has not read what came before. */
-  unsent: () => number;
   /** Reads nothing more from the listener, so its close is never answered. */
   ignore: () => void;
   /** Resolves with the code and reason once the listener closes or the connection drops. */
@@ -85,7 +83,6 @@ export async function startJetstreamStandIn(): Promise<JetstreamStandIn> {
         protocol: client.protocol,
         send: frame => client.send(typeof frame === 'string' || Buffer.isBuffer(frame) ? frame : JSON.stringify(frame)),
         close: code => client.close(code),
-        unsent: () => client.bufferedAmount,
         ignore: () => client.pause(),
         closed
       };

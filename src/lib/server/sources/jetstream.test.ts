@@ -224,6 +224,7 @@ describe('listenToJetstream', () => {
     const listening = listen();
     await new Promise(resolve => setTimeout(resolve, 30));
     await stopsWithoutWarning(listening);
+    expect(logged(listening.logs, 'Bluesky connection failed')).toEqual([expect.objectContaining({ level: 20, source: 'bluesky', err: expect.objectContaining({ message: 'WebSocket was closed before the connection was established' }) })]);
   });
 
   it('stops, logged, when the stream sends nothing it can read', async () => {
@@ -249,9 +250,6 @@ describe('listenToJetstream', () => {
     const posts = MAX_PENDING * 4;
     sendPosts(connection, posts, LONG);
     await heldBack(listening.logs);
-    await new Promise(resolve => setTimeout(resolve, 200));
-    // What is not read stays with the sender.
-    expect(connection.unsent()).toBeGreaterThan(0);
     listening.release();
     await vi.waitFor(() => expect(listening.posts).toHaveLength(posts), { timeout: 5_000 });
     expect(listening.posts.map(post => post.seq)).toEqual(upTo(posts));
@@ -376,12 +374,37 @@ describe('listenToJetstream', () => {
     const posts = MAX_PENDING * 4;
     sendPosts(connection, posts, LONG);
     await heldBack(listening.logs);
+    await new Promise(resolve => setTimeout(resolve, 200));
     listening.stop.abort();
     expect(await connection.closed).toEqual({ code: 1000, reason: 'stopped' });
     listening.release();
     await listening.done;
-    expect(listening.posts.length).toBeLessThan(posts);
+    // Only what came before it was held back was read; a few more fit in the last piece read.
+    expect(listening.posts.length).toBeLessThan(MAX_PENDING * 1.25);
+    expect(logged(listening.logs, 'Bluesky events left for the next connection')).toEqual([expect.objectContaining({ level: 20, source: 'bluesky', events: posts - listening.posts.length })]);
     expect(listening.logs.lines().at(-1)).toMatchObject({ msg: 'Bluesky stream stopped', cursor: listening.posts.length });
+  });
+
+  it('is read again only once every post that waits is handled', async () => {
+    const [half, rest] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const seen: number[] = [];
+    const listening = listen({
+      onPost: async post => {
+        await (post.seq <= MAX_PENDING / 2 ? half : rest).promise;
+        seen.push(post.seq);
+      }
+    });
+    const connection = await standIn.connection();
+    sendPosts(connection, MAX_PENDING * 4, LONG);
+    await heldBack(listening.logs);
+    half.resolve();
+    await vi.waitFor(() => expect(seen).toHaveLength(MAX_PENDING / 2));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    listening.stop.abort();
+    await connection.closed;
+    rest.resolve();
+    await listening.done;
+    expect(seen.length).toBeLessThan(MAX_PENDING * 1.25);
   });
 
   it('stops, logged, when a post fails after its connection has closed', async () => {

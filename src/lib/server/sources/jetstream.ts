@@ -103,7 +103,7 @@ export class JetstreamStopped extends Error {
  * bring nothing readable. After a reconnect Jetstream sends everything missed at once, far faster than live, so while
  * MAX_PENDING events wait to be handled the stream is held back rather than read. Throws a JetstreamStopped, after
  * logging, when `onPost` fails or takes longer than `idleMs`, or when the stream sends MAX_UNREADABLE events in a row
- * that cannot be read. A stop waits for the post handler that is running; a failure does not, so `onPost` must be safe
+ * that cannot be read. A stop waits for the posts already received; a failure does not, so `onPost` must be safe
  * to run twice for one post, even at the same time.
  */
 export async function listenToJetstream(options: JetstreamOptions): Promise<void> {
@@ -146,6 +146,8 @@ class Connection {
   #unreadable = 0;
   /** Events that came and are not handled yet, the one being handled included. */
   #unhandled = 0;
+  /** Events that came once the connection was closing, which are sent again to the next one. */
+  #leftForNext = 0;
   #failure: { err: unknown } | null = null;
   #work = Promise.resolve();
 
@@ -159,7 +161,7 @@ class Connection {
     socket.addEventListener('open', () => logger.debug({ source: 'bluesky', cursor }, 'Bluesky stream opened'));
     // A close always follows, and is what the listener acts on.
     socket.addEventListener('error', ({ error }) => {
-      if (!signal.aborted) logger.warn({ source: 'bluesky', cursor, err: error }, 'Bluesky connection failed');
+      logger[signal.aborted ? 'debug' : 'warn']({ source: 'bluesky', cursor, err: error }, 'Bluesky connection failed');
     });
     socket.addEventListener('message', event => this.#take(event.data));
     socket.addEventListener('close', event => this.#closed(event));
@@ -188,8 +190,10 @@ class Connection {
   }
 
   #take(data: unknown): void {
-    // What still arrives once the connection is closing is sent again to the next one.
-    if (this.#socket.readyState !== WebSocket.OPEN) return;
+    if (this.#socket.readyState !== WebSocket.OPEN) {
+      this.#leftForNext += 1;
+      return;
+    }
     // While others wait, only one that is handled counts, so a handler that hangs is found however many come.
     if (this.#unhandled === 0) this.#idle.refresh();
     this.#unhandled += 1;
@@ -223,6 +227,7 @@ class Connection {
 
   /** A failure ends the connection at once, even with a post handler still running; a plain close lets the posts already received be handled first, so the cursor covers them. */
   #closed({ code, reason }: CloseEvent): void {
+    if (this.#leftForNext > 0) this.#options.logger.debug({ source: 'bluesky', events: this.#leftForNext }, 'Bluesky events left for the next connection');
     if (this.#failure !== null) this.#settle(code, reason);
     else void this.#work.then(() => this.#settle(code, reason));
   }

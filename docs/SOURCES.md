@@ -34,7 +34,7 @@ The instances are those whose `timelines_access.hashtag_feeds` setting is `publi
 - **Silence.** A stream with no event for `idleMs` is taken as dead: `Bluesky stream went quiet` is logged, and the listener closes it and reconnects.
 - **Bad events.** An event that is not a Jetstream message, a commit or a post is logged as `Bluesky event left out` with the reason, and the stream goes on. Only readable events count as a connection bringing something, for the wait before reconnecting.
 - **Failures.** The listener stops, logs `Bluesky stream failed` at `error` and throws a `JetstreamStopped` when `onPost` throws or no waiting event is handled for `idleMs`, or when 100 events in a row cannot be read (the stream's format is not the one documented). Its `cursor` is the last event handled, to start again from, and its `cause` is the failure. It throws without waiting for the handler, so one that hangs is reported, even when a handler for an earlier event is still running; a listener started again from the cursor can then hand that event on while the first handler runs, so `onPost` must also be safe to run twice at the same time.
-- **Stopping.** The signal closes the stream. The listener waits for the handler that is running before it resolves, so the cursor covers every post handed on; a handler that never settles keeps it from resolving.
+- **Stopping.** The signal closes the stream. The listener waits for the posts already received to be handled before it resolves, so the cursor covers every post handed on; a handler that never settles keeps it from resolving.
 
 ## Runs
 
