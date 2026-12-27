@@ -14,9 +14,6 @@ export const MAX_UNREADABLE = 100;
 /** Events that wait to be handled before the stream is held back, until all of them are. */
 export const MAX_PENDING = 1000;
 
-/** How a connection is opened. A stream that does not answer a close is dropped after `closeTimeout`, well within the time a deploy gives the worker to stop. */
-const CONNECTION = { perMessageDeflate: true, closeTimeout: 5_000 };
-
 const envelope = z.object({ $type: z.literal('message'), payload: z.looseObject({ $type: z.string(), seq: z.number().int().nonnegative() }) });
 const commit = z.object({
   did: z.string().regex(/^did:[a-z]+:[\w.:%-]+$/),
@@ -78,7 +75,9 @@ function socketOf(endpoint: string, cursor: number | null): WebSocket {
   url.searchParams.set('collections', POSTS);
   url.searchParams.set('kinds', 'commit');
   if (cursor !== null) url.searchParams.set('cursor', String(cursor));
-  return new WebSocket(url, ['xrpc.v1.json'], CONNECTION);
+  // A stream that does not answer a close is dropped after `closeTimeout`, well within the time a deploy gives the worker to stop.
+  const connecting = { perMessageDeflate: true, closeTimeout: 5_000 };
+  return new WebSocket(url, ['xrpc.v1.json'], connecting);
 }
 
 /** Closes a connection. One that is held back is read again first, since its answer to the close comes after what still waits. */

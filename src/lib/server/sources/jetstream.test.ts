@@ -333,11 +333,10 @@ describe('listenToJetstream', () => {
     connection.ignore();
     connection.send(event(1));
     await vi.waitFor(() => expect(listening.posts).toHaveLength(1));
-    const asked = performance.now();
     listening.stop.abort();
-    await listening.done;
-    expect(performance.now() - asked).toBeLessThan(8_000);
-  }, 40_000);
+    const ended = await Promise.race([listening.done.then(() => 'stopped'), new Promise(resolve => setTimeout(resolve, 7_000, 'still open'))]);
+    expect(ended).toBe('stopped');
+  }, 10_000);
 
   it('stops when told to just as a connection is refused', async () => {
     standIn.refuseNext(503);
