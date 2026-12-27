@@ -1,5 +1,5 @@
 {
-  "id": "62ac1c85-c8f1-4084-9fbe-2f6b26f078c5",
+  "id": "8c927b2f-0d5a-49b2-9dd1-7de23816c932",
   "prevId": "ec8fd0cc-b63e-4288-b351-ee1bd5ea9c41",
   "version": "7",
   "dialect": "postgresql",
@@ -548,12 +548,6 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
-        },
-        "opening": {
-          "name": "opening",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -2467,247 +2461,6 @@
         "map_searches_not_negative": {
           "name": "map_searches_not_negative",
           "value": "\"map_searches\".\"calls\" >= 0 and \"map_searches\".\"taken\" >= 0 and \"map_searches\".\"added\" >= 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.map_sightings": {
-      "name": "map_sightings",
-      "schema": "",
-      "columns": {
-        "search_id": {
-          "name": "search_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_id": {
-          "name": "source_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "map_sightings_search_id_map_watches_search_id_fk": {
-          "name": "map_sightings_search_id_map_watches_search_id_fk",
-          "tableFrom": "map_sightings",
-          "tableTo": "map_watches",
-          "columnsFrom": [
-            "search_id"
-          ],
-          "columnsTo": [
-            "search_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "map_sightings_search_id_source_id_pk": {
-          "name": "map_sightings_search_id_source_id_pk",
-          "columns": [
-            "search_id",
-            "source_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.map_watches": {
-      "name": "map_watches",
-      "schema": "",
-      "columns": {
-        "search_id": {
-          "name": "search_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "most": {
-          "name": "most",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "box": {
-          "name": "box",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "since": {
-          "name": "since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "next_look_at": {
-          "name": "next_look_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "look_id": {
-          "name": "look_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "progressed_at": {
-          "name": "progressed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "hold_id": {
-          "name": "hold_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "calls": {
-          "name": "calls",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "taken": {
-          "name": "taken",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "added": {
-          "name": "added",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "outcome": {
-          "name": "outcome",
-          "type": "look_outcome",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "looked_at": {
-          "name": "looked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "map_watches_workspace_id_idx": {
-          "name": "map_watches_workspace_id_idx",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "map_watches_next_look_at_idx": {
-          "name": "map_watches_next_look_at_idx",
-          "columns": [
-            {
-              "expression": "next_look_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "map_watches_progressed_at_idx": {
-          "name": "map_watches_progressed_at_idx",
-          "columns": [
-            {
-              "expression": "progressed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "map_watches_search_id_map_searches_id_fk": {
-          "name": "map_watches_search_id_map_searches_id_fk",
-          "tableFrom": "map_watches",
-          "tableTo": "map_searches",
-          "columnsFrom": [
-            "search_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "map_watches_workspace_id_workspaces_id_fk": {
-          "name": "map_watches_workspace_id_workspaces_id_fk",
-          "tableFrom": "map_watches",
-          "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "map_watches_looking": {
-          "name": "map_watches_looking",
-          "value": "(\"map_watches\".\"look_id\" is null) = (\"map_watches\".\"progressed_at\" is null) and (\"map_watches\".\"look_id\" is not null or \"map_watches\".\"hold_id\" is null)"
-        },
-        "map_watches_looked": {
-          "name": "map_watches_looked",
-          "value": "(\"map_watches\".\"outcome\" is null) = (\"map_watches\".\"looked_at\" is null)"
-        },
-        "map_watches_counts": {
-          "name": "map_watches_counts",
-          "value": "\"map_watches\".\"most\" > 0 and \"map_watches\".\"calls\" >= 0 and \"map_watches\".\"taken\" >= 0 and \"map_watches\".\"added\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -5642,12 +5395,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "listed_at": {
-          "name": "listed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -6197,21 +5944,6 @@
         "30d"
       ]
     },
-    "public.look_outcome": {
-      "name": "look_outcome",
-      "schema": "public",
-      "values": [
-        "done",
-        "crowded",
-        "more",
-        "too-large",
-        "no-place",
-        "key-refused",
-        "failed",
-        "lost",
-        "no-credits"
-      ]
-    },
     "public.map_outcome": {
       "name": "map_outcome",
       "schema": "public",
@@ -6223,7 +5955,8 @@
         "no-place",
         "key-refused",
         "failed",
-        "lost"
+        "lost",
+        "partial"
       ]
     },
     "public.membership_role": {

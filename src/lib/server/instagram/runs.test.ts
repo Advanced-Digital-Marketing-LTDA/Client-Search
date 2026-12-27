@@ -50,7 +50,7 @@ beforeEach(() => {
 const NOW = new Date('2981-12-22T15:00:00.000Z');
 const sealKey = Buffer.alloc(32, 7);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { prismcrawl: { apiKey: 'crawl' }, anthropic: { apiKey: 'sk-ant' } }, sealKey };
-const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, clock: () => NOW, ...overrides });
+const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
 const wanted = { kind: 'print shop', place: 'Austin, TX', country: 'us', words: ['dtf'] };
 
 async function funded(credits = 1_000) {
@@ -164,15 +164,39 @@ describe('a search of Instagram that breaks off', () => {
     expect(await handles(own.workspaceId)).toEqual([]);
   };
 
+  it('keeps nothing and takes no credits, but counts the page read before, when PrismCrawl refuses the key', async () => {
+    const own = await begun(await funded(), { words: [] });
+    answerAsPrismCrawl(outside, ({ start }) => (start === 0 ? resultsAnswer([profile(handle())], true) : { status: 402, body: {} }));
+    await expect(run(own)).rejects.toThrow('PrismCrawl answered 402');
+    await expectNothingKept(own, 'key-refused', 1);
+  });
+
+  it('keeps nothing and takes no credits when PrismCrawl gives no page', async () => {
+    const own = await begun(await funded());
+    answerAsPrismCrawl(outside, () => ({ status: 503, body: {} }));
+    await expect(run(own)).rejects.toThrow('PrismCrawl answered 503');
+    await expectNothingKept(own, 'failed', 0);
+  });
+
   it.each([
-    [402, 'key-refused'],
-    [503, 'failed']
-  ] as const)('keeps nothing and takes no credits, but counts the page read before, when PrismCrawl answers %i', async (status, outcome) => {
-    const workspaceId = await funded();
-    const own = await begun(workspaceId, { words: [] });
-    answerAsPrismCrawl(outside, ({ start }) => (start === 0 ? resultsAnswer([profile(handle())], true) : { status, body: {} }));
-    await expect(run(own)).rejects.toThrow(`PrismCrawl answered ${status}`);
-    await expectNothingKept(own, outcome, 1);
+    ['is not answered', 1, { status: 503, body: {} }],
+    ['has no link to Instagram', 2, resultsAnswer([{ url: 'https://google.com/goto?url=CAES', title: 'Kong', snippet: '' }])]
+  ])('keeps the companies of the words that were read, takes credits for those alone, and says that some were not, when a page %s', async (_, calls, failure) => {
+    const [shop, workspaceId] = [handle(), await funded()];
+    const own = await begun(workspaceId);
+    answerAsPrismCrawl(outside, asked => (wordIn(asked) === 'dtf' ? failure : resultsAnswer([profile(shop)])));
+    await run(own);
+    expect(await searchOf(own)).toMatchObject({ outcome: 'partial', added: 1, calls, taken: 1, runId: null, holdId: null });
+    expect(await handles(workspaceId)).toEqual([shop]);
+    expect(await spent(workspaceId)).toBe(1);
+  });
+
+  it('names what broke off, the search and its source, in the log', async () => {
+    const own = await begun(await funded());
+    const logs = captureLogs();
+    answerAsPrismCrawl(outside, () => ({ status: 503, body: {} }));
+    await expect(run(own, contextOf({}, logs))).rejects.toThrow('PrismCrawl answered 503');
+    expect(logs.lines().filter(({ level }) => level === 50)).toMatchObject([{ msg: 'Business search failed', source: 'instagram', searchId: own.searchId, err: { message: 'PrismCrawl answered 503' } }]);
   });
 
   it.each([
@@ -332,6 +356,16 @@ describe('beginning a search of Instagram', () => {
 
 describe('the worker’s Instagram jobs', () => {
   const work = (kind: string, payload: unknown, now: Date) => jobHandlers(db, { keys: hosted, endpoints: outside.endpoints, claude: outside.origin } as never, NO_EMAILS, null)[kind]!(payload, { job: {} as never, logger: captureLogs().logger, now, signal: new AbortController().signal });
+
+  it('ask again, a moment later, for a page PrismCrawl did not answer with', async () => {
+    const own = await begun(await funded(), { words: [] });
+    const asked: number[] = [];
+    answerAsPrismCrawl(outside, () => (asked.push(performance.now()) === 1 ? { status: 503, body: {} } : resultsAnswer([profile(handle())])));
+    await work(INSTAGRAM_JOB, await taken(own), NOW);
+    expect(await searchOf(own)).toMatchObject({ outcome: 'done', added: 1, calls: 1 });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]! - asked[0]!).toBeGreaterThan(1_000);
+  });
 
   it('run a search, and end one whose server stopped, giving its credits back', async () => {
     onGoogle = () => [profile(handle())];

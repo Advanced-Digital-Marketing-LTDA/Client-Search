@@ -164,7 +164,7 @@ export async function addSearch(context: MapContext, workspaceId: string, search
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
     await queueRun(tx, logger, { source, payload: { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
-    logger.info({ workspaceId, searchId: id, source, most }, 'Map search saved, and its first run begun');
+    logger.info({ workspaceId, searchId: id, source, most }, 'Business search saved, and its first run begun');
     return { id };
   });
 }
@@ -183,7 +183,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
     await queueRun(tx, logger, { source, payload: { searchId, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
-    logger.info({ workspaceId, searchId, source }, 'Map search begun again');
+    logger.info({ workspaceId, searchId, source }, 'Business search begun again');
     return { kind: search.kind, place: search.place };
   });
 }
@@ -204,6 +204,8 @@ interface Ending<Row> {
   /** What the log calls it and tells of it. */
   name: string;
   about: object;
+  /** What else the log tells of a row that was ended. */
+  detailsOf: (row: Row) => object;
   /** Its row, or none when it is over. */
   read: (tx: Queryable) => PromiseLike<Row[]>;
   lock: (tx: Queryable) => PromiseLike<Row[]>;
@@ -212,7 +214,7 @@ interface Ending<Row> {
 }
 
 /** Ends a run or a look, unless it is over already, and charges what it took. Returns whether it did. */
-export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'calls' | 'taken' | 'added'>>({ db, logger, now }: Books, { name, about, read, lock, chargeOf, close }: Ending<Row>): Promise<boolean> {
+export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'calls' | 'taken' | 'added'>>({ db, logger, now }: Books, { name, about, detailsOf, read, lock, chargeOf, close }: Ending<Row>): Promise<boolean> {
   return db.transaction(async tx => {
     const [found] = await read(tx);
     if (found) await lockCredits(tx, found.workspaceId);
@@ -225,7 +227,7 @@ export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'call
     await settle(tx, row, chargeOf(row), now);
     await close(tx, row);
     const { workspaceId, calls, taken, added } = row;
-    logger.info({ ...about, workspaceId, calls, taken, added }, `${name} ended`);
+    logger.info({ ...about, ...detailsOf(row), workspaceId, calls, taken, added }, `${name} ended`);
     return true;
   });
 }
@@ -234,8 +236,9 @@ export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'call
 export function endRun(books: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
   const rows = (tx: Queryable) => tx.select().from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId)));
   return end(books, {
-    name: 'Map search run',
+    name: 'Business search run',
     about: { searchId, runId, outcome },
+    detailsOf: ({ source }) => ({ source }),
     read: rows,
     lock: tx => rows(tx).for('update'),
     chargeOf: ({ source }) => RUN_KINDS[source],
@@ -262,7 +265,7 @@ export async function deleteMapSearch(context: MapContext, own: OwnSearch): Prom
     if (saved) await dropWatch(tx, context, own);
     const [search] = await tx.delete(mapSearches).where(isOwn(own)).returning();
     if (search) await settle(tx, search, RUN_KINDS[search.source], clock());
-    logger.info({ ...own, deleted: search !== undefined }, 'Map search deletion asked for');
+    logger.info({ ...own, deleted: search !== undefined }, 'Business search deletion asked for');
     return search !== undefined;
   });
 }
@@ -272,7 +275,7 @@ export async function dropLostMapRuns(books: Books, signal: AbortSignal): Promis
   const { db, logger, now } = books;
   const lost = await db.select({ searchId: mapSearches.id, runId: sql<string>`${mapSearches.runId}` }).from(mapSearches).where(isLost({ kinds: Object.values(RUN_KINDS).map(({ job }) => job), field: 'runId', id: mapSearches.runId, progressedAt: mapSearches.progressedAt }, now));
   await eachAlone(logger, 'end a lost map search', lost, signal, async run => {
-    if (await endRun(books, run, 'lost')) logger.warn({ ...run }, 'A map search was lost with its server; what it did not use is given back');
+    if (await endRun(books, run, 'lost')) logger.warn({ ...run }, 'A business search was lost with its server; what it did not use is given back');
   });
 }
 
@@ -284,6 +287,6 @@ export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: 
     .from(mapSearches)
     .where(and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source)))
     .orderBy(desc(mapSearches.createdAt), desc(id));
-  logger.debug({ workspaceId, source, searches: rows.length }, 'Map searches read');
+  logger.debug({ workspaceId, source, searches: rows.length }, 'Business searches read');
   return rows;
 }

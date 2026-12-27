@@ -60,7 +60,7 @@ export const MOST_PHRASES = 20;
 // The free sources match a post by the phrase's words, so a phrase of signs alone would match every post.
 export const buyerPhrase = queryFields.text.refine(holdsWord, { message: 'must hold a word' });
 
-/** A search as a workspace saves it: what it is for, at least one buyer phrase, and at least one provider with the sites it searches there. */
+/** A search as a workspace saves it: what it is for, at least one buyer phrase, and each provider with the sites it searches there. One with no provider has the free sources alone. */
 export const newSearch = z
   .object({
     name: z.string().trim().min(1).max(100),
@@ -69,7 +69,7 @@ export const newSearch = z
     /** Whether each run asks the paid providers for one phrase, the next of the list, rather than for all of them. */
     rotates: z.boolean().default(false),
     exclusions: queryFields.exclusions,
-    routes: z.array(route).min(1).max(10),
+    routes: z.array(route).max(10),
     lookBack: z.enum(LOOK_BACKS),
     frequency: z.enum(FREQUENCIES),
     minScore: z.int().min(0).max(100).default(DEFAULT_MIN_SCORE),
@@ -82,7 +82,7 @@ export const newSearch = z
     clientId: z.uuid().nullable().default(null)
   })
   .refine(value => value.clientId === null || (value.email === null && !value.notify), { message: 'tells of its finds although a client does', path: ['clientId'] })
-  .refine(value => !value.rotates || canRotate(value.frequency, value.phrases.length), { message: 'rotates more phrases than can each be searched within 30 days', path: ['rotates'] })
+  .refine(value => !value.rotates || value.routes.length === 0 || canRotate(value.frequency, value.phrases.length), { message: 'rotates more phrases than can each be searched within 30 days', path: ['rotates'] })
   .refine(value => new Set(value.routes.map(each => each.provider)).size === value.routes.length, { message: 'names a provider twice', path: ['routes'] });
 export type NewSearch = z.input<typeof newSearch>;
 

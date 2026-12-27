@@ -6,7 +6,7 @@ import { MINIMUM_LIMITS, minimumIn, minimumText, type Minimum } from '../search/
 import { LANGUAGE_OPTIONS, type Language } from '../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS, type ChargeKind, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
-import { SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
+import { platformName, SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
 import { emailScheduleOf } from './alerts/settings.js';
 import { waitForCredits } from './billing/accounts.js';
@@ -17,7 +17,7 @@ import { EXAMPLES_LIMIT, ratedExample } from './ai/score.js';
 import type { FieldErrors } from './forms.js';
 import { providerKeyStatus, type KeySettings } from './providers/keys.js';
 import { PROVIDERS } from './providers/registry.js';
-import { canRotate, CREDITS, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, mostRotating, runsARound, type Frequency, type LookBack, waitAfterEmpty } from './runner/plan.js';
+import { canRotate, CREDITS, FREE_SOURCES, FREQUENCIES, FREQUENCY_MS, LOOK_BACKS, mostRotating, runsARound, type Frequency, type LookBack, waitAfterEmpty } from './runner/plan.js';
 import { DAY_MS, HOUR_MS } from './search/window.js';
 import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN_POINT_LIMITS, painPoint, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
@@ -96,7 +96,7 @@ const lines = (values: readonly string[]) => values.join('\n');
 /** What the hour, day and time zone show until the user picks others: Monday at 9; the page fills in the time zone of its browser. */
 const NO_EMAIL = { emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '' };
 
-/** A new search before its user changes anything: the workspace's language, a week of look-back, one run a day, on the first provider that is on, and on the sites it searches when it searches only some, or else on every platform but the open web. */
+/** A new search before its user changes anything: the workspace's language, a week of look-back, one run a day, on the first provider that is on, and on the sites it searches when it searches only some, or else on every platform but the open web. With no provider on it has the free platforms alone. */
 const blankSearch = (language: Language, providers: readonly { id: string; on: boolean; sites: readonly SiteId[] | null }[]): SearchValues => {
   const first = providers.find(provider => provider.on);
   return {
@@ -111,7 +111,7 @@ const blankSearch = (language: Language, providers: readonly { id: string; on: b
     phrases: '',
     rotates: false,
     exclusions: '',
-    sites: [...(first?.sites ?? SITE_IDS.filter(id => id !== 'web'))],
+    sites: first ? [...(first.sites ?? SITE_IDS.filter(id => id !== 'web'))] : [],
     providers: first ? [first.id] : [],
     lookBack: '7d',
     frequency: '1d',
@@ -214,6 +214,8 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     languages: LANGUAGE_OPTIONS,
     offerKinds: OFFER_KINDS.map(id => ({ id, label: OFFER_LABELS[id] })),
     chargeKinds: CHARGE_KINDS.map(id => ({ id, label: CHARGE_LABELS[id] })),
+    /** The platforms every search reads, on every plan and with no key. */
+    freePlatforms: FREE_SOURCES.map(platformName),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
@@ -237,7 +239,7 @@ export type Builder = NonNullable<Awaited<ReturnType<typeof builderFor>>>;
 const BAD_MARKS = 'Your marks could not be read, so they were cleared. Mark the finds again.';
 
 const atMost = (max: number, what: string) => ({ error: `Use at most ${max} ${what}.` });
-const picked = <const Id extends string>(ids: readonly [Id, ...Id[]], none: string) => z.array(z.enum(ids, 'Pick from the list.')).min(1, none);
+const picked = <const Id extends string>(ids: readonly [Id, ...Id[]]) => z.array(z.enum(ids, 'Pick from the list.'));
 
 /** The smallest budgets as they are typed, one on each line, adding an issue for the first line that is not right. */
 const smallestBudgets = z
@@ -286,6 +288,32 @@ function emailIn(values: Pick<SearchValues, 'emailFrequency' | 'emailHour' | 'em
   return z.NEVER;
 }
 
+/** What to do when platforms are picked without an engine, or engines without a platform, and the field to do it in. */
+const ONE_SIDED = {
+  providers: 'Pick at least one search engine for these platforms, or clear them to search only the free ones.',
+  sites: 'Pick at least one platform for your search engines, or clear them to search only the free platforms.'
+} as const;
+
+/** Adds an issue when platforms are picked without an engine or the other way round. With neither picked, a search has the free platforms alone. */
+function checkRoutes(sites: readonly SiteId[], routes: ValidSearch['routes'], context: z.RefinementCtx): void {
+  if (sites.length > 0 && routes.length > 0) return checkPairing(sites, routes, context);
+  if (sites.length === routes.length) return;
+  const field = sites.length === 0 ? 'sites' : 'providers';
+  context.addIssue({ code: 'custom', path: [field], message: ONE_SIDED[field] });
+}
+
+/** Adds an issue for a platform that no picked engine searches and for an engine left with no platform. */
+function checkPairing(sites: readonly SiteId[], routes: ValidSearch['routes'], context: z.RefinementCtx): void {
+  const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
+  if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `None of your search engines searches ${unsearched.map(site => SITES[site].name).join(', ')}. Pick an engine that does, or clear ${unsearched.length === 1 ? 'it' : 'them'}.` });
+  for (const { provider, sites: searched } of routes) {
+    if (searched.length > 0) continue;
+    const only = ADAPTERS[provider].sites?.map(site => SITES[site].name).join(', ');
+    const { name } = PROVIDERS[provider];
+    context.addIssue({ code: 'custom', path: ['providers'], message: only === undefined ? `${name} has no platform left to search. Pick another platform, or clear ${name}.` : `${name} searches only ${only}. Pick ${only}, or clear ${name}.` });
+  }
+}
+
 const searchForm = z
   .object({
     name: z.string().trim().min(1, 'Name this search.').max(100, atMost(100, 'characters')),
@@ -313,8 +341,8 @@ const searchForm = z
       .array(z.string())
       .max(20, atMost(20, 'phrases to leave out, one on each line'))
       .refine(list => list.every(phrase => phrase.length <= 100), 'Keep each phrase to leave out to at most 100 characters.'),
-    sites: picked(SITE_IDS as [SiteId, ...SiteId[]], 'Pick at least one platform.'),
-    providers: picked(PROVIDER_IDS, 'Pick at least one search engine.'),
+    sites: picked(SITE_IDS as [SiteId, ...SiteId[]]),
+    providers: picked(PROVIDER_IDS),
     lookBack: z.enum(LOOK_BACKS, 'Pick how far back to look.'),
     frequency: z.enum(FREQUENCIES, 'Pick how often to search.'),
     minScore: z.string().trim().regex(/^(?:\d{1,2}|100)$/, 'Use a whole number from 0 to 100.'),
@@ -331,15 +359,9 @@ const searchForm = z
     const email = clientId !== null ? null : emailIn({ emailFrequency, emailHour, emailWeekday, emailTimeZone }, context);
     const routes = routesFor(providers.map(estimated), sites).map(({ provider, sites: searched }) => ({ provider: provider.id as SearchProviderId, sites: searched }));
     const { frequency, phrases, rotates } = rest;
-    if (rotates && !canRotate(frequency, phrases.length)) context.addIssue({ code: 'custom', path: ['rotates'], message: `Searching ${FREQUENCY_LABELS[frequency].toLowerCase()}, at most ${mostRotating(frequency)} phrases can rotate, so each is searched within 30 days. Use fewer phrases or search more often.` });
-    const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
-    if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `None of your search engines searches ${unsearched.map(site => SITES[site].name).join(', ')}. Pick an engine that does, or clear ${unsearched.length === 1 ? 'it' : 'them'}.` });
-    for (const { provider, sites: searched } of routes) {
-      if (searched.length > 0) continue;
-      const only = ADAPTERS[provider].sites?.map(site => SITES[site].name).join(', ');
-      const { name } = PROVIDERS[provider];
-      context.addIssue({ code: 'custom', path: ['providers'], message: only === undefined ? `${name} has no platform left to search. Pick another platform, or clear ${name}.` : `${name} searches only ${only}. Pick ${only}, or clear ${name}.` });
-    }
+    // The free platforms are asked for every phrase, so without an engine none has to wait for its turn.
+    if (rotates && routes.length > 0 && !canRotate(frequency, phrases.length)) context.addIssue({ code: 'custom', path: ['rotates'], message: `Searching ${FREQUENCY_LABELS[frequency].toLowerCase()}, at most ${mostRotating(frequency)} phrases can rotate, so each is searched within 30 days. Use fewer phrases or search more often.` });
+    checkRoutes(sites, routes, context);
     return { ...rest, routes, minScore: Number(minScore), email, notify: notify && clientId === null, clientId };
   });
 

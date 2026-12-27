@@ -63,6 +63,8 @@
   });
   const errors = $derived(form?.errors ?? {});
   const phraseList = $derived(phrasesIn(phrases));
+  /** Whether no engine or platform is picked besides the free ones, which are read all the time and for every phrase. */
+  const freeOnly = $derived(providers.length === 0 && sites.length === 0);
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
   /** The picked platforms the page knows: the form may send back one that is gone since, whose field then shows its error. */
   const knownSites = $derived(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).filter(id => sites.includes(id)));
@@ -172,7 +174,7 @@
     {@render errorOf('language')}
     {@render drafting({ button: 'draft', action: '?/draft', what: 'phrases', field: 'phrases', label: marks.length > 0 ? 'Redraft phrases from your marks' : 'Draft phrases', hint: 'Claude can draft them from all of step 1, in the language you picked. Its draft replaces both lists.' })}
     <label>Phrases a buyer would write, one on each line <textarea name="phrases" rows="10" bind:value={phrases} bind:this={phrasesBox} required aria-invalid={errors.phrases ? 'true' : undefined} aria-describedby={describedBy('phrases', 'phrases-hint')}></textarea></label>
-    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. {rotates ? 'Each run searches one phrase' : 'Every run searches each phrase'} on the platforms you pick.</p>
+    <p class="muted" id="phrases-hint">{phraseList.length} of at most {builder.mostPhrases}. {freeOnly ? 'The free platforms are searched for each one.' : `${rotates ? 'Each run searches one phrase' : 'Every run searches each phrase'} on the platforms you pick.`}</p>
     {@render errorOf('phrases')}
     <label class="choice"><input type="checkbox" name="rotates" bind:checked={rotates} aria-invalid={errors.rotates ? 'true' : undefined} aria-describedby={describedBy('rotates', 'rotates-hint')} /> Rotate keywords</label>
     <p class="muted" id="rotates-hint">Each run searches only the next phrase in your list and starts over after the last, so it takes fewer paid searches. Bluesky, Hacker News and Mastodon are still searched for every phrase, free.</p>
@@ -184,6 +186,12 @@
 
   <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', 'platforms-hint', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
+    <div role="group" aria-label="Free platforms" aria-describedby="free-hint" class="choices">
+      <span class="muted"><span aria-hidden="true">Free platforms.</span>{' '}<span id="free-hint">In every search. They need no search engine{builder.takesCredits ? ' and take no credits, but searches run only with a plan or a credit left' : ''}.</span></span>
+      {#each builder.freePlatforms as platform (platform)}
+        <label class="choice"><input type="checkbox" checked disabled /> {platform}</label>
+      {/each}
+    </div>
     <p class="muted" id="platforms-hint">With most search engines, each platform adds at least one search {rotates ? 'to every run' : 'for each phrase on every run'}{builder.takesCredits ? ', and searches take credits' : ''}.</p>
     {#if sells === 'product'}<p class="muted" id="sites-hint">Job and gig sites list work to be done. For product buyers, pick social sites, forums and the open web.</p>{/if}
     {#each builder.siteGroups as group (group.name)}
@@ -200,7 +208,7 @@
       {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
         <label class="choice"><input type="checkbox" name="providers" value={provider.id} bind:group={providers} /> <span>{provider.name}: {provider.unlocks}. {#if builder.takesCredits}<strong>{multipleOf(provider)}</strong>.{' '}{/if}<span class="muted">{costOf(provider)}</span></span></label>
       {:else}
-        <p>{builder.takesCredits ? 'No search engine is available yet.' : 'No search engine has a key.'} {#if !builder.takesCredits}<a href="/settings/keys">Save a key</a> to turn one on.{/if}</p>
+        <p>{builder.takesCredits ? 'No search engine is available yet.' : 'No search engine has a key.'} {#if !builder.takesCredits}<a href="/settings/keys">Save a key</a> to turn one on, or search the free platforms alone{builder.claudeOn ? '' : ' with a Claude key, which scores what they find'}.{/if}</p>
       {/each}
     </div>
     {@render errorOf('providers')}
@@ -215,7 +223,7 @@
     <label>Search again
       <select name="frequency" bind:value={frequency} aria-describedby={describedBy('frequency', 'frequency-hint')}>{#each builder.frequencies as each (each.id)}<option value={each.id}>{each.label}</option>{/each}</select>
     </label>
-    <p class="muted" id="frequency-hint">Each time it finds nothing to show you, it waits twice as long before the next search, for up to 2 to 3 weeks. Once it does, it is back to this. Emails keep their own times.</p>
+    <p class="muted" id="frequency-hint">{freeOnly ? 'The free platforms are read at least every 15 minutes, whatever you pick here. This counts once you pick a search engine.' : 'Each time it finds nothing to show you, it waits twice as long before the next search, for up to 2 to 3 weeks. Once it does, it is back to this. Emails keep their own times.'}</p>
     {@render errorOf('frequency')}
     <label>Lowest score to show, from 0 to 100 <input name="minScore" type="number" inputmode="numeric" min="0" max="100" step="1" bind:value={() => minScore, value => (minScore = String(value ?? ''))} required aria-invalid={errors.minScore ? 'true' : undefined} aria-describedby={describedBy('minScore', 'minScore-hint')} /></label>
     <p class="muted" id="minScore-hint">Claude scores how likely each post’s author is to {sells === 'product' ? 'buy what you sell' : 'hire for your offer'}, or how much they have a pain point it solves.{sells === 'service' ? ' A post that gives no budget scores 20 points lower.' : ''}</p>
@@ -225,7 +233,9 @@
   <fieldset class="card stack" disabled={busy}>
     <legend>5. Preview and rate</legend>
     <input type="hidden" name="examples" value={JSON.stringify(marks)} />
-    {#if builder.canPreview}
+    {#if freeOnly}
+      <p class="muted">A preview shows what your search engines find. Pick a platform and a search engine to see one.</p>
+    {:else if builder.canPreview}
       <p class="muted">See up to 20 finds before you save. {builder.takesCredits ? 'Your workspace gets one preview, free.' : 'It searches on your own keys.'} Mark each find, and Claude scores later ones by your marks.</p>
       <div><button formaction="?/preview" disabled={busy} onclick={() => (sent = 'preview')}>{busy && sent === 'preview' ? 'Searching…' : 'Preview this search'}</button></div>
     {:else if !shown}

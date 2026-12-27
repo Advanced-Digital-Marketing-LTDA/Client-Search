@@ -397,8 +397,15 @@
     {
       "idx": 56,
       "version": "7",
-      "when": 1798331426785,
-      "tag": "0056_new_listings",
+      "when": 1798378327978,
+      "tag": "0056_partial_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1798381474651,
+      "tag": "0057_new_listings",
       "breakpoints": true
     }
   ]

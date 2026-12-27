@@ -8,6 +8,7 @@ import { UnreadableKey } from '../providers/keys.js';
 import type { UsedProvider } from '../search/adapter.js';
 import { countUsage } from '../runner/runs.js';
 import { SearchStopped } from '../search/run.js';
+import type { SearchSource } from '../../map.js';
 import { endRun, RUN_KINDS, runKeyOf, type MapContext, type RunId } from './searches.js';
 
 /** A run that goes on, and what it looks for. */
@@ -102,7 +103,7 @@ async function keyOf(context: MapContext, { id: searchId, workspaceId, source, h
   const begunOn = holdId === null ? 'workspace' : 'app';
   const key = await runKeyOf(context, workspaceId, source);
   if (typeof key !== 'string' && key.source === begunOn) return key.apiKey;
-  context.logger.warn({ workspaceId, searchId, begunOn, now: typeof key === 'string' ? key : key.source }, 'Map search stopped: a key it was begun on is gone');
+  context.logger.warn({ workspaceId, searchId, source, begunOn, now: typeof key === 'string' ? key : key.source }, 'Business search stopped: a key it was begun on is gone');
   return null;
 }
 
@@ -121,16 +122,20 @@ export const keyRefused = (err: unknown) => (err instanceof SearchStopped && err
 export async function inRun(context: MapContext, { searchId, runId }: RunId, work: (run: Run & { apiKey: string }) => Promise<void>): Promise<void> {
   const { db, logger, clock } = context;
   const about = { searchId, runId };
+  let source: SearchSource | undefined;
   try {
     const run = await runOf(context, about);
     if (run === null) await endRun({ db, logger, now: clock() }, about, 'key-refused');
-    else await work(run);
+    else {
+      source = run.search.source;
+      await work(run);
+    }
   } catch (err) {
     if (err instanceof RunOver) {
-      logger.info(about, 'Map search stopped: its run was ended or it was deleted meanwhile');
+      logger.info({ ...about, source }, 'Business search stopped: its run was ended or it was deleted meanwhile');
       return;
     }
-    logger.error({ ...about, err }, 'Map search failed');
+    logger.error({ ...about, source, err }, 'Business search failed');
     await endRun({ db, logger, now: clock() }, about, keyRefused(err) ? 'key-refused' : 'failed');
     throw err;
   }

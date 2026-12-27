@@ -146,6 +146,7 @@ export function endLook(books: Books, { searchId, lookId }: LookId, outcome: Loo
   return end(books, {
     name: 'Look for new listings',
     about: { searchId, lookId, outcome },
+    detailsOf: () => ({}),
     read: rows,
     lock: tx => rows(tx).for('update'),
     chargeOf: () => LOOK_CHARGE,

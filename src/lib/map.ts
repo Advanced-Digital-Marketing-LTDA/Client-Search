@@ -20,12 +20,15 @@ export const LEAD_STATUSES = ['new', 'contacted', 'hidden'] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 export const LEAD_STATUS_NAMES: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', hidden: 'Hidden' };
 
+/** How the going through a place on the map ended. */
+const PLACE_OUTCOMES = ['done', 'crowded', 'more', 'too-large', 'no-place', 'key-refused', 'failed', 'lost'] as const;
+
 /** How a run of a map search ended. */
-export const MAP_OUTCOMES = ['done', 'crowded', 'more', 'too-large', 'no-place', 'key-refused', 'failed', 'lost'] as const;
+export const MAP_OUTCOMES = [...PLACE_OUTCOMES, 'partial'] as const;
 export type MapOutcome = (typeof MAP_OUTCOMES)[number];
 
-/** What the user is told of how a run ended. */
-export const MAP_OUTCOME_TEXT: Record<MapOutcome, string> = {
+/** What the user is told of how a run on the map ended, which is never `partial`. */
+export const MAP_OUTCOME_TEXT: Record<Exclude<MapOutcome, 'partial'>, string> = {
   done: 'Went through the whole place.',
   crowded: 'Went through the whole place, but some spots hold more businesses than Google Maps lists. Search for a narrower kind of business to find the rest.',
   more: 'Stopped at the most businesses you set. Get more to go on from there.',
@@ -39,6 +42,7 @@ export const MAP_OUTCOME_TEXT: Record<MapOutcome, string> = {
 /** What the user is told of how a search of Instagram ended, which goes no other way. */
 export const INSTAGRAM_OUTCOME_TEXT: Partial<Record<MapOutcome, string>> = {
   done: 'Went through every result Google shows for these words.',
+  partial: 'Some of Google’s results could not be read. Any companies found in the rest are on your list. Search again in a few minutes to look for the others, which reads every word again.',
   'key-refused': 'PrismCrawl or Claude turned down the key or the model it was asked with, or the key cannot be read.',
   failed: 'This search could not be finished. Try again in a few minutes.',
   lost: 'The server stopped during this search. Run it again.'
@@ -61,7 +65,7 @@ export const CHECK_OUTCOME_TEXT: Record<CheckOutcome, string> = {
 };
 
 /** How a look for new listings ended. */
-export const LOOK_OUTCOMES = [...MAP_OUTCOMES, 'no-credits'] as const;
+export const LOOK_OUTCOMES = [...PLACE_OUTCOMES, 'no-credits'] as const;
 export type LookOutcome = (typeof LOOK_OUTCOMES)[number];
 
 /** What the user is told of how the last look for new listings ended. */

@@ -13,7 +13,7 @@
 <section class="card stack" aria-labelledby="estimate-heading">
   <h2 id="estimate-heading">Estimate</h2>
   <dl class="figures">
-    <div><dt>Runs a month</dt><dd>{whole(estimate.runs)}</dd></div>
+    {#if estimate.providers.length > 0}<div><dt>Runs a month</dt><dd>{whole(estimate.runs)}</dd></div>{/if}
     <div><dt>Paid searches a month</dt><dd>{whole(estimate.searches)}</dd></div>
     {#if expected !== null}<div><dt>Finds a month, about</dt><dd>{whole(expected)}</dd></div>{/if}
     {#if takesCredits}

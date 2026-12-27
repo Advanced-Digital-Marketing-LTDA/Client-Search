@@ -140,7 +140,33 @@ describe('building a new search', () => {
     const builder = builderIn(await ask(loadNew, user));
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id)).toEqual(['tavily']);
     expect(builder).toMatchObject({ values: { providers: ['tavily'] }, claudeOn: true, takesCredits: false, others: { credits: 0, perPost: 0 }, canPreview: true });
-    expect(builderIn(await ask(loadNew, await lifetimeUser()))).toMatchObject({ values: { providers: [] }, claudeOn: false });
+    expect(builderIn(await ask(loadNew, await lifetimeUser()))).toMatchObject({ values: { providers: [], sites: [] }, claudeOn: false });
+  });
+
+  it('offers the free platforms on every plan and whatever keys there are', async () => {
+    for (const user of [await newUser(), await lifetimeUser(), await lifetimeUser('tavily', 'anthropic')])
+      expect(builderIn(await ask(loadNew, user)).freePlatforms.toSorted()).toEqual(['Bluesky', 'Hacker News', 'Mastodon']);
+  });
+
+  it('saves a search of the free platforms alone for a workspace with no search engine, and an edit adds and clears one', async () => {
+    const user = await lifetimeUser('anthropic');
+    const { values } = builderIn(await ask(loadNew, user));
+    const { sites, providers } = values;
+    const free = fields({ sites, providers, rotates: true });
+    const row = await saved(user, free);
+    const asked = async () => (await db().select({ provider: queries.provider }).from(searchQueries).innerJoin(queries, eq(queries.id, searchQueries.queryId)).where(eq(searchQueries.searchId, row.id))).map(({ provider }) => provider).sort();
+    const freeQueries = ['bluesky', 'bluesky', 'hackernews', 'hackernews', 'mastodon', 'mastodon'];
+    expect(row.routes).toEqual([]);
+    expect(await asked()).toEqual(freeQueries);
+    expect(await listOf(user)).toMatchObject([{ freeOnly: true, rotates: false, keyless: [] }]);
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ sites: [], providers: [], rotates: true });
+    await saveKey(user, 'tavily');
+    const edit = async (changed: SearchValues) => expect(await ask(editActions.save, user, { id: row.id, form: pairs(changed) })).toEqual(TO_LIST);
+    await edit({ ...free, sites: ['reddit'], providers: ['tavily'] });
+    expect(await asked()).toEqual([...freeQueries, 'tavily', 'tavily']);
+    expect(await listOf(user)).toMatchObject([{ freeOnly: false, rotates: true }]);
+    await edit(free);
+    expect(await asked()).toEqual(freeQueries);
   });
 
   it('starts in the language of the workspace’s settings, while a saved search keeps its own', async () => {
@@ -206,6 +232,7 @@ describe('building a new search', () => {
     };
     await refused(own, fields({ providers: ['tavily'] }), 'Save your Anthropic (Claude) key in Provider keys first.');
     await refused(own, fields({ providers: ['brave'] }), 'Save your Brave and Anthropic (Claude) keys in Provider keys first.');
+    await refused(await lifetimeUser(), fields({ sites: [], providers: [] }), 'Save your Anthropic (Claude) key in Provider keys first.');
     await refused(await newUser(), fields({ providers: ['tavily'] }), 'Tavily is not available yet.');
     await refused(await newUser(), fields({ providers: ['tavily', 'exa'] }), 'Tavily and Exa are not available yet.');
   });
@@ -377,6 +404,15 @@ describe('previewing a search', () => {
     expect(providers.received()).toHaveLength(before);
   });
 
+  it('refuses a search of the free platforms alone, which it leaves out, and keeps the free preview', async () => {
+    const user = await newUser();
+    const values = fields({ sites: [], providers: [] });
+    const before = [claude.received().length, providers.received().length];
+    expect(await ask(newActions.preview, user, { form: pairs(values) })).toEqual({ failure: { status: 400, data: { errors: { preview: 'A preview shows what your search engines find. Pick a platform and a search engine to see one.' }, values } } });
+    expect([claude.received().length, providers.received().length]).toEqual(before);
+    expect(builderIn(await ask(loadNew, user)).canPreview).toBe(true);
+  });
+
   it('refuses bad fields as saving does, and a missing key, without a search', async () => {
     const user = await newUser();
     const before = providers.received().length;
@@ -526,9 +562,12 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { slowed: null, client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, freeOnly: false, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, freeOnly: false, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
+    const free = await newUser();
+    await saved(free, fields({ sites: [], providers: [] }));
+    expect(await listOf(free)).toMatchObject([{ freeOnly: true, estimate: null }]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);
     expect(await listOf(own)).toMatchObject([{ estimate: null }]);
