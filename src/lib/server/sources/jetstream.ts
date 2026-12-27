@@ -83,7 +83,7 @@ function socketOf(endpoint: string, cursor: number | null): WebSocket {
 
 /** Closes a connection. One that is held back is read again first, since its answer to the close comes after what still waits. */
 function close(socket: WebSocket, code: number, reason: string): void {
-  socket.resume();
+  if (socket.isPaused) socket.resume();
   socket.close(code, reason);
 }
 
@@ -181,7 +181,8 @@ function connection(options: JetstreamOptions, socket: WebSocket, cursor: number
     socket.addEventListener('message', event => {
       // What still arrives once the connection is closing is sent again to the next one.
       if (socket.readyState !== WebSocket.OPEN) return;
-      idle.refresh();
+      // While others wait, only one that is handled counts, so a handler that hangs is found however many come.
+      if (unhandled === 0) idle.refresh();
       unhandled += 1;
       if (unhandled >= MAX_PENDING && !socket.isPaused) {
         logger.debug({ source: 'bluesky', unhandled }, 'Bluesky stream held back');

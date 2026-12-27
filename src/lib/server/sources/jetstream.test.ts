@@ -280,6 +280,67 @@ describe('listenToJetstream', () => {
     await expect(listening.done).rejects.toMatchObject({ cursor: null, cause: { message: 'No Bluesky event was handled in 100 ms' } });
   });
 
+  it('stops, logged, when a post is not handled in time while others keep coming', async () => {
+    const listening = listen({ idleMs: 150, onPost: () => new Promise(() => {}) });
+    const connection = await standIn.connection();
+    let seq = 0;
+    const coming = setInterval(() => connection.send(event((seq += 1))), 20);
+    try {
+      await expect(listening.done).rejects.toMatchObject({ cause: { message: 'No Bluesky event was handled in 150 ms' } });
+    } finally {
+      clearInterval(coming);
+    }
+  });
+
+  it('handles what was sent before the stream closed while it is held back, and reconnects after the last of it', async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const listening = listen({
+      onPost: async post => {
+        await gate;
+        listening.posts.push(post);
+      }
+    });
+    const connection = await standIn.connection();
+    const posts = MAX_PENDING * 2;
+    for (let seq = 1; seq <= posts; seq += 1) connection.send(event(seq));
+    connection.close(1011);
+    await vi.waitFor(() => expect(logged(listening.logs, 'Bluesky stream held back')).toHaveLength(1));
+    release();
+    const again = await standIn.connection();
+    expect(again.query.get('cursor')).toBe(String(posts));
+    expect(listening.posts.map(post => post.seq)).toEqual(Array.from({ length: posts }, (_, at) => at + 1));
+    listening.stop.abort();
+    await listening.done;
+  });
+
+  it('stops within seconds when the stream does not answer its close', async () => {
+    const listening = listen();
+    const connection = await standIn.connection();
+    connection.ignore();
+    connection.send(event(1));
+    await vi.waitFor(() => expect(listening.posts).toHaveLength(1));
+    const asked = performance.now();
+    listening.stop.abort();
+    await listening.done;
+    expect(performance.now() - asked).toBeLessThan(8_000);
+  }, 40_000);
+
+  it('stops when told to just as a connection is refused', async () => {
+    standIn.refuseNext(503);
+    const { logger } = captureLogs();
+    const stop = new AbortController();
+    const warn = logger.warn.bind(logger);
+    logger.warn = ((details: object, msg: string) => {
+      warn(details, msg);
+      if (msg === 'Bluesky connection failed') stop.abort();
+    }) as typeof logger.warn;
+    const before = standIn.connections();
+    await listenToJetstream({ endpoint: standIn.endpoint, logger, signal: stop.signal, cursor: null, onPost: async () => {}, retry: { firstMs: 10, maxMs: 40 }, idleMs: 5_000 });
+    expect(stop.signal.aborted).toBe(true);
+    expect(standIn.connections()).toBe(before);
+  });
+
   it('gives a handler time for each post, not for all that wait', async () => {
     const listening = listen({
       idleMs: 150,
