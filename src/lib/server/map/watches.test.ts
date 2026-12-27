@@ -457,7 +457,7 @@ describe('credits and keys', () => {
     const own = await watched();
     const { id: searchId } = await newMapSearch(db, own.workspaceId, { kind: 'drains' });
     const other = { ...own, searchId };
-    await watchSearch(contextOf(), other, 5);
+    await watchSearch(contextOf(), other, upTo(5));
     await runAll(other, contextOf());
     onMap = [at()];
     await dispatchLooks(contextOf(dayAt(1)), NEVER);
