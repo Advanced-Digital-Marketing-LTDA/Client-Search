@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, sql, type SQL } from 'drizzle-orm';
+import type { Logger } from 'pino';
 import { listingsAddress } from '../../map.js';
 import type { PushMessage } from '../../push-message.js';
 import { shortened } from '../../text.js';
@@ -44,7 +45,7 @@ export interface ToldListing extends Pick<typeof businesses.$inferSelect, 'id' |
 }
 
 /** The new listings a recorded message still tells of, the newest first: none once its watch was stopped or tells of none on that channel. */
-export async function toldListings(db: Queryable, notificationId: string, channel: AlertChannel): Promise<ToldListing[]> {
+export async function toldListings(db: Queryable, logger: Logger, notificationId: string, channel: AlertChannel): Promise<ToldListing[]> {
   const { id, name, category, address, phone, website, opening, sourceId } = businesses;
   const told = await db
     .select({ id, name, category, address, phone, website, opening, sourceId })
@@ -55,6 +56,7 @@ export async function toldListings(db: Queryable, notificationId: string, channe
     .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
     .where(and(eq(notifications.id, notificationId), isNews(channel)))
     .orderBy(...NEWEST_FIRST);
+  logger.debug({ notificationId, channel, listings: told.length }, 'New listings of a message read');
   return told.map(({ sourceId: placeId, ...listing }) => ({ ...listing, mapUrl: mapUrlOf(listing.name, placeId) }));
 }
 
@@ -64,8 +66,9 @@ export interface Watch {
   name: string;
 }
 /** The watch of a search, with the key its emails carry in their links, or null once it was stopped. */
-export async function watchOf(db: Queryable, searchId: string): Promise<(Watch & { emailKey: string | null }) | null> {
+export async function watchOf(db: Queryable, logger: Logger, searchId: string): Promise<(Watch & { emailKey: string | null }) | null> {
   const [watch] = await db.select({ id: mapWatches.searchId, emailKey: mapWatches.emailKey, kind: mapSearches.kind, place: mapSearches.place }).from(mapWatches).innerJoin(mapSearches, eq(mapSearches.id, mapWatches.searchId)).where(eq(mapWatches.searchId, searchId));
+  logger.debug({ watchId: searchId, found: watch !== undefined }, 'Watch of a message read');
   return watch ? { id: watch.id, emailKey: watch.emailKey, name: searchName(watch) } : null;
 }
 

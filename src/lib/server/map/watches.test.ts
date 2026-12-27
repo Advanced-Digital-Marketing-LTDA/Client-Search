@@ -104,7 +104,7 @@ describe('the alerts of a watch', () => {
     expect(await save(4, { notify: false, email: false })).toEqual([null, null]);
   });
 
-  it('change without a key, and without the credits for another look', async () => {
+  it('change without a key, also once the watch looks no more', async () => {
     const own = await owned();
     const alerts = { most: 5, notify: true, email: true };
     await watchSearch(contextOf(), own, alerts);
@@ -112,7 +112,7 @@ describe('the alerts of a watch', () => {
     expect(await watchSearch(keyless, own, { ...alerts, most: 10, email: false })).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
     expect(await watchOf(own)).toMatchObject({ most: 10, notifySince: dayAt(0), emailSince: null });
     await db.update(mapWatches).set({ nextLookAt: null }).where(eq(mapWatches.searchId, own.searchId));
-    expect(await watchSearch(keyless, own, upTo(10))).toBe('no-key');
+    expect(await watchSearch(keyless, own, upTo(10))).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
     expect(await watchOf(own)).toMatchObject({ notifySince: null, nextLookAt: null });
     expect(await watchSearch(contextOf(), { ...own, workspaceId: (await owned()).workspaceId }, alerts)).toBe('missing');
     expect(await watchOf(own)).toMatchObject({ notifySince: null });
@@ -155,7 +155,7 @@ describe('the first look', () => {
   it.each([
     ['Google Maps does not know', 'Nowhere', 0],
     ['is the name of a business', 'Austin Plumbing', 1]
-  ])('is the last when the place %s, until its user watches it again', async (_what, place, calls) => {
+  ])('is the last when the place %s, until its user stops the watch and begins another', async (_what, place, calls) => {
     const { workspaceId } = await owned();
     const own = { workspaceId, source: 'google' as const, searchId: (await newMapSearch(db, workspaceId, { place })).id };
     if (calls > 0) outside.answer(`${DETAILS_PATH}austin`, { body: { formattedAddress: 'Austin', types: ['plumber'], viewport: { low: { latitude: 30, longitude: -98 }, high: { latitude: 31, longitude: -97 } } } });
@@ -165,8 +165,13 @@ describe('the first look', () => {
     expect((await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).map(day => day.calls)).toEqual(calls > 0 ? [calls] : []);
     await dispatchLooks(contextOf(dayAt(2)), NEVER);
     expect(await taken(own)).toEqual([]);
-    await watchSearch(contextOf(dayAt(3)), own, upTo(5));
-    expect(await watchOf(own)).toMatchObject({ progressedAt: dayAt(3) });
+    const alerts = { most: 10, notify: true, email: false };
+    expect(await watchSearch(contextOf(dayAt(3)), own, alerts)).toEqual({ kind: 'plumbers', place });
+    expect(await watchOf(own)).toMatchObject({ most: 10, notifySince: dayAt(3), outcome: 'no-place', lookId: null, nextLookAt: null });
+    expect([await taken(own), await holds(own)]).toEqual([[], []]);
+    await unwatchSearch(contextOf(dayAt(3)), own);
+    await watchSearch(contextOf(dayAt(3)), own, alerts);
+    expect(await watchOf(own)).toMatchObject({ outcome: null, progressedAt: dayAt(3) });
   });
 });
 

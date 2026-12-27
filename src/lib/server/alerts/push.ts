@@ -205,9 +205,9 @@ interface Due {
 const forget = (db: Database, notificationId: string) => db.delete(notifications).where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
 
 /** What a notification of a watch still tells of, or null when that is nothing. Its record then goes, so another watch can tell of its businesses. */
-async function listingsDueOn(db: Database, notificationId: string, watchId: string): Promise<Due | null> {
-  const told = await toldListings(db, notificationId, 'push');
-  const watch = await watchOf(db, watchId);
+async function listingsDueOn(db: Database, logger: Logger, notificationId: string, watchId: string): Promise<Due | null> {
+  const told = await toldListings(db, logger, notificationId, 'push');
+  const watch = await watchOf(db, logger, watchId);
   if (watch && told.length > 0) return { message: listingsPush(notificationId, watch, told), about: { finds: told.length, watchId } };
   await forget(db, notificationId);
   return null;
@@ -236,7 +236,7 @@ async function findsDueOn(db: Database, logger: Logger, notificationId: string):
 /** What a notification still tells of, whoever sends it. */
 async function dueOf(db: Database, logger: Logger, notificationId: string): Promise<Due | null> {
   const [row] = await db.select({ watchId: notifications.watchId }).from(notifications).where(eq(notifications.id, notificationId));
-  return row?.watchId ? listingsDueOn(db, notificationId, row.watchId) : findsDueOn(db, logger, notificationId);
+  return row?.watchId ? listingsDueOn(db, logger, notificationId, row.watchId) : findsDueOn(db, logger, notificationId);
 }
 
 /**

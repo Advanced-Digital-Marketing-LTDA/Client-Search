@@ -90,11 +90,11 @@ const sinceOn = (on: boolean, column: AnyColumn, now: Date) => (on ? sql`coalesc
 /** What a user asks of a watch they have already, as its row takes it. */
 const changesOf = ({ most, notify, email }: WatchWish, now: Date) => ({ most, notifySince: sinceOn(notify, mapWatches.notifySince, now), emailSince: sinceOn(email, mapWatches.emailSince, now) });
 
-/** Changes a watch the workspace has already, which needs no key or credits. Returns whether it goes on looking, so nothing is left to do. */
+/** Changes a watch the workspace has already, which needs no key or credits and begins no look, also when its last one was its last. Returns whether there is one. */
 async function changeWatch({ db, logger, clock }: MapContext, { workspaceId, searchId }: OwnSearch, wish: WatchWish): Promise<boolean> {
-  const [changed] = await db.update(mapWatches).set(changesOf(wish, clock())).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.workspaceId, workspaceId))).returning({ nextLookAt: mapWatches.nextLookAt });
+  const [changed] = await db.update(mapWatches).set(changesOf(wish, clock())).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.workspaceId, workspaceId))).returning({ searchId: mapWatches.searchId });
   if (changed) logger.info({ workspaceId, searchId, ...wish }, 'Watch of a map search changed');
-  return changed !== undefined && changed.nextLookAt !== null;
+  return changed !== undefined;
 }
 
 /** Saves a watch and begins its first look. Returns false when its search was deleted meanwhile, and throws, which keeps nothing, when the workspace has too few credits. The caller has locked them. */
@@ -111,7 +111,7 @@ async function saveWatch(tx: Queryable, context: MapContext, own: OwnSearch, { c
       .onConflictDoUpdate({ target: mapWatches.searchId, set: changesOf(wish, now) })
       .returning()
   );
-  // Only a new watch, or one whose last look was its last, has no next look.
+  // One that another request saved meanwhile has begun its first look.
   const isNew = watch.nextLookAt === null;
   if (isNew && !(await begin(tx, context, watch, charged))) throw new TooFewCredits();
   context.logger.info({ workspaceId, searchId, most, notify, email, isNew }, 'Map search watched');

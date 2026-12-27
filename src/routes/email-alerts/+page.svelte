@@ -38,7 +38,7 @@
       <p class="success" role="status">Emails from “{sender.name}” are paused.</p>
     {/if}
     {#if data.stop && sender.anyOn}
-      <p>ClientSearch will email you no more finds or new listings, from any of your searches or for any client. Your searches keep running, and each client still gets its daily tasks in the app.</p>
+      <p>ClientSearch will email you no more finds or new listings, from any search or watched map search, or for any client. Your searches and watches keep running, and each client still gets its daily tasks in the app.</p>
       {@render act('stop', 'Turn off all email alerts')}
       {#if sender.on && !sender.paused}<p><a href="/email-alerts?{choice('pause')}">{texts.only} “{sender.name}”</a></p>{/if}
     {:else if sender.anyOn}

@@ -93,6 +93,17 @@ async function sendAll(owner: Owned, now: Date, logger = quiet()) {
   }
 }
 
+/** A connection that loses what is recorded for a workspace, as when the database fails at the end, and no other's. */
+const failingFor = (tx: Queryable, owner: Owned): Queryable => {
+  const transaction = (work: Parameters<typeof tx.transaction>[0]) =>
+    tx.transaction(async inner => {
+      const result = await work(inner);
+      if ((await recorded(inner, owner))('email').length > 0) throw new Error('no database');
+      return result;
+    });
+  return Object.assign(Object.create(tx) as Queryable, { transaction });
+};
+
 // Dispatching reaches every watch, so each test of it runs in a transaction that is undone.
 describe('dispatchListings', () => {
   it('queues one message on each channel of what is new since the channel was turned on, once', () =>
@@ -162,24 +173,20 @@ describe('dispatchListings', () => {
   it('goes on with the other watches when one fails, and says which', async () => {
     await unseen(db, async tx => {
       const [broken, fine] = [await watching(tx), await watching(tx)];
-      for (const owner of [broken, fine]) await newOnMap(tx, owner, after(1));
-      const real = tx.transaction.bind(tx);
-      let count = 0;
-      const failing = Object.assign(Object.create(tx) as typeof tx, { transaction: (work: Parameters<typeof real>[0]) => (++count === 1 ? Promise.reject(new Error('no database')) : real(work)) });
+      await newOnMap(tx, broken, after(1));
+      const listed = await newOnMap(tx, fine, after(1));
       const logs = captureLogs();
-      const { failures, messages, due } = await dispatchListings(failing, logs.logger, after(2));
-      expect(failures).toHaveLength(1);
-      expect(due).toBeGreaterThanOrEqual(2);
-      expect(messages).toBeGreaterThanOrEqual(1);
-      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Alert could not be queued', channel: 'listings', watchId: expect.any(String) }));
+      expect((await dispatchListings(failingFor(tx, broken), logs.logger, after(2))).failures).toEqual([new Error('no database')]);
+      expect([(await recorded(tx, broken))('email'), (await recorded(tx, fine))('email')]).toEqual([[], [[listed]]]);
+      expect(logs.lines().filter(({ level }) => level === 50)).toEqual([expect.objectContaining({ msg: 'Alert could not be queued', channel: 'listings', watchId: broken.searchId })]);
     });
   });
 
   it('is part of dispatching every alert, which fails when a watch does', () =>
     unseen(db, async tx => {
-      await newOnMap(tx, await watching(tx), after(1));
-      const failing = Object.assign(Object.create(tx) as typeof tx, { transaction: () => Promise.reject(new Error('no database')) });
-      await expect(dispatchAlerts(failing, quiet(), after(2))).rejects.toThrow(/^(\d+) of \1 alerts could not be queued/);
+      const owner = await watching(tx);
+      await newOnMap(tx, owner, after(1));
+      await expect(dispatchAlerts(failingFor(tx, owner), quiet(), after(2))).rejects.toThrow(/^1 of \d+ alerts could not be queued/);
       expect(await dispatchAlerts(tx, quiet(), after(2))).toMatchObject({ listings: 1 });
     }));
 
@@ -251,6 +258,7 @@ describe('the messages of new listings', () => {
     expect(telegram.sent().filter(({ chat_id: chat }) => chat === 4_201).map(({ text }) => text)).toEqual([expect.stringContaining('1 Main St')]);
     for (const channel of ['email', 'push', 'telegram'] as const) expect(await messageOf(owner, channel)).toMatchObject({ sentAt: after(4), failedAt: null });
     for (const msg of ['Email alert sent', 'Notification sent', 'Telegram alert sent']) expect(logs.lines()).toContainEqual(expect.objectContaining({ msg, watchId: owner.searchId, finds: 1 }));
+    for (const channel of ['email', 'push', 'telegram'] as const) expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'New listings of a message read', notificationId: (await messageOf(owner, channel)).id, channel, listings: 1 }));
     await sendAll(owner, after(5));
     expect(catcher.messages().filter(({ to }) => to.includes(owner.email))).toHaveLength(1);
   });
@@ -328,8 +336,16 @@ describe('the messages of new listings', () => {
 
   it('that failed are shown for the watch', async () => {
     const owner = await watchingAside();
-    await db.insert(notifications).values({ workspaceId: owner.workspaceId, watchId: owner.searchId, channel: 'email', createdAt: NOW, failedAt: after(1) });
-    expect(await failedEmails(db, quiet(), owner.workspaceId, after(2))).toEqual(new Map([[owner.searchId, after(1)]]));
+    await newOnMap(db, owner, after(1));
+    await queueAside(owner, after(2));
+    const { id } = await messageOf(owner, 'email');
+    const cutting = await startMailCatcher({ onceSent: 'cut' });
+    try {
+      await sendAlert(db, { ...settings(), mailer: createMailer(cutting.url, 'alerts@clientsearch.example', quiet()) }, { notificationId: id }, contextAt(after(3)));
+    } finally {
+      await cutting.close();
+    }
+    expect(await failedEmails(db, quiet(), owner.workspaceId, after(4))).toEqual(new Map([[owner.searchId, after(3)]]));
   });
 
   it('keep their record until the last business in them is gone', async () => {

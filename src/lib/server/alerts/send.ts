@@ -156,9 +156,9 @@ async function senderOf({ db, context: { logger } }: Sending, { notification, se
 }
 
 /** A recorded message of new listings, or null when its watch was stopped or tells of none of them any more. */
-async function dueListings({ db, channel: { channel } }: Sending, notification: Recorded, watchId: string): Promise<DueListings | null> {
-  const told = await toldListings(db, notification.id, channel);
-  const watch = await watchOf(db, watchId);
+async function dueListings({ db, channel: { channel }, context: { logger } }: Sending, notification: Recorded, watchId: string): Promise<DueListings | null> {
+  const told = await toldListings(db, logger, notification.id, channel);
+  const watch = await watchOf(db, logger, watchId);
   return watch && told.length > 0 ? { ...notification, watch, told } : null;
 }
 
