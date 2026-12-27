@@ -18,6 +18,9 @@ export class CallRefused extends Error {
   }
 }
 
+/** A provider could not be reached, or stopped or took too long to answer. The same call may well be answered when it is made again. */
+export class CallUnanswered extends Error {}
+
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -47,7 +50,7 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     response = await fetch(request.url, { method: request.method, headers: request.headers, body: request.body, redirect: 'manual', signal: signalOf(options) });
   } catch (err) {
     logger.warn({ provider: name, endpoint, err }, 'Search call failed');
-    throw new Error(`${name} could not be reached`, { cause: err });
+    throw new CallUnanswered(`${name} could not be reached`, { cause: err });
   }
   if (!response.ok) {
     await logRefusal(logger, response, { provider: name, endpoint, location: response.headers.get('location') }, 'Search call refused');
@@ -58,7 +61,7 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     text = await response.text();
   } catch (err) {
     logger.warn({ provider: name, endpoint, status: response.status, err }, 'Search answer could not be read');
-    throw new Error(`${name}’s answer could not be read`, { cause: err });
+    throw new CallUnanswered(`${name}’s answer could not be read`, { cause: err });
   }
   try {
     const body: unknown = JSON.parse(text);

@@ -471,7 +471,7 @@ describe('the worker’s map jobs', () => {
     expect((await searchOf(runningId)).runId).not.toBeNull();
     expect(await holds(running)).toHaveLength(1);
     expect((await searchOf(waitingId)).runId).not.toBeNull();
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, searchId: lostId, msg: 'A map search was lost with its server; what it did not use is given back' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, searchId: lostId, msg: 'A business search was lost with its server; what it did not use is given back' }));
     for (const id of [runningId, waitingId]) await endRun({ db, logger: captureLogs().logger, now: NOW }, { searchId: id, runId: (await searchOf(id)).runId! }, 'done');
   });
 });

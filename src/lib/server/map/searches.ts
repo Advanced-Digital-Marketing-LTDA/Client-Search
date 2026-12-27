@@ -162,7 +162,7 @@ export async function addSearch(context: MapContext, workspaceId: string, search
     if (run === null) return 'no-credits';
     const { id } = single(await tx.insert(mapSearches).values({ workspaceId, ...search, ...run, createdAt: run.progressedAt }).returning({ id: mapSearches.id }));
     await queueRun(tx, logger, { source, payload: { searchId: id, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
-    logger.info({ workspaceId, searchId: id, source, most }, 'Map search saved, and its first run begun');
+    logger.info({ workspaceId, searchId: id, source, most }, 'Business search saved, and its first run begun');
     return { id };
   });
 }
@@ -181,7 +181,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     if (run === null) return 'no-credits';
     await tx.update(mapSearches).set(run).where(isOwn(own));
     await queueRun(tx, logger, { source, payload: { searchId, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
-    logger.info({ workspaceId, searchId, source }, 'Map search begun again');
+    logger.info({ workspaceId, searchId, source }, 'Business search begun again');
     return { kind: search.kind, place: search.place };
   });
 }
@@ -206,13 +206,13 @@ export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, o
     // Read again once its turn has come, since it may have ended or taken more meanwhile.
     const [search] = await tx.select().from(mapSearches).where(isRun).for('update');
     if (!search) {
-      logger.info({ searchId, runId, outcome }, 'Map search run not ended: it is over already');
+      logger.info({ searchId, runId, outcome }, 'Business search run not ended: it is over already');
       return false;
     }
     await settle(tx, search, RUN_KINDS[search.source], now);
     await tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: now }).where(eq(mapSearches.id, searchId));
-    const { workspaceId, calls, taken, added } = search;
-    logger.info({ workspaceId, searchId, outcome, calls, taken, added }, 'Map search run ended');
+    const { workspaceId, source, calls, taken, added } = search;
+    logger.info({ workspaceId, searchId, source, outcome, calls, taken, added }, 'Business search run ended');
     return true;
   });
 }
@@ -223,7 +223,7 @@ export async function deleteMapSearch({ db, logger, clock }: MapContext, own: Ow
     await lockCredits(tx, own.workspaceId);
     const [search] = await tx.delete(mapSearches).where(isOwn(own)).returning();
     if (search) await settle(tx, search, RUN_KINDS[search.source], clock());
-    logger.info({ ...own, deleted: search !== undefined }, 'Map search deletion asked for');
+    logger.info({ ...own, deleted: search !== undefined }, 'Business search deletion asked for');
     return search !== undefined;
   });
 }
@@ -233,7 +233,7 @@ export async function dropLostMapRuns(books: Books, signal: AbortSignal): Promis
   const { db, logger, now } = books;
   const lost = await db.select({ searchId: mapSearches.id, runId: sql<string>`${mapSearches.runId}` }).from(mapSearches).where(isLost({ kinds: Object.values(RUN_KINDS).map(({ job }) => job), field: 'runId', id: mapSearches.runId, progressedAt: mapSearches.progressedAt }, now));
   await eachAlone(logger, 'end a lost map search', lost, signal, async run => {
-    if (await endRun(books, run, 'lost')) logger.warn({ ...run }, 'A map search was lost with its server; what it did not use is given back');
+    if (await endRun(books, run, 'lost')) logger.warn({ ...run }, 'A business search was lost with its server; what it did not use is given back');
   });
 }
 
@@ -245,6 +245,6 @@ export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: 
     .from(mapSearches)
     .where(and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source)))
     .orderBy(desc(mapSearches.createdAt), desc(id));
-  logger.debug({ workspaceId, source, searches: rows.length }, 'Map searches read');
+  logger.debug({ workspaceId, source, searches: rows.length }, 'Business searches read');
   return rows;
 }
