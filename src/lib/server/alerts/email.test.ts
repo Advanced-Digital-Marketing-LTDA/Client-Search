@@ -380,7 +380,7 @@ describe('sendAlert', () => {
 
   it('drops an email that waited to be sent while its search’s emails were paused and resumed, as only later finds are emailed', async () => {
     const { owner, search, now, id } = await queued();
-    for (const pause of [true, false]) await pauseEmails(db, quiet(), owner.workspaceId, search.id, pause, after(now, 1));
+    for (const pause of [true, false]) await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause, now: after(now, 1) });
     await send(id, after(now, 2));
     const later = await found(search, after(now, 3));
     await dispatchAlerts(db, quiet(), after(now, HOUR_MS));
@@ -467,16 +467,16 @@ describe('pausing and turning off', () => {
     const owner = await newOwner();
     const search = await emailing(owner, DAILY, start);
     const [paused, resumed] = [after(start, HOUR_MS), after(start, 20 * DAY_MS)];
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, search.id, true, paused)).toBe(true);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause: true, now: paused })).toBe(true);
     // Pausing again keeps since when.
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, search.id, true, resumed)).toBe(true);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause: true, now: resumed })).toBe(true);
     expect(await stored(search.id)).toMatchObject({ emailPausedAt: paused, emailSince: start });
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, search.id, false, resumed)).toBe(true);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause: false, now: resumed })).toBe(true);
     const running = await stored(search.id);
     expect(running).toMatchObject({ ...emailFields(DAILY, resumed), emailPausedAt: null });
     expect(emailScheduleOf(running)).toEqual(DAILY);
     // Resuming what runs drops none of the finds that wait.
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, search.id, false, after(resumed, 1))).toBe(true);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause: false, now: after(resumed, 1) })).toBe(true);
     expect(await stored(search.id)).toEqual(running);
   });
 
@@ -485,12 +485,12 @@ describe('pausing and turning off', () => {
     const [owner, other] = [await newOwner(), await newOwner()];
     const search = await emailing(owner, DAILY, now);
     const logs = captureLogs();
-    expect(await pauseEmails(db, logs.logger, other.workspaceId, search.id, true, now)).toBe(false);
+    expect(await pauseEmails(db, logs.logger, { workspaceId: other.workspaceId, id: search.id }, { pause: true, now })).toBe(false);
     expect(logs.lines()).toMatchObject([{ level: 20, workspaceId: other.workspaceId, searchId: search.id, pause: true, found: false }]);
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, randomUUID(), true, now)).toBe(false);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: randomUUID() }, { pause: true, now })).toBe(false);
     expect(await stored(search.id)).toEqual(search);
     expect(await stopEmails(db, quiet(), owner.workspaceId)).toBe(1);
-    expect(await pauseEmails(db, quiet(), owner.workspaceId, search.id, true, now)).toBe(false);
+    expect(await pauseEmails(db, quiet(), { workspaceId: owner.workspaceId, id: search.id }, { pause: true, now })).toBe(false);
     expect((await stored(search.id)).emailPausedAt).toBeNull();
   });
 

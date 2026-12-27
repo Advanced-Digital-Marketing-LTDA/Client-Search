@@ -389,9 +389,9 @@ describe('turning the emails of a watch off', () => {
     const stands = { id: owner.searchId, workspaceId: owner.workspaceId, name: 'plumbers in Austin, TX', kind: 'watch', pausedAt: null };
     expect(await senderOfEmailKey(db, quiet(), owner.emailKey)).toEqual({ ...stands, on: true, anyOn: true });
     const other = await watchingAside();
-    expect(await stopWatchEmails(db, quiet(), other.workspaceId, owner.searchId)).toBe(false);
-    expect(await stopWatchEmails(db, quiet(), owner.workspaceId, owner.searchId)).toBe(true);
-    expect(await stopWatchEmails(db, quiet(), owner.workspaceId, owner.searchId)).toBe(false);
+    expect(await stopWatchEmails(db, quiet(), { workspaceId: other.workspaceId, id: owner.searchId })).toBe(false);
+    expect(await stopWatchEmails(db, quiet(), { workspaceId: owner.workspaceId, id: owner.searchId })).toBe(true);
+    expect(await stopWatchEmails(db, quiet(), { workspaceId: owner.workspaceId, id: owner.searchId })).toBe(false);
     expect(await senderOfEmailKey(db, quiet(), owner.emailKey)).toEqual({ ...stands, on: false, anyOn: true });
     expect(await stopEmails(db, quiet(), owner.workspaceId)).toBe(1);
     expect(await senderOfEmailKey(db, quiet(), owner.emailKey)).toEqual({ ...stands, on: false, anyOn: false });

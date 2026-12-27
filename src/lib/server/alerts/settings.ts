@@ -28,8 +28,14 @@ export function emailScheduleOf(search: Pick<EmailFields, 'emailFrequency' | 'em
   return emailSchedule.parse({ frequency: search.emailFrequency, hour: search.emailHour, weekday: search.emailWeekday, timeZone: search.emailTimeZone });
 }
 
+/** A search, client or watch of a workspace. */
+interface Own {
+  workspaceId: string;
+  id: string;
+}
+
 /** Pauses the emails of a workspace's search, or resumes them for the finds that come from `now` on; the inbox keeps the earlier ones. Returns false when the workspace has no such search or it emails no finds. */
-export function pauseEmails(db: Database, logger: Logger, workspaceId: string, searchId: string, pause: boolean, now: Date): Promise<boolean> {
+export function pauseEmails(db: Database, logger: Logger, { workspaceId, id: searchId }: Own, { pause, now }: { pause: boolean; now: Date }): Promise<boolean> {
   return db.transaction(async tx => {
     const [search] = await tx
       .select()
@@ -46,7 +52,7 @@ export function pauseEmails(db: Database, logger: Logger, workspaceId: string, s
 }
 
 /** Stops the emails of a client's daily tasks, which stay in the app. Returns false when the workspace has no such client or it sends none. */
-export async function stopClientEmails(db: Queryable, logger: Logger, workspaceId: string, clientId: string): Promise<boolean> {
+export async function stopClientEmails(db: Queryable, logger: Logger, { workspaceId, id: clientId }: Own): Promise<boolean> {
   const stopped = await db
     .update(clients)
     .set({ email: false })
@@ -57,7 +63,7 @@ export async function stopClientEmails(db: Queryable, logger: Logger, workspaceI
 }
 
 /** Stops the emails of a watch's new listings, which stay in the app. Returns false when the workspace has no such watch or it sends none. */
-export async function stopWatchEmails(db: Queryable, logger: Logger, workspaceId: string, watchId: string): Promise<boolean> {
+export async function stopWatchEmails(db: Queryable, logger: Logger, { workspaceId, id: watchId }: Own): Promise<boolean> {
   const stopped = await db
     .update(mapWatches)
     .set({ emailSince: null })
@@ -104,9 +110,7 @@ async function anyEmails(db: Queryable, workspaceId: string): Promise<boolean> {
 }
 
 /** What sends emails, as the links in them name it. */
-interface EmailSender {
-  id: string;
-  workspaceId: string;
+interface EmailSender extends Own {
   name: string;
   kind: Teller['kind'];
   on: boolean;

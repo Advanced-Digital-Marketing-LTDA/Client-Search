@@ -22,10 +22,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 type Sender = NonNullable<Awaited<ReturnType<typeof senderOfEmailKey>>>;
 
 /** Stops the emails of one search, client or watch. Only a search's are paused, since its own page resumes them. */
-function quiet({ id, workspaceId, kind }: Sender, log: Logger): Promise<boolean> {
+function quiet(sender: Sender, log: Logger): Promise<boolean> {
   const { db } = webDatabase();
-  if (kind === 'client') return stopClientEmails(db, log, workspaceId, id);
-  return kind === 'watch' ? stopWatchEmails(db, log, workspaceId, id) : pauseEmails(db, log, workspaceId, id, true, new Date());
+  if (sender.kind === 'client') return stopClientEmails(db, log, sender);
+  return sender.kind === 'watch' ? stopWatchEmails(db, log, sender) : pauseEmails(db, log, sender, { pause: true, now: new Date() });
 }
 
 /** Does one thing with the search, client or watch whose emails carry the link, without signing in: only that email's reader has it. */
