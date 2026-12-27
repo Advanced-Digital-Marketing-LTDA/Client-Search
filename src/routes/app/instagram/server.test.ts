@@ -90,9 +90,9 @@ describe('the list of companies on Instagram', () => {
     for (const handler of HANDLERS) expect(await ask(handler, user, { form: {} })).toEqual(NOT_OWNER);
   });
 
-  it('has an address for each way to narrow it, which reads back the same', () => {
+  it('has an address for each way to narrow it, which reads back the same', async () => {
     const query = fc.record({ status: fc.constantFrom(...LEAD_STATUSES), search: fc.oneof(fc.constant(''), fc.uuid()), contact: fc.constantFrom('' as const, 'phone' as const, 'email' as const), page: fc.integer({ min: 1, max: 99 }) });
-    fc.assert(fc.property(query, asked => {
+    await fc.assert(fc.property(query, asked => {
       expect(companyQuery.parse(Object.fromEntries(new URL(companiesAddress(asked), 'https://app.example').searchParams))).toEqual(asked);
     }));
     expect(companiesAddress(companyQuery.parse({}))).toBe('/app/instagram');

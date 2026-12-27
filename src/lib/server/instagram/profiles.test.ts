@@ -46,6 +46,16 @@ describe('companyIn', () => {
     expect(phoneOf('Pix 123.456.789-09 Tel (19) 99876-5432')).toBe('(19) 99876-5432');
     for (const none of ['965 followers · 239 posts', 'CNPJ 12.345.678/0001-90', 'CNPJ 12345678000190', 'CPF 12345678909', 'cpf: 123.456.789-09', 'Ligue 3232-1010', 'Desde 12/05/2019', 'R$ 2.500-10.000', 'R$ 512.345-678.901', 'R$ 1234567890']) expect([none, phoneOf(none)]).toEqual([none, null]);
   });
+
+  it('takes no digits of a username as a phone, and still finds the number beside it', async () => {
+    const shown = (title: string, snippet: string) => companyIn(result('https://instagram.com/kong', title, snippet))?.phone;
+    await fc.assert(
+      fc.property(fc.stringMatching(/^[a-z_.]{0,8}\d{10,13}[a-z_.]{0,7}$/), username => {
+        expect(shown(`Kong (@${username}) • Instagram`, `Fale com @${username}`)).toBeNull();
+        expect(shown('Kong', `@${username} (19) 99876-5432`)).toBe('(19) 99876-5432');
+      })
+    );
+  });
 });
 
 describe('companyIn’s email', () => {
