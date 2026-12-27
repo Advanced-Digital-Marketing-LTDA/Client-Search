@@ -8,7 +8,7 @@ import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import type { Queryable } from './db/client.js';
-import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationBusinesses, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -116,7 +116,9 @@ describe('sweepRetention', () => {
     await db.insert(findRatings).values(scoredFinds.map(findId => ({ searchId: rating!.id, workspaceId: first.id, findId, relevant: true, ratedAt: daysBefore(100) })));
 
     const told = (createdAt: Date) => ({ workspaceId: first.id, channel: 'email' as const, createdAt, attemptedAt: createdAt, sentAt: createdAt });
-    const [allGone, someLeft, justMade] = await db.insert(notifications).values([told(daysBefore(100)), told(daysBefore(9)), told(NOW)]).returning();
+    const [allGone, someLeft, justMade, ofListing] = await db.insert(notifications).values([told(daysBefore(100)), told(daysBefore(9)), told(NOW), told(daysBefore(9))]).returning();
+    const { id: businessId } = await newLead(db, first.id, { fetchedAt: NOW });
+    await db.insert(notificationBusinesses).values({ workspaceId: first.id, businessId, channel: 'email', notificationId: ofListing!.id });
     await db.insert(notificationFinds).values([
       { workspaceId: first.id, findId: unsavedOnly.id, channel: 'email', notificationId: allGone!.id },
       { workspaceId: first.id, findId: recent.id, channel: 'email', notificationId: someLeft!.id }
@@ -155,7 +157,7 @@ describe('sweepRetention', () => {
     expect(await db.select({ findId: findScores.findId }).from(findScores).where(eq(findScores.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     expect(await db.select({ findId: findRatings.findId }).from(findRatings).where(eq(findRatings.workspaceId, first.id))).toEqual([{ findId: recent.id }]);
     // So does the record of an email that told of it, once it told of no other.
-    expect(new Set(ids(await db.select({ id: notifications.id }).from(notifications).where(eq(notifications.workspaceId, first.id))))).toEqual(new Set([someLeft!.id, justMade!.id]));
+    expect(new Set(ids(await db.select({ id: notifications.id }).from(notifications).where(eq(notifications.workspaceId, first.id))))).toEqual(new Set([someLeft!.id, justMade!.id, ofListing!.id]));
     const all = [savedSomewhere, unsavedOnly, heldByNobody, atCutoff, recent];
     expect(new Set(ids(await db.select({ id: finds.id }).from(finds).where(inArray(finds.id, ids(all)))))).toEqual(new Set([savedSomewhere.id, atCutoff.id, recent.id]));
     const expired = await db.select().from(expiredFinds).where(inArray(expiredFinds.urlHash, all.map(find => find.urlHash)));

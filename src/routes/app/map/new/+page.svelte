@@ -3,11 +3,12 @@
   import LeadsMarked from '#lib/components/LeadsMarked.svelte';
   import LeadTabs from '#lib/components/LeadTabs.svelte';
   import MapFeeds from '#lib/components/MapFeeds.svelte';
+  import NotReachable from '#lib/components/NotReachable.svelte';
   import SearchPick from '#lib/components/SearchPick.svelte';
   import { submitting } from '#lib/forms.js';
   import { listingsAddress, LOOK_OUTCOME_TEXT, reviewsOf } from '#lib/map.js';
   import { keepFresh } from '#lib/refresh.js';
-  import { count } from '#lib/text.js';
+  import { count, dayText } from '#lib/text.js';
   import type { ListingQuery } from '#lib/server/map/listings.js';
 
   let { data, form } = $props();
@@ -46,17 +47,19 @@
     {#if form?.errors?.search ?? form?.errors?.most}<p class="error" role="alert">{form?.errors?.search ?? form?.errors?.most}</p>{/if}
     {#if form?.watching}<p class="success" role="status">Watching {form.watching}.</p>{/if}
     {#if form?.unwatched}<p class="success" role="status">No longer watched. What it found stays on your list.</p>{/if}
-    {#if data.left !== null}<p class="muted">You have {credits(data.left)} left. The first look takes {credits(data.takes.place)}, and after it each business it reads that was not listed before {count(data.takes.listing)}, also when that turns out not to be new. A day without any takes none.</p>{/if}
+    {#if data.left !== null}<p class="muted">You have {credits(data.left)} left. The first look takes {credits(data.takes.place)}, and after it each business it reads that was not listed before {count(data.takes.listing)}, also when that turns out not to be new. A day without any takes none, and alerts take none.</p>{/if}
     {#if data.watches.length === 0}
       <p>You have no map search to watch yet. <a href="/app/map/searches">Make one</a> with a kind of business and a place.</p>
     {:else}
       <ul class="watches">
-        {#each data.watches as { id, name, watch } (id)}
+        {#each data.watches as { id, name, watch, emailFailedAt } (id)}
           <li>
             <h3>{name}</h3>
             {#if watch}
               <p>{#if watch.looking}Looking now.{:else if watch.outcome}{LOOK_OUTCOME_TEXT[watch.outcome]}{/if}
                 {#if watch.lookedAt && !watch.looking}<span class="muted">Last look on {dayOf(watch.lookedAt)}: {listings(watch.added)}{watch.taken > 0 ? `, for ${credits(watch.taken)}` : ''}.</span>{/if}</p>
+              {#if watch.notify && !data.reachable}<NotReachable />{/if}
+              {#if emailFailedAt}<p class="error">An email of its new listings may not have reached you on {dayText(emailFailedAt.toISOString().slice(0, 10))}.</p>{/if}
             {/if}
             <div class="actions">
               <form method="POST" action="?/watch" class="actions" {@attach submitting(on => (busy = on))}>
@@ -67,6 +70,8 @@
                     {#each data.choices as { most, credits: takes } (most)}<option value={String(most)}>{count(most)}{takes === null ? '' : `, up to ${credits(takes)}`}</option>{/each}
                   </select>
                 </label>
+                <label class="choice"><input name="notify" type="checkbox" checked={watch?.notify ?? true} aria-label="Notify me of new listings: {name}" /> Notify me</label>
+                <label class="choice"><input name="email" type="checkbox" checked={watch?.email ?? false} aria-label="Email me new listings: {name}" /> Email me</label>
                 <button disabled={busy} aria-label="{watch ? 'Save' : 'Watch'}: {name}">{watch ? 'Save' : 'Watch'}</button>
               </form>
               {#if watch}
@@ -149,7 +154,7 @@
   .watches li { display: grid; gap: .5rem; min-width: 0; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
   .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .85rem; align-items: end; margin-bottom: 1rem; }
-  .filters .choice { padding: .65rem 0; }
+  .choice { padding: .65rem 0; }
   .leads { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
   .leads li { display: grid; gap: .5rem; min-width: 0; }
   .leads h2, .leads p, .empty p { margin: 0; overflow-wrap: anywhere; }

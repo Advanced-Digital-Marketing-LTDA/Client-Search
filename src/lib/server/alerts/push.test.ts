@@ -194,7 +194,7 @@ describe('sendPush', () => {
       const logs = captureLogs();
       await made.send(logs);
       expect(made.phone.received()).toEqual([]);
-      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on', notificationId: made.id })]);
+      expect(logs.lines()).toEqual([expect.objectContaining({ level: 30, msg: 'Notification dropped: its device, search, client or watch is gone, paused or turned off, or what it tells of was seen or came before it was turned on', notificationId: made.id })]);
       expect(await made.stored()).toBeOneOf([undefined, expect.objectContaining({ sentAt: null })]);
     }
   });

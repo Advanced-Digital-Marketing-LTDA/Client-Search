@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
+import { businesses, mapSearches, mapWatches, workspaceBusinesses } from '../db/schema.js';
 
 /** A map search of a workspace that is not running. */
 export const newMapSearch = async (db: Queryable, workspaceId: string, fields: Partial<typeof mapSearches.$inferInsert> = {}) => single(await db.insert(mapSearches).values({ workspaceId, source: 'google', kind: 'plumbers', place: 'Austin, TX', most: 100, ...fields }).returning());
+
+/** A watch of a map search that has a look going on, so what other tests dispatch meanwhile leaves it alone. */
+export const newWatch = async (db: Queryable, { id: searchId, workspaceId }: Pick<typeof mapSearches.$inferSelect, 'id' | 'workspaceId'>, fields: Partial<typeof mapWatches.$inferInsert> = {}) =>
+  single(await db.insert(mapWatches).values({ searchId, workspaceId, most: 5, lookId: randomUUID(), progressedAt: new Date(), ...fields }).returning());
 
 /** An open business without a website or reviews, on no list. */
 export const newBusiness = async (db: Queryable, fields: Partial<typeof businesses.$inferInsert> = {}) =>

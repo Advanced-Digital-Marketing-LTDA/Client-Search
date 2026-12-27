@@ -83,6 +83,8 @@ Google Maps does not say when a business was added, so a new listing is dated by
 
 A look ends as a run does (`map_watches.outcome`), `more` when it got as many as its user set, or as `no-credits` when the workspace had too few to begin it. After `too-large` and `no-place` there is no next look. `lost-map-looks` ends the lost ones. Stopping a watch, or deleting its search, ends its look too, and deletes what the watch saw but not what it found.
 
+A watch tells its user of new listings by email, on their devices and in Telegram ([ALERTS.md](ALERTS.md#new-listings)).
+
 Finding the place takes 5 credits, once, and each business that is read 20, also one that turns out not to be new, on the app's key. A look keeps to the number that was set when it began, which its credits are held for. The daily look itself takes none.
 
 Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)).

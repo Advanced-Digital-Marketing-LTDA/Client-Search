@@ -1,4 +1,6 @@
 import { MOST_LISTINGS } from '#lib/map.js';
+import { failedEmails } from '#lib/server/alerts/email.js';
+import { isReachable } from '#lib/server/alerts/tasks.js';
 import { appServices } from '#lib/server/app.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
 import { webDatabase } from '#lib/server/db/web.js';
@@ -16,10 +18,13 @@ export const load: PageServerLoad = async event => {
   const workspace = await searchesOwner(event, 'google');
   const { db } = webDatabase();
   const list = await loadList(event, 'google', listingQuery, ({ logger, clock }, workspaceId, query) => listingsOf(db, logger, { workspaceId, now: clock() }, query));
+  const now = new Date();
+  const failed = await failedEmails(db, event.locals.log, workspace.id, now);
   const credits = takesCredits(appServices().keys, workspace);
   return {
     ...list,
-    watches: await watchesOf(db, event.locals.log, workspace.id),
+    watches: (await watchesOf(db, event.locals.log, workspace.id)).map(search => ({ ...search, emailFailedAt: failed.get(search.id) ?? null })),
+    reachable: await isReachable(db, workspace.id, now),
     left: credits ? await creditBalance(db, workspace.id) : null,
     takes: { place: PLACE_CREDITS, listing: LISTING_CREDITS, reviews: NEW_REVIEWS },
     choices: MOST_LISTINGS.map(most => ({ most, credits: credits ? most * LISTING_CREDITS : null }))
@@ -32,10 +37,10 @@ export const actions: Actions = {
     const workspace = await searchesOwner(event, 'google');
     const form = await readForm(event.request, watchForm);
     if (!form.ok) return form.failure;
-    const { search: searchId, most } = form.data;
+    const { search: searchId, ...wish } = form.data;
     const refused = await limited(event);
     if (refused) return refused;
-    const watched = await watchSearch(contextOf(event), { workspaceId: workspace.id, source: 'google', searchId }, most);
+    const watched = await watchSearch(contextOf(event), { workspaceId: workspace.id, source: 'google', searchId }, wish);
     if (typeof watched !== 'string') return { watching: searchName(watched) };
     return watched === 'missing' ? formError(404, GONE) : notBegun(event, { workspace, providers: ['googlemaps'], why: watched });
   },

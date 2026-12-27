@@ -75,9 +75,11 @@ async function lookOn(own: Own, day: number) {
   await dispatchLooks(contextOf(dayAt(day)), NEVER);
   await runAll(own, contextOf(dayAt(day)));
 }
+/** What a watch asks for that alerts nobody. */
+const upTo = (most: number) => ({ most, notify: false, email: false });
 async function watched(most = 5, credits?: number) {
   const own = await owned(credits);
-  expect(await watchSearch(contextOf(), own, most)).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
+  expect(await watchSearch(contextOf(), own, upTo(most))).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
   await runAll(own, contextOf());
   return own;
 }
@@ -87,11 +89,26 @@ const listedOf = async ({ workspaceId }: Own) =>
 const spent = async ({ workspaceId }: Own, granted = GRANTED) => granted - (await creditBalance(db, workspaceId));
 const holds = ({ workspaceId }: Own) => db.select().from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, LOOK_HOLD)));
 
+describe('the alerts of a watch', () => {
+  it('tell of what is new since they were turned on, each on its own, also when the watch is saved again', async () => {
+    const own = await owned();
+    const save = async (minutes: number, alerts: { notify: boolean; email: boolean }) => {
+      await watchSearch(contextOf(dayAt(0, minutes)), own, { most: 5, ...alerts });
+      const { notifySince, emailSince } = await watchOf(own);
+      return [notifySince, emailSince];
+    };
+    expect(await save(0, { notify: true, email: false })).toEqual([dayAt(0), null]);
+    expect(await save(1, { notify: true, email: true })).toEqual([dayAt(0), dayAt(0, 1)]);
+    expect(await save(2, { notify: false, email: true })).toEqual([null, dayAt(0, 1)]);
+    expect(await save(3, { notify: true, email: false })).toEqual([dayAt(0, 3), null]);
+  });
+});
+
 describe('the first look', () => {
   it('notes every business that is there, lists none, and takes the credits for finding the place alone', async () => {
     onMap = [...spread(130), at({ businessStatus: 'FUTURE_OPENING' })];
     const own = await owned();
-    await watchSearch(contextOf(), own, 25);
+    await watchSearch(contextOf(), own, upTo(25));
     expect(await holds(own)).toMatchObject([{ amount: -5 }]);
     expect(await watchOf(own)).toMatchObject({ most: 25, since: null, outcome: null, nextLookAt: dayAt(1), progressedAt: dayAt(0) });
     await runAll(own, contextOf(dayAt(0, 9)));
@@ -109,7 +126,7 @@ describe('the first look', () => {
   it('is begun again a day later, still as the first, when it broke off', async () => {
     onMap = spread(3);
     const own = await owned();
-    await watchSearch(contextOf(), own, 5);
+    await watchSearch(contextOf(), own, upTo(5));
     outside.answer(SEARCH_PATH, { body: { places: [{ id: 'austin' }] } });
     outside.answer(SEARCH_PATH, { status: 500 });
     await expect(runAll(own, contextOf())).rejects.toThrow('Google Maps answered 500');
@@ -127,13 +144,13 @@ describe('the first look', () => {
     const { workspaceId } = await owned();
     const own = { workspaceId, source: 'google' as const, searchId: (await newMapSearch(db, workspaceId, { place })).id };
     if (calls > 0) outside.answer(`${DETAILS_PATH}austin`, { body: { formattedAddress: 'Austin', types: ['plumber'], viewport: { low: { latitude: 30, longitude: -98 }, high: { latitude: 31, longitude: -97 } } } });
-    await watchSearch(contextOf(), own, 5);
+    await watchSearch(contextOf(), own, upTo(5));
     await runAll(own, contextOf());
     expect(await watchOf(own)).toMatchObject({ outcome: 'no-place', since: null, nextLookAt: null, taken: 0 });
     expect((await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).map(day => day.calls)).toEqual(calls > 0 ? [calls] : []);
     await dispatchLooks(contextOf(dayAt(2)), NEVER);
     expect(await taken(own)).toEqual([]);
-    await watchSearch(contextOf(dayAt(3)), own, 5);
+    await watchSearch(contextOf(dayAt(3)), own, upTo(5));
     expect(await watchOf(own)).toMatchObject({ progressedAt: dayAt(3) });
   });
 });
@@ -203,7 +220,7 @@ describe('a later look', () => {
   it('keeps when a business was first new for the workspace, whichever watch sees it later', async () => {
     const own = await watched(5);
     const second = { ...own, searchId: (await newMapSearch(db, own.workspaceId, { kind: 'roofers' })).id };
-    await watchSearch(contextOf(), second, 5);
+    await watchSearch(contextOf(), second, upTo(5));
     await runAll(second, contextOf());
     onMap = [at()];
     await lookOn(own, 1);
@@ -293,7 +310,7 @@ describe('a later look', () => {
     const own = await watched(5, 105);
     onMap = spread(12);
     await dispatchLooks(contextOf(dayAt(1)), NEVER);
-    await watchSearch(contextOf(dayAt(1)), own, 50);
+    await watchSearch(contextOf(dayAt(1)), own, upTo(50));
     await runAll(own, contextOf(dayAt(1)));
     expect(await watchOf(own)).toMatchObject({ outcome: 'more', calls: 5, taken: 100, most: 50 });
     expect(await creditBalance(db, own.workspaceId)).toBe(0);
@@ -383,7 +400,7 @@ describe('a later look', () => {
   it('goes on in another job once its time is over, and stops at the most looks at the map', async () => {
     onMap = spread(130);
     const own = await owned();
-    await watchSearch(contextOf(), own, 5);
+    await watchSearch(contextOf(), own, upTo(5));
     let time = start;
     const slow = contextOf(dayAt(0), { clock: () => new Date((time += SLICE_MS / 4)) });
     expect(await runAll(own, slow)).toBeGreaterThan(1);
@@ -398,9 +415,9 @@ describe('a later look', () => {
 describe('credits and keys', () => {
   it('begins no watch without the credits of its first look, and none without a key or of another workspace', async () => {
     const [poor, other] = [await owned(4), await owned()];
-    expect(await watchSearch(contextOf(), poor, 5)).toBe('no-credits');
-    expect(await watchSearch(contextOf(dayAt(0), { keys: { ...hosted, appKeys: {} } }), other, 5)).toBe('no-key');
-    expect(await watchSearch(contextOf(), { ...poor, workspaceId: other.workspaceId }, 5)).toBe('missing');
+    expect(await watchSearch(contextOf(), poor, upTo(5))).toBe('no-credits');
+    expect(await watchSearch(contextOf(dayAt(0), { keys: { ...hosted, appKeys: {} } }), other, upTo(5))).toBe('no-key');
+    expect(await watchSearch(contextOf(), { ...poor, workspaceId: other.workspaceId }, upTo(5))).toBe('missing');
     expect(await db.select().from(mapWatches).where(eq(mapWatches.searchId, poor.searchId))).toEqual([]);
     expect(await db.select().from(mapWatches).where(eq(mapWatches.searchId, other.searchId))).toEqual([]);
   });
@@ -437,7 +454,7 @@ describe('credits and keys', () => {
   it('says of a watch that failed to begin why, not that credits are short', async () => {
     const own = await owned();
     const broken = contextOf(dayAt(0), { clock: () => { throw new Error('no clock'); } });
-    await expect(watchSearch(broken, own, 5)).rejects.toThrow('no clock');
+    await expect(watchSearch(broken, own, upTo(5))).rejects.toThrow('no clock');
     expect(await db.select().from(mapWatches).where(eq(mapWatches.searchId, own.searchId))).toEqual([]);
   });
 
@@ -446,7 +463,7 @@ describe('credits and keys', () => {
     const { workspaceId, searchId } = own;
     const logs = captureLogs();
     const logged = (now: Date) => contextOf(now, { logger: logs.logger });
-    await watchSearch(logged(dayAt(0)), own, 5);
+    await watchSearch(logged(dayAt(0)), own, upTo(5));
     await runAll(own, logged(dayAt(0)));
     onMap = [at()];
     await dispatchLooks(logged(dayAt(1)), NEVER);
@@ -494,7 +511,7 @@ describe('credits and keys', () => {
     const isLifetime = (lifetimeAt: Date | null) => db.update(workspaces).set({ lifetimeAt }).where(eq(workspaces.id, own.workspaceId));
     await isLifetime(dayAt(0));
     await saveProviderKey(db, captureLogs().logger, hosted.sealKey, own.workspaceId, 'googlemaps', { apiKey: 'own' }, dayAt(0));
-    await watchSearch(contextOf(), own, 5);
+    await watchSearch(contextOf(), own, upTo(5));
     await runAll(own, contextOf());
     onMap = [at()];
     await lookOn(own, 1);
@@ -519,7 +536,7 @@ describe('credits and keys', () => {
 describe('a watch', () => {
   it('changes how many it may get without beginning another look', async () => {
     const own = await watched(5);
-    await watchSearch(contextOf(dayAt(0, 5)), own, 50);
+    await watchSearch(contextOf(dayAt(0, 5)), own, upTo(50));
     expect(await watchOf(own)).toMatchObject({ most: 50, lookId: null, nextLookAt: dayAt(1), createdAt: dayAt(0) });
     expect(await taken(own)).toEqual([]);
   });
@@ -529,7 +546,7 @@ describe('a watch', () => {
     // Writing a business of a search holds that search this way.
     await db.transaction(async tx => {
       await tx.select({ id: mapSearches.id }).from(mapSearches).where(eq(mapSearches.id, own.searchId)).for('key share');
-      await watchSearch(contextOf(), own, 10);
+      await watchSearch(contextOf(), own, upTo(10));
     });
     expect(await watchOf(own)).toMatchObject({ most: 10 });
   });

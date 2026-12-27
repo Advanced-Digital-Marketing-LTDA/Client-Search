@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EmailSchedule } from '#lib/server/alerts/schedule.js';
 import { emailFields } from '#lib/server/alerts/settings.js';
 import { single } from '#lib/server/db/rows.js';
-import { clients, searches } from '#lib/server/db/schema.js';
+import { clients, mapWatches, searches } from '#lib/server/db/schema.js';
+import { newMapSearch, newWatch } from '#lib/server/testing/businesses.js';
 import { newWorkspace } from '#lib/server/testing/finds.js';
 import { outcomeOf, startWebApp, webEvent, type WebApp } from '#lib/server/testing/web.js';
 import { actions, load } from './+page.server.js';
@@ -15,7 +16,7 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const NO_SUCH_LINK = 'This link does not work. Open the newest email, or sign in and change your emails under Searches or Clients.';
+const NO_SUCH_LINK = 'This link does not work. Open the newest email, or sign in and change your emails under Searches, Clients or New listings.';
 // Due after every search the alert tests dispatch.
 const FAR = new Date('2460-01-01T00:00:00.000Z');
 const HOURLY: EmailSchedule = { frequency: '1h' };
@@ -37,7 +38,7 @@ describe('the links in emails of new finds', () => {
   it('show whose emails they change without signing in, and change nothing when opened', async () => {
     const { id } = await newWorkspace(app.connection.db);
     const token = (await newSearch(id)).emailKey!;
-    const shown = { token, sender: { name: 'Pools', client: false, on: true, paused: false, anyOn: true }, noSuchLink: NO_SUCH_LINK };
+    const shown = { token, sender: { name: 'Pools', kind: 'search', on: true, paused: false, anyOn: true }, noSuchLink: NO_SUCH_LINK };
     expect(await open({ token, do: 'pause' })).toEqual({ data: { ...shown, stop: false } });
     expect(await open({ token, do: 'stop' })).toEqual({ data: { ...shown, stop: true } });
     expect(await emailsOf(id)).toEqual([{ frequency: '1h', pausedAt: null }]);
@@ -51,6 +52,22 @@ describe('the links in emails of new finds', () => {
     const [first, second] = await emailsOf(id);
     expect([first!.pausedAt, second!.pausedAt].filter(at => at === null)).toHaveLength(1);
     expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { on: true, paused: true } } });
+  });
+
+  it('stop the emails of a watched map search alone, and with every other', async () => {
+    const { db } = app.connection;
+    const { id } = await newWorkspace(db);
+    const watch = async () => newWatch(db, await newMapSearch(db, id), { emailSince: FAR, notifySince: FAR });
+    const [mine, other] = [await watch(), await watch()];
+    const token = mine.emailKey!;
+    const on = async () => new Map((await db.select().from(mapWatches).where(eq(mapWatches.workspaceId, id))).map(({ searchId, emailSince, notifySince }) => [searchId, [emailSince, notifySince]]));
+    expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { name: 'plumbers in Austin, TX', kind: 'watch', on: true, paused: false, anyOn: true } } });
+    expect(await click('pause', { token })).toEqual({ data: { paused: true } });
+    expect(await click('pause', { token })).toEqual({ data: { paused: false } });
+    expect(await on()).toEqual(new Map([[mine.searchId, [null, FAR]], [other.searchId, [FAR, FAR]]]));
+    expect(await click('stop', { token })).toEqual({ data: { stopped: true } });
+    expect(await on()).toEqual(new Map([[mine.searchId, [null, FAR]], [other.searchId, [null, FAR]]]));
+    expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { on: false, anyOn: false } } });
   });
 
   it('turn off every email of their workspace and of no other', async () => {
@@ -88,7 +105,7 @@ describe('the links in emails of new finds', () => {
     await newSearch(id);
     const token = client.emailKey;
     const on = async () => (await app.connection.db.select({ email: clients.email, notify: clients.notify }).from(clients).where(eq(clients.workspaceId, id)).orderBy(asc(clients.name))).map(({ email, notify }) => [email, notify]);
-    expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { name: 'Acme', client: true, on: true, paused: false, anyOn: true } } });
+    expect(await open({ token, do: 'pause' })).toMatchObject({ data: { sender: { name: 'Acme', kind: 'client', on: true, paused: false, anyOn: true } } });
     expect(await click('pause', { token })).toEqual({ data: { paused: true } });
     expect(await click('pause', { token })).toEqual({ data: { paused: false } });
     expect(await on()).toEqual([[false, true], [true, true]]);

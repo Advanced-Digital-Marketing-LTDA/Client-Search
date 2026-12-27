@@ -14,7 +14,7 @@ import type { PackId, Purchase } from '../billing/products.js';
 import type { Box } from '../map/boxes.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
 import { FREQUENCIES, LOOK_BACKS, type QueryProvider, type SearchRoute } from '../runner/plan.js';
-import { bigint, boolean, check, customType, date, doublePrecision, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, bigint, boolean, check, customType, date, doublePrecision, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
@@ -818,9 +818,10 @@ export const notifications = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    /** What it tells of: a search's new finds, or a client's tasks of a day. */
+    /** What it tells of: a search's new finds, a client's tasks of a day, or the new listings of a watched map search. */
     searchId: uuid('search_id').references(() => searches.id, { onDelete: 'set null' }),
     clientId: uuid('client_id'),
+    watchId: uuid('watch_id').references((): AnyPgColumn => mapWatches.searchId, { onDelete: 'set null' }),
     channel: alertChannel('channel').notNull(),
     createdAt: createdAt(),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }),
@@ -833,7 +834,8 @@ export const notifications = pgTable(
     // Its migration lets go of the client alone, which this cannot say: the workspace stays.
     foreignKey({ name: 'notifications_client_fk', columns: [table.clientId, table.workspaceId], foreignColumns: [clients.id, clients.workspaceId] }).onDelete('set null'),
     index('notifications_client_id_idx').on(table.clientId),
-    check('notifications_one_teller', sql`${table.searchId} is null or ${table.clientId} is null`),
+    index('notifications_watch_id_idx').on(table.watchId),
+    check('notifications_one_teller', sql`num_nonnulls(${table.searchId}, ${table.clientId}, ${table.watchId}) <= 1`),
     check('notifications_sent_or_failed', sql`${table.sentAt} is null or (${table.attemptedAt} is not null and ${table.failedAt} is null)`)
   ]
 );
@@ -1295,6 +1297,11 @@ export const mapWatches = pgTable(
     progressedAt: timestamp('progressed_at', { withTimezone: true }),
     /** The credits set aside for the look; null when it takes none. */
     holdId: uuid('hold_id'),
+    /** Since when its new listings are told of on the owner's devices and Telegram chat, and by email; null while they are not. */
+    notifySince: timestamp('notify_since', { withTimezone: true }),
+    emailSince: timestamp('email_since', { withTimezone: true }),
+    /** What the links in its emails that turn them off carry, so they work without signing in. */
+    emailKey: uuid('email_key').unique().defaultRandom(),
     /** Of the look that goes on, or else of the last: how many businesses it paid for, how many credits it took and how many new listings it found. */
     calls: integer('calls').notNull().default(0),
     taken: integer('taken').notNull().default(0),
@@ -1343,4 +1350,22 @@ export const workspaceBusinesses = pgTable(
     listedAt: timestamp('listed_at', { withTimezone: true })
   },
   table => [primaryKey({ columns: [table.workspaceId, table.businessId] }), index('workspace_businesses_business_id_idx').on(table.businessId), index('workspace_businesses_search_id_idx').on(table.searchId)]
+);
+
+/** The new listings a message tells of. Each is told of once on each channel, whichever watch saw it. */
+export const notificationBusinesses = pgTable(
+  'notification_businesses',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    businessId: uuid('business_id').notNull(),
+    channel: alertChannel('channel').notNull(),
+    notificationId: uuid('notification_id')
+      .notNull()
+      .references(() => notifications.id, { onDelete: 'cascade' })
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.businessId, table.channel] }),
+    index('notification_businesses_notification_id_idx').on(table.notificationId),
+    foreignKey({ name: 'notification_businesses_workspace_business_fk', columns: [table.workspaceId, table.businessId], foreignColumns: [workspaceBusinesses.workspaceId, workspaceBusinesses.businessId] }).onDelete('cascade')
+  ]
 );

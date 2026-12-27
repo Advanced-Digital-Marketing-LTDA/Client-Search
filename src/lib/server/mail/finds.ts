@@ -37,10 +37,10 @@ export function alertLink(origin: string, { emailKey, what }: { emailKey: string
 }
 
 /** Text on one line and without control characters, so no title, summary or name can pass for lines of the email. */
-const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+export const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
 /** A title cut short for a subject. */
-function short(title: string): string {
+export function short(title: string): string {
   const line = oneLine(title);
   return line.length > SUBJECT_TITLE ? `${line.slice(0, SUBJECT_TITLE - 1).trimEnd()}…` : line;
 }
@@ -69,6 +69,33 @@ function wording({ client, name }: Pick<Sender, 'client' | 'name'>, { count, mor
   };
 }
 
+/** One find or business as an email lists it, as text and as a page. */
+interface Entry {
+  text: string;
+  html: string;
+}
+
+/** The links that end an email: one that stops others like it, and one that stops every email alert. */
+interface AlertLinks {
+  label: string;
+  pause: string;
+  stop: string;
+}
+/** The links of an email with this key, and what the one that stops others like it is called. */
+export const alertLinks = (origin: string, emailKey: string, label: string): AlertLinks => ({ label, pause: alertLink(origin, { emailKey, what: 'pause' }), stop: alertLink(origin, { emailKey, what: 'stop' }) });
+
+/** An email alert: what it says first, what it lists, where the app lists the rest and how to stop it. */
+export function letter({ to, subject, opening, entries, list, links }: { to: string; subject: string; opening: readonly string[]; entries: readonly Entry[]; list: { label: string; href: string }; links: AlertLinks }): Mail {
+  const paragraphs = [...opening, ...entries.map(({ text }) => text), `${list.label}: ${list.href}`, `${links.label}: ${links.pause}\nUnsubscribe from all email alerts: ${links.stop}`];
+  return {
+    to,
+    subject,
+    text: paragraphs.join('\n\n') + '\n',
+    html: `${opening.map(text => `<p>${escapeHtml(text)}</p>`).join('')}${entries.map(({ html }) => html).join('')}<p><a href="${escapeHtml(list.href)}">${escapeHtml(list.label)}</a></p><p><a href="${escapeHtml(links.pause)}">${escapeHtml(links.label)}</a> · <a href="${escapeHtml(links.stop)}">Unsubscribe from all email alerts</a></p>`,
+    unsubscribe: links.stop
+  };
+}
+
 /** Whom an email of finds goes to, where its links lead and which search or client it comes from. */
 export interface Envelope {
   to: string;
@@ -82,25 +109,13 @@ export function findsMessage({ to, origin, from }: Envelope, finds: readonly Ema
   if (!first) throw new Error('An email of new finds needs at least one');
   const listed = finds.slice(0, EMAILED_FINDS);
   const more = finds.length - listed.length;
-  const list = listLink(origin, from);
   const page = (find: EmailedFind) => pageLink(origin, find);
-  const { emailKey } = from;
-  const [pause, stop] = [alertLink(origin, { emailKey, what: 'pause' }), alertLink(origin, { emailKey, what: 'stop' })];
   const { subject, lead, rest, pause: pauseLabel } = wording({ ...from, name: oneLine(from.name) }, { count: finds.length, more, title: short(titleOf(first)) });
-  const before = ordinaryLines(from.first);
-  const texts = listed.map(find => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, ...(find.url === null ? lockLine(find) : [`The post: ${find.url}`])].join('\n'));
-  const items = listed.map(find => {
+  const textOf = (find: EmailedFind) => [titleOf(find), facts(find, now), ...(find.title === null ? [] : [oneLine(find.summary)]), `In ClientSearch: ${page(find)}`, ...(find.url === null ? lockLine(find) : [`The post: ${find.url}`])].join('\n');
+  const htmlOf = (find: EmailedFind) => {
     const summary = find.title === null ? '' : `<br>${escapeHtml(find.summary)}`;
     const post = find.url === null ? lockLine(find).map(line => `<br>${escapeHtml(line)}`).join('') : `<br><a href="${escapeHtml(find.url)}">Open the post</a>`;
     return `<p><strong><a href="${escapeHtml(page(find))}">${escapeHtml(titleOf(find))}</a></strong><br>${escapeHtml(facts(find, now))}${summary}${post}</p>`;
-  });
-  const paragraphs = [lead, ...before, ...texts, `${rest}: ${list}`, `${pauseLabel}: ${pause}\nUnsubscribe from all email alerts: ${stop}`];
-  const opening = [lead, ...before].map(text => `<p>${escapeHtml(text)}</p>`).join('');
-  return {
-    to,
-    subject,
-    text: paragraphs.join('\n\n') + '\n',
-    html: `${opening}${items.join('')}<p><a href="${escapeHtml(list)}">${escapeHtml(rest)}</a></p><p><a href="${escapeHtml(pause)}">${escapeHtml(pauseLabel)}</a> · <a href="${escapeHtml(stop)}">Unsubscribe from all email alerts</a></p>`,
-    unsubscribe: stop
   };
+  return letter({ to, subject, opening: [lead, ...ordinaryLines(from.first)], entries: listed.map(find => ({ text: textOf(find), html: htmlOf(find) })), list: { label: rest, href: listLink(origin, from) }, links: alertLinks(origin, from.emailKey, pauseLabel) });
 }

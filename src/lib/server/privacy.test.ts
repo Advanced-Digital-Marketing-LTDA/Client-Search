@@ -12,14 +12,14 @@ import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, mapWatches, memberships, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, memberships, notificationBusinesses, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
 import { saveSearch } from './runner/searches.js';
 import { newOwner } from './testing/alerts.js';
 import { authDeps, CONTEXT, uniqueEmail } from './testing/auth.js';
-import { newLead, newMapSearch } from './testing/businesses.js';
+import { newLead, newMapSearch, newWatch } from './testing/businesses.js';
 import { addPost, joinAt } from './testing/communities.js';
 import { appConnection } from './testing/database.js';
 import { openAccountLock, untilBlockedOrDone } from './testing/locks.js';
@@ -119,25 +119,30 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
 
 /** Gives both workspaces map searches, businesses and a check of websites, the first one businesses of each source, and returns what the first one's copy says of its own. */
 async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; elsewhere: string; now: Date }) {
+  const foundAt = new Date(now.getTime() + 1_000);
   const run = { area: 'Austin, TX, USA', calls: 1, taken: 40, added: 1, outcome: 'done', ranAt: now } as const;
   const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', city: 'Austin', email: 'joe@a.example', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, opening: true, fetchedAt: now } as const;
   const search = await newMapSearch(db, workspaceId, { ...run, source: 'instagram', words: ['pipes'], country: 'us', createdAt: now });
   const onMap = await newMapSearch(db, workspaceId, { ...run, createdAt: new Date(now.getTime() + 1_000) });
   const lead = { ...about, source: 'instagram', websiteKind: 'page' } as const;
-  const { sourceId } = await newLead(db, workspaceId, lead, { searchId: search.id, status: 'contacted', createdAt: now, listedAt: now });
-  await db.insert(mapWatches).values({ searchId: search.id, workspaceId, most: 25, createdAt: now });
+  const { id: businessId, sourceId } = await newLead(db, workspaceId, lead, { searchId: search.id, status: 'contacted', createdAt: now, listedAt: now });
+  await newWatch(db, search, { most: 25, createdAt: now, notifySince: now, emailSince: foundAt });
   await db.insert(mapSightings).values(['seen-b', 'seen-a'].map(sourceId => ({ searchId: search.id, sourceId })));
+  const toldAt = { email: new Date(now.getTime() + 2_000), push: new Date(now.getTime() + 3_000), telegram: new Date(now.getTime() + 4_000) };
+  for (const [channel, sentAt] of Object.entries(toldAt) as ['email' | 'push' | 'telegram', Date][]) {
+    const { id: notificationId } = single(await db.insert(notifications).values({ workspaceId, watchId: search.id, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id }));
+    await db.insert(notificationBusinesses).values({ workspaceId, businessId, channel, notificationId });
+  }
   const { id: theirs } = await newMapSearch(db, elsewhere);
   await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
   // What another workspace searched for stays out of the copy, even beside a business of this one.
-  const foundAt = new Date(now.getTime() + 1_000);
   const stray = await newLead(db, workspaceId, { ...lead, source: 'google' }, { searchId: theirs, createdAt: foundAt });
   const check = { taken: 1, outcome: 'failed', createdAt: now } as const;
   for (const [owner, left] of [[workspaceId, 'https://a.example/'], [elsewhere, 'https://b.example/']] as const) await db.insert(websiteChecks).values({ ...check, workspaceId: owner, total: 2, remaining: [left], progressedAt: now });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
   return {
-    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25, idsSeen: ['seen-a', 'seen-b'] }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null, idsSeen: [] }],
-    businesses: [{ ...about, source: 'instagram', sourceId, status: 'contacted', ...asked, foundAt: now, listedAt: now }, { ...about, source: 'google', sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt, listedAt: null }],
+    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25, watchNotifiesSince: now, watchEmailsSince: foundAt, idsSeen: ['seen-a', 'seen-b'] }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null, watchNotifiesSince: null, watchEmailsSince: null, idsSeen: [] }],
+    businesses: [{ ...about, source: 'instagram', sourceId, status: 'contacted', ...asked, foundAt: now, listedAt: now, emailedAt: toldAt.email, notifiedAt: toldAt.push, sentToTelegramAt: toldAt.telegram }, { ...about, source: 'google', sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt, listedAt: null, emailedAt: null, notifiedAt: null, sentToTelegramAt: null }],
     websiteChecks: [{ ...check, websites: 2, left: ['https://a.example/'] }]
   };
 }

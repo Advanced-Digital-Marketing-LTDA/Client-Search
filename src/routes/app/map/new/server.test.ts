@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { listingsAddress, LISTING_DAYS, LEAD_STATUSES } from '#lib/map.js';
 import type { User } from '#lib/server/auth/users.js';
 import { single } from '#lib/server/db/rows.js';
-import { mapWatches, memberships, websites, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
+import { mapWatches, memberships, notifications, telegramChats, websites, workspaceBusinesses, workspaces } from '#lib/server/db/schema.js';
 import { LIMITS } from '#lib/server/limits.js';
 import { listingQuery } from '#lib/server/map/listings.js';
 import { DAY_MS } from '#lib/server/search/window.js';
@@ -22,7 +22,7 @@ afterAll(() => app.close());
 const db = () => app.connection.db;
 const newOwner = (credits?: number) => newPageOwner(db(), credits);
 const ask = (handler: PageHandler, user: User | undefined, options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/map/new', ...options });
-type Listed = { data: { leads: { name: string }[]; total: number; watches: { id: string; watch: Record<string, unknown> | null }[]; left: number | null; choices: unknown[] } };
+type Listed = { data: { leads: { name: string }[]; total: number; watches: { id: string; watch: Record<string, unknown> | null; emailFailedAt: Date | null }[]; reachable: boolean; left: number | null; choices: unknown[] } };
 const listed = async (user: User, query = '') => ((await ask(load, user, { path: `/app/map/new${query}` })) as Listed).data;
 const namesOf = async (user: User, query = '') => (await listed(user, query)).leads.map(({ name }) => name);
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS + 60_000);
@@ -131,6 +131,22 @@ describe('watching a search', () => {
     expect(await ask(actions.unwatch, user, { form: { search } })).toMatchObject({ failure: { status: 404 } });
     expect(await watchOf(search)).toBeUndefined();
     expect(await listed(user)).toMatchObject({ left: 100 });
+  });
+
+  it('alerts as its boxes say, and tells when nothing takes the notifications and when an email failed', async () => {
+    const { user, workspaceId } = await newOwner(100);
+    const { id: search } = await newMapSearch(db(), workspaceId);
+    const alerts = async () => {
+      const { reachable, watches: [first] } = (await listed(user));
+      return [first!.watch!.notify, first!.watch!.email, first!.emailFailedAt, reachable];
+    };
+    await ask(actions.watch, user, { form: { search, most: '5', notify: 'on' } });
+    expect(await alerts()).toEqual([true, false, null, false]);
+    await db().insert(telegramChats).values({ userId: user.id, chatId: 77, createdAt: new Date() });
+    const failedAt = new Date();
+    await db().insert(notifications).values({ workspaceId, watchId: search, channel: 'email', createdAt: failedAt, failedAt });
+    await ask(actions.watch, user, { form: { search, most: '5', email: 'on' } });
+    expect(await alerts()).toEqual([false, true, failedAt, true]);
   });
 
   it('tells what is wrong with what was sent, and who has too few credits', async () => {

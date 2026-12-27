@@ -189,7 +189,7 @@ describe('dispatchAlerts', () => {
       const search = await emailing(owner, { frequency: 'immediate' }, now, { notifySince: now }, tx);
       const channelsOf = async (findId: string) => (await tx.select({ channel: notificationFinds.channel }).from(notificationFinds).where(eq(notificationFinds.findId, findId))).map(row => row.channel).sort();
       const first = await foundIn(tx, search, now);
-      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, telegrams: 1, finds: 3, clients: 0, tasks: 0 });
+      expect(await dispatchAlerts(tx, quiet(), now)).toEqual({ due: 1, emails: 1, pushes: 1, telegrams: 1, finds: 3, clients: 0, tasks: 0, listings: 0 });
       expect(await channelsOf(first)).toEqual(['email', 'push', 'telegram']);
       await tx.update(searches).set({ emailFrequency: '1d', emailHour: 1, emailTimeZone: 'Mars/Olympus' }).where(eq(searches.id, search.id));
       const second = await foundIn(tx, search, now);
@@ -509,7 +509,7 @@ describe('pausing and turning off', () => {
     const now = nextNow();
     const owner = await newOwner();
     const search = await emailing(owner, DAILY, now, { emailPausedAt: now });
-    const looked = { id: search.id, workspaceId: owner.workspaceId, name: 'Pools', client: false };
+    const looked = { id: search.id, workspaceId: owner.workspaceId, name: 'Pools', kind: 'search' };
     expect(await senderOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: true, anyOn: true, pausedAt: now });
     await stopEmails(db, quiet(), owner.workspaceId);
     expect(await senderOfEmailKey(db, quiet(), search.emailKey!)).toEqual({ ...looked, on: false, anyOn: false, pausedAt: null });
