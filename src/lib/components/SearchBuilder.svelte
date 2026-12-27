@@ -187,7 +187,7 @@
   <fieldset class="card stack" disabled={busy} aria-describedby={describedBy('sites', 'platforms-hint', ...(sells === 'product' ? ['sites-hint'] : []))}>
     <legend>3. Pick platforms</legend>
     <div role="group" aria-label="Free platforms" aria-describedby="free-hint" class="choices">
-      <span class="muted"><span aria-hidden="true">Free platforms.</span>{' '}<span id="free-hint">In every search, on every plan. They need no search engine{builder.takesCredits ? ' and take no credits' : ''}.</span></span>
+      <span class="muted"><span aria-hidden="true">Free platforms.</span>{' '}<span id="free-hint">In every search. They need no search engine{builder.takesCredits ? ' and take no credits, but searches run only with a plan or a credit left' : ''}.</span></span>
       {#each builder.freePlatforms as platform (platform)}
         <label class="choice"><input type="checkbox" checked disabled /> {platform}</label>
       {/each}
