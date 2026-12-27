@@ -8,7 +8,8 @@ import { guarded, ordinaryFirst, type Guarded } from '../communities.js';
 import { ofScore } from '../finds.js';
 import { enqueueJob } from '../jobs/queue.js';
 import type { JobContext } from '../jobs/worker.js';
-import { recordMessage, toldBy, type AlertChannel, type Teller } from './record.js';
+import { toldListings, watchOf, type ToldListing, type Watch } from './listings.js';
+import { recordMessage, tellerId, toldBy, type AlertChannel, type Teller } from './record.js';
 
 /** How many times a message is tried: over about 5 hours, so one outlasts a server that is down for a while. */
 export const SEND_ATTEMPTS = 12;
@@ -35,11 +36,11 @@ export interface SendOnce {
   gaveUp?: (db: Queryable, message: Recorded, now: Date) => Promise<unknown>;
 }
 
-/** Records a message that tells of these finds of a search or client and queues its sending. */
+/** Records a message that tells of these finds of a search or client, or businesses of a watch, and queues its sending. */
 export async function queueMessage(tx: Queryable, logger: Logger, { channel, job, label }: SendOnce, teller: Teller, findIds: readonly string[], now: Date): Promise<void> {
   const notificationId = await recordMessage(tx, teller, channel, findIds, now);
   await enqueueJob(tx, logger, { kind: job, payload: { notificationId }, runAt: now, dedupeKey: `${job}:${notificationId}`, maxAttempts: SEND_ATTEMPTS });
-  logger.debug({ [teller.client ? 'clientId' : 'searchId']: teller.id, notificationId, finds: findIds.length }, `${label} queued`);
+  logger.debug({ ...tellerId(teller), notificationId, finds: findIds.length }, `${label} queued`);
 }
 
 /** Records as failed the messages whose job ran out of tries, however it ended. */
@@ -78,11 +79,19 @@ export interface Sender {
   first: OrdinaryFirst[];
 }
 
-/** A recorded message that is due, with who sends it and what it tells of. */
-export interface DueMessage extends Recorded {
+/** A recorded message of finds that is due, with who sends it and what it tells of. */
+export interface DueFinds extends Recorded {
+  watch: null;
   from: Sender & { emailKey: string | null };
   told: Guarded<Awaited<ReturnType<typeof stillTold>>[number]>[];
 }
+
+/** A recorded message of new listings that is due. */
+export interface DueListings extends Recorded {
+  watch: Watch & { emailKey: string | null };
+  told: ToldListing[];
+}
+export type DueMessage = DueFinds | DueListings;
 
 type SendContext = Pick<JobContext, 'job' | 'logger' | 'now'>;
 type Send = () => Promise<void>;
@@ -139,11 +148,28 @@ async function sendIt({ db, channel: { label, taker, notSent }, context: { job, 
 }
 
 /** Who sends a message to its workspace, its search or its client, with what goes before a client's tasks. Null when both are gone. */
-async function senderOf({ db, context: { logger } }: Sending, { notification, search, client }: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, told: readonly { id: string }[]): Promise<DueMessage['from'] | null> {
+async function senderOf({ db, context: { logger } }: Sending, { notification, search, client }: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null }, told: readonly { id: string }[]): Promise<DueFinds['from'] | null> {
   const from = search ?? client;
   if (!from) return null;
   const first = client === null ? [] : await ordinaryFirst(db, logger, notification.workspaceId, told.map(({ id }) => id));
   return { id: from.id, name: from.name, emailKey: from.emailKey, client: client !== null, first };
+}
+
+/** A recorded message of new listings, or null when its watch was stopped or tells of none of them any more. */
+async function dueListings({ db, channel: { channel }, context: { logger } }: Sending, notification: Recorded, watchId: string): Promise<DueListings | null> {
+  const told = await toldListings(db, logger, notification.id, channel);
+  const watch = await watchOf(db, logger, watchId);
+  return watch && told.length > 0 ? { ...notification, watch, told } : null;
+}
+
+/** A recorded message of finds, or null when its search or client is gone or sends none any more, or its finds were hidden. */
+async function dueFinds(sending: Sending, row: { notification: Recorded; search: typeof searches.$inferSelect | null; client: typeof clients.$inferSelect | null; wanted: boolean }): Promise<DueFinds | null> {
+  const { db, channel: { channel }, context: { logger } } = sending;
+  const { notification, wanted } = row;
+  if (!wanted) return null;
+  const told = await stillTold(db, notification.id, channel);
+  const from = await senderOf(sending, row, told);
+  return from && told.length > 0 ? { ...notification, watch: null, from, told: await guarded(db, logger, notification.workspaceId, told) } : null;
 }
 
 /**
@@ -170,15 +196,15 @@ export async function sendMessage(db: Queryable, channel: SendOnce, payload: unk
     return;
   }
   const { notification } = row;
-  const { workspaceId, searchId, clientId } = notification;
+  const { workspaceId, searchId, clientId, watchId } = notification;
   if (await isOver(sending, notification)) return;
-  const told = await stillTold(db, notificationId, channel.channel);
-  const from = await senderOf(sending, row, told);
-  const send = from && row.wanted && told.length > 0 ? await ready({ ...notification, from, told: await guarded(db, logger, workspaceId, told) }) : null;
+  const message = await (watchId === null ? dueFinds(sending, row) : dueListings(sending, notification, watchId));
+  const about = { notificationId, workspaceId, searchId, clientId, watchId, finds: message?.told.length ?? 0 };
+  const send = message && (await ready(message));
   if (send === null) {
     await db.delete(notifications).where(isThis);
-    logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} dropped: ${dropped}`);
+    logger.info(about, `${label} dropped: ${dropped}`);
     return;
   }
-  if (await sendIt(sending, notification, send)) logger.info({ notificationId, workspaceId, searchId, clientId, finds: told.length }, `${label} sent`);
+  if (await sendIt(sending, notification, send)) logger.info(about, `${label} sent`);
 }

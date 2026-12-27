@@ -15,7 +15,8 @@ import type { JobContext } from '../jobs/worker.js';
 import { logRefusal } from '../search/http.js';
 import { NOTHING, type Queued } from './email.js';
 import { listPath, titleOf } from '../mail/finds.js';
-import { recordMessage, toldBy, waitingFinds, type Teller } from './record.js';
+import { listingsPush, toldListings, watchOf } from './listings.js';
+import { recordMessage, tellerId, toldBy, waitingFinds, type Teller } from './record.js';
 import type { Sender } from './send.js';
 
 /** The job that sends one notification to one device. */
@@ -81,11 +82,11 @@ export function devicesOf(tx: Queryable, workspaceId: string, now: Date) {
   return tx.select().from(live).where(eq(live.workspaceId, workspaceId)).orderBy(asc(live.createdAt));
 }
 
-/** Records one notification of these finds and queues it for each of these devices. */
-async function queueFor(tx: Queryable, logger: Logger, devices: readonly { id: string }[], teller: Teller, findIds: readonly string[], now: Date): Promise<void> {
+/** Records one notification of these finds, or businesses of a watch, and queues it for each of these devices. */
+export async function queueFor(tx: Queryable, logger: Logger, devices: readonly { id: string }[], teller: Teller, findIds: readonly string[], now: Date): Promise<void> {
   const notificationId = await recordMessage(tx, teller, 'push', findIds, now);
   for (const { id: deviceId } of devices) await enqueueJob(tx, logger, { kind: PUSH_JOB, payload: { notificationId, deviceId }, runAt: now, dedupeKey: `${PUSH_JOB}:${notificationId}:${deviceId}`, maxAttempts: PUSH_ATTEMPTS });
-  logger.debug({ [teller.client ? 'clientId' : 'searchId']: teller.id, notificationId, finds: findIds.length, devices: devices.length }, 'Notification queued');
+  logger.debug({ ...tellerId(teller), notificationId, finds: findIds.length, devices: devices.length }, 'Notification queued');
 }
 
 /** Queues a notification of a client's tasks for each of the owner's devices, and returns how many notifications: none when no device takes any. */
@@ -117,7 +118,7 @@ export async function queuePush(tx: Queryable, logger: Logger, searchId: string,
     logger.debug({ searchId }, 'No notification: the search has no new finds');
     return NOTHING;
   }
-  await queueFor(tx, logger, devices, { ...search, client: false }, waiting, now);
+  await queueFor(tx, logger, devices, { ...search, kind: 'search' }, waiting, now);
   return { messages: 1, finds: waiting.length };
 }
 
@@ -194,42 +195,69 @@ async function deliver(db: Database, settings: PushSettings, device: typeof push
   return taken;
 }
 
-/** What a notification still tells one device of, and who sends it. Null when there is nothing or nobody left to tell, after logging. */
-async function dueOn(db: Database, logger: Logger, { notificationId, deviceId }: z.infer<typeof pushPayload>) {
-  const isThis = eq(notifications.id, notificationId);
+/** What a notification still tells of, how many finds or businesses that is, and whose it is, as the logs name it. */
+interface Due {
+  message: PushMessage;
+  about: { finds: number; searchId?: string; clientId?: string; watchId?: string };
+}
+
+/** Forgets a notification that no device had yet, so what it told of can go in another. */
+const forget = (db: Database, notificationId: string) => db.delete(notifications).where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
+
+/** What a notification of a watch still tells of, or null when that is nothing. Its record then goes, so another watch can tell of its businesses. */
+async function listingsDueOn(db: Database, logger: Logger, notificationId: string, watchId: string): Promise<Due | null> {
+  const told = await toldListings(db, logger, notificationId, 'push');
+  const watch = await watchOf(db, logger, watchId);
+  if (watch && told.length > 0) return { message: listingsPush(notificationId, watch, told), about: { finds: told.length, watchId } };
+  await forget(db, notificationId);
+  return null;
+}
+
+/** What a notification of a search or client still tells of, or null when that is nothing. When its sender is gone, paused or turned off and no device had it yet, its record goes, so its finds can be told of later. */
+async function findsDueOn(db: Database, logger: Logger, notificationId: string): Promise<Due | null> {
   const [row] = await db
-    .select({ workspaceId: notifications.workspaceId, device: pushDevices, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
+    .select({ workspaceId: notifications.workspaceId, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
     .from(notifications)
     .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
     .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
-    .leftJoin(pushDevices, and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)))
-    .where(isThis);
+    .where(eq(notifications.id, notificationId));
+  const { search, client } = row ?? {};
+  const sender = search ?? client;
+  if (!row || !sender) {
+    await forget(db, notificationId);
+    return null;
+  }
   const told = await unseenFinds(db, notificationId);
-  const sender = row?.search ?? row?.client;
-  if (!sender) await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
-  if (row?.device && sender && told.length > 0) return { ...row, device: row.device, sender, told };
-  logger.info({ notificationId, deviceId, finds: told.length }, 'Notification dropped: its device, search or client is gone, paused or turned off, or its finds were seen or came before it was turned on');
-  return null;
+  if (told.length === 0) return null;
+  const first = search ? [] : await ordinaryFirst(db, logger, row.workspaceId, told.map(({ id }) => id));
+  return { message: pushMessage(notificationId, { ...sender, client: !search, first }, told), about: { finds: told.length, searchId: search?.id, clientId: client?.id } };
+}
+
+/** What a notification still tells of, whoever sends it. */
+async function dueOf(db: Database, logger: Logger, notificationId: string): Promise<Due | null> {
+  const [row] = await db.select({ watchId: notifications.watchId }).from(notifications).where(eq(notifications.id, notificationId));
+  return row?.watchId ? listingsDueOn(db, logger, notificationId, row.watchId) : findsDueOn(db, logger, notificationId);
 }
 
 /**
  * Sends one recorded notification to one device. It is dropped when the device was turned off, the search is paused or
  * notifies no more, or its user has seen every find in it. When no device had it yet and its search is paused, its record
- * goes too, so its finds are told of once the search runs again. A client's tasks go the same way. A refusal is tried again: a notification that arrives twice
- * shows once, by its tag.
+ * goes too, so its finds are told of once the search runs again. A client's tasks and a watch's new listings go the same way.
+ * A refusal is tried again: a notification that arrives twice shows once, by its tag.
  */
 export async function sendPush(db: Database, settings: PushSettings, payload: unknown, context: Pick<JobContext, 'logger' | 'now' | 'signal'>): Promise<void> {
   const { logger, now } = context;
-  const about = pushPayload.parse(payload);
-  const { notificationId, deviceId } = about;
-  const due = await dueOn(db, logger, about);
-  if (!due) return;
-  const { workspaceId, device, search, client, sender, told } = due;
-  const first = search ? [] : await ordinaryFirst(db, logger, workspaceId, told.map(({ id }) => id));
-  if (!(await deliver(db, settings, device, notificationId, pushMessage(notificationId, { ...sender, client: !search, first }, told), context))) return;
+  const { notificationId, deviceId } = pushPayload.parse(payload);
+  const due = await dueOf(db, logger, notificationId);
+  const [device] = await db.select().from(pushDevices).where(and(eq(pushDevices.id, deviceId), isNull(pushDevices.endedAt)));
+  if (!due || !device) {
+    logger.info({ notificationId, deviceId, finds: due?.about.finds ?? 0 }, 'Notification dropped: its device, search, client or watch is gone, paused or turned off, or what it tells of was seen or came before it was turned on');
+    return;
+  }
+  if (!(await deliver(db, settings, device, notificationId, due.message, context))) return;
   await db
     .update(notifications)
     .set({ attemptedAt: now, sentAt: now })
     .where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
-  logger.info({ notificationId, deviceId, searchId: search?.id, clientId: client?.id, finds: told.length }, 'Notification sent');
+  logger.info({ notificationId, deviceId, ...due.about }, 'Notification sent');
 }

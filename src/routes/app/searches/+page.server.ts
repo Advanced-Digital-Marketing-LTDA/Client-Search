@@ -59,7 +59,7 @@ async function change(event: RequestEvent, make: (workspaceId: string, searchId:
 }
 
 /** Pauses or resumes the emails of the search a form names. */
-const changeEmails = (event: RequestEvent, pause: boolean) => change(event, (workspaceId, searchId) => pauseEmails(webDatabase().db, event.locals.log, workspaceId, searchId, pause, new Date()), 'That search does not email its finds any more.');
+const changeEmails = (event: RequestEvent, pause: boolean) => change(event, (workspaceId, searchId) => pauseEmails(webDatabase().db, event.locals.log, { workspaceId, id: searchId }, { pause, now: new Date() }), 'That search does not email its finds any more.');
 
 export const actions: Actions = {
   pause: event => change(event, (workspaceId, searchId) => pauseSearch(webDatabase().db, event.locals.log, workspaceId, searchId, { paused: true, now: new Date() })),

@@ -9,8 +9,9 @@ import type { JobContext } from '../jobs/worker.js';
 import { listLink, pageLink, titleOf } from '../mail/finds.js';
 import { NOTHING, type Queued } from './email.js';
 import { notifying, notifyingSearch } from './push.js';
+import { listingsText } from './listings.js';
 import { waitingFinds, type Teller } from './record.js';
-import { queueMessage, sendMessage, type DueMessage, type Recorded, type Sender, type SendOnce } from './send.js';
+import { queueMessage, sendMessage, type DueFinds, type Recorded, type Sender, type SendOnce } from './send.js';
 import { callBot, TelegramRefused } from './telegram-bot.js';
 import { botOf, type TelegramSettings } from './telegram-chats.js';
 
@@ -56,7 +57,7 @@ export const TELEGRAMS: SendOnce = {
   job: TELEGRAM_JOB,
   label: 'Telegram alert',
   taker: 'Telegram',
-  dropped: 'its search or client is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
+  dropped: 'its search, client or watch is gone, paused or notifies no more, its user’s chat is gone, or what it tells of was hidden, marked or closed or came before it notified',
   wanted: or(notifying, eq(clients.notify, true)),
   notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived,
   gaveUp: async (db, message, now) => {
@@ -99,11 +100,11 @@ export async function queueTelegram(tx: Queryable, logger: Logger, searchId: str
     logger.debug({ searchId }, 'No Telegram alert: the search has no new finds');
     return NOTHING;
   }
-  await queueMessage(tx, logger, TELEGRAMS, { ...search, client: false }, waiting, now);
+  await queueMessage(tx, logger, TELEGRAMS, { ...search, kind: 'search' }, waiting, now);
   return { messages: 1, finds: waiting.length };
 }
 
-type Told = DueMessage['told'][number];
+type Told = DueFinds['told'][number];
 
 /** A message of one find: its title, what it wants, how it scores and its page. */
 function textOfOne(origin: string, from: Sender, find: Told): string {
@@ -122,7 +123,7 @@ function textOfList(origin: string, from: Sender, told: readonly Told[]): string
 }
 
 /** The message for these finds of a search, or these tasks of a client, best first, as plain text. */
-export function telegramText(origin: string, from: Sender, told: DueMessage['told']): string {
+export function telegramText(origin: string, from: Sender, told: DueFinds['told']): string {
   const [best, ...others] = told;
   if (!best) throw new Error('A Telegram message needs at least one find');
   return others.length === 0 ? textOfOne(origin, from, best) : textOfList(origin, from, told);
@@ -136,7 +137,7 @@ export async function sendTelegram(db: Queryable, settings: TelegramSettings, or
   const { logger, now } = context;
   let arrivedAt: LiveChat | undefined;
   await sendMessage(db, TELEGRAMS, payload, context, async message => {
-    const { id: notificationId, workspaceId, from, told } = message;
+    const { id: notificationId, workspaceId } = message;
     const chat = await chatFor(db, message);
     if (!chat) return null;
     /** Shows the user that a message did not come. The queue tries it again, which drops it when their chat is gone. */
@@ -160,8 +161,9 @@ export async function sendTelegram(db: Queryable, settings: TelegramSettings, or
       if (!found) throw new Error(`Workspace ${workspaceId} has no Telegram bot, so notification ${notificationId} cannot be sent`);
       return found;
     });
+    const text = message.watch ? listingsText(origin, message.watch, message.told) : telegramText(origin, message.from, message.told);
     return async () => {
-      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chat.chatId, text: telegramText(origin, from, told), link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
+      await failing(() => callBot(logger, bot, 'sendMessage', { chat_id: chat.chatId, text, link_preview_options: { is_disabled: true } }, z.looseObject({ message_id: z.int() })));
       arrivedAt = chat;
     };
   });

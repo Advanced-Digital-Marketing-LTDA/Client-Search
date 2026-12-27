@@ -2,7 +2,7 @@ import { and, inArray, lt, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database, type Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, businesses, clientDays, clientTasks, communityPosts, emailTokens, expiredFinds, finds, jobs, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceBusinesses, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, businesses, clientDays, clientTasks, communityPosts, emailTokens, expiredFinds, finds, jobs, notificationBusinesses, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceBusinesses, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved or marked done is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
@@ -75,12 +75,12 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
     unsavedFinds: () => dropUnsaved(db, findCutoff),
     finds: () => expireFinds(db, findCutoff, now),
     ordinaryPosts: () => dropUnanswered(db, findCutoff, now),
-    // Each find takes its record of the messages that told of it along, so one with none left tells of nothing.
+    // Each find, and each business, takes its record of the messages that told of it along, so one with none left tells of nothing.
     notifications: () =>
       rows(
         db
           .delete(notifications)
-          .where(and(lt(notifications.createdAt, now), sql`not exists (select 1 from ${notificationFinds} where ${notificationFinds.notificationId} = ${notifications.id})`))
+          .where(and(lt(notifications.createdAt, now), sql`not exists (select 1 from ${notificationFinds} where ${notificationFinds.notificationId} = ${notifications.id})`, sql`not exists (select 1 from ${notificationBusinesses} where ${notificationBusinesses.notificationId} = ${notifications.id})`))
           .returning({ id: notifications.id })
       ),
     clientDays: () =>

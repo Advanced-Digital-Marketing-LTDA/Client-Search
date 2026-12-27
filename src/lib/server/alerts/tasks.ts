@@ -103,7 +103,7 @@ export async function pickTasks(tx: Queryable, logger: Logger, clientId: string,
   logger.debug({ clientId, day, wanted, picked: findIds.length }, 'Sales tasks picked');
   if (findIds.length === 0) return NOTHING;
   await tx.insert(clientTasks).values(findIds.map(findId => ({ workspaceId, findId, clientId, day })));
-  const teller = { id: clientId, workspaceId, client: true };
+  const teller = { id: clientId, workspaceId, kind: 'client' } as const;
   let messages = 0;
   if (notify) {
     messages += (await queueTaskPush(tx, logger, teller, findIds, now)) + (await queueTaskTelegram(tx, logger, teller, findIds, now));

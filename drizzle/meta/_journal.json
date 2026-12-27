@@ -407,6 +407,13 @@
       "when": 1798381474651,
       "tag": "0057_new_listings",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1798381689263,
+      "tag": "0058_listing_alerts",
+      "breakpoints": true
     }
   ]
 }

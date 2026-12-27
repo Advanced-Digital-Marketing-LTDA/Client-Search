@@ -4,6 +4,7 @@ import type { Database, Queryable } from '../db/client.js';
 import { clients, memberships, notifications, searches, users } from '../db/schema.js';
 import type { JobContext } from '../jobs/worker.js';
 import { findsMessage } from '../mail/finds.js';
+import { listingsMessage } from '../mail/listings.js';
 import { MailNotSent, type Mailer } from '../mail/mailer.js';
 import { DAY_MS } from '../search/window.js';
 import { waitingFinds } from './record.js';
@@ -40,7 +41,7 @@ export const EMAILS: SendOnce = {
   job: EMAIL_JOB,
   label: 'Email alert',
   taker: 'the mail server',
-  dropped: 'its search or client is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed',
+  dropped: 'its search, client or watch is gone, paused or emails no more, or what it tells of was hidden, marked or closed or came before its emails were turned on',
   wanted: or(emailing, eq(clients.email, true)),
   // Only the mailer can tell that nothing went out.
   notSent: err => err instanceof MailNotSent && !err.mayHaveArrived
@@ -66,7 +67,7 @@ export async function queueEmails(tx: Queryable, logger: Logger, searchId: strin
   }
   const oneByOne = schedule.frequency === 'immediate' && waiting.length <= MOST_AT_ONCE;
   const emails = oneByOne ? waiting.map(find => [find]) : [waiting];
-  for (const told of emails) await queueMessage(tx, logger, EMAILS, { ...search, client: false }, told, now);
+  for (const told of emails) await queueMessage(tx, logger, EMAILS, { ...search, kind: 'search' }, told, now);
   return { messages: emails.length, finds: waiting.length };
 }
 
@@ -94,17 +95,18 @@ async function ownersEmail(db: Queryable, { id, workspaceId }: DueMessage): Prom
 /** Sends one recorded email of new finds to the workspace's owner. */
 export async function sendAlert(db: Database, { mailer, origin }: EmailSettings, payload: unknown, context: Pick<JobContext, 'job' | 'logger' | 'now'>): Promise<void> {
   await sendMessage(db, EMAILS, payload, context, async message => {
-    const { from } = message;
+    const from = message.watch ?? message.from;
     const { emailKey } = from;
     if (emailKey === null) throw new Error(`Search ${from.id} has no key for the links in its emails, so notification ${message.id} cannot be sent`);
-    const mail = findsMessage({ to: await ownersEmail(db, message), origin, from: { ...from, emailKey } }, message.told, context.now);
-    return () => mailer.send(mail, 'new finds');
+    const to = await ownersEmail(db, message);
+    const mail = message.watch ? listingsMessage({ to, origin, watch: { ...message.watch, emailKey } }, message.told) : findsMessage({ to, origin, from: { ...message.from, emailKey } }, message.told, context.now);
+    return () => mailer.send(mail, message.watch ? 'new listings' : 'new finds');
   });
 }
 
-/** The searches and clients of a workspace with an email that could not be sent in the last week, and when the newest failed. */
+/** The searches, clients and watches of a workspace with an email that could not be sent in the last week, and when the newest failed. */
 export async function failedEmails(db: Queryable, logger: Logger, workspaceId: string, now: Date): Promise<Map<string, Date>> {
-  const teller = sql<string | null>`coalesce(${notifications.searchId}, ${notifications.clientId})`;
+  const teller = sql<string | null>`coalesce(${notifications.searchId}, ${notifications.clientId}, ${notifications.watchId})`;
   const rows = await db
     .select({ id: teller, failedAt: max(notifications.failedAt) })
     .from(notifications)

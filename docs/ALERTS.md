@@ -1,6 +1,6 @@
 # Alerts
 
-A search can tell its workspace's owner of the finds it brings, by email, by notifications on their phones and computers and in Telegram. None takes credits. The code is in `src/lib/server/alerts`, and the email itself in `src/lib/server/mail/finds.ts`.
+A search can tell its workspace's owner of the finds it brings, and a watched map search of its [new listings](#new-listings), by email, by notifications on their phones and computers and in Telegram. None takes credits. The code is in `src/lib/server/alerts`, and the emails themselves in `src/lib/server/mail`.
 
 ## Which finds
 
@@ -18,6 +18,17 @@ A client (`clients`) gets a number of sales tasks a day, from 1 to 10, picked fr
 - **Channels.** "Notify me" sends one notification to each device and one Telegram message, and "Email me the day's tasks" one email. Each lists the day's tasks and is sent as below.
 - **Stealth mode.** While it is on, the message also says how many ordinary interactions go before the next sales reply on the tasks' platforms ([COMMUNITIES.md](COMMUNITIES.md#stealth-mode)).
 - **Its searches.** A search belongs to one client at most. Picking a client for a search turns that search's own alerts off, and deleting the client leaves its searches without alerts.
+
+## New listings
+
+A watched map search ([MAPS.md](MAPS.md#new-listings)) tells of the businesses its looks found new on the map. "Notify me", which is ticked for a new watch, covers the devices and Telegram (`map_watches.notify_since`), and "Email me" the emails (`email_since`).
+
+- **When.** Once its look of the day is over, `alert-dispatch` (`watches.ts`) sends one message on each channel. With no new listing, none is sent.
+- **Which.** Those listed since the channel was turned on, that did not close and that the user has not marked. A device hears of none from before the user's first device was turned on, and a chat of none from before it was connected. `notification_businesses` holds one row for each business and channel in a workspace, so none is in two messages on the same channel, even when several watches see it.
+- **What.** An email lists up to 25 with their address, phone and website, a Telegram message 5, and a notification names 3, the newest first. All lead to the New listings page.
+- **Off.** A message that waits is dropped when the watch was stopped or its alert turned off meanwhile, also when it was turned on again since.
+
+They are sent as the messages of finds are, as below.
 
 ## When emails come
 
@@ -44,7 +55,7 @@ The `alert-email` job sends one email to the owner's confirmed address.
 
 - An email the mail server refuses is tried again, 12 times in all over about 5 hours. An email whose job ran out of tries, for this or any other reason, is marked `failed_at` and logged at `error` by the next `alert-dispatch`.
 - `attempted_at` is set just before sending. When a worker stops while sending, or the connection breaks once the message is on its way, the email may have gone out, so it is marked failed and logged at `error` rather than sent twice. If the mail server turns out to have refused it after all, its record is deleted, so its finds go in a later email.
-- For a week after an email failed, the list of searches says it may not have arrived.
+- For a week after an email failed, the list of searches, the client's page or the New listings page says it may not have arrived.
 - An email is dropped with its record when its search was meanwhile paused, deleted or told to email nothing, or its finds were hidden.
 
 ## Notifications
@@ -70,4 +81,4 @@ A bot sends new finds to the owner's own chat with it, for the same searches tha
 
 ## Links in the emails
 
-Every email has a link that pauses its search's emails, or stops its client's, and one that unsubscribes from all of the workspace's email alerts, which the `List-Unsubscribe` header carries too. They open `/email-alerts` with the search's or client's `email_key`, a random id, so they work without signing in. Opening the page changes nothing, since mail scanners open links; a button on it does. Each address gets 30 clicks in 15 minutes. Turning the emails on again needs a sign-in.
+Every email has a link that pauses its search's emails, or stops its client's or its watched map search's, and one that unsubscribes from all of the workspace's email alerts, which the `List-Unsubscribe` header carries too. They open `/email-alerts` with the search's, client's or watch's `email_key`, a random id, so they work without signing in. Opening the page changes nothing, since mail scanners open links; a button on it does. Each address gets 30 clicks in 15 minutes. Turning the emails on again needs a sign-in.

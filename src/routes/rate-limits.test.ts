@@ -247,7 +247,7 @@ describe('email alert link limit', () => {
   it('limits the clicks on links in emails of finds per address', async () => {
     const ip = testAddress();
     const token = randomUUID();
-    await expectLimited(LIMITS.emailAlerts, ip, emailAlerts.stop!, '/email-alerts?/stop', () => ({ method: 'POST', ip, form: { token } }), failedWith(404, 'This link does not work. Open the newest email, or sign in and change your emails under Searches or Clients.'), formRefusal({}));
+    await expectLimited(LIMITS.emailAlerts, ip, emailAlerts.stop!, '/email-alerts?/stop', () => ({ method: 'POST', ip, form: { token } }), failedWith(404, 'This link does not work. Open the newest email, or sign in and change your emails under Searches, Clients or New listings.'), formRefusal({}));
   });
 });
 

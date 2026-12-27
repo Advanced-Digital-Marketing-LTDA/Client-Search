@@ -8,7 +8,8 @@ import { createSession } from './auth/sessions.js';
 import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import type { Queryable } from './db/client.js';
-import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { single } from './db/rows.js';
+import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationBusinesses, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -171,6 +172,20 @@ describe('sweepRetention', () => {
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
     expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 0, workerHeartbeats: 0 });
+  });
+
+  it('keeps the record of an email of new listings until it tells of no business any more', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const { id: businessId } = await newLead(db, workspaceId, { fetchedAt: NOW });
+    const createdAt = daysBefore(9);
+    const { id: notificationId } = single(await db.insert(notifications).values({ workspaceId, channel: 'email', createdAt, attemptedAt: createdAt, sentAt: createdAt }).returning());
+    await db.insert(notificationBusinesses).values({ workspaceId, businessId, channel: 'email', notificationId });
+    const kept = () => db.select({ id: notifications.id }).from(notifications).where(eq(notifications.workspaceId, workspaceId));
+    await sweepRetention(db, quiet(), NOW);
+    expect(await kept()).toEqual([{ id: notificationId }]);
+    await db.delete(notificationBusinesses).where(eq(notificationBusinesses.notificationId, notificationId));
+    await sweepRetention(db, quiet(), NOW);
+    expect(await kept()).toEqual([]);
   });
 
   it('keeps an old find in the workspace that marked it done, and in no other, until that is undone', async () => {
