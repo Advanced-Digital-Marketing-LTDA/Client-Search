@@ -183,19 +183,26 @@ describe('listenToJetstream', () => {
     await listening.done;
   });
 
-  it('stays connected while events keep coming', async () => {
-    const listening = listen({ idleMs: 80 });
+  it('stays connected while events keep coming, whose handling and the wait for the next are each in time', async () => {
+    const idleMs = 400;
+    // Handling a post and the gap after it each fit in the time to be quiet, but together they do not.
+    const [handlingMs, gapMs] = [idleMs * 0.6, idleMs * 0.65];
+    const listening = listen({
+      idleMs,
+      onPost: async post => {
+        await new Promise(resolve => setTimeout(resolve, handlingMs));
+        listening.posts.push(post);
+      }
+    });
     const connection = await standIn.connection();
-    for (let seq = 1; seq <= 6; seq += 1) {
-      await new Promise(resolve => setTimeout(resolve, 30));
+    const opened = standIn.connections();
+    for (const seq of upTo(6)) {
       connection.send(event(seq));
+      await new Promise(resolve => setTimeout(resolve, handlingMs + gapMs));
     }
-    await vi.waitFor(() => expect(listening.posts).toHaveLength(6));
-    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
-    listening.stop.abort();
-    await listening.done;
-    await new Promise(resolve => setTimeout(resolve, 120));
-    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
+    await vi.waitFor(() => expect(listening.posts.map(post => post.seq)).toEqual(upTo(6)));
+    expect(standIn.connections()).toBe(opened);
+    await stopsWithoutWarning(listening);
   });
 
   it('does not call a connection quiet that is slow to close once it was told to stop', async () => {
@@ -273,12 +280,13 @@ describe('listenToJetstream', () => {
           for (let n = 0; n < burst; n += 1) connection.send(event((sent += 1)));
           await new Promise(resolve => setTimeout(resolve, 5));
         }
-        await vi.waitFor(() => expect(seen).toHaveLength(sent), { timeout: 5_000 });
+        await vi.waitFor(() => expect(seen).toHaveLength(sent), { timeout: 4_000 });
         listening.stop.abort();
         await listening.done;
         expect(seen).toEqual(upTo(sent));
       }),
-      { numRuns: 10 }
+      // Shrinking a failure would wait for posts that never come, again and again.
+      { numRuns: 10, endOnFailure: true }
     );
   }, 30_000);
 
