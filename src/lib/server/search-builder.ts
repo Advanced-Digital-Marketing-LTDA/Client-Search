@@ -288,16 +288,22 @@ function emailIn(values: Pick<SearchValues, 'emailFrequency' | 'emailHour' | 'em
   return z.NEVER;
 }
 
-/** Adds an issue when platforms are picked without an engine or the other way round, a platform that no picked engine searches, or an engine left with no platform. With neither picked, a search has the free platforms alone. */
+/** What to do when platforms are picked without an engine, or engines without a platform, and the field to do it in. */
+const ONE_SIDED = {
+  providers: 'Pick at least one search engine for these platforms, or clear them to search only the free ones.',
+  sites: 'Pick at least one platform for your search engines, or clear them to search only the free platforms.'
+} as const;
+
+/** Adds an issue when platforms are picked without an engine or the other way round. With neither picked, a search has the free platforms alone. */
 function checkRoutes(sites: readonly SiteId[], routes: ValidSearch['routes'], context: z.RefinementCtx): void {
-  if (routes.length === 0) {
-    if (sites.length > 0) context.addIssue({ code: 'custom', path: ['providers'], message: 'Pick at least one search engine for these platforms, or clear them to search only the free ones.' });
-    return;
-  }
-  if (sites.length === 0) {
-    context.addIssue({ code: 'custom', path: ['sites'], message: 'Pick at least one platform for your search engines, or clear them to search only the free platforms.' });
-    return;
-  }
+  if (sites.length > 0 && routes.length > 0) return checkPairing(sites, routes, context);
+  if (sites.length === routes.length) return;
+  const field = sites.length === 0 ? 'sites' : 'providers';
+  context.addIssue({ code: 'custom', path: [field], message: ONE_SIDED[field] });
+}
+
+/** Adds an issue for a platform that no picked engine searches and for an engine left with no platform. */
+function checkPairing(sites: readonly SiteId[], routes: ValidSearch['routes'], context: z.RefinementCtx): void {
   const unsearched = sites.filter(site => !routes.some(route => route.sites.includes(site)));
   if (unsearched.length > 0) context.addIssue({ code: 'custom', path: ['sites'], message: `None of your search engines searches ${unsearched.map(site => SITES[site].name).join(', ')}. Pick an engine that does, or clear ${unsearched.length === 1 ? 'it' : 'them'}.` });
   for (const { provider, sites: searched } of routes) {
