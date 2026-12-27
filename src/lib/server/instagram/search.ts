@@ -32,12 +32,22 @@ export interface CompaniesFound {
   calls: number;
 }
 
+/** A search of Instagram stopped, after `calls` pages of results were read. */
+export class InstagramStopped extends SearchStopped {
+  constructor(
+    cause: unknown,
+    readonly calls: number
+  ) {
+    super(PRISMCRAWL, cause);
+  }
+}
+
 /** The results on a query's pages, until Google has no more or `MOST_PAGES` are read, and whether Google has more. */
-async function readPages(provider: PrismCrawl, ask: { query: string; country: string }, started: () => void): Promise<{ results: GoogleResult[]; more: boolean }> {
+async function readPages(provider: PrismCrawl, ask: { query: string; country: string }, wasRead: () => void): Promise<{ results: GoogleResult[]; more: boolean }> {
   const results: GoogleResult[] = [];
   for (let page = 0; page < MOST_PAGES; page += 1) {
-    started();
     const read = await googlePage(provider, { ...ask, page });
+    wasRead();
     // Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them.
     if (read.results.length > 0 && !read.results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${read.results.length} results`);
     results.push(...read.results);
@@ -57,7 +67,7 @@ function validSearch(logger: Logger, input: CompanySearch): z.output<typeof comp
 
 /**
  * Finds companies on Instagram through Google's results, each account once, looking for every word at the same time.
- * Instagram itself is never opened. Throws, after logging, when the search is not valid, and a SearchStopped when any page
+ * Instagram itself is never opened. Throws, after logging, when the search is not valid, and an InstagramStopped when any page
  * cannot be read, so part of a search never passes for all of it.
  */
 export async function findCompanies(provider: PrismCrawl, input: CompanySearch): Promise<CompaniesFound> {
@@ -67,12 +77,12 @@ export async function findCompanies(provider: PrismCrawl, input: CompanySearch):
   let calls = 0;
   let cut = 0;
   try {
-    const read = await together(provider.signal, words, (word, signal) => readPages({ ...provider, signal }, { query: `site:instagram.com ${word} ${place}`, country }, () => (calls += 1)));
+    const read = await together(logger, provider.signal, words, (word, signal) => readPages({ ...provider, signal }, { query: `site:instagram.com ${word} ${place}`, country }, () => (calls += 1)));
     results = read.flatMap(({ results }) => results);
     cut = read.filter(({ more }) => more).length;
   } catch (err) {
-    logger.warn({ words: words.length, callsStarted: calls, err }, 'Instagram search stopped');
-    throw new SearchStopped(PRISMCRAWL, err);
+    logger.warn({ words: words.length, calls, err }, 'Instagram search stopped');
+    throw new InstagramStopped(err, calls);
   }
   if (cut > 0) logger.info({ words: words.length, cut, pages: MOST_PAGES }, 'Google has more results for some words than are read');
   const companies = companiesIn(results);

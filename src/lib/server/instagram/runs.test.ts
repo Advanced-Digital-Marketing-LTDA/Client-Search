@@ -167,12 +167,12 @@ describe('a search of Instagram that breaks off', () => {
   it.each([
     [402, 'key-refused'],
     [503, 'failed']
-  ] as const)('keeps nothing and takes no credits when PrismCrawl answers %i', async (status, outcome) => {
+  ] as const)('keeps nothing and takes no credits, but counts the page read before, when PrismCrawl answers %i', async (status, outcome) => {
     const workspaceId = await funded();
-    const own = await begun(workspaceId);
-    answerAsPrismCrawl(outside, asked => (wordIn(asked) === 'dtf' ? { status, body: {} } : resultsAnswer([profile(handle())])));
+    const own = await begun(workspaceId, { words: [] });
+    answerAsPrismCrawl(outside, ({ start }) => (start === 0 ? resultsAnswer([profile(handle())], true) : { status, body: {} }));
     await expect(run(own)).rejects.toThrow(`PrismCrawl answered ${status}`);
-    await expectNothingKept(own, outcome, 0);
+    await expectNothingKept(own, outcome, 1);
   });
 
   it.each([

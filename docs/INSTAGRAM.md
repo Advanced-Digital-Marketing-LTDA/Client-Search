@@ -12,7 +12,7 @@ It runs on the workspace's `prismcrawl` and `anthropic` keys ([ENVIRONMENT.md](E
 - **Search.** `findCompanies()` searches `site:instagram.com <word> <place>` as Google shows it in the country picked, for every word at the same time. It reads up to 3 pages of 10 results for each, all that Google shows to someone not signed in, and stops earlier when Google has no more.
 - **Accounts.** A profile's link names the account, and so does a post's link that starts with a username (`instagram.com/<username>/p/<code>`). Other links name none and are left out, counted in the logs. Each account is kept once, told by its profile when that was found, with the first phone number with an area code and the first email address its results show.
 - **Check.** `checkCompanies()` has Claude read the title and text of each account that is not on the workspace's list yet, 20 in a call, without contact details and names of people, told whether it names the place, since a town such as Austin is taken out as a name. It keeps the ones of that kind that do not say they are somewhere else, with the town each says it is in. A company whose town cannot be used, such as a mark for something taken out, is left out and counted in the logs. Accounts it turns down are not kept, so a later run checks them again.
-- **Keep.** The pages read are counted on the usage page once Google is read. The companies, the charge and the end of the run are stored in one transaction. What an account showed in an earlier search stays where a later one shows no name, contact or town.
+- **Keep.** The pages read are counted on the usage page once Google is read, also when a page fails. The companies, the charge and the end of the run are stored in one transaction. What an account showed in an earlier search stays where a later one shows no name, contact or town.
 
 ## Credits
 
@@ -20,6 +20,6 @@ Each page of results takes 1 credit on the app's keys, so a word takes up to 3. 
 
 ## Failures
 
-A page that cannot be read fails the whole run, logged at `warn` with how many calls had begun. So does a page none of whose results can be read, or on which no link is on Instagram: Google can give a redirect of its own in place of each link, and those name no account. A run ends as `done`, `key-refused` when PrismCrawl or Claude turned down a key, its account or the model, or a key is gone or cannot be read, `failed`, or `lost` when the server stopped.
+A page that cannot be read fails the whole run, logged at `warn` with how many pages were read. So does a page none of whose results can be read, or on which no link is on Instagram: Google can give a redirect of its own in place of each link, and those name no account. A run ends as `done`, `key-refused` when PrismCrawl or Claude turned down a key, its account or the model, or a key is gone or cannot be read, `failed`, or `lost` when the server stopped.
 
 Each call tells PrismCrawl to store neither the query nor the results (`zero_trace`).

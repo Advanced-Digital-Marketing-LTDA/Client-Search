@@ -117,25 +117,25 @@ async function answeredIn({ workspaceId, elsewhere, used, now }: { workspaceId: 
   await db.update(workspaces).set({ stealthSince: used, claudeModels: PICKED, searchLanguage: 'es' }).where(eq(workspaces.id, workspaceId));
 }
 
-/** Gives both workspaces a map search a check of websites and a business it found, and returns what the first one's copy says of its own. */
+/** Gives both workspaces map searches, businesses and a check of websites, the first one businesses of each source, and returns what the first one's copy says of its own. */
 async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; elsewhere: string; now: Date }) {
   const run = { area: 'Austin, TX, USA', calls: 1, taken: 40, added: 1, outcome: 'done', ranAt: now } as const;
   const about = { name: 'Joe’s', category: 'Plumber', address: '1 A St', phone: '+1 512', city: 'Austin', email: 'joe@a.example', website: 'https://facebook.com/joe', rating: 4.5, reviews: 9, closed: false, fetchedAt: now } as const;
   const search = await newMapSearch(db, workspaceId, { ...run, source: 'instagram', words: ['pipes'], country: 'us', createdAt: now });
+  const onMap = await newMapSearch(db, workspaceId, { ...run, createdAt: new Date(now.getTime() + 1_000) });
   const lead = { ...about, source: 'instagram', websiteKind: 'page' } as const;
   const { sourceId } = await newLead(db, workspaceId, lead, { searchId: search.id, status: 'contacted', createdAt: now });
   const { id: theirs } = await newMapSearch(db, elsewhere);
   await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
   // What another workspace searched for stays out of the copy, even beside a business of this one.
   const foundAt = new Date(now.getTime() + 1_000);
-  const stray = await newLead(db, workspaceId, lead, { searchId: theirs, createdAt: foundAt });
+  const stray = await newLead(db, workspaceId, { ...lead, source: 'google' }, { searchId: theirs, createdAt: foundAt });
   const check = { taken: 1, outcome: 'failed', createdAt: now } as const;
   for (const [owner, left] of [[workspaceId, 'https://a.example/'], [elsewhere, 'https://b.example/']] as const) await db.insert(websiteChecks).values({ ...check, workspaceId: owner, total: 2, remaining: [left], progressedAt: now });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
-  const copied = { ...about, source: 'instagram' };
   return {
-    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now }],
-    businesses: [{ ...copied, sourceId, status: 'contacted', ...asked, foundAt: now }, { ...copied, sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt }],
+    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt }],
+    businesses: [{ ...about, source: 'instagram', sourceId, status: 'contacted', ...asked, foundAt: now }, { ...about, source: 'google', sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt }],
     websiteChecks: [{ ...check, websites: 2, left: ['https://a.example/'] }]
   };
 }
