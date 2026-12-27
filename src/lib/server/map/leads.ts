@@ -51,7 +51,7 @@ export async function listed(db: Queryable, { workspaceId, source, status, searc
   const wanted = and(eq(workspaceBusinesses.workspaceId, workspaceId), source && eq(businesses.source, source), eq(businesses.closed, false), eq(workspaceBusinesses.status, status), search === '' ? undefined : eq(workspaceBusinesses.searchId, search), ...where);
   const { id, state, score, reasons, checkedAt } = websites;
   const rows = await db
-    .select({ business: businesses, check: { id, state, score, reasons, checkedAt }, kind: mapSearches.kind, place: mapSearches.place })
+    .select({ business: businesses, listedAt: workspaceBusinesses.listedAt, check: { id, state, score, reasons, checkedAt }, kind: mapSearches.kind, place: mapSearches.place })
     .from(workspaceBusinesses)
     .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
     .leftJoin(websites, eq(websites.homepage, businesses.homepage))
@@ -61,7 +61,7 @@ export async function listed(db: Queryable, { workspaceId, source, status, searc
     .limit(LEADS_SHOWN)
     .offset((page - 1) * LEADS_SHOWN);
   const { total } = single(await db.select({ total: count() }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).leftJoin(websites, eq(websites.homepage, businesses.homepage)).where(wanted));
-  return { rows: rows.map(({ business, check, kind, place }) => ({ business, check, status, search: kind !== null && place !== null ? searchName({ kind, place }) : null })), total, more: page * LEADS_SHOWN < total };
+  return { rows: rows.map(({ business, listedAt, check, kind, place }) => ({ business, listedAt, check, status, search: kind !== null && place !== null ? searchName({ kind, place }) : null })), total, more: page * LEADS_SHOWN < total };
 }
 
 /** A page of the open businesses on Google Maps a workspace has, those with the most reviews first, and how many there are in all. */
@@ -70,7 +70,7 @@ export async function leadsOf(db: Queryable, logger: Logger, workspaceId: string
   const where = [wanted === 'without' ? inArray(businesses.websiteKind, ['none', 'page']) : eq(businesses.websiteKind, wanted), withPhone === '' ? undefined : isNotNull(businesses.phone), gte(businesses.reviews, fewest)];
   const { rows, ...counted } = await listed(db, { workspaceId, source: 'google', status, search }, { where, orderBy: [desc(businesses.reviews)], page });
   logger.debug({ workspaceId, query, shown: rows.length, total: counted.total }, 'Businesses listed');
-  const leads = rows.map(({ business: { id, name, category, address, phone, website, websiteKind, rating, reviews, sourceId }, ...lead }) => ({ id, name, category, address, phone, website, websiteKind, rating, reviews, ...lead, mapUrl: mapUrlOf(name, sourceId) }));
+  const leads = rows.map(({ business: { id, name, category, address, phone, website, websiteKind, rating, reviews, sourceId }, listedAt: _, ...lead }) => ({ id, name, category, address, phone, website, websiteKind, rating, reviews, ...lead, mapUrl: mapUrlOf(name, sourceId) }));
   return { leads, ...counted };
 }
 

@@ -2,7 +2,7 @@
   import { page } from '$app/state';
 
   /** The lists map search has, each for a kind of lead. */
-  const FEEDS = { '/app/map': 'No website', '/app/map/websites': 'Bad website' };
+  const FEEDS = { '/app/map': 'No website', '/app/map/websites': 'Bad website', '/app/map/new': 'New listings' };
 </script>
 
 <nav aria-label="Map search lists">

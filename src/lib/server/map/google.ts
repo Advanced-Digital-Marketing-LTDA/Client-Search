@@ -4,7 +4,7 @@ import { addressOf } from '../../address.js';
 import type { businesses } from '../db/schema.js';
 import { PROVIDERS } from '../providers/registry.js';
 import { envelope, parseItems, postJson, webUrl, type ProviderRequest } from '../search/adapter.js';
-import { callProvider } from '../search/http.js';
+import { callProvider, CallRefused } from '../search/http.js';
 import { SearchStopped } from '../search/run.js';
 import { boxShape, type Box } from './boxes.js';
 import { websiteKindOf } from './websites.js';
@@ -32,6 +32,8 @@ export type Business = Omit<typeof businesses.$inferInsert, 'id' | 'source' | 'c
 export interface MapQuery {
   kind: string;
   box: Box;
+  /** Whether to list those that are still to open as well. */
+  soon?: boolean;
 }
 
 /** A page of results, with the token the next one is asked by, or null after the last. */
@@ -43,7 +45,8 @@ export interface Page<T> {
 /** What each call asks for. The credits a call takes hang on its fields, so change both together. */
 const ID_FIELDS = 'places.id,nextPageToken';
 const PLACE_FIELDS = 'formattedAddress,types,viewport';
-const BUSINESS_FIELDS = 'places.id,places.displayName,places.primaryTypeDisplayName,places.formattedAddress,places.internationalPhoneNumber,places.websiteUri,places.rating,places.userRatingCount,places.businessStatus,nextPageToken';
+const DETAIL_FIELDS = ['id', 'displayName', 'primaryTypeDisplayName', 'formattedAddress', 'internationalPhoneNumber', 'websiteUri', 'rating', 'userRatingCount', 'businessStatus'];
+const BUSINESS_FIELDS = [...DETAIL_FIELDS.map(field => `places.${field}`), 'nextPageToken'].join(',');
 
 /** The types of a place on the map that holds others, rather than of a business. */
 const AREA_TYPES: ReadonlySet<string> = new Set(['political', 'postal_code', 'colloquial_area']);
@@ -79,7 +82,8 @@ const business = placeId
     websiteKind: websiteKindOf(website),
     rating,
     reviews,
-    closed: businessStatus === 'CLOSED_TEMPORARILY' || businessStatus === 'CLOSED_PERMANENTLY'
+    closed: businessStatus === 'CLOSED_TEMPORARILY' || businessStatus === 'CLOSED_PERMANENTLY',
+    opening: businessStatus === 'FUTURE_OPENING'
   }));
 
 const authOf = ({ apiKey }: GoogleMaps, fields: string) => ({ 'x-goog-api-key': apiKey, 'x-goog-fieldmask': fields });
@@ -97,9 +101,9 @@ async function ask<T>({ logger, signal }: GoogleMaps, request: ProviderRequest, 
 const searchText = (maps: GoogleMaps, fields: string, body: Record<string, unknown>) => ask(maps, postJson(new URL('/v1/places:searchText', maps.endpoint).href, authOf(maps, fields), body), answer);
 
 /** Lists one page of the businesses of a kind in a box, as `item` reads each. What does not fit is left out and logged. */
-async function pageOf<T>(maps: GoogleMaps, { kind, box }: MapQuery, pageToken: string | null, { fields, item }: { fields: string; item: z.ZodType<T> }): Promise<Page<T>> {
+async function pageOf<T>(maps: GoogleMaps, { kind, box, soon = false }: MapQuery, pageToken: string | null, { fields, item }: { fields: string; item: z.ZodType<T> }): Promise<Page<T>> {
   const rectangle = { low: { latitude: box.south, longitude: box.west }, high: { latitude: box.north, longitude: box.east } };
-  const { places, nextPageToken: next = null } = await searchText(maps, fields, { textQuery: kind, pageSize: PAGE_SIZE, includePureServiceAreaBusinesses: true, locationRestriction: { rectangle }, ...(pageToken !== null && { pageToken }) });
+  const { places, nextPageToken: next = null } = await searchText(maps, fields, { textQuery: kind, pageSize: PAGE_SIZE, includePureServiceAreaBusinesses: true, locationRestriction: { rectangle }, ...(soon && { includeFutureOpeningBusinesses: true }), ...(pageToken !== null && { pageToken }) });
   const { items, skipped } = parseItems(places, item);
   if (skipped > 0) maps.logger.warn({ skipped, of: places.length }, 'Businesses that do not fit Google Maps’ documented shape were left out');
   return { items, next };
@@ -110,6 +114,26 @@ export const idPage = (maps: GoogleMaps, query: MapQuery, pageToken: string | nu
 
 /** One page of the businesses of a kind in a box, which takes `PAGE_CREDITS`. */
 export const businessPage = (maps: GoogleMaps, query: MapQuery, pageToken: string | null): Promise<Page<Business>> => pageOf(maps, query, pageToken, { fields: BUSINESS_FIELDS, item: business });
+
+/** Asks for some of what Google Maps knows of a place, by its id there. */
+const placeOf = <T>(maps: GoogleMaps, id: string, fields: string, shape: z.ZodType<T>) => ask(maps, { url: new URL(addressOf(['v1', 'places', id]), maps.endpoint), method: 'GET', headers: authOf(maps, fields), body: null }, shape);
+
+/** Whether Google Maps said that it has no such place. */
+const isOffMap = (err: unknown): boolean => err instanceof SearchStopped && err.cause instanceof CallRefused && err.cause.status === 404;
+
+/** One business by its id, which takes `LISTING_CREDITS`. Or, after logging, `gone` when it is off the map again and `unreadable` when what Google told in a paid call does not fit. */
+export async function businessOf(maps: GoogleMaps, id: string): Promise<Business | 'gone' | 'unreadable'> {
+  try {
+    const { items: [found = null] } = parseItems([await placeOf(maps, id, DETAIL_FIELDS.join(','), z.unknown())], business);
+    if (found !== null) return found;
+    maps.logger.warn({ id }, 'A business that does not fit Google Maps’ documented shape was left out');
+    return 'unreadable';
+  } catch (err) {
+    if (!isOffMap(err)) throw err;
+    maps.logger.warn({ id, err }, 'A business is off Google Maps again');
+    return 'gone';
+  }
+}
 
 /** Where a place such as a city is on the map and what Google calls it. `unknown`, after logging, when it knows no such place, and `business` when it takes the words for one, which it told in a paid call as well. */
 export async function locate(maps: GoogleMaps, place: string): Promise<{ area: string; box: Box } | 'unknown' | 'business'> {
@@ -123,8 +147,7 @@ export async function locate(maps: GoogleMaps, place: string): Promise<{ area: s
     maps.logger.info({ place }, 'Google Maps does not know the place');
     return 'unknown';
   }
-  const request: ProviderRequest = { url: new URL(addressOf(['v1', 'places', first.id]), maps.endpoint), method: 'GET', headers: authOf(maps, PLACE_FIELDS), body: null };
-  const { formattedAddress, types, viewport: box } = await ask(maps, request, area);
+  const { formattedAddress, types, viewport: box } = await placeOf(maps, first.id, PLACE_FIELDS, area);
   if (!types.some(type => AREA_TYPES.has(type))) {
     maps.logger.info({ place, types }, 'Google Maps takes the place for a business');
     return 'business';

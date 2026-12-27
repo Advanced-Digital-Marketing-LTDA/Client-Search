@@ -9,7 +9,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, mapSightings, mapWatches, memberships, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -142,17 +142,19 @@ async function communitiesIn(db: Queryable, { workspaceIds }: { workspaceIds: st
   return { communityRows, postRows };
 }
 
-/** The map searches of these workspaces, and the businesses on their lists with where each stands and which search brought it. */
+/** The map searches of these workspaces with how each is watched and the ids of the businesses that saw, and the businesses on their lists with where each stands and which search brought it. */
 async function mapsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
   const { source, kind, place, words, country } = mapSearches;
+  const idsSeen = sql<string[]>`array(select ${mapSightings.sourceId} from ${mapSightings} where ${mapSightings.searchId} = ${mapSearches.id} order by ${mapSightings.sourceId})`;
   const mapSearchRows = await db
-    .select({ workspaceId: mapSearches.workspaceId, source, kind, place, words, country, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt })
+    .select({ workspaceId: mapSearches.workspaceId, source, kind, place, words, country, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt, watchedSince: mapWatches.createdAt, mostNewADay: mapWatches.most, idsSeen })
     .from(mapSearches)
+    .leftJoin(mapWatches, eq(mapWatches.searchId, mapSearches.id))
     .where(inArray(mapSearches.workspaceId, workspaceIds))
     .orderBy(asc(mapSearches.createdAt));
-  const { sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, fetchedAt } = businesses;
+  const { sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, opening, fetchedAt } = businesses;
   const leadRows = await db
-    .select({ workspaceId: workspaceBusinesses.workspaceId, source: businesses.source, sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, fetchedAt, status: workspaceBusinesses.status, kind, place, foundAt: workspaceBusinesses.createdAt })
+    .select({ workspaceId: workspaceBusinesses.workspaceId, source: businesses.source, sourceId, name, category, address, city, phone, email, website, rating, reviews, closed, opening, fetchedAt, status: workspaceBusinesses.status, kind, place, foundAt: workspaceBusinesses.createdAt, listedAt: workspaceBusinesses.listedAt })
     .from(workspaceBusinesses)
     .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
     .leftJoin(mapSearches, and(eq(mapSearches.id, workspaceBusinesses.searchId), eq(mapSearches.workspaceId, workspaceBusinesses.workspaceId)))

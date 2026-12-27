@@ -17,7 +17,7 @@
   <p>ClientSearch asks search services for public posts, jobs and gigs where someone wants to hire, and shows you each one with a link. It never visits, logs in to or posts on the sites those are on. You open the link and reply from your own account on that site.</p>
   <p>Finds come from what the search services return. We do not check what the linked pages say, and a find is not a promise of work.</p>
 
-  <p>Map search lists businesses from Google Maps for you to offer your services to. It shows what Google Maps says about each, and we do not check it.</p>
+  <p>Map search lists businesses from Google Maps for you to offer your services to. It shows what Google Maps says about each, and we do not check it. When you watch a map search, ClientSearch looks through its place once a day and takes credits for each business it reads that was not listed there before, up to the most you set, until you stop watching it.</p>
   <p>When you check websites, ClientSearch opens the homepage of each business and an AI scores its design by two pictures of it. The score is the AI’s opinion, and it can be wrong. Add only websites of businesses you may offer your services to.</p>
   <p>Instagram search lists companies from the public Instagram accounts Google shows. An AI picks them by what Google shows of each, and it can be wrong.</p>
 

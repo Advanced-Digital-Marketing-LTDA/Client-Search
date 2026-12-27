@@ -1,6 +1,6 @@
 # Map search
 
-`/app/map` lists businesses on Google Maps that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). `/app/map/websites` lists the businesses whose own website looks bad or is gone. The code is in `src/lib/server/map`, and only the owner of a workspace sees these pages.
+`/app/map` lists businesses on Google Maps that have no website of their own, for a user to reach out to. `/app/map/searches` makes the searches that fill it, each for a kind of business in a place, such as plumbers in Austin, TX. Businesses come from the Places API (New) of Google Maps, read by the worker on the workspace's `googlemaps` key ([ENVIRONMENT.md](ENVIRONMENT.md#deployment-mode-and-provider-keys)). `/app/map/websites` lists the businesses whose own website looks bad or is gone, and `/app/map/new` those that are new on the map. The code is in `src/lib/server/map`, and only the owner of a workspace sees these pages.
 
 ## A run
 
@@ -68,5 +68,21 @@ The pages are written by strangers, so the browser runs in a container of its ow
 - `camera.sock` is where the worker asks for photos (`browser/studio.ts`, `browser/camera.ts`).
 
 The browser says what it is and gets past no bot check. It opens one homepage at a time, in a profile that is thrown away after.
+
+## New listings
+
+A user watches a map search, and picks how many businesses a day it may get at most. Its place is then gone through once a day, a *look*.
+
+1. `watchSearch()` saves the watch (`map_watches`) and begins its first look: it holds the credits the look may take, records it (`look_id`) and queues a `map-look` job, in one transaction. `map-look-dispatch` begins the later ones, every 5 minutes for those that are due.
+2. The job (`look-around.ts`) goes through the place as a run does, asking for ids alone, businesses that are still to open included. The box of the place is kept, so it is found once.
+3. The first look only notes which businesses are there (`map_sightings`). A look that broke off before it saw the whole place leaves that to the next one.
+4. A later look reads each business it never saw, one by one, and notes it. One that was read in the last 30 days, for any workspace, is taken as it is. One that Google Maps fails to tell of is passed over and left to the next look, and the look ends as `failed`; at the third one it stops. One whose answer does not fit what Google Maps documents counts as failed too, but is not asked for again.
+5. Each is stored and charged in one transaction. A business goes on the workspace's list unless it closed. It counts as a new listing (`workspace_businesses.listed_at`) when it has at most 10 reviews (`NEW_REVIEWS`): one with more was there before, and Google Maps only did not list it.
+
+Google Maps does not say when a business was added, so a new listing is dated by the look that first saw it. In a spot too small to cut that holds more businesses than Google Maps lists, no new ones are looked for, since Google picks which it lists. Those it does list are noted.
+
+A look ends as a run does (`map_watches.outcome`), `more` when it got as many as its user set, or as `no-credits` when the workspace had too few to begin it. After `too-large` and `no-place` there is no next look. `lost-map-looks` ends the lost ones. Stopping a watch, or deleting its search, ends its look too, and deletes what the watch saw but not what it found.
+
+Finding the place takes 5 credits, once, and each business that is read 20, also one that turns out not to be new, on the app's key. A look keeps to the number that was set when it began, which its credits are held for. The daily look itself takes none.
 
 Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)).

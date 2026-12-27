@@ -4,11 +4,11 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { MOST_BUSINESSES, type MapOutcome, type SearchSource } from '../../map.js';
-import { holdCredits, INSTAGRAM_HOLD, lockCredits, MAP_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
+import { holdCredits, INSTAGRAM_HOLD, lockCredits, LOOK_HOLD, MAP_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
 import type { Books } from '../billing/desk.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
-import { creditEntries, jobs, mapSearches } from '../db/schema.js';
+import { creditEntries, jobs, mapSearches, mapWatches } from '../db/schema.js';
 import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
@@ -28,6 +28,8 @@ export const PAGE_CREDITS = 35;
 export const INSTAGRAM_JOB = 'instagram-search';
 /** The reason of the charge for a run of a search of Instagram. */
 export const INSTAGRAM_REASON = 'instagram search';
+/** The hold and the charge of a look for new listings. */
+export const LOOK_CHARGE = { hold: LOOK_HOLD, reason: 'new listings' } as const;
 /** The credits each page of up to `RESULTS_PAGE_SIZE` results takes on Instagram. */
 export const RESULTS_CREDITS = 1;
 /** How long after a run last got on it was lost with its server. It is past the longest a job may take. */
@@ -197,30 +199,70 @@ export async function settle(tx: Queryable, { workspaceId, holdId, taken }: Pick
 export const isLost = ({ kinds, field, id, progressedAt }: { kinds: readonly string[]; field: string; id: AnyPgColumn; progressedAt: AnyPgColumn }, now: Date) =>
   and(lte(progressedAt, new Date(now.getTime() - LOST_MS)), sql`not exists (select 1 from ${jobs} where ${inArray(jobs.kind, [...kinds])} and ${jobs.status} in ('queued', 'running') and ${jobs.payload}->>${field} = ${id}::text)`);
 
-/** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
-export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+/** How a run or a look is ended. */
+interface Ending<Row> {
+  /** What the log calls it and tells of it. */
+  name: string;
+  about: object;
+  /** What else the log tells of a row that was ended. */
+  detailsOf: (row: Row) => object;
+  /** Its row, or none when it is over. */
+  read: (tx: Queryable) => PromiseLike<Row[]>;
+  lock: (tx: Queryable) => PromiseLike<Row[]>;
+  chargeOf: (row: Row) => Pick<RunKind, 'hold' | 'reason'>;
+  close: (tx: Queryable, row: Row) => PromiseLike<unknown>;
+}
+
+/** Ends a run or a look, unless it is over already, and charges what it took. Returns whether it did. */
+export function end<Row extends Pick<MapSearch, 'workspaceId' | 'holdId' | 'calls' | 'taken' | 'added'>>({ db, logger, now }: Books, { name, about, detailsOf, read, lock, chargeOf, close }: Ending<Row>): Promise<boolean> {
   return db.transaction(async tx => {
-    const isRun = and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId));
-    const [found] = await tx.select({ workspaceId: mapSearches.workspaceId }).from(mapSearches).where(isRun);
+    const [found] = await read(tx);
     if (found) await lockCredits(tx, found.workspaceId);
     // Read again once its turn has come, since it may have ended or taken more meanwhile.
-    const [search] = await tx.select().from(mapSearches).where(isRun).for('update');
-    if (!search) {
-      logger.info({ searchId, runId, outcome }, 'Business search run not ended: it is over already');
+    const [row] = await lock(tx);
+    if (!row) {
+      logger.info(about, `${name} not ended: it is over already`);
       return false;
     }
-    await settle(tx, search, RUN_KINDS[search.source], now);
-    await tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: now }).where(eq(mapSearches.id, searchId));
-    const { workspaceId, source, calls, taken, added } = search;
-    logger.info({ workspaceId, searchId, source, outcome, calls, taken, added }, 'Business search run ended');
+    await settle(tx, row, chargeOf(row), now);
+    await close(tx, row);
+    const { workspaceId, calls, taken, added } = row;
+    logger.info({ ...about, ...detailsOf(row), workspaceId, calls, taken, added }, `${name} ended`);
     return true;
   });
 }
 
+/** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
+export function endRun(books: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
+  const rows = (tx: Queryable) => tx.select().from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId)));
+  return end(books, {
+    name: 'Business search run',
+    about: { searchId, runId, outcome },
+    detailsOf: ({ source }) => ({ source }),
+    read: rows,
+    lock: tx => rows(tx).for('update'),
+    chargeOf: ({ source }) => RUN_KINDS[source],
+    close: tx => tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: books.now }).where(eq(mapSearches.id, searchId))
+  });
+}
+
+/** Stops watching the place of a search, and charges what a look that goes on took. The caller has locked the workspace's credits. Returns whether it was watched. */
+export async function dropWatch(tx: Queryable, { logger, clock }: Pick<MapContext, 'logger' | 'clock'>, { workspaceId, searchId }: Omit<OwnSearch, 'source'>): Promise<boolean> {
+  const [watch] = await tx.delete(mapWatches).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.workspaceId, workspaceId))).returning();
+  if (!watch) return false;
+  await settle(tx, watch, LOOK_CHARGE, clock());
+  const { lookId, calls, taken, added } = watch;
+  logger.info({ workspaceId, searchId, lookId, calls, taken, added }, 'Map search no longer watched');
+  return true;
+}
+
 /** Deletes a map search. Its businesses stay. One that runs stops, and what it took is charged. Returns whether the workspace had it. */
-export async function deleteMapSearch({ db, logger, clock }: MapContext, own: OwnSearch): Promise<boolean> {
+export async function deleteMapSearch(context: MapContext, own: OwnSearch): Promise<boolean> {
+  const { db, logger, clock } = context;
   return db.transaction(async tx => {
     await lockCredits(tx, own.workspaceId);
+    const [saved] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own));
+    if (saved) await dropWatch(tx, context, own);
     const [search] = await tx.delete(mapSearches).where(isOwn(own)).returning();
     if (search) await settle(tx, search, RUN_KINDS[search.source], clock());
     logger.info({ ...own, deleted: search !== undefined }, 'Business search deletion asked for');

@@ -20,8 +20,11 @@ export const websiteQuery = z.object({
 });
 export type WebsiteQuery = z.infer<typeof websiteQuery>;
 
+/** Which websites are bad, given the lowest score that is. */
+export const isBad = (score: number): SQL | undefined => or(gte(websites.score, score), inArray(websites.state, GONE));
+
 const FOUND: Record<WebsiteQuery['found'], (score: number) => SQL | undefined> = {
-  bad: score => or(gte(websites.score, score), inArray(websites.state, GONE)),
+  bad: isBad,
   gone: () => inArray(websites.state, GONE),
   unsure: () => inArray(websites.state, UNSURE),
   all: () => isNotNull(websites.id)
@@ -33,7 +36,7 @@ export async function websiteLeadsOf(db: Queryable, logger: Logger, workspaceId:
   const where = [FOUND[found](score), withPhone === '' ? undefined : isNotNull(businesses.phone)];
   const { rows, ...counted } = await listed(db, { workspaceId, status, search }, { where, orderBy: [sql`${websites.score} desc nulls first`, desc(businesses.reviews)], page });
   logger.debug({ workspaceId, query, shown: rows.length, total: counted.total }, 'Checked websites listed');
-  const leads = rows.map(({ business: { id, source, sourceId, name, category, address, phone, website, rating, reviews }, ...lead }) => ({ id, name, category, address, phone, website, rating, reviews, ...lead, mapUrl: source === 'google' ? mapUrlOf(name, sourceId) : null }));
+  const leads = rows.map(({ business: { id, source, sourceId, name, category, address, phone, website, rating, reviews }, listedAt: _, ...lead }) => ({ id, name, category, address, phone, website, rating, reviews, ...lead, mapUrl: source === 'google' ? mapUrlOf(name, sourceId) : null }));
   return { leads, ...counted };
 }
 

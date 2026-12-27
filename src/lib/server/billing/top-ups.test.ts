@@ -13,7 +13,7 @@ import { captureLogs } from '../testing/log-capture.js';
 import type { TestCard, TestStripe } from '../testing/stripe.js';
 import { accountOf } from './accounts.js';
 import { settleCheckout } from './checkouts.js';
-import { CHECK_HOLD, creditBalance, INSTAGRAM_HOLD, lockCredits, MAP_HOLD, REPLY_HOLD } from './credits.js';
+import { CHECK_HOLD, creditBalance, INSTAGRAM_HOLD, lockCredits, LOOK_HOLD, MAP_HOLD, REPLY_HOLD } from './credits.js';
 import { END_BILLING_JOB, queueEndOfBilling } from './end.js';
 import { STRIPE_EVENT_JOB } from './events.js';
 import { PACK_IDS, PRODUCTS } from './products.js';
@@ -214,7 +214,7 @@ describe('the worker’s top-ups', () => {
     expect(await buyer.balance()).toBe(1_599);
   });
 
-  it.each([MAP_HOLD, INSTAGRAM_HOLD, CHECK_HOLD])('buy none while credits are only held (%s), and one once they are taken', async reason => {
+  it.each([MAP_HOLD, INSTAGRAM_HOLD, CHECK_HOLD, LOOK_HOLD])('buy none while credits are only held (%s), and one once they are taken', async reason => {
     const buyer = await toppedUp({ below: 100 });
     await buyer.grant(1_000);
     const [hold] = await db.insert(creditEntries).values({ workspaceId: buyer.id, amount: -950, reason }).returning();

@@ -3,10 +3,11 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import { appConnection } from '../testing/database.js';
+import { newMapSearch } from '../testing/businesses.js';
 import { newFind as insertFind, newWorkspace as insertWorkspace, randomHash as hash } from '../testing/finds.js';
 import { uniqueKind } from '../testing/jobs.js';
 import { single } from './rows.js';
-import { accessLogs, actions, communities, communityPosts, expiredFinds, finds, jobs, lifetimePlaces, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
+import { accessLogs, actions, communities, communityPosts, expiredFinds, finds, jobs, lifetimePlaces, mapWatches, securityIncidents, users, workspaceFinds, workspaces } from './schema.js';
 
 const { db, pool } = appConnection();
 afterAll(() => pool.end());
@@ -181,6 +182,26 @@ describe('job queue', () => {
     for (const bad of refused) expect(await pgCode(db.insert(jobs).values({ ...job(), ...bad })), JSON.stringify(bad)).toBe('23514');
     for (const good of [{ status: 'running' as const, lockedBy: 'w', lockedUntil: later }, { status: 'queued' as const }, { status: 'done' as const, ...finished }]) {
       expect(await pgCode(db.insert(jobs).values({ ...job(), ...good })), JSON.stringify(good)).toBe('no error');
+    }
+  });
+});
+
+describe('watched map searches', () => {
+  it('keeps a look whole, an outcome with its time, and counts that can be', async () => {
+    const { id: workspaceId } = await newWorkspace();
+    const watch = async (fields: Partial<typeof mapWatches.$inferInsert>) => db.insert(mapWatches).values({ searchId: (await newMapSearch(db, workspaceId)).id, workspaceId, most: 5, ...fields });
+    // Far ahead, so that no sweep of another test takes it for a lost look.
+    const progressedAt = new Date('9999-01-01T00:00:00.000Z');
+    const refused = {
+      map_watches_looking: [{ lookId: randomUUID() }, { progressedAt }, { holdId: randomUUID() }],
+      map_watches_looked: [{ outcome: 'done' as const }, { lookedAt: new Date() }],
+      map_watches_counts: [{ most: 0 }, { calls: -1 }, { taken: -1 }, { added: -1 }]
+    };
+    for (const [constraint, rows] of Object.entries(refused)) {
+      for (const bad of rows) await expect(watch(bad), JSON.stringify(bad)).rejects.toMatchObject({ cause: { code: '23514', constraint } });
+    }
+    for (const good of [{}, { lookId: randomUUID(), progressedAt }, { lookId: randomUUID(), progressedAt, holdId: randomUUID() }, { outcome: 'done' as const, lookedAt: new Date() }]) {
+      expect(await pgCode(watch(good)), JSON.stringify(good)).toBe('no error');
     }
   });
 });
