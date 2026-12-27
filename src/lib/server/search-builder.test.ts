@@ -77,6 +77,7 @@ describe('searchIn', () => {
     expect(errorsOf({ subreddits: many(10) })).toBeUndefined();
     refusal({ subreddits: many(11) }, { subreddits: 'Use at most 10 subreddits, one on each line.' });
     refusal({ subreddits: 'r/pools\nlocal seo' }, { subreddits: '“local seo” is not a subreddit. Write its name, such as r/localseo.' });
+    refusal({ subreddits: '1!' }, { subreddits: '“1!” is not a subreddit. Write its name, such as r/localseo.' });
     refusal({ subreddits: 'r/pools', sites: ['x'] }, { subreddits: 'Pick Reddit to look in subreddits, or clear them.' });
   });
 

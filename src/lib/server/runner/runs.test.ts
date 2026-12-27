@@ -554,7 +554,7 @@ describe('dispatchRuns', () => {
     const workspaceId = await newWorkspace();
     await grant(workspaceId, 100);
     const phrase = newPhrase();
-    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase], subreddits: ['seo', 'localseo'] }), saved);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase], subreddits: ['seo', 'localseo'], routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }] }), saved);
     const [query] = await queriesOf(searchId);
     expect(query!.subreddits).toEqual(['localseo', 'seo']);
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved);

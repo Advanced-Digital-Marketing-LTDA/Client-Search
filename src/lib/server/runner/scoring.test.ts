@@ -7,7 +7,7 @@ import { STANDARD_MODELS } from '../ai/models.js';
 import { EXAMPLES_LIMIT, type RatedExample, type Score } from '../ai/score.js';
 import { saveBusiness } from '../business.js';
 import { joinCommunities } from '../communities.js';
-import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
+import { communities, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds, workspaces } from '../db/schema.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../testing/claude-stand-in.js';
 import { impatient, TOO_SLOW_MS } from '../testing/impatient.js';
 import { appConnection } from '../testing/database.js';
@@ -121,6 +121,26 @@ describe('scoreFound', () => {
     expect(scored.declined).toBe(1);
     expect(scored.finds.map(find => find.url)).toEqual([good.url]);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Find left out: Claude could not score it', workspaceId: recipient.workspaceId, searchId: recipient.searchId, site: 'reddit', urlHash: findLink(bad.url).urlHash, err: expect.anything() }));
+  });
+
+  it('asks about a refused post once for each workspace, and goes on when one was deleted meanwhile', async () => {
+    const [stays, gone] = [await newRecipient(), await newRecipient()];
+    const [bad, good] = [newPost({ title: 'bad' }), newPost()];
+    claude.respond(MESSAGES_PATH, request => (claudeRequest(request).input.title === 'bad' ? claudeAnswer('', { stop_reason: 'refusal' }) : claudeAnswer(PLAIN_SCORE)));
+    const store = async () => {
+      await db.delete(workspaces).where(eq(workspaces.id, gone.workspaceId));
+      return { stored: 1, given: 1, expired: 0 };
+    };
+    const context = { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, store };
+    expect(await scoreFound(db, context, [bad, good], [stays, gone])).toMatchObject({ declined: 2 });
+    const [before, joining] = [claude.received().length, await newRecipient()];
+    expect(await run([bad], [stays]).done).toMatchObject({ declined: 0, repeated: 1 });
+    expect(await run([bad], [stays, joining]).done).toMatchObject({ declined: 1, repeated: 0 });
+    expect([callsOn(stays, before), callsOn(joining, before)]).toEqual([0, 1]);
+    // Every workspace it was refused for is gone.
+    const alone = await newRecipient();
+    await db.delete(workspaces).where(eq(workspaces.id, alone.workspaceId));
+    expect(await run([bad], [alone]).done).toMatchObject({ declined: 1 });
   });
 
   it.each([
