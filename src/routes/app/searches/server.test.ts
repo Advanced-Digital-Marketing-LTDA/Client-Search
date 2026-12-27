@@ -79,7 +79,7 @@ async function ask(handler: unknown, user: User | undefined, { id, form, logs }:
   return outcomeOf(() => (handler as Handler)(event as never));
 }
 const builderIn = (outcome: Outcome) => (outcome as { data: { builder: Builder } }).data.builder;
-const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string; slowed: string | null }[] } }).data.searches);
+const listOf = async (user: User) => (((await ask(loadList, user)) as { data: { searches: { id: string; slowed: string | null; estimate: { credits: number } }[] } }).data.searches);
 const draftPains = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.painPoints, user, { form: pairs(values), logs });
 const draft = (user: User, values: SearchValues, logs?: ReturnType<typeof captureLogs>) => ask(newActions.draft, user, { form: pairs(values), logs });
 /** Saves a search through the page and returns its row. */
@@ -208,7 +208,7 @@ describe('building a new search', () => {
     const row = await saved(user, fields({ phrases, subreddits: 'r/LocalSEO\nsmallbusiness' }));
     expect(row.subreddits).toEqual(['localseo', 'smallbusiness']);
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values.subreddits).toBe('r/localseo\nr/smallbusiness');
-    const listed = async () => single((await listOf(user)) as unknown as { estimate: { credits: number } }[]).estimate.credits;
+    const listed = async () => single(await listOf(user)).estimate.credits;
     // An hourly phrase: a call for Reddit, one for the forums and one for each subreddit.
     expect(await listed()).toBe(720 * 4);
     expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases, sites: ['forums'], subreddits: '' })) })).toEqual(TO_LIST);

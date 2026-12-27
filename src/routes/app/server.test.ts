@@ -108,7 +108,7 @@ async function ask(handler: unknown, user: User | undefined, { id, form, logs = 
 
 interface Listed {
   email: string;
-  inbox: { workspace: string; toDo: string | null; searches: { id: string; name: string }[]; finds: { id: string; status: string; saved: boolean }[]; more: boolean; lower: number; lowBudget: number; neither: number } | null;
+  inbox: { workspace: string; toDo: string | null; searches: { id: string; name: string }[]; finds: { id: string; status: string; saved: boolean; goodBudget: boolean }[]; more: boolean; lower: number; lowBudget: number; neither: number } | null;
 }
 const listOf = async (user: User, query = '') => ((await ask(loadList, user, {}, `/app?${query}`)) as { data: Listed }).data;
 const idsOf = async (user: User, query = '') => (await listOf(user, query)).inbox!.finds.map(find => find.id);
@@ -183,7 +183,7 @@ describe('the list of finds', () => {
     // It scores too low as well, so showing what pays too little does not bring it.
     await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
     expect(new Set(await idsOf(user))).toEqual(new Set([...enough, ...kept]));
-    const good = (await listOf(user)).inbox!.finds.filter(find => (find as unknown as { goodBudget: boolean }).goodBudget).map(find => find.id);
+    const good = (await listOf(user)).inbox?.finds.filter(find => find.goodBudget).map(find => find.id);
     expect(new Set(good)).toEqual(new Set(enough.slice(0, 2)));
     expect((await listOf(user)).inbox).toMatchObject({ lower: 0, lowBudget: 2 });
     expect((await listOf(user, 'kind=gig')).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 1 });
