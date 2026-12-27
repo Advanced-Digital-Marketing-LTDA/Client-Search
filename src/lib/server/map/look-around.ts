@@ -139,6 +139,13 @@ async function take(look: Look, unseen: readonly string[]): Promise<Reach> {
   return untilFull(look, unseen.filter(id => !known.has(id)), id => read(look, id));
 }
 
+/** The boxes to go through in place of one the look came this far in, or null when it may get no more. */
+function left(box: Box, reach: Reach): Box[] | null {
+  if (reach === 'full') return null;
+  // What the look kept is seen now, so the same box holds only the rest.
+  return reach === 'late' ? [box] : [];
+}
+
 /** Goes through one box: cuts it when it may hold more than Google lists, or else reads the businesses in it that the watch never saw. Returns the boxes to go through in its place, or null when the look may get no more. */
 async function lookIn(look: Look, box: Box): Promise<Box[] | null> {
   const { context: { logger }, payload, watch, search: { kind } } = look;
@@ -161,10 +168,7 @@ async function lookIn(look: Look, box: Box): Promise<Box[] | null> {
     });
     return [];
   }
-  const reach = await take(look, unseen);
-  if (reach === 'full') return null;
-  // What it kept is seen now, so the same box holds only the rest.
-  return reach === 'late' ? [box] : [];
+  return left(box, await take(look, unseen));
 }
 
 /** The look's place on the map, as the one box to go through, or null when there is none by its name. It is looked up once. */
