@@ -34,7 +34,7 @@ const HANDLERS = [load, actions.mark, loadSearches, searchActions.suggest, searc
 const wrong = (errors: Record<string, string>, status = 400) => ({ failure: { status, data: { errors } } });
 
 const newOwner = (credits?: number) => newPageOwner(db(), credits);
-const ask = (handler: PageHandler, user: User | undefined, options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/openings', ...options });
+const ask = (handler: PageHandler, user: PageAsk['user'], options: Partial<Omit<PageAsk, 'user'>> = {}) => askPage(app.connection, handler, { user, path: '/app/openings', ...options });
 const newSearch = (workspaceId: string, fields: Parameters<typeof newMapSearch>[2] = {}) => newMapSearch(db(), workspaceId, { source: 'jobs', kind: 'web design', businessTypes: ['brewery'], words: ['freelance web designer jobs'], country: 'us', ...fields });
 const newOpening = async (workspaceId: string, title: string, fields: Partial<typeof openings.$inferInsert> = {}) =>
   single(await db().insert(openings).values({ workspaceId, key: title, title, company: 'Hops', url: 'https://jobs.example/1', hires: ['freelancer'], summary: 'A website.', seenAt: new Date(), ...fields }).returning({ id: openings.id })).id;

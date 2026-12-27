@@ -1,5 +1,4 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Logger } from 'pino';
 import { together } from '../together.js';
 import { CallRefused, CallUnanswered } from './http.js';
 import { PRISMCRAWL, type PrismCrawl } from './providers/prismcrawl.js';

@@ -15,6 +15,7 @@ import { newWorkspace } from '../testing/finds.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { answerJobs, jobAd, jobsAnswer, JOBS_PATH } from '../testing/prismcrawl.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
+import { stoppingClock } from '../testing/stopping-clock.js';
 import { runOpeningsSearch } from './runs.js';
 import { addOpeningsSearch, creditsFor } from './searches.js';
 
@@ -192,22 +193,13 @@ describe('a search for job openings', () => {
 
   it('keeps nothing and takes no credits whichever step of it fails', async () => {
     onGoogle = () => ['Bright Dental'];
-    // Each step of a run reads the time, so a clock that stops at one breaks the run there.
-    const failingAt = (step: number) => {
-      let reads = 0;
-      const clock = () => {
-        if ((reads += 1) === step) throw new Error('The clock stopped');
-        return NOW;
-      };
-      return { context: contextOf({ clock }), reads: () => reads };
-    };
-    const whole = failingAt(0);
-    await run(await begun(await funded()), whole.context);
+    const whole = stoppingClock(NOW, 0);
+    await run(await begun(await funded()), contextOf({ clock: whole.clock }));
     expect(whole.reads()).toBeGreaterThan(3);
     for (let step = 1; step <= whole.reads(); step += 1) {
       const workspaceId = await funded();
       const own = await begun(workspaceId);
-      await expect(run(own, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
+      await expect(run(own, contextOf({ clock: stoppingClock(NOW, step).clock })), `step ${step}`).rejects.toThrow('The clock stopped');
       expect(await searchOf(own), `step ${step}`).toMatchObject({ outcome: 'failed', added: 0, taken: 0, runId: null });
       expect(await listed(workspaceId)).toEqual([]);
       expect(await spent(workspaceId)).toBe(0);
