@@ -147,7 +147,7 @@ describe('job searches', () => {
     const { user } = await newOwner();
     outside.answer(MESSAGES_PATH, claudeAnswer({ words: ['freelance designer jobs', '1099 designer jobs'] }));
     expect(await suggest(user, { country: '', words: 'mine' })).toEqual({ data: { suggested: 2, values: { kind: 'web design', businessTypes: 'brewery\nDental clinic', place: 'Austin, TX', country: '', words: 'freelance designer jobs\n1099 designer jobs' } } });
-    expect(claudeRequest(outside.received().at(-1)!).context).toEqual({ service: 'web design', businessTypes: ['brewery', 'Dental clinic'], place: 'Austin, TX' });
+    expect(outside.received().slice(-1).map(request => claudeRequest(request).context)).toEqual([{ service: 'web design', businessTypes: ['brewery', 'Dental clinic'], place: 'Austin, TX' }]);
     expect(await suggest(user, { kind: '' })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.' }));
     outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
     expect(await suggest(user)).toMatchObject(wrong({ words: 'Claude could not suggest words for this service. Reword it, or write the words yourself.' }, 422));

@@ -52,6 +52,9 @@ function portIn(name: string, use: string): number {
   return port;
 }
 
+/** What it suggests to search for: a service on Google Jobs, or a kind of company on Instagram. */
+const wordsFor = (context: Record<string, unknown>) => ('service' in context ? JOB_SEARCHES : COMPANY_WORDS);
+
 /** Stands in for Claude for the app's pages: answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts. */
 function answerPagesAsClaude(outside: SearchStandIn): void {
   outside.respond(MESSAGES_PATH, request => {
@@ -59,7 +62,7 @@ function answerPagesAsClaude(outside: SearchStandIn): void {
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
     if ((asked.input as { offer?: string } | null)?.offer === DECLINED_OFFER) return claudeAnswer('', { stop_reason: 'refusal' });
     if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
-    if ('words' in wanted) return claudeAnswer({ words: 'service' in asked.context ? JOB_SEARCHES : COMPANY_WORDS });
+    if ('words' in wanted) return claudeAnswer({ words: wordsFor(asked.context) });
     if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCodePoint(97 + n)}`), exclusions: ['for hire'] });
     const input = asked.input as { posts?: { number: number }[] } | null;
     if (input === null) return claudeAnswer({ ready: true });

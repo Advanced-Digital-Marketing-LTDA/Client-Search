@@ -9,7 +9,7 @@ import type { Books } from '../billing/desk.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { creditEntries, jobs, mapSearches, mapWatches } from '../db/schema.js';
-import { formLine } from '../forms.js';
+import { formLine } from '../form-line.js';
 import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
