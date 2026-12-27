@@ -60,14 +60,19 @@ describe('searchIn', () => {
     refusal({ phrases: 'a'.repeat(501) }, { phrases: 'Phrase 1 must hold a word and at most 500 characters.' });
     refusal({ exclusions: many(21) }, { exclusions: 'Use at most 20 phrases to leave out, one on each line.' });
     refusal({ exclusions: 'a'.repeat(101) }, { exclusions: 'Keep each phrase to leave out to at most 100 characters.' });
-    refusal({ sites: [] }, { sites: 'Pick at least one platform.' });
+    refusal({ sites: [] }, { sites: 'Pick at least one platform for your search engines, or clear them to search only the free platforms.' });
     refusal({ sites: ['reddit', 'myspace'] }, { sites: 'Pick from the list.' });
-    refusal({ providers: [] }, { providers: 'Pick at least one search engine.' });
+    refusal({ providers: [] }, { providers: 'Pick at least one search engine for these platforms, or clear them to search only the free ones.' });
     refusal({ providers: ['anthropic'] }, { providers: 'Pick from the list.' });
     refusal({ lookBack: '90d' }, { lookBack: 'Pick how far back to look.' });
     refusal({ frequency: '' }, { frequency: 'Pick how often to search.' });
     for (const minScore of ['', '101', '-1', '7.5', '1e1', 'high']) refusal({ minScore }, { minScore: 'Use a whole number from 0 to 100.' });
-    expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: [], providers: [], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+    expect(Object.keys(errorsOf({ name: '', offer: '', phrases: '', sites: ['myspace'], providers: ['anthropic'], lookBack: '', frequency: '', minScore: '' })!.errors).sort()).toEqual(['frequency', 'lookBack', 'minScore', 'name', 'offer', 'phrases', 'providers', 'sites']);
+  });
+
+  it('takes a search of the free platforms alone, keeping whether more phrases rotate than an engine would take', () => {
+    const phrases = Array.from({ length: 4 }, (_, n) => `need pool ${n}`).join('\n');
+    for (const rotates of [false, true]) expect(searchIn({ ...filled, sites: [], providers: [], phrases, frequency: '7d', rotates }, quiet)).toMatchObject({ ok: true, search: { routes: [], rotates } });
   });
 
   it('rotates phrases only when each still comes round within 30 days, naming how many do', () => {

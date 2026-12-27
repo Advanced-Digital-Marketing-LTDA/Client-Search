@@ -154,7 +154,8 @@ test('an error while a search is built keeps what was typed, with a reference', 
   await signInByLink(page, email('searches-error'), 'new account');
   await page.goto('/app/searches/new');
   await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
-  await page.getByRole('checkbox', { name: 'LinkedIn posts' }).uncheck();
+  // With no engine key a new search starts with the free platforms alone, which have no preview.
+  await page.getByRole('checkbox', { name: 'LinkedIn posts' }).check();
   // The connection drops while the form is on its way.
   await page.route('**/app/searches/new?/preview', route => route.abort());
   const preview = page.getByRole('button', { name: 'Preview this search' });
@@ -162,7 +163,7 @@ test('an error while a search is built keeps what was typed, with a reference', 
   const alert = page.getByRole('alert');
   await expect(alert).toHaveText(/^Something went wrong\. Nothing you typed was lost, so try again\. Reference: [0-9a-f-]{36}$/);
   await expect(page.getByLabel('Search name')).toHaveValue('Pools');
-  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'LinkedIn posts' })).toBeChecked();
   browserProblems.length = 0;
   // With the connection back, the next answer takes the error's place.
   await page.unroute('**/app/searches/new?/preview');
@@ -176,6 +177,7 @@ test('an error that comes once the user has gone to another page is shown there'
   await page.goto('/app/searches');
   await page.getByRole('link', { name: 'Build your first one' }).click();
   await describeSearch(page, { offer: 'Custom pools', phrases: 'need a pool' });
+  await page.getByRole('checkbox', { name: 'Reddit', exact: true }).check();
   const drop = Promise.withResolvers<void>();
   await page.route('**/app/searches/new?/preview', async route => {
     await drop.promise;
@@ -194,6 +196,13 @@ test('build a search, watch its estimate, then edit, pause, resume and delete it
   await page.getByRole('link', { name: 'Searches', exact: true }).click();
   await page.getByRole('link', { name: 'Build your first one' }).click();
   await expect(page.getByText('No search engine has a key.')).toBeVisible();
+  await expect(page.getByText('or search the free platforms alone with a Claude key, which scores what they find.')).toBeVisible();
+  // The free platforms are in every search, whatever keys there are.
+  const free = page.getByRole('group', { name: 'Free platforms' });
+  for (const platform of ['Bluesky', 'Hacker News', 'Mastodon']) {
+    await expect(free.getByRole('checkbox', { name: platform })).toBeChecked();
+    await expect(free.getByRole('checkbox', { name: platform })).toBeDisabled();
+  }
 
   await page.goto('/settings/keys');
   await saveKey(page, 'Perplexity');
@@ -322,4 +331,23 @@ test('rotate the keywords, which lowers the estimate, and the saved search keeps
   await expect(page.getByRole('region', { name: 'Pools' }).getByText('5 phrases, one each run')).toBeVisible();
   await page.getByRole('link', { name: 'Edit Pools' }).click();
   await expect(rotate).toBeChecked();
+});
+
+test('search the free platforms alone with no search engine key', async ({ page }) => {
+  await newSearchWithKeys(page, 'searches-free', ['Anthropic (Claude)']);
+  await describeSearch(page, { phrases: 'need a pool' });
+  await expect(figure(page, 'Paid searches a month')).toHaveText('0');
+  await expect(figure(page, 'Runs a month')).toHaveCount(0);
+  const schedule = page.getByText('The free platforms are read at least every 15 minutes, whatever you pick here.');
+  await expect(schedule).toBeVisible();
+  const preview = page.getByRole('button', { name: 'Preview this search' });
+  await expect(preview).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Reddit', exact: true }).check();
+  await expect(schedule).toHaveCount(0);
+  await expect(preview).toBeVisible();
+  await page.getByRole('button', { name: 'Save search' }).click();
+  await expect(page.getByText('Pick at least one search engine for these platforms, or clear them to search only the free ones.').first()).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save search' }).click();
+  await expect(page.getByRole('region', { name: 'Pools' }).getByText('Free platforms only. 1 phrase.')).toBeVisible();
 });

@@ -34,7 +34,7 @@
       <h2 id="search-{search.id}">{search.name}</h2>
       {#if search.offer}<p>{search.offer}</p>{/if}
       <p class="muted">
-        {search.paused ? 'Paused.' : `${search.frequency}.`}
+        {search.paused ? 'Paused.' : search.freeOnly ? 'Free platforms only.' : `${search.frequency}.`}
         {search.phrases} {search.phrases === 1 ? 'phrase' : 'phrases'}{search.rotates ? ', one each run' : ''}{#if search.estimate}, about {credits(search.estimate.credits)} credits a month{search.estimate.perPost > 0 ? `, plus ${search.estimate.perPost} for each X post read` : ''}{search.paused ? ', when it runs' : ''}{/if}.
       </p>
       {#if search.slowed && !search.paused}<p class="muted">Found nothing new lately, so it waits {search.slowed} between runs until it does.</p>{/if}

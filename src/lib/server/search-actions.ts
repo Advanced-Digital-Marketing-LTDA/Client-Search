@@ -134,6 +134,10 @@ export async function previewAction(event: Event) {
   const read = readSearch(event, workspace, await event.request.formData(), { action: 'preview', searchId: null });
   if (!read.ok) return read.failure;
   const { values } = read;
+  if (read.search.routes.length === 0) {
+    event.locals.log.info({ workspaceId: workspace.id }, 'Preview refused: the search has the free platforms alone');
+    return builderError(400, 'preview', 'A preview shows what your search engines find. Pick a platform and a search engine to see one.', values);
+  }
   const wait = await refusal(event, [[LIMITS.previews, user.id]]);
   if (wait !== undefined) return builderError(429, 'preview', waitMessage(wait), values);
   const { keys, claude, search, previewTimeoutMs } = appServices();

@@ -181,7 +181,7 @@ describe('saveSearch', () => {
     const refusals: [NewSearch, RegExp][] = [
       [search({ phrases: [] }), /phrases/],
       [search({ phrases: Array.from({ length: 21 }, newPhrase) }), /phrases/],
-      [search({ routes: [] }), /routes/],
+      [search({ routes: [{ provider: 'perplexity', sites: [] }] }), /Too small.*\n.*routes\[0\]\.sites/],
       [search({ routes: [{ provider: 'xai', sites: ['reddit'] }] }), /xAI does not search Reddit/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit', 'reddit'] }] }), /names a site twice/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'perplexity', sites: ['web'] }] }), /names a provider twice/],
@@ -1247,7 +1247,8 @@ describe('free sources', () => {
     await givePlan(db, broke);
     await saveOwnKey(lifetime);
     const phrase = newPhrase();
-    const brokeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, broke, search({ phrases: [phrase] }), saved);
+    // One has no paid engine either.
+    const brokeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, broke, search({ phrases: [phrase], routes: [] }), saved);
     const lifetimeSearch = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, lifetime, search({ phrases: [phrase] }), saved);
     await db.update(searchQueries).set({ backfilledAt: saved }).where(inArray(searchQueries.searchId, [brokeSearch, lifetimeSearch]));
     const query = await freeQuery(brokeSearch, 'hackernews');
