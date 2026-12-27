@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { COUNTRIES } from '../../countries.js';
-import { normalPhrase, phrasesIn } from '../../search/phrases.js';
+import { besides, phrasesIn } from '../../search/phrases.js';
 import { addSearch, RESULTS_CREDITS, type MapContext } from '../map/searches.js';
 import { PAGE_SIZE } from '../search/providers/prismcrawl.js';
 import { companyPlace, companyWord, LONGEST_PLACE, LONGEST_WORD, MOST_PAGES, MOST_WORDS } from './search.js';
@@ -31,14 +31,11 @@ export const instagramSearchForm = z.object({
     .pipe(z.array(z.string().max(LONGEST_WORD, `Use ${LONGEST_WORD} characters or fewer for each word.`)).max(MOST_OTHER_WORDS, `Use ${MOST_OTHER_WORDS} other words or fewer.`))
 });
 
-/** The words a search looks for besides the kind of company, which may be among them. */
-const otherWords = ({ kind, words }: { kind: string; words: readonly string[] }) => words.filter(word => normalPhrase(word) !== normalPhrase(kind));
-
 /** The most credits a run of a search takes. */
-export const creditsFor = (search: { kind: string; words: readonly string[] }): number => (1 + otherWords(search).length) * WORD_CREDITS;
+export const creditsFor = (search: { kind: string; words: readonly string[] }): number => (1 + besides(search.kind, search.words).length) * WORD_CREDITS;
 
 /** Saves a search of Instagram and begins its first run, or tells why it saved none. */
 export function addInstagramSearch(context: MapContext, workspaceId: string, { kind, place, country, words }: z.output<typeof instagramSearchForm>) {
-  const others = otherWords({ kind, words });
+  const others = besides(kind, words);
   return addSearch(context, workspaceId, { source: 'instagram', kind, place, country, words: others, most: (1 + others.length) * MOST_PAGES * PAGE_SIZE });
 }

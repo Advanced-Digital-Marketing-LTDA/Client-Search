@@ -127,7 +127,7 @@ describe('a map search', () => {
       expect(search.calls).toBeLessThanOrEqual(3);
       if (search.outcome === 'done') break;
       expect(search.outcome).toBe('more');
-      expect(await runAgain(contextOf(), { workspaceId, searchId: id })).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
+      expect(await runAgain(contextOf(), { workspaceId, source: 'google', searchId: id })).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
     }
     expect(await leads(workspaceId)).toEqual(idsOf(onMap));
     const all = asked.businesses;
@@ -151,7 +151,7 @@ describe('a map search', () => {
     const fields = { displayName: { text: 'New' }, primaryTypeDisplayName: { text: 'Bakery' }, formattedAddress: '2 New St', internationalPhoneNumber: '+1 2', websiteUri: 'https://new.example/', rating: 3.5, userRatingCount: 8, businessStatus: 'CLOSED_PERMANENTLY' };
     onMap = onMap.map(listed => ({ ...listed, fields }));
     const later = new Date(NOW.getTime() + FRESH_MS + DAY_MS);
-    await runAgain(contextOf({ clock: () => later }), { workspaceId: second, searchId: id });
+    await runAgain(contextOf({ clock: () => later }), { workspaceId: second, source: 'google', searchId: id });
     await runAll(id, contextOf({ clock: () => later }));
     expect(asked.businesses).toBe(before + 2);
     expect(await searchOf(id)).toMatchObject({ added: 0, calls: 2 });
@@ -315,7 +315,7 @@ describe('a map search that breaks off', () => {
     const workspaceId = await funded();
     const id = await begun(workspaceId);
     const [payload] = await taken(id);
-    expect(await deleteMapSearch(contextOf(), { workspaceId, searchId: id })).toBe(true);
+    expect(await deleteMapSearch(contextOf(), { workspaceId, source: 'google', searchId: id })).toBe(true);
     expect(await holds(workspaceId)).toEqual([]);
     const before = outside.received().length;
     await runMapSearch(contextOf(), payload);
@@ -333,7 +333,7 @@ describe('a map search that breaks off', () => {
     expect(runId).not.toBeNull();
     expect(credits).toBeGreaterThan(PLACE_CREDITS);
     const found = await leads(workspaceId);
-    await deleteMapSearch(contextOf(), { workspaceId, searchId: id });
+    await deleteMapSearch(contextOf(), { workspaceId, source: 'google', searchId: id });
     expect(await spent(workspaceId)).toBe(credits);
     expect(await holds(workspaceId)).toEqual([]);
     expect(await leads(workspaceId)).toEqual(found);
@@ -345,7 +345,7 @@ describe('a map search that breaks off', () => {
     const id = await begun(workspaceId);
     const payload = single(await taken(id)) as { runId: string };
     await endRun({ db, logger: captureLogs().logger, now: NOW }, { searchId: id, runId: payload.runId }, 'lost');
-    await runAgain(contextOf(), { workspaceId, searchId: id });
+    await runAgain(contextOf(), { workspaceId, source: 'google', searchId: id });
     const { runId } = await searchOf(id);
     const before = outside.received().length;
     await runMapSearch(contextOf(), payload);
@@ -364,7 +364,7 @@ describe('a map search that breaks off', () => {
     const other = contextOf({ keys: { ...hosted, sealKey: Buffer.alloc(32, 8) } }, logs);
     await runAll(id, other);
     expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', runId: null });
-    expect(await runAgain(other, { workspaceId, searchId: id })).toBe('unreadable-key');
+    expect(await runAgain(other, { workspaceId, source: 'google', searchId: id })).toBe('unreadable-key');
     expect(await addMapSearch(other, workspaceId, wanted)).toBe('unreadable-key');
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, workspaceId, msg: 'The Google Maps key of a workspace cannot be read' }));
   });
@@ -408,7 +408,7 @@ describe('a map search that breaks off', () => {
     expect(await db.select().from(creditEntries).where(eq(creditEntries.workspaceId, workspaceId))).toEqual([]);
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls: 2, credits: 0 }]);
     // Off the lifetime plan, the app's key must not run for free what was begun on its own.
-    await runAgain(contextOf(), { workspaceId, searchId: id });
+    await runAgain(contextOf(), { workspaceId, source: 'google', searchId: id });
     await db.update(workspaces).set({ lifetimeAt: null }).where(eq(workspaces.id, workspaceId));
     await runAll(id);
     expect(await searchOf(id)).toMatchObject({ outcome: 'key-refused', calls: 0 });
@@ -429,13 +429,13 @@ describe('beginning a map search', () => {
   it('runs one at a time, and only for the workspace that has it', async () => {
     const [workspaceId, other] = [await funded(), await funded()];
     const id = await begun(workspaceId);
-    expect(await runAgain(contextOf(), { workspaceId, searchId: id })).toBe('busy');
+    expect(await runAgain(contextOf(), { workspaceId, source: 'google', searchId: id })).toBe('busy');
     await runAll(id);
-    expect(await runAgain(contextOf(), { workspaceId: other, searchId: id })).toBe('missing');
-    expect(await deleteMapSearch(contextOf(), { workspaceId: other, searchId: id })).toBe(false);
-    expect(await runAgain(contextOf({ keys: { ...hosted, appKeys: {} } }), { workspaceId, searchId: id })).toBe('no-key');
+    expect(await runAgain(contextOf(), { workspaceId: other, source: 'google', searchId: id })).toBe('missing');
+    expect(await deleteMapSearch(contextOf(), { workspaceId: other, source: 'google', searchId: id })).toBe(false);
+    expect(await runAgain(contextOf({ keys: { ...hosted, appKeys: {} } }), { workspaceId, source: 'google', searchId: id })).toBe('no-key');
     await db.insert(creditEntries).values({ workspaceId, amount: -99_990, reason: 'spent' });
-    expect(await runAgain(contextOf(), { workspaceId, searchId: id })).toBe('no-credits');
+    expect(await runAgain(contextOf(), { workspaceId, source: 'google', searchId: id })).toBe('no-credits');
     expect(await searchOf(id)).toMatchObject({ outcome: 'done', runId: null });
   });
 });

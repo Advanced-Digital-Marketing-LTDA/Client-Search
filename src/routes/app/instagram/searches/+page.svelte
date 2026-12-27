@@ -57,10 +57,13 @@
       <textarea name="words" rows="5" bind:value={words} aria-invalid={errors.words ? 'true' : undefined} aria-describedby={described('words', 'words-help')}></textarea>
     </label>
     {#if errors.words}{@render wrong('words')}{:else}<p class="muted" id="words-help">Up to {data.mostWords}. Each is searched on its own, so more words find more companies.</p>{/if}
-    <div><button formaction="?/suggest" formnovalidate disabled={busy} onclick={() => (suggesting = true)}>{busy && suggesting ? 'Suggesting…' : 'Suggest words'}</button></div>
     {#if form && 'suggested' in form}<p class="success" role="status">Claude suggested {form.suggested === 1 ? '1 word' : `${form.suggested} words`}. Edit them before you search.</p>{/if}
     {#if data.wordCredits !== null && data.left !== null}<p class="muted">Each word, with the kind of company as one, takes up to {data.wordCredits} credits. You have {count(data.left)} left. A search that fails takes none.</p>{/if}
-    <button class="primary" disabled={busy} onclick={() => (suggesting = false)}>Search</button>
+    <!-- Enter in a field presses the form's first button. -->
+    <div class="actions">
+      <button class="primary" disabled={busy} onclick={() => (suggesting = false)}>Search</button>
+      <button formaction="?/suggest" formnovalidate disabled={busy} onclick={() => (suggesting = true)}>{busy && suggesting ? 'Suggesting…' : 'Suggest words'}</button>
+    </div>
   </form>
 
   <SavedMapSearches searches={data.searches} outcomeText={INSTAGRAM_OUTCOME_TEXT} listOf={search => companiesAddress({ status: 'new', search, contact: '', page: 1 })} bind:busy>
@@ -70,4 +73,5 @@
 
 <style>
   .stack p { margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 </style>

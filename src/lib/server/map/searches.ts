@@ -79,6 +79,7 @@ export interface MapContext {
 /** A workspace's map search, as a page names it. */
 export interface OwnSearch {
   workspaceId: string;
+  source: BusinessSource;
   searchId: string;
 }
 type MapSearch = typeof mapSearches.$inferSelect;
@@ -96,7 +97,7 @@ export interface RunPayload extends RunId {
   boxes: Box[] | null;
 }
 
-export const isOwn = ({ workspaceId, searchId }: OwnSearch) => and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.id, searchId));
+export const isOwn = ({ workspaceId, source, searchId }: OwnSearch) => and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source), eq(mapSearches.id, searchId));
 
 /** Queues the next job of a run. It is tried once: a run that fails is over, and its user can run the search again. */
 export const queueRun = (tx: Queryable, logger: Logger, { source, payload, runAt }: { source: SearchSource; payload: RunId; runAt: Date }) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
@@ -169,10 +170,9 @@ export async function addSearch(context: MapContext, workspaceId: string, search
 /** Begins another run of a map search and says what it looks for, or tells why it does not. */
 export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ kind: string; place: string } | 'missing' | 'busy' | NotBegun> {
   const { db, logger } = context;
-  const { workspaceId, searchId } = own;
-  const [saved] = await db.select({ source: mapSearches.source }).from(mapSearches).where(isOwn(own));
+  const { workspaceId, source, searchId } = own;
+  const [saved] = await db.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own));
   if (!saved) return 'missing';
-  const { source } = saved;
   return withStart(context, workspaceId, source, async (tx, start) => {
     const [search] = await tx.select({ kind: mapSearches.kind, place: mapSearches.place, most: mapSearches.most, runId: mapSearches.runId }).from(mapSearches).where(isOwn(own)).for('update');
     if (!search) return 'missing';

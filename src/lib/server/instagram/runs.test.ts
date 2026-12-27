@@ -61,7 +61,7 @@ async function funded(credits = 1_000) {
 async function begun(workspaceId: string, fields: Partial<typeof wanted> = {}) {
   const added = await addInstagramSearch(contextOf(), workspaceId, { ...wanted, ...fields });
   if (typeof added === 'string') throw new Error(`Not begun: ${added}`);
-  return { workspaceId, searchId: added.id };
+  return { workspaceId, source: 'instagram' as const, searchId: added.id };
 }
 const searchOf = async ({ searchId }: OwnSearch) => single(await db.select().from(mapSearches).where(eq(mapSearches.id, searchId)));
 /** Takes the job queued for a search off the queue, and returns what it holds. */
@@ -156,8 +156,10 @@ describe('a search of Instagram', () => {
 });
 
 describe('a search of Instagram that breaks off', () => {
-  const expectNothingKept = async (own: OwnSearch, outcome: MapOutcome) => {
-    expect(await searchOf(own)).toMatchObject({ outcome, added: 0, calls: 0, taken: 0, runId: null });
+  /** Expects a run to have kept no company and taken no credits, with `calls` on the usage page, those of a Google search that was read. */
+  const expectNothingKept = async (own: OwnSearch, outcome: MapOutcome, calls: number) => {
+    expect(await searchOf(own)).toMatchObject({ outcome, added: 0, calls, taken: 0, runId: null });
+    expect(await db.select({ provider: usageDays.provider, calls: usageDays.calls, credits: usageDays.credits }).from(usageDays).where(eq(usageDays.workspaceId, own.workspaceId))).toEqual(calls === 0 ? [] : [{ provider: 'prismcrawl', calls, credits: 0 }]);
     expect(await spent(own.workspaceId)).toBe(0);
     expect(await handles(own.workspaceId)).toEqual([]);
   };
@@ -170,20 +172,20 @@ describe('a search of Instagram that breaks off', () => {
     const own = await begun(workspaceId);
     answerAsPrismCrawl(outside, asked => (wordIn(asked) === 'dtf' ? { status, body: {} } : resultsAnswer([profile(handle())])));
     await expect(run(own)).rejects.toThrow(`PrismCrawl answered ${status}`);
-    await expectNothingKept(own, outcome);
+    await expectNothingKept(own, outcome, 0);
   });
 
   it.each([
     [401, 'key-refused'],
     [404, 'key-refused'],
     [400, 'failed']
-  ] as const)('keeps nothing and takes no credits when Claude answers %i', async (status, outcome) => {
+  ] as const)('keeps nothing and takes no credits, but counts the pages read, when Claude answers %i', async (status, outcome) => {
     onGoogle = () => [profile(handle())];
     const workspaceId = await funded();
     const own = await begun(workspaceId);
     outside.respond(MESSAGES_PATH, () => ({ status, body: { type: 'error', error: { type: status === 404 ? 'not_found_error' : 'x', message: 'x' } } }));
     await expect(run(own)).rejects.toThrow();
-    await expectNothingKept(own, outcome);
+    await expectNothingKept(own, outcome, 2);
   });
 
   it('does nothing once its search is deleted, and keeps nothing it finds after that', async () => {
@@ -220,12 +222,16 @@ describe('a search of Instagram that breaks off', () => {
     const whole = failingAt(0);
     await run(await begun(await funded()), whole.context);
     expect(whole.reads()).toBeGreaterThan(1);
+    const counted: number[] = [];
     for (let step = 1; step <= whole.reads(); step += 1) {
       const workspaceId = await funded();
       const own = await begun(workspaceId);
       await expect(run(own, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
-      await expectNothingKept(own, 'failed');
+      counted.push((await searchOf(own)).calls);
+      await expectNothingKept(own, 'failed', counted.at(-1)!);
     }
+    // No page is counted before Google is read, and each is from then on.
+    expect([...new Set(counted)]).toEqual([0, 2]);
   });
 
   it('adds nothing to the next run when it comes late', async () => {

@@ -68,7 +68,7 @@ export const runAction = (source: SearchSource) => async (event: RequestEvent) =
   if (!form.ok) return form.failure;
   const refused = await limited(event);
   if (refused) return refused;
-  const begun = await runAgain(contextOf(event), { workspaceId: workspace.id, searchId: form.data.search });
+  const begun = await runAgain(contextOf(event), { workspaceId: workspace.id, source, searchId: form.data.search });
   if (typeof begun !== 'string') return { began: searchName(begun) };
   if (begun === 'missing') return formError(404, GONE);
   return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, { workspace, providers: RUN_KINDS[source].providers, why: begun });
@@ -79,6 +79,6 @@ export const deleteAction = (source: SearchSource) => async (event: RequestEvent
   const workspace = await searchesOwner(event, source);
   const form = await readForm(event.request, searchForm);
   if (!form.ok) return form.failure;
-  if (!(await deleteMapSearch(contextOf(event), { workspaceId: workspace.id, searchId: form.data.search }))) return formError(404, GONE);
+  if (!(await deleteMapSearch(contextOf(event), { workspaceId: workspace.id, source, searchId: form.data.search }))) return formError(404, GONE);
   return { deleted: true };
 };
