@@ -141,22 +141,22 @@ async function lookOrPass(check: Check, homepage: string, passed: string[]): Pro
 }
 
 /** Works on a check until it ends or its slice of time is over, and queues what is left of it. */
-async function work(context: LookContext, id: string, passed: string[]): Promise<void> {
+async function work(context: LookContext, { checkId, passed }: z.infer<typeof checkJob>): Promise<void> {
   const { db, logger, clock } = context;
   const until = clock().getTime() + SLICE_MS;
-  const going = await checkOf(context, id);
+  const going = await checkOf(context, checkId);
   if (going === null) {
-    await endCheck({ db, logger, now: clock() }, id, 'key-refused');
+    await endCheck({ db, logger, now: clock() }, checkId, 'key-refused');
     return;
   }
   for (const homepage of going.remaining.filter(each => !passed.includes(each))) {
     if (clock().getTime() >= until) {
-      await queueCheck(db, logger, { checkId: id, passed }, clock());
+      await queueCheck(db, logger, { checkId, passed }, clock());
       return;
     }
     await lookOrPass(going.check, homepage, passed);
   }
-  await endCheck({ db, logger, now: clock() }, id, passed.length === 0 ? 'done' : 'failed');
+  await endCheck({ db, logger, now: clock() }, checkId, passed.length === 0 ? 'done' : 'failed');
 }
 
 /** Ends a check that failed, after logging why. */
@@ -171,9 +171,10 @@ async function endFailed({ db, logger, clock }: LookContext, checkId: string, er
  * passed over and stays unchecked, and the check ends as failed. Throws, after ending it, when more than that fails.
  */
 export async function runWebsiteCheck(context: LookContext, job: unknown): Promise<void> {
-  const { checkId, passed } = checkJob.parse(job);
+  const asked = checkJob.parse(job);
+  const { checkId } = asked;
   try {
-    await work(context, checkId, passed);
+    await work(context, asked);
   } catch (err) {
     if (err instanceof CheckOver) {
       context.logger.info({ checkId }, 'Check of websites stopped: it was ended meanwhile');

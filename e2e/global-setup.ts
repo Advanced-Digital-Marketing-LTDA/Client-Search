@@ -74,7 +74,7 @@ function answerWorkerAsClaude(outside: SearchStandIn): void {
 
 /** Stands in for the web, with the homepages of `newHomepages`. */
 function answerAsHomepages(outside: SearchStandIn): void {
-  outside.respond('/', ({ headers }) => (headers.host?.startsWith('bakery-') ? { headers: { 'content-type': 'text/html' }, body: '<!doctype html><title>Bakery</title><table width="900"><tr><td><h1>Welcome to our bakery</h1></td></tr></table>' } : { status: 503, body: 'Closed' }));
+  outside.respond('/', ({ headers }) => (headers.host?.startsWith('bakery-') ? { headers: { 'content-type': 'text/plain' }, body: 'Welcome to our bakery' } : { status: 503, body: 'Closed' }));
 }
 
 /**
