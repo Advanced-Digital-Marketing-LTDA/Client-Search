@@ -96,25 +96,49 @@ function refuseRedirects(results: readonly GoogleResult[]): void {
   if (results.length > 0 && !results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${results.length} results`);
 }
 
-/** The results on a word's pages, until Google has no more, `MOST_PAGES` are read or one cannot be. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
-async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => void): Promise<WordRead> {
-  const results: GoogleResult[] = [];
+/** A word's pages, until Google has no more or `MOST_PAGES` are read. */
+async function* pagesOf(provider: PatientPrismCrawl, ask: Ask) {
   const readPage = pageReader(provider, ask);
-  let used = 0;
+  for (let page = 0; page < MOST_PAGES; page += 1) {
+    const read = await readPage(page);
+    yield read;
+    if (!read.more) return;
+  }
+}
+
+/** The results on a word's pages, up to one that cannot be read. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
+async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => void): Promise<WordRead> {
+  const word: WordRead = { results: [], used: 0, more: false };
   try {
-    while (used < MOST_PAGES) {
-      const read = await readPage(used);
+    for await (const { results, more } of pagesOf(provider, ask)) {
       wasRead();
-      refuseRedirects(read.results);
-      results.push(...read.results);
-      used += 1;
-      if (!read.more) return { results, used, more: false };
+      refuseRedirects(results);
+      word.results.push(...results);
+      word.used += 1;
+      word.more = more;
     }
-    return { results, used, more: true };
+    return word;
   } catch (err) {
     if (provider.signal.aborted || refusesKey(err)) throw err;
-    provider.logger.warn({ page: used, results: results.length, err }, 'Google’s results for a word not all read');
-    return { results, used, more: false, failure: err };
+    provider.logger.warn({ page: word.used, results: word.results.length, err }, 'Google’s results for a word not all read');
+    return { ...word, more: false, failure: err };
+  }
+}
+
+/** Reads every word at the same time. Throws, after logging, an InstagramStopped when the key is refused, the search is told to stop or no result could be read. */
+async function readWords(provider: PatientPrismCrawl, { words, place, country }: z.output<typeof companySearch>): Promise<{ read: WordRead[]; calls: number }> {
+  const { logger } = provider;
+  let calls = 0;
+  // The log names a word by its place in the search, since its text is the user's own.
+  const numbered = words.map((word, at) => ({ query: `site:instagram.com ${word} ${place}`, logger: logger.child({ word: at }) }));
+  try {
+    const read = await together(logger, provider.signal, numbered, ({ query, logger }, signal) => readWord({ ...provider, logger, signal }, { query, country }, () => (calls += 1)));
+    const failed = read.find(({ failure }) => failure !== undefined);
+    if (failed && read.every(({ results }) => results.length === 0)) throw failed.failure;
+    return { read, calls };
+  } catch (err) {
+    logger.warn({ words: words.length, calls, err }, 'Instagram search stopped');
+    throw new InstagramStopped(err, calls);
   }
 }
 
@@ -134,28 +158,18 @@ function validSearch(logger: Logger, input: CompanySearch): z.output<typeof comp
  */
 export async function findCompanies(provider: PatientPrismCrawl, input: CompanySearch): Promise<CompaniesFound> {
   const { logger } = provider;
-  const { words, place, country } = validSearch(logger, input);
-  let calls = 0;
-  let read: WordRead[];
-  try {
-    // The log names a word by its place in the search, since its text is the user's own.
-    const numbered = words.map((word, at) => ({ query: `site:instagram.com ${word} ${place}`, logger: logger.child({ word: at }) }));
-    read = await together(logger, provider.signal, numbered, ({ query, logger }, signal) => readWord({ ...provider, logger, signal }, { query, country }, () => (calls += 1)));
-    const failed = read.find(({ failure }) => failure !== undefined);
-    if (failed && read.every(({ results }) => results.length === 0)) throw failed.failure;
-  } catch (err) {
-    logger.warn({ words: words.length, calls, err }, 'Instagram search stopped');
-    throw new InstagramStopped(err, calls);
-  }
+  const search = validSearch(logger, input);
+  const words = search.words.length;
+  const { read, calls } = await readWords(provider, search);
   const results = read.flatMap(word => word.results);
   const used = read.reduce((sum, word) => sum + word.used, 0);
   const unread = read.filter(({ failure }) => failure !== undefined).length;
   const cut = read.filter(({ more }) => more).length;
-  if (cut > 0) logger.info({ words: words.length, cut, pages: MOST_PAGES }, 'Google has more results for some words than are read');
+  if (cut > 0) logger.info({ words, cut, pages: MOST_PAGES }, 'Google has more results for some words than are read');
   const companies = companiesIn(results);
   const offSite = results.filter(({ url }) => !onInstagram(url)).length;
   if (offSite > 0) logger.warn({ offSite, results: results.length }, 'Instagram search results left out: their links are not on Instagram');
   const unnamed = results.filter(result => companyIn(result) === null).length;
-  logger.debug({ words: words.length, calls, used, results: results.length, companies: companies.length, unnamed, unread }, 'Instagram companies found');
+  logger.debug({ words, calls, used, results: results.length, companies: companies.length, unnamed, unread }, 'Instagram companies found');
   return { companies, calls, used, unread };
 }
