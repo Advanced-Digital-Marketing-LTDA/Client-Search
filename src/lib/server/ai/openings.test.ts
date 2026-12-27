@@ -83,6 +83,24 @@ describe('checkOpenings', () => {
     expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject([{ unusable: 4, problems: ['pay custom', 'business too_big', 'daysAgo too_small', 'daysAgo too_big'] }]);
   });
 
+  it('takes what is as long, or as old, as may be', async () => {
+    const most = [{ business: 'a'.repeat(80) }, { pay: 'a'.repeat(120) }, { daysAgo: 0 }, { daysAgo: 3_650 }, { summary: 'a'.repeat(400) }];
+    answer(...most.map((over, at) => verdict(at + 1, over)));
+    expect(await check(most.map((_, at) => ad(`Most ${at}`)))).toMatchObject(most);
+  });
+
+  it('leaves out only the ads whose verdicts do not fit, and never tells what they said', async () => {
+    answer(verdict(1), verdict(2, { hires: ['consultant'] }), verdict('3' as never), verdict(4));
+    const before = logs.lines().length;
+    expect((await check(['A', 'B', 'C', 'D'].map(title => ad(title)))).map(({ key }) => key)).toEqual(['A', 'D']);
+    expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject([{ msg: 'Verdicts left out: they do not fit', unusable: 2, of: 4, problems: ['hires.0 invalid_value', 'number invalid_type'] }]);
+  });
+
+  it('takes no answer in which no verdict fits', async () => {
+    for (let n = 0; n < ANSWER_TRIES; n += 1) answer(verdict(1, { place: 'nearby' }));
+    await expect(check([ad('A')])).rejects.toThrow(/^Claude gave no usable answer/);
+  });
+
   it('takes no answer that does not judge each ad once', async () => {
     for (const ads of [[verdict(1)], [verdict(1), verdict(1)], [verdict(0), verdict(1)], [verdict(1), verdict(3)]]) {
       for (let n = 0; n < ANSWER_TRIES; n += 1) answer(...ads);

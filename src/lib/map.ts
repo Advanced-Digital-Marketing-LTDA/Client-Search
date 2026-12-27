@@ -54,7 +54,8 @@ export const OPENINGS_OUTCOME_TEXT: Partial<Record<MapOutcome, string>> = {
   done: 'Went through the first pages of Google Jobs for every search.',
   partial: 'Some of Google’s results could not be read. Any openings found in the rest are on your list. Search again in a few minutes to look for the others, which reads every search again.',
   'key-refused': 'PrismCrawl or Claude turned down the key or the model it was asked with, or the key cannot be read.',
-  failed: 'This search could not be finished. Try again in a few minutes. If it fails again, check how the place is spelled.',
+  failed: 'This search could not be finished. Try again in a few minutes.',
+  'no-place': 'PrismCrawl could not make this search, as when Google does not know the place. Delete the search and make one with the place written another way, such as Austin, TX.',
   lost: 'The server stopped during this search. Run it again.'
 };
 

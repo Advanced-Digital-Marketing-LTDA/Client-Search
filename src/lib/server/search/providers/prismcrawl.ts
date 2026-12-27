@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { envelope, parseItems, postJson, webUrl, type Found } from '../adapter.js';
 import { PROVIDERS } from '../../providers/registry.js';
-import { CallRefused, callProvider } from '../http.js';
+import { AnswerUnusable, CallRefused, callProvider, Unsearchable } from '../http.js';
 
 /** The provider's name, as errors and logs give it. */
 export const PRISMCRAWL = PROVIDERS.prismcrawl.name;
@@ -30,7 +30,7 @@ export type GoogleResult = Pick<Found, 'url' | 'snippet'> & { title: string };
 /** The results of an answer that fit, those that do not counted in the log. Throws when none of them does. */
 function readable<Item>(logger: Logger, results: readonly unknown[], shape: z.ZodType<Item>): Item[] {
   const { items, skipped } = parseItems(results, shape);
-  if (skipped > 0 && items.length === 0) throw new Error(`None of the ${skipped} results ${PRISMCRAWL} gave can be read`);
+  if (skipped > 0 && items.length === 0) throw new AnswerUnusable(`None of the ${skipped} results ${PRISMCRAWL} gave can be read`);
   if (skipped > 0) logger.warn({ provider: PRISMCRAWL, skipped }, 'Google results left out');
   return items;
 }
@@ -89,7 +89,7 @@ const jobsAnswer = z.object({ success: z.literal(true), data: z.object({ content
 
 /** PrismCrawl answers 400 to a search it cannot make, as for a place Google does not know, and 401 or 402 to a key. Other providers answer 400 to a key, so this says which it was. */
 function unsearchable(err: unknown): never {
-  throw err instanceof CallRefused && err.status === 400 ? new Error(`${PRISMCRAWL} cannot make this search`, { cause: err }) : err;
+  throw err instanceof CallRefused && err.status === 400 ? new Unsearchable(`${PRISMCRAWL} cannot make this search`, { cause: err }) : err;
 }
 
 /** One page of Google Jobs, and what asks for the next, or null when there is none. PrismCrawl is told to keep nothing of it. Throws as `googlePage` does. */

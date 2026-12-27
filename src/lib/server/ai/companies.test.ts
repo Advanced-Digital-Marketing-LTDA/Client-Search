@@ -83,6 +83,14 @@ describe('checkCompanies', () => {
     );
   });
 
+  it('leaves out only the companies whose verdicts do not fit', async () => {
+    const [good, odd] = [company('A'), company('B')];
+    standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: [verdict(1), verdict(2, { place: 'nearby' })] }));
+    const before = logs.lines().length;
+    expect(await check([good, odd])).toEqual([{ company: good, city: 'Campinas' }]);
+    expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject([{ msg: 'Verdicts left out: they do not fit', unusable: 1, of: 2, problems: ['place invalid_value'] }]);
+  });
+
   it('takes no answer that leaves out a company, repeats one or names one that is not there', async () => {
     for (const companies of [[verdict(1)], [verdict(1), verdict(1)], [verdict(1), verdict(3)], [verdict(1), verdict(2), verdict(2)]]) {
       for (let n = 0; n < ANSWER_TRIES; n += 1) standIn.answer(MESSAGES_PATH, claudeAnswer({ companies }));

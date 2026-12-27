@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AnswerUnusable } from './http.js';
 import type { Credentials } from '../providers/registry.js';
 import { LANGUAGE_NAMES, type Language } from '../../search/languages.js';
 import type { SiteFilter, SiteId, SiteLimits } from '../../search/sites.js';
@@ -166,7 +167,7 @@ export class ProviderRefusal extends Error {
 /** A body's envelope, or an error naming what does not fit. */
 export function envelope<T>(name: string, body: unknown, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(body);
-  if (!parsed.success) throw new Error(`${name} answered with a body that does not fit its documented shape: ${z.prettifyError(parsed.error)}`, { cause: parsed.error });
+  if (!parsed.success) throw new AnswerUnusable(`${name} answered with a body that does not fit its documented shape: ${z.prettifyError(parsed.error)}`, { cause: parsed.error });
   return parsed.data;
 }
 

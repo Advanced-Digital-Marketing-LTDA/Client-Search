@@ -8,7 +8,7 @@ import { askClaude, type Claude } from './claude.js';
 import { unmarked } from './draft.js';
 import { forClaude, withoutContacts } from './strip.js';
 import { together } from '../together.js';
-import { inParts, namesTown, oneForEach } from './verdicts.js';
+import { fitting, inParts, namesTown, oneForEach } from './verdicts.js';
 
 /** How many companies one call checks. */
 export const CHECKED_AT_ONCE = 20;
@@ -60,11 +60,11 @@ export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 
       input: { companies: part.map(({ title, text }, at) => ({ number: at + 1, title: forClaude(title), text: forClaude(text), namesPlace: namesTown(`${title} ${text}`, sought.place) })) },
       answer: z.object({ companies: oneForEach(verdict, part.length) })
     });
-    const verdicts = new Map(judged.companies.map(found => [found.number, found]));
+    const verdicts = new Map(fitting(logger, verdict, judged.companies).map(found => [found.number, found]));
     return part.flatMap((company, at) => {
-      const { rightKind, place, city: said } = verdicts.get(at + 1)!;
-      if (!rightKind || place === 'elsewhere') return [];
-      const city = town.safeParse(said);
+      const found = verdicts.get(at + 1);
+      if (!found?.rightKind || found.place === 'elsewhere') return [];
+      const city = town.safeParse(found.city);
       if (city.success) return [{ company, city: city.data }];
       unusable += 1;
       return [];

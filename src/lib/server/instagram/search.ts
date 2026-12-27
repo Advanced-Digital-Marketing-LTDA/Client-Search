@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { unique } from '../../search/phrases.js';
+import { AnswerUnusable } from '../search/http.js';
 import { googlePage, PRISMCRAWL, type GooglePage, type GoogleResult } from '../search/providers/prismcrawl.js';
 import { MOST_WORDS, readWords, type PageKind, type PatientPrismCrawl, type WordsFound } from '../search/words.js';
 import { companiesIn, companyIn, onInstagram, type InstagramCompany } from './profiles.js';
@@ -25,7 +26,7 @@ export type CompaniesFound = Omit<WordsFound<GoogleResult>, 'results'> & { compa
 
 /** Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them. */
 function refuseRedirects(results: readonly GoogleResult[]): void {
-  if (results.length > 0 && !results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${results.length} results`);
+  if (results.length > 0 && !results.some(({ url }) => onInstagram(url))) throw new AnswerUnusable(`${PRISMCRAWL} gave no link to Instagram among ${results.length} results`);
 }
 
 /** The pages of a word on Instagram, numbered from 0. */

@@ -7,8 +7,9 @@ import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
 import { UnreadableKey } from '../providers/keys.js';
 import type { UsedProvider } from '../search/adapter.js';
 import { countUsage } from '../runner/runs.js';
+import { Unsearchable } from '../search/http.js';
 import { SearchStopped } from '../search/run.js';
-import type { SearchSource } from '../../map.js';
+import type { MapOutcome, SearchSource } from '../../map.js';
 import { endRun, RUN_KINDS, runKeyOf, type MapContext, type RunId } from './searches.js';
 
 /** A run that goes on, and what it looks for. */
@@ -118,6 +119,12 @@ async function runOf(context: MapContext, payload: RunId): Promise<(Run & { apiK
 /** Whether a failure points to a key, its account or the model picked for it. */
 export const keyRefused = (err: unknown) => (err instanceof SearchStopped && err.keyRefused) || err instanceof UnreadableKey || err instanceof ClaudeKeyRefused || err instanceof ClaudeModelRefused;
 
+/** How a run whose work failed so ends. */
+function endedBy(err: unknown): MapOutcome {
+  if (keyRefused(err)) return 'key-refused';
+  return err instanceof SearchStopped && err.cause instanceof Unsearchable ? 'no-place' : 'failed';
+}
+
 /** Does a job's work on its run, unless that is over or a key is gone. Throws, after ending the run, when the work fails. */
 export async function inRun(context: MapContext, { searchId, runId }: RunId, work: (run: Run & { apiKey: string }) => Promise<void>): Promise<void> {
   const { db, logger, clock } = context;
@@ -136,7 +143,7 @@ export async function inRun(context: MapContext, { searchId, runId }: RunId, wor
       return;
     }
     logger.error({ ...about, source, err }, 'Business search failed');
-    await endRun({ db, logger, now: clock() }, about, keyRefused(err) ? 'key-refused' : 'failed');
+    await endRun({ db, logger, now: clock() }, about, endedBy(err));
     throw err;
   }
 }

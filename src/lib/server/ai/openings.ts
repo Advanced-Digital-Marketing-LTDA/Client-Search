@@ -8,7 +8,7 @@ import { together } from '../together.js';
 import { askClaude, problemsOf, type Claude } from './claude.js';
 import { unmarked } from './draft.js';
 import { forClaude, withoutContacts, type Stripped } from './strip.js';
-import { inParts, namesTown, oneForEach } from './verdicts.js';
+import { fitting, inParts, namesTown, oneForEach } from './verdicts.js';
 
 /** How many ads one call checks. */
 export const CHECKED_AT_ONCE = 10;
@@ -43,7 +43,7 @@ const verdict = z.object({
 type Verdict = z.infer<typeof verdict>;
 
 const line = (longest: number) => z.string().trim().min(1).max(longest).refine(unmarked);
-/** What is told of an opening. A verdict that does not fit costs its own ad alone, not the whole answer. */
+/** What is told of an opening. One that does not fit costs its own ad alone, not the whole answer. The summary may be longer than Claude is asked for, so one a few words over is not lost. */
 const told = z.object({ business: line(80).nullable(), pay: line(120).nullable(), daysAgo: z.int().min(0).max(3_650).nullable(), summary: line(400) });
 
 const CHECK = `You help someone who sells a service find job ads they can answer as a freelancer, a contractor or an agency, by checking ads a search engine found.
@@ -95,7 +95,7 @@ export async function checkOpenings(claude: Claude, logger: Logger, signal: Abor
       input: { ads: part.map((ad, at) => adFor(ad, at + 1, wanted.place)) },
       answer: z.object({ ads: oneForEach(verdict, part.length) })
     });
-    const inOrder = judged.ads.toSorted((one, other) => one.number - other.number);
+    const inOrder = fitting(logger, verdict, judged.ads).toSorted((one, other) => one.number - other.number);
     return inOrder.filter(fits).flatMap(({ number, hires, ...said }) => {
       const usable = told.safeParse(said);
       if (usable.success) return [{ ...part[number - 1]!, ...usable.data, hires: HIRES.filter(hire => hires.includes(hire)) }];

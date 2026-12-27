@@ -21,4 +21,4 @@ Each page of Google Jobs that can be used takes 1 credit on the app's keys, so a
 
 ## Failures
 
-A run ends as an Instagram search does ([INSTAGRAM.md](INSTAGRAM.md#failures)). PrismCrawl answers 400 for a place Google does not know, which ends the run as `failed`, with a hint to check the place.
+A run ends as an Instagram search does ([INSTAGRAM.md](INSTAGRAM.md#failures)). PrismCrawl answers 400 for a place Google does not know, which ends the run as `no-place` when no other search was read.

@@ -21,6 +21,12 @@ export class CallRefused extends Error {
 /** A provider could not be reached, or stopped or took too long to answer. The same call may well be answered when it is made again. */
 export class CallUnanswered extends Error {}
 
+/** A provider answered a call, but with nothing that can be used. */
+export class AnswerUnusable extends Error {}
+
+/** A provider cannot make the search it was asked for, as for a place it does not know. */
+export class Unsearchable extends Error {}
+
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const signalOf = ({ signal, timeoutMs }: CallOptions) => AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -69,7 +75,7 @@ export async function callProvider(logger: Logger, request: ProviderRequest, opt
     return body;
   } catch (err) {
     logger.warn({ provider: name, endpoint, body: text }, 'Search call answered with a body that is not JSON');
-    throw new Error(`${name} answered with a body that is not JSON`, { cause: err });
+    throw new AnswerUnusable(`${name} answered with a body that is not JSON`, { cause: err });
   }
 }
 

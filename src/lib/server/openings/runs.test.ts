@@ -130,15 +130,16 @@ describe('a search for job openings', () => {
   });
 
   it.each([
-    ['PrismCrawl refuses the key', { path: JOBS_PATH, status: 401 }, { outcome: 'key-refused', calls: 0 }],
-    ['Google does not know the place', { path: JOBS_PATH, status: 400 }, { outcome: 'failed', calls: 0 }],
-    ['Claude refuses the key', { path: MESSAGES_PATH, status: 401 }, { outcome: 'key-refused', calls: 1 }]
-  ] as const)('keeps nothing and takes no credits when %s', async (_, { path, status }, ended) => {
+    ['PrismCrawl refuses the key', { path: JOBS_PATH, status: 401 }, { outcome: 'key-refused', calls: 0 }, 'PrismCrawl answered 401'],
+    ['Google does not know the place', { path: JOBS_PATH, status: 400 }, { outcome: 'no-place', calls: 0 }, 'PrismCrawl cannot make this search'],
+    ['Claude refuses the key', { path: MESSAGES_PATH, status: 401 }, { outcome: 'key-refused', calls: 1 }, 'Claude answered 401'],
+    ['Claude turns the request down', { path: MESSAGES_PATH, status: 400 }, { outcome: 'failed', calls: 1 }, 'Claude answered 400']
+  ] as const)('keeps nothing and takes no credits when %s', async (_, { path, status }, ended, message) => {
     onGoogle = () => ['Bright Dental'];
     const workspaceId = await funded();
     const own = await begun(workspaceId);
     outside.respond(path, () => ({ status, body: { type: 'error', error: { type: 'authentication_error', message: 'x' } } }));
-    await expect(run(own)).rejects.toThrow();
+    await expect(run(own)).rejects.toThrow(message);
     expect(await searchOf(own)).toMatchObject({ ...ended, added: 0, taken: 0, runId: null });
     expect(await listed(workspaceId)).toEqual([]);
     expect(await spent(workspaceId)).toBe(0);

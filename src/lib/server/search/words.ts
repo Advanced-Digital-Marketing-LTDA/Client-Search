@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { together } from '../together.js';
-import { CallRefused, CallUnanswered } from './http.js';
+import { AnswerUnusable, CallRefused, CallUnanswered, Unsearchable } from './http.js';
 import { PRISMCRAWL, type PrismCrawl } from './providers/prismcrawl.js';
 import { refusesKey, SearchStopped } from './run.js';
 
@@ -64,6 +64,10 @@ export class WordsStopped extends SearchStopped {
 /** Whether a call that failed so may well be answered when it is made again. */
 const passes = (err: unknown) => err instanceof CallUnanswered || (err instanceof CallRefused && err.status >= 500);
 
+/** Whether a word failed because of what its provider did, or since `late` ended the reading, so the others may still be read. Anything else is a fault of ours. */
+const failsAlone = (err: unknown, late: AbortSignal) =>
+  [CallUnanswered, CallRefused, AnswerUnusable, Unsearchable].some(kind => err instanceof kind) || (late.aborted && err instanceof Error && [err, err.cause].includes(late.reason));
+
 /** Reads a word's pages, asking again for those PrismCrawl did not answer with, `MOST_RETRIES` times for the whole word. */
 function pageReader<Ask, Result, From>(provider: PatientPrismCrawl, kind: PageKind<Ask, Result, From>, ask: Ask) {
   let retries = 0;
@@ -102,7 +106,7 @@ interface Word<Ask> {
   wasRead: () => void;
 }
 
-/** The results on a word's pages, up to one that cannot be read, also since `late` ended the reading. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
+/** The results on a word's pages, up to one that cannot be read, also since `late` ended the reading. Throws when the key is refused, the search is told to stop or our own code breaks, since the whole search ends there. */
 async function readWord<Ask, Result, From>(provider: PatientPrismCrawl, kind: PageKind<Ask, Result, From>, { ask, late, wasRead }: Word<Ask>): Promise<WordRead<Result>> {
   const word: WordRead<Result> = { results: [], used: 0, more: false };
   try {
@@ -116,7 +120,7 @@ async function readWord<Ask, Result, From>(provider: PatientPrismCrawl, kind: Pa
     return word;
   } catch (err) {
     provider.signal.throwIfAborted();
-    if (refusesKey(err)) throw err;
+    if (refusesKey(err) || !failsAlone(err, late)) throw err;
     provider.logger.warn({ page: word.used, results: word.results.length, err }, 'Google’s results for a word not all read');
     return { ...word, more: false, failure: err };
   }
@@ -129,7 +133,7 @@ export interface WordsFound<Result> {
   calls: number;
   /** Pages of those whose results can be used. */
   used: number;
-  /** Words whose results were not all read, since a page of them failed or could not be used. */
+  /** Words with a page that failed or could not be used. One that Google has more pages for than are read is not among them. */
   unread: number;
 }
 
@@ -153,8 +157,8 @@ async function readEach<Ask, Result, From>(provider: PatientPrismCrawl, kind: Pa
 }
 
 /**
- * Reads what Google shows for every word of a search at the same time. Tells how many words were not all read, so part of a
- * search never passes for all of it. Throws, after logging, a WordsStopped when the key is refused, the search is told to stop or no result could be read.
+ * Reads what Google shows for every word of a search at the same time, up to `MOST_PAGES` pages each. Tells how many words have a page of those that could not be read, so
+ * part of a search never passes for all of it. Throws, after logging, a WordsStopped when the key is refused, the search is told to stop, our own code breaks or no result could be read.
  */
 export async function readWords<Ask, Result, From>(provider: PatientPrismCrawl, kind: PageKind<Ask, Result, From>, asks: readonly Ask[]): Promise<WordsFound<Result>> {
   const { read, calls } = await readEach(provider, kind, asks);
