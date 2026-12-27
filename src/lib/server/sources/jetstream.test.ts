@@ -192,11 +192,11 @@ describe('listenToJetstream', () => {
       }
     });
     const connection = await standIn.connection();
-    for (let seq = 1; seq <= 4; seq += 1) {
+    for (let seq = 1; seq <= 6; seq += 1) {
       connection.send(event(seq));
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    expect(listening.posts).toHaveLength(4);
+    expect(listening.posts).toHaveLength(6);
     await stopsWithoutWarning(listening);
     await new Promise(resolve => setTimeout(resolve, 500));
     expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
@@ -277,12 +277,13 @@ describe('listenToJetstream', () => {
           for (let n = 0; n < burst; n += 1) connection.send(event((sent += 1)));
           await new Promise(resolve => setTimeout(resolve, 5));
         }
-        await vi.waitFor(() => expect(seen).toHaveLength(sent), { timeout: 5_000 });
+        await vi.waitFor(() => expect(seen).toHaveLength(sent), { timeout: 4_000 });
         listening.stop.abort();
         await listening.done;
         expect(seen).toEqual(upTo(sent));
       }),
-      { numRuns: 10 }
+      // Shrinking a failure would wait for posts that never come, again and again.
+      { numRuns: 10, endOnFailure: true }
     );
   }, 30_000);
 
