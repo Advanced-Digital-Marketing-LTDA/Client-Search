@@ -545,7 +545,7 @@ describe('dispatchRuns', () => {
     expect((await findsOf(workspaceId)).map(find => find.url)).toEqual([late]);
     const scored = claude.received().length;
     expect(await runAt(3, both)).toMatchObject({ status: 'done', calls: 1 });
-    expect(claude.received().length).toBe(scored);
+    expect(claude.received()).toHaveLength(scored);
     expect(await findsOf(workspaceId)).toHaveLength(1);
   });
 

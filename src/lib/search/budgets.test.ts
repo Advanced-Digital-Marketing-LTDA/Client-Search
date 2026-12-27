@@ -51,31 +51,25 @@ describe('minimumIn', () => {
   });
 });
 
-describe('isLow', () => {
+describe('isLow and isGood', () => {
   const minimums: Minimum[] = [{ amount: 50, unit: 'design', currency: 'USD' }, { amount: 100, unit: 'month', currency: 'BRL' }];
 
-  it.each<[number | null, string | null, Currency | null, boolean]>([
-    [49.99, 'design', 'USD', true],
-    [50, 'design', 'USD', false],
-    [60, 'month', 'BRL', true],
-    [60, 'design', 'USD', false],
-    [1, 'design', 'BRL', false],
-    [1, 'month', 'USD', false],
-    [1, 'hour', 'USD', false],
-    [null, null, null, false]
-  ])('of a budget of %s for each %s in %s says %s', (budgetAmount, budgetUnit, budgetCurrency, low) => {
-    expect(isLow(minimums, { budgetAmount, budgetUnit, budgetCurrency })).toBe(low);
-  });
-
-  it.each<[number | null, string | null, Currency | null, boolean]>([
-    [100, 'month', 'BRL', true],
-    [100.01, 'month', 'BRL', true],
-    [99.99, 'month', 'BRL', false],
-    [1_000, 'month', 'USD', false],
-    [1_000, 'hour', 'BRL', false],
-    [null, null, null, false]
-  ])('has a good budget in %s for each %s in %s: %s', (budgetAmount, budgetUnit, budgetCurrency, good) => {
-    expect(isGood(minimums, { budgetAmount, budgetUnit, budgetCurrency })).toBe(good);
+  it.each<[number | null, string | null, Currency | null, 'low' | 'good' | 'neither']>([
+    [49.99, 'design', 'USD', 'low'],
+    [50, 'design', 'USD', 'good'],
+    [60, 'design', 'USD', 'good'],
+    [60, 'month', 'BRL', 'low'],
+    [100, 'month', 'BRL', 'good'],
+    [1, 'design', 'BRL', 'neither'],
+    [1_000, 'design', 'BRL', 'neither'],
+    [1, 'month', 'USD', 'neither'],
+    [1_000, 'month', 'USD', 'neither'],
+    [1, 'hour', 'USD', 'neither'],
+    [1_000, 'hour', 'BRL', 'neither'],
+    [null, null, null, 'neither']
+  ])('of a budget of %s for each %s in %s say %s', (budgetAmount, budgetUnit, budgetCurrency, told) => {
+    const budget = { budgetAmount, budgetUnit, budgetCurrency };
+    expect([isLow(minimums, budget), isGood(minimums, budget)]).toEqual([told === 'low', told === 'good']);
   });
 
   it('calls every budget in the unit and currency of a minimum either low or good, by which side of it it is on', async () => {

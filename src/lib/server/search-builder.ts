@@ -196,6 +196,12 @@ export async function waitsOf(db: Queryable, logger: Logger, keys: KeySettings, 
   return { wait: 'none' as const, keylessFor: ({ routes }: Pick<SavedSearch, 'routes'>) => keylessOf(status, routes) };
 }
 
+/** The subreddits to suggest for a saved search. A new one has no finds to suggest any from. */
+async function suggestedFor(db: Queryable, logger: Logger, workspaceId: string, search: { id: string } | undefined) {
+  if (!search) return [];
+  return (await suggestedSubreddits(db, logger, workspaceId)).get(search.id) ?? [];
+}
+
 /** What the builder shows for a new search, or for the saved one `searchId` names. A new one starts for the client `forClient` names. Null when the workspace has no such search or client. */
 export async function builderFor(db: Queryable, logger: Logger, keys: KeySettings, workspace: OwnedWorkspace, searchId: string | null, forClient: string | null = null) {
   const saved = await searchesOf(db, logger, workspace.id);
@@ -224,7 +230,7 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     freePlatforms: FREE_SOURCES.map(platformName),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
     /** The subreddits its finds suggest it look in on their own. */
-    suggestedSubreddits: search ? ((await suggestedSubreddits(db, logger, workspace.id)).get(search.id) ?? []) : [],
+    suggestedSubreddits: await suggestedFor(db, logger, workspace.id, search),
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
     emailFrequencies: EMAIL_FREQUENCIES.map(id => ({ id, label: EMAIL_LABELS[id] })),

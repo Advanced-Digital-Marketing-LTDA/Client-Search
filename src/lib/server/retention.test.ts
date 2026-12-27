@@ -74,6 +74,14 @@ async function seedUser() {
 }
 
 describe('sweepRetention', () => {
+  it('deletes the links of posts Claude refused over 30 days ago', async () => {
+    const { id: workspaceId } = await newWorkspace(db);
+    const refused = [0, 1].map(ms => ({ workspaceId, urlHash: randomHash(), declinedAt: daysBefore(DECLINED_POST_DAYS, ms) }));
+    await db.insert(declinedPosts).values(refused);
+    expect(await sweepRetention(db, quiet(), NOW)).toMatchObject({ declinedPosts: 1 });
+    expect(await db.select().from(declinedPosts).where(eq(declinedPosts.workspaceId, workspaceId))).toEqual([refused[0]]);
+  });
+
   it('deletes expired sessions, links and challenges, logs over 6 months old and unsaved finds over 90 days old, and nothing else', async () => {
     const user = await seedUser();
     const expiredSession = await createSession(db, quiet(), user.id, 'second_factor', daysBefore(1));
@@ -133,13 +141,9 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const { id: refusing } = await newWorkspace(db);
-    const refused = [0, 1].map(ms => ({ workspaceId: refusing, urlHash: randomHash(), declinedAt: daysBefore(DECLINED_POST_DAYS, ms) }));
-    await db.insert(declinedPosts).values(refused);
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, declinedPosts: 1, notifications: 1, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 2, workerHeartbeats: 1 };
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, declinedPosts: 0, notifications: 1, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
-    expect((await db.select().from(declinedPosts).where(eq(declinedPosts.workspaceId, refusing))).map(({ urlHash }) => urlHash)).toEqual([refused[0]!.urlHash]);
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, user.id))).sort()).toEqual([liveSession.session.id, challenge.session.id].sort());
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expiredSession.session.id)))).toEqual([]);
