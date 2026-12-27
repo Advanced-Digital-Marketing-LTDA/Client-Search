@@ -39,6 +39,9 @@ async function settle(logger: Logger, page: Page, waits: Waits): Promise<void> {
   await page.waitForTimeout(waits.settle);
 }
 
+/** Whether a page did not open for a reason of its own, which the browser names, or is a file it would download. Anything else is a fault here. */
+const isOfPage = (err: unknown): boolean => err instanceof errors.TimeoutError || /net::ERR_|Download is starting/.test(String(err));
+
 /** Opens a homepage and returns whether it shows. */
 async function opens(logger: Logger, page: Page, url: string, waits: Waits): Promise<boolean> {
   try {
@@ -48,8 +51,7 @@ async function opens(logger: Logger, page: Page, url: string, waits: Waits): Pro
       return false;
     }
   } catch (err) {
-    // A page that does not open fails with the browser's own name for why, and a file that is no page as a download; anything else is a fault here.
-    if (!(err instanceof errors.TimeoutError) && !(err instanceof Error && /net::ERR_|Download is starting/.test(err.message))) throw err;
+    if (!isOfPage(err)) throw err;
     logger.info({ err }, 'Homepage not photographed: it did not open');
     return false;
   }
@@ -78,12 +80,20 @@ async function shoot(page: Page, waits: Waits): Promise<{ desktop: Buffer; phone
   return { desktop, phone: Buffer.from(data, 'base64') };
 }
 
-/** Photographs a homepage in this browser, and keeps in `at` where its page was last sent. */
-async function photographIn(logger: Logger, browser: Browser, at: { url: string }, waits: Waits, giveUp: () => void): Promise<Photo> {
+/** What a photo is taken with: where the page was last sent, which it keeps up to date, how long to wait, and what to do when the page crashes. */
+interface Shot {
+  at: { url: string };
+  waits: Waits;
+  giveUp: () => void;
+}
+
+/** Photographs a homepage in this browser. */
+async function photographIn(logger: Logger, browser: Browser, { at, waits, giveUp }: Shot): Promise<Photo> {
   const page = await browser.newPage({ viewport: { width: VIEWS.desktop.width, height: 800 }, serviceWorkers: 'block', acceptDownloads: false, locale: 'en-US' });
   page.on('crash', giveUp);
   page.on('request', asked => {
-    if (asked.isNavigationRequest() && asked.frame() === page.mainFrame() && isWeb(asked.url())) at.url = asked.url();
+    const isPage = asked.isNavigationRequest() && asked.frame() === page.mainFrame();
+    if (isPage && isWeb(asked.url())) at.url = asked.url();
   });
   if (!(await opens(logger, page, at.url, waits))) return { shown: false, url: at.url };
   return { shown: true, url: page.url(), ...(await shoot(page, waits)) };
@@ -101,7 +111,7 @@ export async function photograph(logger: Logger, { proxy, launch, waits = WAITS 
   };
   const timer = setTimeout(giveUp, waits.all);
   try {
-    const photo = await photographIn(logger, browser, at, waits, giveUp);
+    const photo = await photographIn(logger, browser, { at, waits, giveUp });
     logger.debug({ shown: photo.shown }, 'Homepage opened');
     return photo;
   } catch (err) {

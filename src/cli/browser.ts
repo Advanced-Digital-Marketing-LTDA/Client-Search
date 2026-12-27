@@ -8,7 +8,11 @@ import { runCommand } from '#lib/server/cli.js';
 const logger = createLogger('browser');
 installProcessHandlers({ logger });
 const stop = new AbortController();
-for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    stop.abort();
+  });
+}
 await runCommand(logger, 'browser', async () => {
   const sockets = socketsIn(loadBrowserEnv().BROWSER_SOCKETS);
   const { address, door } = await openDoor(logger, sockets.outlet);

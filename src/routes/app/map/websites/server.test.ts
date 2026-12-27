@@ -31,7 +31,7 @@ const namesOf = async (user: User, query = '') => (await listed(user, query)).le
 const picture = (text: string) => Buffer.concat([JPEG, Buffer.from(text)]);
 
 /** A business whose website was checked, with what that found. */
-async function newChecked(workspaceId: string, name: string, found: Partial<typeof websites.$inferInsert> = {}, fields: Parameters<typeof newLead>[2] = {}, lead?: Parameters<typeof newLead>[3]) {
+async function newChecked(workspaceId: string, name: string, found: Partial<typeof websites.$inferInsert> = {}, { lead, ...fields }: Parameters<typeof newLead>[2] & { lead?: Parameters<typeof newLead>[3] } = {}) {
   const homepage = `https://${randomUUID()}.example.com/`;
   const pictured = found.score !== undefined || found.state === 'lost' || found.state === 'blocked';
   const state = found.state ?? 'scored';
@@ -45,7 +45,7 @@ describe('the list of bad websites', () => {
     const [{ user, workspaceId }, other] = [await newOwner(), await newOwner()];
     expect(await listed(user)).toMatchObject({ leads: [], total: 0, checks: { left: 0, latest: null }, searches: [] });
     const search = await newMapSearch(db(), workspaceId);
-    const { id, website, homepage } = await newChecked(workspaceId, 'Poor', { score: 90, reasons: ['Hard to read'] }, { sourceId: 'place-1', reviews: 3 }, { searchId: search.id });
+    const { id, website, homepage } = await newChecked(workspaceId, 'Poor', { score: 90, reasons: ['Hard to read'] }, { sourceId: 'place-1', reviews: 3, lead: { searchId: search.id } });
     await newChecked(workspaceId, 'Few reviews', { score: 60 }, { reviews: 1 });
     await newChecked(workspaceId, 'Many reviews', { score: 60 }, { reviews: 8 });
     await newChecked(workspaceId, 'Good', { score: 49 });
@@ -62,12 +62,12 @@ describe('the list of bad websites', () => {
   it('narrows to what was found, a lowest score, a search, a status and a phone', async () => {
     const { user, workspaceId } = await newOwner();
     const search = await newMapSearch(db(), workspaceId);
-    await newChecked(workspaceId, 'poor', { score: 80 }, { phone: '1', reviews: 9 }, { searchId: search.id });
+    await newChecked(workspaceId, 'poor', { score: 80 }, { phone: '1', reviews: 9, lead: { searchId: search.id } });
     await newChecked(workspaceId, 'fair', { score: 50 });
     await newChecked(workspaceId, 'good', { score: 10 });
     for (const [at, state] of (['lost', 'elsewhere', 'down', 'blocked', 'unreached'] as const).entries()) await newChecked(workspaceId, state, { state }, { reviews: 5 - at });
-    await newChecked(workspaceId, 'contacted', { score: 70 }, {}, { status: 'contacted' });
-    await newChecked(workspaceId, 'hidden', { score: 70 }, {}, { status: 'hidden' });
+    await newChecked(workspaceId, 'contacted', { score: 70 }, { lead: { status: 'contacted' } });
+    await newChecked(workspaceId, 'hidden', { score: 70 }, { lead: { status: 'hidden' } });
     const gone = ['lost', 'elsewhere', 'down'];
     const expected: [string, string[]][] = [
       ['', [...gone, 'poor', 'fair']],

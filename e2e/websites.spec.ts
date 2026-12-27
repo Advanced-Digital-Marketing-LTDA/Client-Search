@@ -39,7 +39,7 @@ test('check typed websites, see the worst with its pictures, and mark it contact
   await expect(page.getByText('Last check: 2 of 2 websites.')).toBeVisible({ timeout: 90_000 });
   await expect(leads.getByRole('heading')).toHaveText([homepages.opens]);
   await expect(leads).toContainText(`Bad design score: ${DESIGN.score} of 100`);
-  await expect(leads).toContainText(DESIGN.reasons[0]!);
+  await expect(leads).toContainText(DESIGN.reasons.join(''));
   // Both pictures arrived, each as wide as what it shows.
   for (const [name, width] of [['on a computer', 1280], ['on a phone', 390]] as const) {
     const picture = leads.getByRole('img', { name: `Homepage of ${homepages.opens}, ${name}` });

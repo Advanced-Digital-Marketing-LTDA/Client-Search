@@ -200,7 +200,7 @@ describe('runWorkerProcess', () => {
       await expect.poll(() => steps).toContain('listener over');
       steps.push('job done');
     };
-    await runWorkerProcess(env, logs.logger, stop.signal, { handlers: () => ({ [kind]: slow }), schedules: [], listeners: [until('listener over')], props: [until('prop over')] }, () => new Date());
+    await runWorkerProcess(env, logs.logger, stop.signal, { handlers: () => ({ [kind]: slow }), schedules: [], listeners: [until('listener over')], props: [until('prop over')] }, () => PAST);
     expect(steps).toEqual(['listener over', 'job done', 'prop over']);
   });
 

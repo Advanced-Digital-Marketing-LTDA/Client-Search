@@ -33,13 +33,17 @@ export async function serveUntil(logger: Logger, server: HttpServer, path: strin
   logger.info({ path }, 'Socket closed');
 }
 
+/** Throws when nothing listens on a socket. */
+async function reach(path: string): Promise<void> {
+  const socket = connect(path);
+  await once(socket, 'connect');
+  socket.destroy();
+}
+
 /** Takes photos as `take` does, and throws when one shows nothing while the outlet is gone, which says nothing about the homepage. */
 export const throughOutlet = (path: string, take: (url: string) => Promise<Photo>) => async (url: string): Promise<Photo> => {
   const photo = await take(url);
-  if (photo.shown) return photo;
-  const outlet = connect(path);
-  await once(outlet, 'connect');
-  outlet.destroy();
+  if (!photo.shown) await reach(path);
   return photo;
 };
 

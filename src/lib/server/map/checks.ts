@@ -109,7 +109,7 @@ async function addTyped(tx: Queryable, workspaceId: string, homepages: readonly 
   await tx.update(workspaceBusinesses).set({ status: 'new' }).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(workspaceBusinesses.status, 'hidden'), inArray(workspaceBusinesses.businessId, has.map(({ businessId }) => businessId))));
   const had = new Set(has.map(({ homepage }) => homepage));
   // In one order everywhere, so two users who type the same ones cannot deadlock.
-  const missing = homepages.filter(homepage => !had.has(homepage)).toSorted();
+  const missing = homepages.filter(homepage => !had.has(homepage)).toSorted((one, other) => (one < other ? -1 : 1));
   if (missing.length === 0) return;
   const added = await tx
     .insert(businesses)

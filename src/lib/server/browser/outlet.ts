@@ -60,11 +60,23 @@ function targetOf(address: string): Target | null {
   return { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80) };
 }
 
+/** The addresses a host has. Throws a Refused for a name that is never opened, without looking it up. */
+async function addressesFor({ refuses, addressesOf }: Reach, host: string): Promise<string[]> {
+  if (isIP(host) !== 0) return [host];
+  if (refuses(host)) throw new Refused('host');
+  return addressesOf(host);
+}
+
+/** What the outlet's requests share. */
+interface Exit {
+  logger: Logger;
+  reach: Reach;
+}
+
 /** Where to connect for a target: its public addresses, each tried in turn. The connection goes to those very addresses, so a name that leads elsewhere a moment later changes nothing. Throws a Refused when it may not be reached. */
-async function wayTo({ ports, refuses, isPublic, addressesOf }: Reach, { host, port }: Target): Promise<Way> {
-  if (!ports.includes(port)) throw new Refused('port');
-  if (isIP(host) === 0 && refuses(host)) throw new Refused('host');
-  const addresses = (isIP(host) === 0 ? await addressesOf(host) : [host]).filter(isPublic);
+async function wayTo(reach: Reach, { host, port }: Target): Promise<Way> {
+  if (!reach.ports.includes(port)) throw new Refused('port');
+  const addresses = (await addressesFor(reach, host)).filter(reach.isPublic);
   if (addresses.length === 0) throw new Refused('address');
   const known = addresses.map(address => ({ address, family: isIP(address) }));
   return { host, port, timeout: SILENT_MS, lookup: (_host, _options, done) => done(null, known), autoSelectFamily: true, autoSelectFamilyAttemptTimeout: ADDRESS_MS };
@@ -81,7 +93,7 @@ function statusOf(logger: Logger, target: Target, err: unknown): 403 | 502 {
 }
 
 /** Joins the browser to a website until either goes. */
-async function tunnel(logger: Logger, reach: Reach, target: Target, browser: Socket, head: Buffer): Promise<void> {
+async function tunnel({ logger, reach }: Exit, target: Target, browser: Socket, head: Buffer): Promise<void> {
   let site: Socket | undefined;
   // Either end may break off at any time, which ends the other.
   browser.on('error', err => logger.debug({ ...target, err }, 'Browser broke a connection off'));
@@ -105,7 +117,7 @@ async function tunnel(logger: Logger, reach: Reach, target: Target, browser: Soc
 }
 
 /** Passes one plain request on to a website, and its answer back. One that gets nowhere is broken off. */
-async function pass(logger: Logger, reach: Reach, target: Target, asked: IncomingMessage, answer: ServerResponse): Promise<void> {
+async function pass({ logger, reach }: Exit, target: Target, asked: IncomingMessage, answer: ServerResponse): Promise<void> {
   try {
     const way = await wayTo(reach, target);
     const { 'proxy-connection': _, ...headers } = asked.headers;
@@ -142,12 +154,12 @@ export function openOutlet(logger: Logger, reach: Reach): Server {
   const server = createServer((asked, answer) => {
     const target = targetOf(asked.url!);
     if (target === null) answer.writeHead(400).end();
-    else void pass(logger, reach, target, asked, answer);
+    else void pass({ logger, reach }, target, asked, answer);
   });
   server.on('connect', (asked: IncomingMessage, browser: Socket, head: Buffer) => {
     const target = /:\d+$/.test(asked.url!) ? targetOf(`http://${asked.url!}/`) : null;
     if (target === null) browser.end('HTTP/1.1 400 Bad Request\r\n\r\n');
-    else void tunnel(logger, reach, target, browser, head);
+    else void tunnel({ logger, reach }, target, browser, head);
   });
   return server;
 }

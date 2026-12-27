@@ -5,6 +5,7 @@ import { ClaudeDeclined, ClaudeRefused, type Claude } from '../ai/claude.js';
 import { judgeDesign } from '../ai/design.js';
 import { claudeOf } from '../assistant.js';
 import { holdWorkspace } from '../billing/credits.js';
+import type { Books } from '../billing/desk.js';
 import { askForPhoto, PhotoFailed } from '../browser/studio.js';
 import type { Queryable } from '../db/client.js';
 import { websiteChecks, websites } from '../db/schema.js';
@@ -67,38 +68,52 @@ async function judge(claude: Claude, logger: Logger, signal: AbortSignal, pictur
   }
 }
 
-/** Looks at a website, unless its last check still counts, which finds nothing new. */
-async function look({ context, claude }: Check, homepage: string): Promise<{ found: Found | null; judged: boolean }> {
-  const { db, logger, clock, signal } = context;
-  const [known] = await db.select({ id: websites.id }).from(websites).where(and(eq(websites.homepage, homepage), stillCounts(clock())));
-  if (known) return { found: null, judged: false };
-  const opened = await openHomepage(context, homepage);
-  return 'state' in opened ? { found: opened, judged: false } : judge(claude, logger, signal, opened);
+/** Whether the last check of a website still counts. */
+async function isChecked({ db, clock }: LookContext, homepage: string): Promise<boolean> {
+  const known = await db.select({ id: websites.id }).from(websites).where(and(eq(websites.homepage, homepage), stillCounts(clock())));
+  return known.length > 0;
 }
 
+/** Looks at a website, unless its last check still counts, which finds nothing new. */
+async function look({ context, claude }: Check, homepage: string): Promise<{ found: Found | null; judged: boolean }> {
+  if (await isChecked(context, homepage)) return { found: null, judged: false };
+  const opened = await openHomepage(context, homepage);
+  return 'state' in opened ? { found: opened, judged: false } : judge(claude, context.logger, context.signal, opened);
+}
+
+/** What a check that still goes on has as its row. */
+const isGoingOn = (id: string) => and(eq(websiteChecks.id, id), isNull(websiteChecks.outcome));
+
 /** Keeps what a look at a website found, in place of what was known of it. One that did not open is opened again a day later. */
-async function keep(tx: Queryable, logger: Logger, homepage: string, found: Found, now: Date): Promise<void> {
+async function keep(tx: Queryable, { logger, now }: Pick<Books, 'logger' | 'now'>, homepage: string, found: Found): Promise<void> {
   await tx.insert(websites).values({ homepage, ...found, checkedAt: now }).onConflictDoUpdate({ target: websites.homepage, set: { ...found, checkedAt: now } });
   if (found.state === 'unreached') await enqueueJob(tx, logger, { kind: RETRY_JOB, payload: { homepage }, runAt: new Date(now.getTime() + DAY_MS) });
 }
 
+/** Counts a website Claude judged as used, and returns the credits it takes. */
+async function countJudged(tx: Queryable, { context, workspaceId, charged }: Check): Promise<number> {
+  const credits = charged ? WEBSITE_CREDITS : 0;
+  await countUsage(tx, workspaceId, 'websites', { calls: 1, postsFetched: 0, credits }, context.clock());
+  return credits;
+}
+
 /** Keeps what was found of a website and takes it off what is left of the check, in one go. Throws a CheckOver, which keeps nothing, when the check is over. */
-async function record({ context: { db, logger, clock }, id, workspaceId, charged }: Check, homepage: string, { found, judged }: { found: Found | null; judged: boolean }): Promise<void> {
+async function record(check: Check, homepage: string, { found, judged }: { found: Found | null; judged: boolean }): Promise<void> {
+  const { context: { db, logger, clock }, id, workspaceId } = check;
   await db.transaction(async tx => {
     await holdWorkspace(tx, workspaceId);
-    const [check] = await tx.select({ id: websiteChecks.id }).from(websiteChecks).where(and(eq(websiteChecks.id, id), isNull(websiteChecks.outcome))).for('update');
-    if (!check) throw new CheckOver();
-    if (found !== null) await keep(tx, logger, homepage, found, clock());
-    const taken = charged && judged ? WEBSITE_CREDITS : 0;
+    const [row] = await tx.select({ id: websiteChecks.id }).from(websiteChecks).where(isGoingOn(id)).for('update');
+    if (!row) throw new CheckOver();
+    if (found !== null) await keep(tx, { logger, now: clock() }, homepage, found);
+    const taken = judged ? await countJudged(tx, check) : 0;
     await tx.update(websiteChecks).set({ remaining: sql`array_remove(${websiteChecks.remaining}, ${homepage})`, taken: sql`${websiteChecks.taken} + ${taken}`, progressedAt: clock() }).where(eq(websiteChecks.id, id));
-    if (judged) await countUsage(tx, workspaceId, 'websites', { calls: 1, postsFetched: 0, credits: taken }, clock());
   });
   logger.debug({ checkId: id, state: found?.state, judged }, 'Website looked at');
 }
 
 /** The check a job is for with what it needs, or null when it has no key to go on with. Throws a CheckOver when it is over. */
 async function checkOf(context: LookContext, id: string): Promise<{ check: Check; remaining: string[] } | null> {
-  const [row] = await context.db.select().from(websiteChecks).where(and(eq(websiteChecks.id, id), isNull(websiteChecks.outcome)));
+  const [row] = await context.db.select().from(websiteChecks).where(isGoingOn(id));
   if (!row) throw new CheckOver();
   const { workspaceId, holdId, remaining } = row;
   const charged = holdId !== null;
@@ -110,12 +125,15 @@ async function checkOf(context: LookContext, id: string): Promise<{ check: Check
   return { check: { context, id, workspaceId, charged, claude: claude.reading }, remaining };
 }
 
+/** Whether the browser or Claude failed at one website, rather than at all. */
+const isOfOne = (err: unknown): boolean => err instanceof PhotoFailed || err instanceof ClaudeDeclined;
+
 /** Looks at a website and keeps what that finds, or passes it over when the browser or Claude fails at this one alone. Throws when too many were passed over, or when more is wrong. */
 async function lookOrPass(check: Check, homepage: string, passed: string[]): Promise<void> {
   try {
     await record(check, homepage, await look(check, homepage));
   } catch (err) {
-    if (!(err instanceof PhotoFailed || err instanceof ClaudeDeclined)) throw err;
+    if (!isOfOne(err)) throw err;
     passed.push(homepage);
     if (passed.length === MOST_PASSED) throw err;
     check.context.logger.warn({ checkId: check.id, err }, 'Website passed over: it could not be checked');
@@ -141,23 +159,27 @@ async function work(context: LookContext, id: string, passed: string[]): Promise
   await endCheck({ db, logger, now: clock() }, id, passed.length === 0 ? 'done' : 'failed');
 }
 
+/** Ends a check that failed, after logging why. */
+async function endFailed({ db, logger, clock }: LookContext, checkId: string, err: unknown): Promise<void> {
+  logger.error({ checkId, err }, 'Check of websites failed');
+  await endCheck({ db, logger, now: clock() }, checkId, keyRefused(err) ? 'key-refused' : 'failed');
+}
+
 /**
  * Gets on with a check of websites: opens each homepage, has Claude judge what it shows, and keeps that. What it found
  * is kept website by website, so a check that fails keeps and charges what it got. A website it cannot be done with is
  * passed over and stays unchecked, and the check ends as failed. Throws, after ending it, when more than that fails.
  */
 export async function runWebsiteCheck(context: LookContext, job: unknown): Promise<void> {
-  const { db, logger, clock } = context;
   const { checkId, passed } = checkJob.parse(job);
   try {
     await work(context, checkId, passed);
   } catch (err) {
     if (err instanceof CheckOver) {
-      logger.info({ checkId }, 'Check of websites stopped: it was ended meanwhile');
+      context.logger.info({ checkId }, 'Check of websites stopped: it was ended meanwhile');
       return;
     }
-    logger.error({ checkId, err }, 'Check of websites failed');
-    await endCheck({ db, logger, now: clock() }, checkId, keyRefused(err) ? 'key-refused' : 'failed');
+    await endFailed(context, checkId, err);
     throw err;
   }
 }
