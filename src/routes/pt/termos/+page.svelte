@@ -14,10 +14,11 @@
   <p>Você precisa ter 18 anos ou mais e usar o ClientSearch no seu negócio ou trabalho. Você guarda seus dados de acesso só para si e responde pelo que acontece na sua conta.</p>
 
   <h2>2. O que o ClientSearch faz</h2>
-  <p>O ClientSearch pede a serviços de busca posts, vagas e trabalhos públicos em que alguém quer contratar, e mostra cada um com um link. Ele nunca visita, entra ou publica nos sites que mostra. Você abre o link e responde com a sua própria conta naquele site.</p>
+  <p>O ClientSearch pede a serviços de busca posts, vagas e trabalhos públicos em que alguém quer contratar, e mostra cada um com um link. Ele nunca visita, entra ou publica nos sites em que eles estão. Você abre o link e responde com a sua própria conta naquele site.</p>
   <p>Os resultados vêm do que os serviços de busca retornam. Não verificamos o que as páginas dos links dizem, e um resultado não é promessa de trabalho.</p>
 
   <p>A busca no mapa lista empresas do Google Maps para você oferecer seus serviços a elas. Ela mostra o que o Google Maps diz sobre cada uma, e nós não verificamos isso.</p>
+  <p>Quando você verifica sites, o ClientSearch abre a página inicial de cada empresa e uma IA dá uma nota ao design dela a partir de duas imagens. A nota é a opinião da IA, e ela pode errar. Adicione apenas sites de empresas a que você possa oferecer seus serviços.</p>
   <p>A busca no Instagram lista empresas das contas públicas do Instagram que o Google mostra. Uma IA as escolhe pelo que o Google mostra de cada uma, e ela pode errar.</p>
 
   <h2>3. Como você pode usar</h2>
@@ -34,7 +35,7 @@
   <p>O que você coloca no ClientSearch continua sendo seu. Usamos só para operar o serviço para você, como descreve a Política de Privacidade. Você pode baixar uma cópia ou excluir sua conta a qualquer momento nas <a href="/settings/privacy">configurações de privacidade</a>.</p>
 
   <h2>5. Planos e créditos</h2>
-  <p>No serviço hospedado, as ideias de resposta, as buscas, as buscas no mapa e no Instagram e a procura de posts para responder nas nossas próprias contas de provedores usam créditos. O plano mensal custa {price(PLAN_CENTS)} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
+  <p>No serviço hospedado, as ideias de resposta, as buscas, as buscas no mapa e no Instagram, as verificações de sites e a procura de posts para responder nas nossas próprias contas de provedores usam créditos. O plano mensal custa {price(PLAN_CENTS)} por mês e dá a você {planCredits} créditos para cada mês pago. Um pacote de créditos é pago uma única vez.</p>
   <p>Você pode ligar a recarga automática em <a href="/settings/billing">Plano e créditos</a>. Com ela, você nos autoriza a cobrar do cartão que salvou no Stripe o pacote que escolheu cada vez que seus créditos ficarem abaixo do número que você definiu, no máximo tantas vezes por mês do calendário quantas você definiu. Ela custa o mesmo que esse pacote custa quando você mesmo o compra. Ela para quando você a desliga, quando seu cartão é recusado, quando reembolsamos um pagamento de créditos, quando você compra um plano vitalício e quando você exclui sua conta.</p>
   <p>Cada mês começa com {planCredits} créditos do plano: os que você não usou no mês anterior expiram. Os créditos de um pacote nunca expiram. Os créditos do seu plano são usados antes deles.</p>
   <p>Enquanto seu workspace não tem créditos, as buscas dele em serviços de busca pagos esperam. Se também não houver um plano pago, todas as buscas dele esperam.</p>

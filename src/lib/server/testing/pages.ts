@@ -15,18 +15,20 @@ export async function newPageOwner(db: Queryable, credits = 0) {
   return { user, workspaceId };
 }
 
-/** A load or a form action of a page. One the page does not have is undefined. */
+/** A load, a form action or an endpoint of a page. One the page does not have is undefined. */
 export type PageHandler = ((ask: never) => unknown) | undefined;
-/** Who asks a page, or nobody signed in, at which address, and the form they send. */
+/** Who asks a page, or nobody signed in, at which address, with the parts of it that vary, and the form they send. */
 export interface PageAsk {
   user: User | undefined;
   path: string;
+  params?: Record<string, string>;
   form?: Record<string, string>;
 }
 
-/** What a page's load or form action answers. */
-export async function askPage(connection: Connection, handler: PageHandler, { user, path, form }: PageAsk): Promise<Outcome> {
+/** What a page's load, form action or endpoint answers. */
+export async function askPage(connection: Connection, handler: PageHandler, { user, path, params = {}, form }: PageAsk): Promise<Outcome> {
   if (!handler) throw new Error(`${path} has no such action`);
   const event = await webEvent(connection, path, { method: form ? 'POST' : 'GET', token: user && (await tokenFor(connection, user)), form });
+  Object.assign(event, { params });
   return outcomeOf(() => handler(event as never));
 }

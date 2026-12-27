@@ -91,7 +91,7 @@ describe('businessPage', () => {
     outside.answer(SEARCH_PATH, {
       body: {
         places: [
-          placeAnswer('a', { websiteUri: 'https://joe.example/', rating: 4.5, userRatingCount: 12 }),
+          placeAnswer('a', { websiteUri: 'https://Joe.example', rating: 4.5, userRatingCount: 12 }),
           { id: 'b', displayName: { text: 'Ann’s' } },
           placeAnswer('c', { businessStatus: 'CLOSED_PERMANENTLY', websiteUri: 'https://www.facebook.com/c' }),
           placeAnswer('d', { businessStatus: 'CLOSED_TEMPORARILY' }),

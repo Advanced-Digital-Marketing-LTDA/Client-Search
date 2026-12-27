@@ -79,7 +79,7 @@ async function runOf(context: MapContext, payload: RunId): Promise<(Run & { apiK
 }
 
 /** Whether a failure points to a key, its account or the model picked for it. */
-const keyRefused = (err: unknown) => (err instanceof SearchStopped && err.keyRefused) || err instanceof UnreadableKey || err instanceof ClaudeKeyRefused || err instanceof ClaudeModelRefused;
+export const keyRefused = (err: unknown) => (err instanceof SearchStopped && err.keyRefused) || err instanceof UnreadableKey || err instanceof ClaudeKeyRefused || err instanceof ClaudeModelRefused;
 
 /** Does a job's work on its run, unless that is over or a key is gone. Throws, after ending the run, when the work fails. */
 export async function inRun(context: MapContext, { searchId, runId }: RunId, work: (run: Run & { apiKey: string }) => Promise<void>): Promise<void> {

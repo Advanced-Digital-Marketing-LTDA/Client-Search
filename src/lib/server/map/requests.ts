@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
-import type { BusinessSource } from '../../map.js';
+import type { SearchSource } from '../../map.js';
 import { appServices } from '../app.js';
 import { signedIn } from '../auth/requests.js';
 import { missingKeys, unreadableKeys } from '../claude-requests.js';
@@ -15,9 +15,9 @@ import { markForm, markLead, searchName } from './leads.js';
 import { deleteMapSearch, mapSearchesOf, RUN_KINDS, runAgain, type MapContext, type NotBegun } from './searches.js';
 
 /** What the pages of each source call its searches. */
-const WHAT = { google: 'map searches', instagram: 'Instagram searches' } as const satisfies Record<BusinessSource, string>;
+const WHAT = { google: 'map searches', instagram: 'Instagram searches' } as const satisfies Record<SearchSource, string>;
 /** The workspace whose searches on a source, and what they found, the signed-in user may see and change. */
-export const searchesOwner = (event: Pick<RequestEvent, 'locals'>, source: BusinessSource): Promise<OwnedWorkspace> => ownWorkspace(event, WHAT[source]);
+export const searchesOwner = (event: Pick<RequestEvent, 'locals'>, source: SearchSource): Promise<OwnedWorkspace> => ownWorkspace(event, WHAT[source]);
 
 export const contextOf = (event: Pick<RequestEvent, 'locals'>): MapContext => ({ db: webDatabase().db, logger: event.locals.log, keys: appServices().keys, clock: () => new Date() });
 
@@ -25,17 +25,17 @@ export const contextOf = (event: Pick<RequestEvent, 'locals'>): MapContext => ({
 export const limited = (event: RequestEvent, values?: Record<string, string>) => limitForm(event, [[LIMITS.mapSearches, signedIn(event).user.id]], values);
 
 /** What the user is told when a run was not begun for want of a key or credits; `most` is the credits it may take, when they picked that just now. */
-export async function notBegun(event: RequestEvent, { workspace, source, why }: { workspace: OwnedWorkspace; source: BusinessSource; why: NotBegun }, { values = {}, most }: { values?: Record<string, string>; most?: number } = {}) {
-  if (why === 'no-credits') return formError(409, most === undefined ? 'You have too few credits left for this search.' : `This takes up to ${most} credits, more than you have left.`, values);
+export async function notBegun(event: RequestEvent, { workspace, providers, why }: { workspace: OwnedWorkspace; providers: readonly ProviderId[]; why: NotBegun }, { values = {}, most }: { values?: Record<string, string>; most?: number } = {}) {
+  if (why === 'no-credits') return formError(409, most === undefined ? 'You have too few credits left for this search.' : `This takes up to ${most} ${most === 1 ? 'credit' : 'credits'}, more than you have left.`, values);
   const { db, logger, keys } = contextOf(event);
-  const needed: ReadonlySet<ProviderId> = new Set(RUN_KINDS[source].providers);
+  const needed: ReadonlySet<ProviderId> = new Set(providers);
   const unreadable = why === 'unreadable-key';
   const names = (await providerKeyStatus(db, logger, keys, workspace.id)).filter(status => needed.has(status.provider) && !status.on && status.unreadable === unreadable).map(({ provider }) => PROVIDERS[provider].name);
   return formError(409, unreadable ? unreadableKeys(names) : missingKeys(workspace, names), values);
 }
 
 /** What a list's page shows, once its address was read by `shape`: the searches it can be narrowed to, and what `list` gives. */
-export async function loadList<Shape extends z.ZodType, List>(event: RequestEvent, source: BusinessSource, shape: Shape, list: (context: MapContext, workspaceId: string, query: z.output<Shape>) => Promise<List>) {
+export async function loadList<Shape extends z.ZodType, List>(event: RequestEvent, source: SearchSource, shape: Shape, list: (context: MapContext, workspaceId: string, query: z.output<Shape>) => Promise<List>) {
   const { id: workspaceId } = await searchesOwner(event, source);
   const context = contextOf(event);
   const { db, logger } = context;
@@ -49,7 +49,7 @@ export async function loadList<Shape extends z.ZodType, List>(event: RequestEven
 }
 
 /** Marks where the workspace stands with a business on its list. */
-export const markAction = (source: BusinessSource) => async (event: RequestEvent) => {
+export const markAction = (source: SearchSource) => async (event: RequestEvent) => {
   const { id: workspaceId } = await searchesOwner(event, source);
   const form = await readForm(event.request, markForm);
   if (!form.ok) return form.failure;
@@ -62,7 +62,7 @@ const searchForm = z.object({ search: z.uuid('Pick a search from the list.') });
 const GONE = 'That search is not there any more.';
 
 /** Begins another run of a saved search. */
-export const runAction = (source: BusinessSource) => async (event: RequestEvent) => {
+export const runAction = (source: SearchSource) => async (event: RequestEvent) => {
   const workspace = await searchesOwner(event, source);
   const form = await readForm(event.request, searchForm);
   if (!form.ok) return form.failure;
@@ -71,11 +71,11 @@ export const runAction = (source: BusinessSource) => async (event: RequestEvent)
   const begun = await runAgain(contextOf(event), { workspaceId: workspace.id, source, searchId: form.data.search });
   if (typeof begun !== 'string') return { began: searchName(begun) };
   if (begun === 'missing') return formError(404, GONE);
-  return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, { workspace, source, why: begun });
+  return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, { workspace, providers: RUN_KINDS[source].providers, why: begun });
 };
 
 /** Deletes a saved search. */
-export const deleteAction = (source: BusinessSource) => async (event: RequestEvent) => {
+export const deleteAction = (source: SearchSource) => async (event: RequestEvent) => {
   const workspace = await searchesOwner(event, source);
   const form = await readForm(event.request, searchForm);
   if (!form.ok) return form.failure;

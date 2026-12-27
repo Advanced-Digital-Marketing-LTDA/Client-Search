@@ -1,4 +1,5 @@
 import { createECDH } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { credentialValue, DEPLOYMENT_MODES, PROVIDER_IDS, PROVIDERS, type ProviderId } from './providers/registry.js';
 import { reportOn, WEB_GROUPS, WORKER_GROUPS, type GroupReport, type SettingGroup } from './settings.js';
@@ -185,6 +186,9 @@ const webSchema = coreSchema
   });
 const migrationSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, MIGRATION_DATABASE_URL: databaseUrl });
 const retentionSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, DATABASE_URL: databaseUrl });
+/** The folder the worker and the browser's container share, where they meet on sockets. */
+const browserSockets = z.string().refine(isAbsolute, 'must be the full path of a folder, such as /run/clientsearch');
+const browserSchema = z.object({ LOG_LEVEL: coreSchema.shape.LOG_LEVEL, BROWSER_SOCKETS: browserSockets });
 const workerSchema = z
   .object({
     DATABASE_URL: databaseUrl,
@@ -197,6 +201,7 @@ const workerSchema = z
     SMTP_URL: smtpUrl,
     EMAIL_FROM: emailFrom,
     PUSH_PRIVATE_KEY: pushKey,
+    BROWSER_SOCKETS: browserSockets,
     ...providerSettings,
     ...stripeKey
   })
@@ -262,6 +267,11 @@ export function loadRetentionEnv(source: Record<string, string | undefined> = pr
 /** The worker connects as the app role, like the web server, and runs the background jobs. */
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof workerSchema> & OptionalSettings {
   return parseServerEnv(workerSchema, WORKER_GROUPS, source);
+}
+
+/** The browser's container knows only where it meets the worker. */
+export function loadBrowserEnv(source: Record<string, string | undefined> = process.env): z.infer<typeof browserSchema> {
+  return parseEnv(browserSchema, source);
 }
 
 /** The one-time setup needs a superuser connection and the two role connections it creates. */

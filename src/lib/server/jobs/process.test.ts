@@ -184,6 +184,26 @@ describe('runWorkerProcess', () => {
     expect(failing.lines().at(-1)).toMatchObject({ msg: 'Worker stopped' });
   });
 
+  it('keeps what its jobs lean on until the last job is done', async () => {
+    const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
+    const logs = captureLogs('worker');
+    const stop = new AbortController();
+    const steps: string[] = [];
+    const until = (step: string) => async (_db: unknown, signal: AbortSignal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      steps.push(step);
+    };
+    const kind = uniqueKind();
+    await enqueueJob(observer.db, logs.logger, { kind, payload: {}, runAt: new Date(0) });
+    const slow = async () => {
+      stop.abort();
+      await expect.poll(() => steps).toContain('listener over');
+      steps.push('job done');
+    };
+    await runWorkerProcess(env, logs.logger, stop.signal, { handlers: () => ({ [kind]: slow }), schedules: [], listeners: [until('listener over')], props: [until('prop over')] }, () => PAST);
+    expect(steps).toEqual(['listener over', 'job done', 'prop over']);
+  });
+
   it('fails when a listener ends before the worker is stopped, and when its job loop fails, naming the part', async () => {
     const env = { DATABASE_URL: inject('databaseUrl'), HOST: '127.0.0.1', PORT: 0 };
     const ended = captureLogs('worker');

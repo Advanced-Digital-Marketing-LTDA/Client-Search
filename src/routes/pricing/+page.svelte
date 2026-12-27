@@ -25,7 +25,7 @@
     <section class="card stack" aria-labelledby="monthly">
       <h2 id="monthly">Monthly</h2>
       <p class="price">{dollars(PLAN_CENTS)} a month</p>
-      <p>{count(PLAN_CREDITS)} credits each month, for searches, map and Instagram searches and reply ideas on our provider accounts.</p>
+      <p>{count(PLAN_CREDITS)} credits each month, for searches, map and Instagram searches, website checks and reply ideas on our provider accounts.</p>
       <p>Each month starts at {count(PLAN_CREDITS)} plan credits. The ones you did not use the month before expire.</p>
       <p>Cancel at any time, and it lasts until the end of the month you paid for.</p>
       <p><a class="button primary" href={start.href}>{start.label}</a></p>
@@ -65,6 +65,7 @@
           <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.perOpenCall === engine.perCall ? '' : `, ${engine.perOpenCall} on the open web`}${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
         {/each}
         <tr><th scope="row">Map search</th><td>{credits(data.map.place)} to find the place, and {data.map.page} for each page of up to {data.map.businesses} businesses</td></tr>
+        <tr><th scope="row">Website check</th><td>{credits(data.websiteCredits)} for each website Claude looks at</td></tr>
         <tr><th scope="row">Instagram search</th><td>{credits(data.instagram.page)} for each page of up to {data.instagram.results} results</td></tr>
         <tr><th scope="row">Reply idea</th><td>{credits(data.replyCredits)}</td></tr>
         <tr><th scope="row">Bluesky, Hacker News and Mastodon</th><td>Free</td></tr>

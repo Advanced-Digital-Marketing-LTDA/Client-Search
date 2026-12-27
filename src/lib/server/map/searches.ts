@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { MOST_BUSINESSES, type BusinessSource, type MapOutcome } from '../../map.js';
+import { MOST_BUSINESSES, type MapOutcome, type SearchSource } from '../../map.js';
 import { holdCredits, INSTAGRAM_HOLD, lockCredits, MAP_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
 import type { Books } from '../billing/desk.js';
 import type { Queryable } from '../db/client.js';
@@ -49,7 +50,7 @@ interface RunKind {
   /** What its first job is told besides its run. */
   start: Record<string, unknown>;
 }
-export const RUN_KINDS: Record<BusinessSource, RunKind> = {
+export const RUN_KINDS: Record<SearchSource, RunKind> = {
   google: { job: MAP_JOB, providers: ['googlemaps'], hold: MAP_HOLD, reason: MAP_REASON, creditsAtMost, start: { lookups: 0, crowded: false, boxes: null } },
   instagram: { job: INSTAGRAM_JOB, providers: ['prismcrawl', 'anthropic'], hold: INSTAGRAM_HOLD, reason: INSTAGRAM_REASON, creditsAtMost: most => Math.ceil(most / RESULTS_PAGE_SIZE) * RESULTS_CREDITS, start: {} }
 };
@@ -78,7 +79,7 @@ export interface MapContext {
 /** A workspace's map search, as a page names it. */
 export interface OwnSearch {
   workspaceId: string;
-  source: BusinessSource;
+  source: SearchSource;
   searchId: string;
 }
 type MapSearch = typeof mapSearches.$inferSelect;
@@ -99,14 +100,14 @@ export interface RunPayload extends RunId {
 export const isOwn = ({ workspaceId, source, searchId }: OwnSearch) => and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source), eq(mapSearches.id, searchId));
 
 /** Queues the next job of a run. It is tried once: a run that fails is over, and its user can run the search again. */
-export const queueRun = (tx: Queryable, logger: Logger, { source, payload, runAt }: { source: BusinessSource; payload: RunId; runAt: Date }) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
+export const queueRun = (tx: Queryable, logger: Logger, { source, payload, runAt }: { source: SearchSource; payload: RunId; runAt: Date }) => enqueueJob(tx, logger, { kind: RUN_KINDS[source].job, payload: { ...payload }, runAt, maxAttempts: 1 });
 
 type NoKey = 'no-key' | 'unreadable-key';
 /** Why a run was not begun for want of a key or credits. */
 export type NotBegun = NoKey | 'no-credits';
 
-/** A key a workspace's searches run on, or why there is none: it has none, or, after logging, it cannot be read. */
-async function keyOf({ db, logger, keys }: MapContext, workspaceId: string, provider: ProviderId): Promise<ResolvedKey | NoKey> {
+/** A key a workspace's runs use, or why there is none: it has none, or, after logging, it cannot be read. */
+export async function keyOf({ db, logger, keys }: MapContext, workspaceId: string, provider: ProviderId): Promise<ResolvedKey | NoKey> {
   try {
     return (await resolveProviderKey(db, logger, keys, workspaceId, provider)) ?? 'no-key';
   } catch (err) {
@@ -117,7 +118,7 @@ async function keyOf({ db, logger, keys }: MapContext, workspaceId: string, prov
 }
 
 /** Whose keys a workspace's searches on a source run on, with the key that finds businesses, or why one of the keys is not there. */
-export async function runKeyOf(context: MapContext, workspaceId: string, source: BusinessSource): Promise<{ source: KeySource; apiKey: string } | NoKey> {
+export async function runKeyOf(context: MapContext, workspaceId: string, source: SearchSource): Promise<{ source: KeySource; apiKey: string } | NoKey> {
   const keys = await Promise.all(RUN_KINDS[source].providers.map(provider => keyOf(context, workspaceId, provider)));
   const why = keys.find(key => typeof key === 'string');
   if (why !== undefined) return why;
@@ -126,28 +127,25 @@ export async function runKeyOf(context: MapContext, workspaceId: string, source:
   return { source: first.source, apiKey: single(Object.values(first.credentials)) };
 }
 
-/** Whether a workspace's searches on a source take credits: they do on the app's keys. Or why it lacks a key for them. */
-async function takesCredits(context: MapContext, workspaceId: string, source: BusinessSource): Promise<boolean | NoKey> {
-  const key = await runKeyOf(context, workspaceId, source);
-  return typeof key === 'string' ? key : key.source === 'app';
+/** Does `work` in one transaction, with the workspace's credits locked, told whether a run on this key takes credits: it does on the app's. Tells why instead when there is no key. */
+export async function withKey<T>({ db }: MapContext, workspaceId: string, key: { source: KeySource } | NoKey, work: (tx: Queryable, charged: boolean) => Promise<T>): Promise<T | NoKey> {
+  if (typeof key === 'string') return key;
+  return db.transaction(async tx => {
+    await lockCredits(tx, workspaceId);
+    return work(tx, key.source === 'app');
+  });
 }
 
 /** What a search's row holds once a run of it has begun, with the credits it may take held; null when the workspace has too few. The caller has locked its credits. */
-async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId, source, most, charged }: { workspaceId: string; source: BusinessSource; most: number; charged: boolean }) {
+async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId, source, most, charged }: { workspaceId: string; source: SearchSource; most: number; charged: boolean }) {
   const now = clock();
   const holdId = charged ? await holdCredits(tx, logger, { workspaceId, credits: RUN_KINDS[source].creditsAtMost(most), reason: RUN_KINDS[source].hold }, now) : null;
   return charged && holdId === null ? null : { runId: randomUUID(), progressedAt: now, holdId, calls: 0, taken: 0, added: 0 };
 }
 
 /** Does `work` in one transaction, with the workspace's credits locked and a `start` that begins a run on a source of so many businesses at most. Tells why instead when it lacks a key for one. */
-async function withStart<T>(context: MapContext, workspaceId: string, source: BusinessSource, work: (tx: Queryable, start: (most: number) => ReturnType<typeof begin>) => Promise<T>): Promise<T | NoKey> {
-  const charged = await takesCredits(context, workspaceId, source);
-  if (typeof charged === 'string') return charged;
-  return context.db.transaction(async tx => {
-    await lockCredits(tx, workspaceId);
-    return work(tx, most => begin(tx, context, { workspaceId, source, most, charged }));
-  });
-}
+const withStart = async <T>(context: MapContext, workspaceId: string, source: SearchSource, work: (tx: Queryable, start: (most: number) => ReturnType<typeof begin>) => Promise<T>): Promise<T | NoKey> =>
+  withKey(context, workspaceId, await runKeyOf(context, workspaceId, source), (tx, charged) => work(tx, most => begin(tx, context, { workspaceId, source, most, charged })));
 
 /** What a search looks for, and where. */
 type NewSearch = Pick<typeof mapSearches.$inferInsert, 'source' | 'kind' | 'place' | 'most' | 'words' | 'country'>;
@@ -188,12 +186,16 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
   });
 }
 
-/** Charges what a run took in place of the credits held for it. The caller has locked the workspace's credits. */
-async function settle(tx: Queryable, { workspaceId, source, holdId, taken }: MapSearch, now: Date): Promise<void> {
+/** Charges what a run took, for the reason of its kind, in place of the credits held for it. The caller has locked the workspace's credits. */
+export async function settle(tx: Queryable, { workspaceId, holdId, taken }: Pick<MapSearch, 'workspaceId' | 'holdId' | 'taken'>, { hold, reason }: Pick<RunKind, 'hold' | 'reason'>, now: Date): Promise<void> {
   if (holdId === null) return;
-  await releaseHeld(tx, RUN_KINDS[source].hold, eq(creditEntries.id, holdId));
-  if (taken > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -taken, reason: RUN_KINDS[source].reason, createdAt: now });
+  await releaseHeld(tx, hold, eq(creditEntries.id, holdId));
+  if (taken > 0) await tx.insert(creditEntries).values({ workspaceId, amount: -taken, reason, createdAt: now });
 }
+
+/** Which runs are lost with their server: they did not get on for `LOST_MS`, and no job of these kinds is left to go on with them, told by the `field` of its payload. */
+export const isLost = ({ kinds, field, id, progressedAt }: { kinds: readonly string[]; field: string; id: AnyPgColumn; progressedAt: AnyPgColumn }, now: Date) =>
+  and(lte(progressedAt, new Date(now.getTime() - LOST_MS)), sql`not exists (select 1 from ${jobs} where ${inArray(jobs.kind, [...kinds])} and ${jobs.status} in ('queued', 'running') and ${jobs.payload}->>${field} = ${id}::text)`);
 
 /** Ends a run of a map search, unless it is over already, and charges what it took. Returns whether it did. */
 export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, outcome: MapOutcome): Promise<boolean> {
@@ -207,7 +209,7 @@ export function endRun({ db, logger, now }: Books, { searchId, runId }: RunId, o
       logger.info({ searchId, runId, outcome }, 'Map search run not ended: it is over already');
       return false;
     }
-    await settle(tx, search, now);
+    await settle(tx, search, RUN_KINDS[search.source], now);
     await tx.update(mapSearches).set({ runId: null, progressedAt: null, holdId: null, outcome, ranAt: now }).where(eq(mapSearches.id, searchId));
     const { workspaceId, calls, taken, added } = search;
     logger.info({ workspaceId, searchId, outcome, calls, taken, added }, 'Map search run ended');
@@ -220,7 +222,7 @@ export async function deleteMapSearch({ db, logger, clock }: MapContext, own: Ow
   return db.transaction(async tx => {
     await lockCredits(tx, own.workspaceId);
     const [search] = await tx.delete(mapSearches).where(isOwn(own)).returning();
-    if (search) await settle(tx, search, clock());
+    if (search) await settle(tx, search, RUN_KINDS[search.source], clock());
     logger.info({ ...own, deleted: search !== undefined }, 'Map search deletion asked for');
     return search !== undefined;
   });
@@ -229,14 +231,14 @@ export async function deleteMapSearch({ db, logger, clock }: MapContext, own: Ow
 /** Ends the runs that were lost with their server, which have no job left to go on with. The worker runs it. */
 export async function dropLostMapRuns(books: Books, signal: AbortSignal): Promise<void> {
   const { db, logger, now } = books;
-  const lost = await db.select({ searchId: mapSearches.id, runId: sql<string>`${mapSearches.runId}` }).from(mapSearches).where(and(lte(mapSearches.progressedAt, new Date(now.getTime() - LOST_MS)), sql`not exists (select 1 from ${jobs} where ${inArray(jobs.kind, Object.values(RUN_KINDS).map(({ job }) => job))} and ${jobs.status} in ('queued', 'running') and ${jobs.payload}->>'runId' = ${mapSearches.runId}::text)`));
+  const lost = await db.select({ searchId: mapSearches.id, runId: sql<string>`${mapSearches.runId}` }).from(mapSearches).where(isLost({ kinds: Object.values(RUN_KINDS).map(({ job }) => job), field: 'runId', id: mapSearches.runId, progressedAt: mapSearches.progressedAt }, now));
   await eachAlone(logger, 'end a lost map search', lost, signal, async run => {
     if (await endRun(books, run, 'lost')) logger.warn({ ...run }, 'A map search was lost with its server; what it did not use is given back');
   });
 }
 
 /** A workspace's searches on a source, the newest first. */
-export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: string, source: BusinessSource) {
+export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: string, source: SearchSource) {
   const { id, kind, place, words, country, area, most, calls, taken, added, outcome, ranAt } = mapSearches;
   const rows = await db
     .select({ id, kind, place, words, country, area, most, calls, taken, added, outcome, ranAt, running: sql<boolean>`${mapSearches.runId} is not null` })

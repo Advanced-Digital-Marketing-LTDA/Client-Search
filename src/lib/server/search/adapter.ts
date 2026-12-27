@@ -8,7 +8,7 @@ import type { Published, Window, WindowSupport } from './window.js';
 export type SearchProviderId = 'perplexity' | 'xai' | 'brightdata' | 'dataforseo' | 'gemini' | 'parallel' | 'youcom' | 'brave' | 'tavily' | 'exa';
 
 /** The providers whose use is counted by the day: those that run searches, and Google Maps and PrismCrawl, which find businesses. */
-export type UsedProvider = SearchProviderId | 'googlemaps' | 'prismcrawl';
+export type UsedProvider = SearchProviderId | 'googlemaps' | 'prismcrawl' | 'websites';
 
 /** Where each provider is called. Production uses SEARCH_ENDPOINTS; tests point these at local stand-ins. */
 export interface SearchEndpoints {

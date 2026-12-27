@@ -9,7 +9,8 @@
   const replies = $derived(data.credits !== null && usage.replies > 0);
   const found = $derived([
     { name: 'Map searches', href: '/app/map/searches', took: usage.maps },
-    { name: 'Instagram searches', href: '/app/instagram/searches', took: usage.instagram }
+    { name: 'Instagram searches', href: '/app/instagram/searches', took: usage.instagram },
+    { name: 'Website checks', href: '/app/map/websites', took: usage.websites }
   ]);
   /** Whether an engine read X posts, which are counted beside its searches. */
   const posts = $derived(usage.engines.some(engine => engine.posts > 0));

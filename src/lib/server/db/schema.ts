@@ -8,7 +8,7 @@ import { CURRENCIES, type Minimum } from '../../search/budgets.js';
 import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
-import { BUSINESS_SOURCES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS } from '../../map.js';
+import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
 import { EMAIL_FREQUENCIES } from '../alerts/schedule.js';
@@ -1137,6 +1137,8 @@ export const businessSource = pgEnum('business_source', BUSINESS_SOURCES);
 export const websiteKind = pgEnum('website_kind', WEBSITE_KINDS);
 export const leadStatus = pgEnum('lead_status', LEAD_STATUSES);
 export const mapOutcome = pgEnum('map_outcome', MAP_OUTCOMES);
+export const websiteState = pgEnum('website_state', WEBSITE_STATES);
+export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
 
 /** A workspace's search for businesses of a kind in a place. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
 export const mapSearches = pgTable(
@@ -1146,7 +1148,7 @@ export const mapSearches = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    source: businessSource('source').notNull(),
+    source: businessSource('source').$type<SearchSource>().notNull(),
     /** The kind of business and the place, in the user's words. */
     kind: text('kind').notNull(),
     place: text('place').notNull(),
@@ -1187,7 +1189,7 @@ export const businesses = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     source: businessSource('source').notNull(),
-    /** Its id there: Google's place ID, or its Instagram username in lower case. */
+    /** Its id there: Google's place ID, its Instagram username in lower case, or the homepage that was typed. */
     sourceId: text('source_id').notNull(),
     name: text('name').notNull(),
     /** What it does, as the source names it, such as Plumber. */
@@ -1199,6 +1201,8 @@ export const businesses = pgTable(
     city: text('city'),
     website: text('website'),
     websiteKind: websiteKind('website_kind').notNull(),
+    /** The address of its own website without what comes after a ? or #, which is how its check is found. Null for one too long to index. */
+    homepage: text('homepage').generatedAlwaysAs(sql`case when website_kind = 'own' and length(website) <= 2000 then split_part(split_part(website, '#', 1), '?', 1) end`),
     rating: doublePrecision('rating'),
     reviews: integer('reviews').notNull(),
     /** Whether the source says it closed, for now or for good. */
@@ -1209,8 +1213,58 @@ export const businesses = pgTable(
   table => [
     unique('businesses_source_id_unique').on(table.source, table.sourceId),
     index('businesses_fetched_at_idx').on(table.fetchedAt),
+    index('businesses_homepage_idx').on(table.homepage),
     check('businesses_reviews', sql`${table.reviews} >= 0`),
     check('businesses_website', sql`(${table.website} is null) = (${table.websiteKind} = 'none')`)
+  ]
+);
+
+/** A homepage as it was last checked, kept once for every business it is the website of. */
+export const websites = pgTable(
+  'websites',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    homepage: text('homepage').notNull().unique(),
+    state: websiteState('state').notNull(),
+    /** How bad its design is, from 0 to 100, and why; null and none unless it was scored. */
+    score: integer('score'),
+    reasons: text('reasons').array().notNull(),
+    /** Its top as a computer and as a phone shows it, as JPEG files; null when it did not open. */
+    desktop: bytea('desktop'),
+    phone: bytea('phone'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    index('websites_checked_at_idx').on(table.checkedAt),
+    check('websites_score', sql`(${table.score} is null) = (${table.state} <> 'scored') and ${table.score} between 0 and 100`),
+    check('websites_pictures', sql`(${table.desktop} is null) = (${table.phone} is null) and (${table.desktop} is null) = (${table.state} in ('elsewhere', 'unreached', 'down'))`)
+  ]
+);
+
+/** A check of websites a workspace asked for: what is left to look at, and what it took. */
+export const websiteChecks = pgTable(
+  'website_checks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** The credits set aside for it while it runs; null when it takes none. */
+    holdId: uuid('hold_id'),
+    total: integer('total').notNull(),
+    /** The homepages it has not looked at yet, in the order it does. */
+    remaining: text('remaining').array().notNull(),
+    taken: integer('taken').notNull().default(0),
+    createdAt: createdAt(),
+    progressedAt: timestamp('progressed_at', { withTimezone: true }).notNull(),
+    /** How it ended; null while it runs. */
+    outcome: checkOutcome('outcome')
+  },
+  table => [
+    index('website_checks_workspace_id_idx').on(table.workspaceId),
+    uniqueIndex('website_checks_running_unique').on(table.workspaceId).where(sql`${table.outcome} is null`),
+    check('website_checks_ended', sql`${table.outcome} is null or ${table.holdId} is null`),
+    check('website_checks_counts', sql`${table.total} > 0 and ${table.taken} >= 0 and cardinality(${table.remaining}) <= ${table.total}`)
   ]
 );
 

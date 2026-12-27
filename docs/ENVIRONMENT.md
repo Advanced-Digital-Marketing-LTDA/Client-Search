@@ -102,7 +102,7 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `EXA_API_KEY` | Exa | Industry forums by path |
 | `GOOGLE_MAPS_API_KEY` | Google Maps | Map search ([MAPS.md](MAPS.md)). A key from a Google Cloud project with billing on and Places API (New) enabled, restricted to that API. |
 | `PRISMCRAWL_API_KEY` | PrismCrawl | Instagram search ([INSTAGRAM.md](INSTAGRAM.md)). It needs `ANTHROPIC_API_KEY` too. |
-| `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases and reply ideas. Searches on the app's keys need it: without it none can be saved and none run. |
+| `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases, reply ideas and checks of websites ([MAPS.md](MAPS.md#checks-of-websites)). Searches on the app's keys need it: without it none can be saved and none run. |
 | `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts. The token @BotFather gives for a bot of the app's own: one with no webhook, whose messages no other program reads ([ALERTS.md](ALERTS.md#telegram)). |
 
 A self-hosted server sends its email through `SMTP_URL`, like the sign-in emails, so it needs no email key in settings.
@@ -115,6 +115,16 @@ The hosted service sells its plan and credits through Stripe ([BILLING.md](BILLI
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | Web server, worker | The Stripe account's secret key (`sk_live_...`), or a restricted one (`rk_live_...`). |
 | `STRIPE_WEBHOOK_SECRET` | Web server | The signing secret (`whsec_...`) of the webhook endpoint at `<ORIGIN>/api/stripe/events`, which proves an event came from Stripe. |
+
+## Browser
+
+Checks of websites photograph homepages in a browser that runs in a container of its own ([MAPS.md](MAPS.md#the-browser)). `compose.yaml` runs it and sets this variable on both sides, so there is nothing to set in Coolify.
+
+| Variable | Read by | What it does |
+| --- | --- | --- |
+| `BROWSER_SOCKETS` | Worker, browser | The folder where the two meet, over Unix sockets. Required, and the same folder for both: `/run/clientsearch` in the images, a volume they share. |
+
+Without the images, start the worker and then `npm run browser` with the same `BROWSER_SOCKETS`, such as `/tmp`, after `npx playwright install chromium-headless-shell`.
 
 ## Android app
 
@@ -159,4 +169,4 @@ These are read only by the test tooling, never by the app.
 | `E2E_OUTSIDE_ONLY` | Yes for the worker beside `npm run test:e2e` | `https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com`. Start the worker with the same `NODE_OPTIONS` as the app: it then sends only its calls to Google Maps, PrismCrawl and Claude to the stand-in, which scores no post for it, so the suite's saved searches find nothing there. |
 | `E2E_ADMIN_EMAIL` | Yes for `npm run test:e2e` | One address from the app's `ADMIN_EMAILS`, used to check that an admin must turn on two-factor sign-in. |
 | `E2E_DATABASE_URL` | Yes for `npm run test:e2e` | The `DATABASE_URL` of the app under test. The suite stores finds there, as the worker would, to test the list of finds. Never point it at a production database. |
-| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | No | Path to a Chromium binary to use instead of the one Playwright installs. |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | No | Path to a Chromium binary to use instead of the one Playwright installs. `npm test` needs one of the two as well: `npx playwright install chromium-headless-shell`. |

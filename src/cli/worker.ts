@@ -1,3 +1,5 @@
+import { openOutlet, PUBLIC_WEB } from '#lib/server/browser/outlet.js';
+import { serveUntil, socketsIn } from '#lib/server/browser/sockets.js';
 import { CLAUDE_ENDPOINT } from '#lib/server/ai/claude.js';
 import { runCommand } from '#lib/server/cli.js';
 import { pushKeys } from '#lib/server/alerts/push.js';
@@ -26,7 +28,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 await runCommand(logger, 'worker', () => {
   const env = loadWorkerEnv();
   logProblems(logger, env.optional);
-  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT };
+  const sockets = socketsIn(env.BROWSER_SOCKETS);
+  const runner = { keys: keySettingsOf(env, logger), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT, camera: sockets.camera };
   const live = { ...LIVE_SETTINGS, endpoint: SOURCE_ENDPOINTS.jetstream, keys: runner.keys, claude: runner.claude };
   const alerts = { mailer: createMailer(env.SMTP_URL, env.EMAIL_FROM, logger), origin: env.ORIGIN, push: { ...pushKeys(env.PUSH_PRIVATE_KEY), contact: `mailto:${senderAddress(env.EMAIL_FROM)}` }, telegram: { endpoint: TELEGRAM_API, keys: runner.keys } };
   const stripe = env.STRIPE_SECRET_KEY === undefined ? null : stripeAt(STRIPE_API, env.STRIPE_SECRET_KEY);
@@ -35,7 +38,7 @@ await runCommand(logger, 'worker', () => {
     env,
     logger,
     stop.signal,
-    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)] },
+    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)], props: [(_db, signal) => serveUntil(logger, openOutlet(logger, PUBLIC_WEB), sockets.outlet, signal)] },
     clock
   );
 });

@@ -19,7 +19,7 @@ import { answerAsStripe, TEST_STRIPE_KEY, type TestStripe } from './stripe.js';
 
 export const quiet = () => captureLogs().logger;
 export const errorsIn = (logs: CapturedLogs) => logs.lines().filter(line => Number(line.level) >= 50);
-const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32, 6) }, endpoints: {} as never, sources: {} as never, claude: '' };
+const runner = { keys: { mode: 'hosted' as const, appKeys: {}, sealKey: Buffer.alloc(32, 6) }, endpoints: {} as never, sources: {} as never, claude: '', camera: '' };
 
 /** A database and a stand-in for Stripe, there while a file's tests run, and the steps its tests of billing take. */
 export function billingBench() {

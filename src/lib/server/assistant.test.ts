@@ -489,7 +489,7 @@ describe('the lost-replies job', () => {
       { workspaceId, findId: kept.findId, startedAt: longAgo, text: REPLY, writtenAt: longAgo, chargeId: await charge(longAgo, 'reply idea') }
     ]);
     const logs = captureLogs();
-    const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin };
+    const runner = { keys: keysOf('hosted'), endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: claude.origin, camera: '' };
     const job = { id: randomUUID(), kind: 'lost-replies', payload: {}, attempt: 1, maxAttempts: 5, lockedBy: 'assistant-test', lockedUntil: NOW };
     await jobHandlers(db, runner, NO_EMAILS, null)['lost-replies']!({}, { job, logger: logs.logger, now: NOW, signal: new AbortController().signal });
     expect(await creditBalance(db, workspaceId)).toBe(3);

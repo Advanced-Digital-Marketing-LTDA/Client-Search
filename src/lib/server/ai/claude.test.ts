@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH } from '../testing/claude-stand-in.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { ANSWER_TRIES, askClaude, CALL_RETRIES, claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeModelRefused, ClaudeTooSlow, ClaudeUnavailable, type ClaudeTask } from './claude.js';
+import { ANSWER_TRIES, askClaude, CALL_RETRIES, claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeModelRefused, ClaudeRefused, ClaudeTooSlow, ClaudeUnavailable, type ClaudeTask } from './claude.js';
 import type { ModelChoice } from './models.js';
 import { forClaude, withoutContacts } from './strip.js';
 
@@ -163,7 +163,7 @@ describe('askClaude', () => {
   it('gives up at once a task Claude refuses', async () => {
     standIn.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: null } }));
     const { done, sent, logs } = ask();
-    await expect(done).rejects.toThrow(new ClaudeDeclined('Claude refused to do the task: mood reading'));
+    await expect(done).rejects.toThrow(new ClaudeRefused('Claude refused to do the task: mood reading'));
     expect(sent()).toHaveLength(1);
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Claude refused a task', category: 'cyber' }));
   });

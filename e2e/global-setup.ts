@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,14 @@ const ACCOUNTS = [
 /** The words the stand-in for Claude suggests for every kind of company. */
 export const COMPANY_WORDS = ['screen printing', 'dtf'];
 
+/** Two homepages of the stand-in for the web that no test had checked yet, by host: one that opens, and one whose server is broken. */
+export const newHomepages = () => {
+  const id = randomUUID().slice(0, 8);
+  return { opens: `bakery-${id}.homepages.example`, broken: `closed-${id}.homepages.example` };
+};
+/** What the stand-in for Claude says of every homepage. */
+export const DESIGN = { page: 'website', score: 85, reasons: ['On a phone the text is too small to read without zooming'] };
+
 function portIn(name: string, use: string): number {
   const port = Number(process.env[name]);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`Set ${name} to ${use}`);
@@ -52,19 +61,26 @@ function answerPagesAsClaude(outside: SearchStandIn): void {
   });
 }
 
-/** Stands in for Claude for the worker, which has only accounts checked. Its key is refused for all else, so no post of a public feed is scored. */
+/** Stands in for Claude for the worker, which has only accounts and homepages checked. Its key is refused for all else, so no post of a public feed is scored. */
 function answerWorkerAsClaude(outside: SearchStandIn): void {
   outside.respond(`/worker${MESSAGES_PATH}`, request => {
-    const input = claudeRequest(request).input as { companies?: { number: number; text: string }[] } | null;
+    const asked = claudeRequest(request);
+    if (asked.pictures.length === 2) return claudeAnswer(DESIGN);
+    const input = asked.input as { companies?: { number: number; text: string }[] } | null;
     if (!input?.companies) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
     return claudeAnswer({ companies: input.companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
   });
 }
 
+/** Stands in for the web, with the homepages of `newHomepages`. */
+function answerAsHomepages(outside: SearchStandIn): void {
+  outside.respond('/', ({ headers }) => (headers.host?.startsWith('bakery-') ? { headers: { 'content-type': 'text/plain' }, body: 'Welcome to our bakery' } : { status: 503, body: 'Closed' }));
+}
+
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts and homepages, the homepages themselves, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
  * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -74,6 +90,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   outside.respond('/perplexity/search', () => ({ body: { results } }));
   answerPagesAsClaude(outside);
   answerWorkerAsClaude(outside);
+  answerAsHomepages(outside);
   answerAsPrismCrawl(outside, () => resultsAnswer(ACCOUNTS));
   answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');

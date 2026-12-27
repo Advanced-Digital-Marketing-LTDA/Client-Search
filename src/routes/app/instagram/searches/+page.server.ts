@@ -11,7 +11,7 @@ import { addInstagramSearch, creditsFor, instagramSearchForm, MOST_OTHER_WORDS, 
 import { limitForm, LIMITS } from '#lib/server/limits.js';
 import { searchName } from '#lib/server/map/leads.js';
 import { contextOf, deleteAction, limited, notBegun, runAction, searchesOwner } from '#lib/server/map/requests.js';
-import { mapSearchesOf } from '#lib/server/map/searches.js';
+import { mapSearchesOf, RUN_KINDS } from '#lib/server/map/searches.js';
 import { takesCredits } from '#lib/server/search-builder.js';
 import type { OwnedWorkspace } from '#lib/server/workspaces.js';
 import type { Actions, PageServerLoad } from './$types';
@@ -64,7 +64,7 @@ export const actions: Actions = {
     const refused = await limited(event, values);
     if (refused) return refused;
     const added = await addInstagramSearch(contextOf(event), workspace.id, form.data);
-    return typeof added === 'string' ? notBegun(event, { workspace, source: 'instagram', why: added }, { values, most: creditsFor(form.data) }) : { began: searchName(form.data) };
+    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.instagram.providers, why: added }, { values, most: creditsFor(form.data) }) : { began: searchName(form.data) };
   },
   run: runAction('instagram'),
   delete: deleteAction('instagram')

@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { invalidateAll } from '$app/navigation';
   import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   import type { MapOutcome } from '#lib/map.js';
+  import { keepFresh } from '#lib/refresh.js';
   import { count } from '#lib/text.js';
 
   interface Search {
@@ -35,13 +35,8 @@
   const running = $derived(searches.some(search => search.running));
   const added = (value: number) => `${count(value)} new ${value === 1 ? 'business' : 'businesses'}`;
 
-  const REFRESH_MS = 5_000;
   // While a search runs, the page shows how far it got.
-  $effect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void invalidateAll(), REFRESH_MS);
-    return () => clearInterval(timer);
-  });
+  $effect(() => (running ? keepFresh() : undefined));
 </script>
 
 {#snippet act(action: 'run' | 'delete', label: string, { id, name }: { id: string; name: string })}

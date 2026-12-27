@@ -1,9 +1,10 @@
 <script lang="ts">
+  import MapFeeds from '#lib/components/MapFeeds.svelte';
   import LeadMarks from '#lib/components/LeadMarks.svelte';
   import LeadsMarked from '#lib/components/LeadsMarked.svelte';
   import LeadTabs from '#lib/components/LeadTabs.svelte';
   import SearchPick from '#lib/components/SearchPick.svelte';
-  import { leadsAddress } from '#lib/map.js';
+  import { leadsAddress, reviewsOf } from '#lib/map.js';
   import { count } from '#lib/text.js';
   import type { LeadQuery } from '#lib/server/map/leads.js';
 
@@ -15,12 +16,6 @@
   /** The address of the list with some of what it asks for changed. */
   const listed = (changes: Partial<LeadQuery>) => leadsAddress({ ...query, ...changes });
   const narrowed = $derived(query.website !== 'without' || query.search !== '' || query.reviews > 0 || query.phone !== '');
-  const stars = (rating: number) => rating.toLocaleString('en', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const reviewsOf = ({ rating, reviews }: (typeof data.leads)[number]) => {
-    if (reviews === 0) return 'No reviews';
-    const given = `${count(reviews)} ${reviews === 1 ? 'review' : 'reviews'}`;
-    return rating === null ? given : `${stars(rating)} stars from ${given}`;
-  };
 </script>
 
 <svelte:head><title>Map search · ClientSearch</title></svelte:head>
@@ -31,6 +26,7 @@
     <h1>Map search</h1>
     <a class="button primary" href="/app/map/searches">Map searches</a>
   </header>
+  <MapFeeds />
   <LeadsMarked {form} />
 
   <LeadTabs status={query.status} listAt={status => listed({ status, page: 1 })} />

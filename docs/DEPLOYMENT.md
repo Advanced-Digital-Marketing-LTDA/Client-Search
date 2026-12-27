@@ -1,6 +1,6 @@
 # Deployment
 
-How to put ClientSearch online on a server with [Coolify](https://coolify.io/docs), and keep its data safe. It takes a Postgres database and the app in one Coolify project, and a storage bucket outside the server for backups. The app is one Compose file, which runs the web server and the worker from the same Docker image.
+How to put ClientSearch online on a server with [Coolify](https://coolify.io/docs), and keep its data safe. It takes a Postgres database and the app in one Coolify project, and a storage bucket outside the server for backups. The app is one Compose file, which runs the web server and the worker from the same Docker image, and a browser that photographs homepages from one of its own.
 
 ## Before you start
 
@@ -18,13 +18,13 @@ It is a resource of its own, so a push to the repository never stops, changes or
 
 ## 2. App
 
-[`compose.yaml`](../compose.yaml) runs the web server and the worker. Before them it runs `setup`, which makes the database's roles, applies new migrations and ends.
+[`compose.yaml`](../compose.yaml) runs the web server, the worker and the browser that photographs homepages ([MAPS.md](MAPS.md#the-browser)). Before them it runs `setup`, which makes the database's roles, applies new migrations and ends.
 
 1. Add an application from this repository's `main` branch with the **Docker Compose** build pack, and set **Docker Compose Location** to `/compose.yaml`. In an application that has another build pack, change it: the variables stay.
-2. Set the domain of `web` to the `https://` address in `ORIGIN`, with the port after it, such as `https://app.clientsearch.example:3000`. The port tells Coolify where the web server listens; visitors never type it. The other two services get no domain.
+2. Set the domain of `web` to the `https://` address in `ORIGIN`, with the port after it, such as `https://app.clientsearch.example:3000`. The port tells Coolify where the web server listens; visitors never type it. The other services get no domain.
 3. Under **Advanced**, **Build**, set **Source commit availability** to **Available during build**. The image is not built without its commit.
 4. Set two variables from the database's page: `DATABASE_HOST`, the part of its **Internal URL** between `@` and `:5432`, and `DATABASE_PASSWORD`, its password.
-5. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md). The worker gets them too. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
+5. Add the web server's variables from [ENVIRONMENT.md](ENVIRONMENT.md). The worker gets them too, and the browser's own process none. Provider keys, Stripe's settings and the Android app's can follow later: **Server settings** in the app shows an admin which are missing or wrong. For each, set **Build time** to **Not available during build**: the build needs none of them, and a build argument stays in the image.
 6. Deploy.
 
 Coolify makes the passwords of the two roles itself, `SERVICE_PASSWORD_64_OWNER` and `SERVICE_PASSWORD_64_APP`. The web server and the worker connect as the app role alone. `DATABASE_PASSWORD` is the superuser's, and stays set because `setup` runs on every deploy; `web` and `worker` get the word `withheld` in its place.
@@ -44,6 +44,7 @@ Leave **Preview Deployments** off: a preview would run on this same database.
 | `curl <ORIGIN>/build.json` | The commit you deployed. |
 | `curl -i <ORIGIN>/no-such-page` | 404 and the app's own page. |
 | Sign up with a new address | The sign-in email arrives, which shows that `SMTP_URL` and `EMAIL_FROM` work. |
+| The browser's container | Coolify shows it as healthy, so checks of websites can photograph homepages. |
 | The web server's and the worker's logs | No line at `error` or `fatal`, except `Worker health check failed` from before the worker was up. At start each names the provider keys it lacks. |
 | Stripe, Developers, Webhooks (hosted only) | The endpoint's last deliveries were answered with 200. |
 

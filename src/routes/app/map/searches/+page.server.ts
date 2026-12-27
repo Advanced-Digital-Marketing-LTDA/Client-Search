@@ -5,7 +5,7 @@ import { webDatabase } from '#lib/server/db/web.js';
 import { readForm } from '#lib/server/forms.js';
 import { searchName } from '#lib/server/map/leads.js';
 import { contextOf, deleteAction, limited, notBegun, runAction, searchesOwner } from '#lib/server/map/requests.js';
-import { addMapSearch, creditsAtMost, mapSearchesOf, mapSearchForm } from '#lib/server/map/searches.js';
+import { addMapSearch, creditsAtMost, mapSearchesOf, mapSearchForm, RUN_KINDS } from '#lib/server/map/searches.js';
 import { takesCredits } from '#lib/server/search-builder.js';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -30,7 +30,7 @@ export const actions: Actions = {
     const refused = await limited(event, values);
     if (refused) return refused;
     const added = await addMapSearch(contextOf(event), workspace.id, form.data);
-    return typeof added === 'string' ? notBegun(event, { workspace, source: 'google', why: added }, { values, most: creditsAtMost(most) }) : { began: searchName(form.data) };
+    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.google.providers, why: added }, { values, most: creditsAtMost(most) }) : { began: searchName(form.data) };
   },
   run: runAction('google'),
   delete: deleteAction('google')

@@ -311,7 +311,7 @@ describe('sendTelegram', () => {
   it('runs as the worker’s job', () =>
     unseen(db, async tx => {
       const logs = captureLogs();
-      const runner = { keys: settings.keys, endpoints: service.endpoints, sources: {} as never, claude: service.origin };
+      const runner = { keys: settings.keys, endpoints: service.endpoints, sources: {} as never, claude: service.origin, camera: '' };
       await jobHandlers(tx as never, runner, { ...NO_EMAILS, telegram: settings }, null)[TELEGRAM_JOB]!({ notificationId: randomUUID() }, { job: {} as never, logger: logs.logger, now: NOW, signal: new AbortController().signal });
       expect(logs.lines().at(-1)).toMatchObject({ level: 30, msg: 'Telegram alert not sent: its workspace was deleted or its finds expired' });
     }));

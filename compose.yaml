@@ -47,6 +47,36 @@ services:
   worker:
     <<: *server
     command: node build/cli/worker.js
+    volumes:
+      - /data/coolify/ssl/coolify-ca.crt:/etc/ssl/certs/coolify-ca.crt:ro
+      - browser-sockets:/run/clientsearch
+  # Photographs the homepages of businesses. It opens websites nobody vouches for, so it has no network: it reaches the
+  # web only through a socket of the worker, which keeps it from every private address. Coolify gives it every variable
+  # too, so its process runs without them, as a user that cannot read those of the container's first process.
+  browser:
+    build:
+      context: .
+      target: browser
+      args:
+        - SOURCE_COMMIT
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    user: root
+    entrypoint: ['setpriv', '--reuid=node', '--regid=node', '--clear-groups', '--inh-caps=-all', '--bounding-set=-all', '--no-new-privs', '--reset-env', 'env', 'NODE_ENV=production', 'PLAYWRIGHT_BROWSERS_PATH=/browsers', 'BROWSER_SOCKETS=/run/clientsearch']
+    command: ['node', 'build/cli/browser.js']
+    cap_drop: [ALL]
+    # The last is for the health check, which the first process's user runs, to reach the socket of the other.
+    cap_add: [SETUID, SETGID, SETPCAP, DAC_OVERRIDE]
+    read_only: true
+    tmpfs: ['/tmp']
+    mem_limit: 1500m
+    pids_limit: 500
+    volumes:
+      - browser-sockets:/run/clientsearch
+
+volumes:
+  browser-sockets:
 
 networks:
   # Where Coolify's databases and its proxy are.

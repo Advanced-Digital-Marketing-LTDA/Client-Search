@@ -25,11 +25,12 @@ export function claudeAnswer(output: unknown, overrides: Record<string, unknown>
   };
 }
 
-/** What one call to the Messages API asked: its settings, and the context and input it sent as JSON. */
+/** What one call to the Messages API asked: its settings, the context and input it sent as JSON, and the pictures between them. */
 export function claudeRequest(received: Received) {
-  const body = JSON.parse(received.body) as { model: string; max_tokens: number; system: string; output_config: { effort: string; format: { type: string; schema: Record<string, unknown> } }; messages: { role: string; content: { type: string; text: string; cache_control?: unknown }[] }[] };
-  const [context, input] = body.messages[0]!.content;
-  return { ...body, context: JSON.parse(context!.text) as Record<string, unknown>, input: JSON.parse(input!.text) as Record<string, unknown> };
+  const body = JSON.parse(received.body) as { model: string; max_tokens: number; system: string; output_config: { effort: string; format: { type: string; schema: Record<string, unknown> } }; messages: { role: string; content: { type: string; text: string; source?: { type: string; media_type: string; data: string }; cache_control?: unknown }[] }[] };
+  const { content } = body.messages[0]!;
+  const [context, input] = [content.at(0), content.at(-1)];
+  return { ...body, context: JSON.parse(context!.text) as Record<string, unknown>, input: JSON.parse(input!.text) as Record<string, unknown>, pictures: content.slice(1, -1) };
 }
 
 /** A score that fits any post. */

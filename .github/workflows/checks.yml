@@ -39,6 +39,8 @@ jobs:
           node-version: 24.19.0
       - run: npm install --global npm@11.9.0 --ignore-scripts
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the browser that the tests photograph homepages with
+        run: npx --no-install playwright install --only-shell chromium
       - run: npm run check
       - run: npm test
       - run: npm run build
@@ -84,6 +86,8 @@ jobs:
           node-version: 24.19.0
       - run: npm install --global npm@11.9.0 --ignore-scripts
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the browser that the tests photograph homepages with
+        run: npx --no-install playwright install --only-shell chromium
       - run: npx --no-install svelte-kit sync
       - name: Mutation test changed files (at least 80%)
         if: github.event_name == 'pull_request'
@@ -112,6 +116,8 @@ jobs:
           node-version: 24.19.0
       - run: npm install --global npm@11.9.0 --ignore-scripts
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the browser that the tests photograph homepages with
+        run: npx --no-install playwright install --only-shell chromium
       - run: npx --no-install svelte-kit sync
       - name: Fail new and changed tests that detect nothing
         uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b76bdd1dc5e39f159e51fdca3b75d7aabf674b86
@@ -128,7 +134,7 @@ jobs:
       EMAIL_FROM: ClientSearch <signin@e2e.clientsearch.example>
       ADMIN_EMAILS: admin@e2e.clientsearch.example
       E2E_SMTP_PORT: 2525
-      # The suite's stand-in for Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe; the app, and the worker for what finds businesses alone, find it by preloading e2e/outside.mjs.
+      # The suite's stand-in for Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe; the app, and the worker for what finds businesses and checks their websites alone, find it by preloading e2e/outside.mjs.
       E2E_OUTSIDE_PORT: 2526
       # Passkeys refuse an IP address as the site, so the browser and the app both use localhost.
       ORIGIN: http://localhost:4330
@@ -160,6 +166,8 @@ jobs:
           echo "APP_ENV=$RUNNER_TEMP/app.env" >> "$GITHUB_ENV"
       - name: Build production image
         run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t clientsearch .
+      - name: Build the image of the browser that photographs homepages
+        run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} --target browser -t clientsearch-browser .
       - name: Set up the database and run migrations from the image
         env:
           DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
@@ -169,7 +177,8 @@ jobs:
           docker run --rm --network host -e MIGRATION_DATABASE_URL clientsearch node build/cli/migrate.js
       - name: Check container
         run: |
-          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e E2E_OUTSIDE_ONLY=https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
+          docker run -d --name clientsearch-browser --init --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -v clientsearch-sockets:/run/clientsearch clientsearch-browser
+          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp -v clientsearch-sockets:/run/clientsearch -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e E2E_OUTSIDE_ONLY=https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
           docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4330 --env-file "$APP_ENV" clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz
@@ -258,7 +267,7 @@ jobs:
           # Coolify gives the variables to every service through a file of its own.
           { grep -v '^HOST=' "$APP_ENV" | while read -r name; do [ -n "${!name:-}" ] && echo "$name=${!name}"; done; echo "DATABASE_PASSWORD=$DATABASE_PASSWORD"; } > "$RUNNER_TEMP/coolify.env"
           printf 'services:\n' > "$RUNNER_TEMP/coolify.yaml"
-          for service in setup web worker; do printf '  %s:\n    env_file: %s\n' "$service" "$RUNNER_TEMP/coolify.env" >> "$RUNNER_TEMP/coolify.yaml"; done
+          for service in setup web worker browser; do printf '  %s:\n    env_file: %s\n' "$service" "$RUNNER_TEMP/coolify.env" >> "$RUNNER_TEMP/coolify.yaml"; done
           docker network create coolify
           sudo mkdir -p /data/coolify/ssl
           tls=$(mktemp -d)
@@ -269,13 +278,18 @@ jobs:
           for attempt in $(seq 1 30); do [ "$(docker inspect --format '{{.State.Health.Status}}' composed-db)" = healthy ] && break; sleep 1; done
           composed() { docker compose -f compose.yaml -f "$RUNNER_TEMP/coolify.yaml" "$@"; }
           for round in first second; do
-            composed up -d --build --force-recreate --wait web worker || { composed logs; exit 1; }
+            composed up -d --build --force-recreate --wait web worker browser || { composed logs; exit 1; }
             for path in /healthz /healthz/worker; do composed exec -T web node -e "fetch('http://127.0.0.1:3000$path').then((answer) => process.exit(answer.ok ? 0 : 1))" || { echo "$path failed in the $round round"; exit 1; }; done
           done
           for service in web worker; do
             variables=$(composed exec -T "$service" env)
             if grep -qE "$DATABASE_PASSWORD|$SERVICE_PASSWORD_64_OWNER" <<< "$variables"; then echo "$service got a password that can change the tables"; exit 1; fi
           done
+          # What opens websites has no network, and its process none of the variables.
+          composed exec -T browser node -e "const others = Object.keys(require('node:os').networkInterfaces()).filter(name => name !== 'lo'); if (others.length > 0) throw new Error('The browser has a network: ' + others)"
+          held=$(composed exec -T --user node browser sh -c 'for one in /proc/[0-9]*; do tr "\0" " " < "$one/cmdline" | grep -q "^node build/cli/browser.js" && tr "\0" "\n" < "$one/environ"; done')
+          grep -q '^BROWSER_SOCKETS=' <<< "$held" || { echo 'The variables of the browser could not be read'; exit 1; }
+          if grep -qE 'DATABASE|PASSWORD|KEY|SMTP' <<< "$held"; then echo 'The browser got variables of the app'; exit 1; fi
           composed down
           if DATABASE_PASSWORD=wrong composed up -d web worker; then echo 'The app started although its setup failed'; exit 1; fi
           running=$(composed ps --quiet --status running web worker)
@@ -340,6 +354,7 @@ jobs:
           docker logs clientsearch-hosted || true
           docker logs clientsearch-android || true
           docker logs clientsearch-worker || true
+          docker logs clientsearch-browser || true
       - name: Stop containers
         if: always()
-        run: docker rm -f clientsearch clientsearch-hosted clientsearch-android clientsearch-worker || true
+        run: docker rm -f clientsearch clientsearch-hosted clientsearch-android clientsearch-worker clientsearch-browser || true

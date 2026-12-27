@@ -32,6 +32,9 @@ export class ClaudeModelRefused extends Error {}
 /** Claude did not do this one task: it refused it, turned the request down or gave no usable answer. Asking again would not help. */
 export class ClaudeDeclined extends Error {}
 
+/** Claude would not do this one task. */
+export class ClaudeRefused extends ClaudeDeclined {}
+
 /** Claude answered this task, but never in a way that can be used. */
 export class ClaudeUnusable extends ClaudeDeclined {}
 
@@ -65,6 +68,8 @@ export interface ClaudeTask<T> {
   context: Shareable<ContactFree>;
   /** What the call is about, which others wrote. */
   input: Shareable;
+  /** JPEG files the call is about, sent before the input. */
+  pictures?: readonly Buffer[];
   answer: z.ZodType<T>;
 }
 
@@ -87,8 +92,8 @@ export function claudeClient(logger: Logger, endpoint: string, apiKey: string): 
 
 /**
  * Asks Claude for one structured answer and checks it against the schema. Throws, after logging, a ClaudeUnavailable
- * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude refused the
- * task or turned the request down, which is a ClaudeUnusable when it gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
+ * when no call got through, which is a ClaudeLimited when the key has reached its limits, a ClaudeKeyRefused when the key cannot be used, and a ClaudeDeclined when Claude turned the
+ * request down, which is a ClaudeRefused when it would not do the task and a ClaudeUnusable when it gave no answer that fits in `ANSWER_TRIES`. The logs name the task, status and reason, never the text sent or answered.
  */
 export async function askClaude<T>(claude: Claude, logger: Logger, signal: AbortSignal, task: ClaudeTask<T>): Promise<T> {
   const format = zodOutputFormat(task.answer);
@@ -99,7 +104,7 @@ export async function askClaude<T>(claude: Claude, logger: Logger, signal: Abort
     logger.debug({ ...asked, reason, inputTokens: usage.input_tokens, cachedTokens: usage.cache_read_input_tokens, outputTokens: usage.output_tokens }, 'Claude answered');
     if (reason === 'refusal') {
       logger.warn({ ...asked, category: message.stop_details?.category }, 'Claude refused a task');
-      throw new ClaudeDeclined(`Claude refused to do the task: ${task.name}`);
+      throw new ClaudeRefused(`Claude refused to do the task: ${task.name}`);
     }
     const answer = readAnswer(message, task.answer);
     if ('value' in answer) return answer.value;
@@ -132,6 +137,7 @@ async function send<T>({ client, model, effort }: Claude, logger: Logger, signal
             role: 'user',
             content: [
               { type: 'text', text: JSON.stringify(task.context), cache_control: { type: 'ephemeral' } },
+              ...(task.pictures ?? []).map(picture => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: picture.toString('base64') } })),
               { type: 'text', text: JSON.stringify(task.input) }
             ]
           }
