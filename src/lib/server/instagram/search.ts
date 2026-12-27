@@ -73,7 +73,8 @@ function pageReader(provider: PatientPrismCrawl, ask: Ask): (page: number) => Re
       try {
         return await googlePage(provider, { ...ask, page });
       } catch (err) {
-        if (provider.signal.aborted || !passes(err) || retries === MOST_RETRIES) throw err;
+        provider.signal.throwIfAborted();
+        if (!passes(err) || retries === MOST_RETRIES) throw err;
         retries += 1;
         provider.logger.info({ page, retries, err }, 'Page of Google’s results asked for again');
         await sleep(provider.retryWaitMs, undefined, { signal: provider.signal });
@@ -90,6 +91,11 @@ interface WordRead {
   failure?: unknown;
 }
 
+/** Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them. */
+function refuseRedirects(results: readonly GoogleResult[]): void {
+  if (results.length > 0 && !results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${results.length} results`);
+}
+
 /** The results on a word's pages, until Google has no more, `MOST_PAGES` are read or one cannot be. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
 async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => void): Promise<WordRead> {
   const results: GoogleResult[] = [];
@@ -99,8 +105,7 @@ async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => vo
     while (used < MOST_PAGES) {
       const read = await readPage(used);
       wasRead();
-      // Google can give a redirect of its own in place of a page's link. When every link is one, nothing can be read from them.
-      if (read.results.length > 0 && !read.results.some(({ url }) => onInstagram(url))) throw new Error(`${PRISMCRAWL} gave no link to Instagram among ${read.results.length} results`);
+      refuseRedirects(read.results);
       results.push(...read.results);
       used += 1;
       if (!read.more) return { results, used, more: false };
