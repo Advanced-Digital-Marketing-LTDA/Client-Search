@@ -14,7 +14,7 @@ describe('the web addresses a user types', () => {
     ['an IP address', '192.168.0.1', '“192.168.0.1” is not a web address.'],
     ['another protocol', 'ftp://joes.example.com', '“ftp://joes.example.com” is not a web address.'],
     ['a script', 'javascript:alert(1)', '“javascript:alert(1)” is not a web address.'],
-    ['a name and password', 'https://joe:secret@joes.example.com', '“https://joe:secret@joes.example.com” holds more than a web address.'],
+    ['a user’s name', 'https://joe@joes.example.com', '“https://joe@joes.example.com” holds more than a web address.'],
     ['a port', 'joes.example.com:8080', '“joes.example.com:8080” holds more than a web address.'],
     ['a social page', 'facebook.com/joes', '“facebook.com/joes” is a page on another site, not a website of its own.'],
     ['a searched platform', 'www.reddit.com/r/joes', '“www.reddit.com/r/joes” is a page on another site, not a website of its own.'],
