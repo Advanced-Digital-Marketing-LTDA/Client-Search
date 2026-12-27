@@ -5,6 +5,9 @@ import { z } from 'zod';
 import { HEALTH_HEADERS } from '../health.js';
 import { PHOTO_PATH, type Photo } from './photo.js';
 
+/** The browser is there, but could not photograph this one homepage. */
+export class PhotoFailed extends Error {}
+
 /** The most an answer with the pictures may hold, in bytes. */
 export const MOST_BYTES = 8_000_000;
 /** How long an answer may take: longer than a photo ever does. */
@@ -48,13 +51,27 @@ async function bodyOf(answer: IncomingMessage): Promise<string> {
   let bytes = 0;
   for await (const part of answer as AsyncIterable<Buffer>) {
     bytes += part.length;
-    if (bytes > MOST_BYTES) throw new Error('The browser sent more than the pictures can take');
+    if (bytes > MOST_BYTES) throw new PhotoFailed('The browser sent more than the pictures can take');
     parts.push(part);
   }
   return Buffer.concat(parts).toString('utf8');
 }
 
-/** Has the browser's container photograph a homepage. Throws, after logging, when it cannot be reached or fails, which says nothing about the homepage. */
+/** The photo an answer holds. Throws a PhotoFailed when it holds none. */
+async function photoIn(answer: IncomingMessage): Promise<Photo> {
+  if (answer.statusCode !== 200) {
+    answer.resume();
+    throw new PhotoFailed(`The browser answered ${answer.statusCode}`);
+  }
+  const body = await bodyOf(answer);
+  try {
+    return photoShape.parse(JSON.parse(body));
+  } catch (err) {
+    throw new PhotoFailed('The browser answered something else than a photo', { cause: err });
+  }
+}
+
+/** Has the browser's container photograph a homepage. Throws, after logging, when it cannot be reached, or a PhotoFailed when it fails at this one. Neither says anything about the homepage. */
 export async function askForPhoto(logger: Logger, socketPath: string, url: string, signal: AbortSignal): Promise<Photo> {
   try {
     const answer = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -62,15 +79,11 @@ export async function askForPhoto(logger: Logger, socketPath: string, url: strin
       asked.on('error', reject);
       asked.end(JSON.stringify({ url }));
     });
-    if (answer.statusCode !== 200) {
-      answer.resume();
-      throw new Error(`The browser answered ${answer.statusCode}`);
-    }
-    const photo = photoShape.parse(JSON.parse(await bodyOf(answer)));
+    const photo = await photoIn(answer);
     logger.debug({ shown: photo.shown }, 'Homepage photographed');
     return photo;
   } catch (err) {
-    logger.error({ err }, 'The browser could not be asked for a photo');
+    logger.error({ err }, 'The browser gave no photo');
     throw err;
   }
 }

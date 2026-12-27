@@ -38,7 +38,7 @@ await runCommand(logger, 'worker', () => {
     env,
     logger,
     stop.signal,
-    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock), (_db, signal) => serveUntil(logger, openOutlet(logger, PUBLIC_WEB), sockets.outlet, signal)] },
+    { prepare: db => saveWorkerSettings(db, logger, { mode: env.DEPLOYMENT_MODE, groups: env.optional }, clock()), handlers: db => jobHandlers(db, runner, alerts, stripe), schedules: builtInSchedules, listeners: [(db, signal) => listenToBluesky(db, logger, live, signal, clock)], props: [(_db, signal) => serveUntil(logger, openOutlet(logger, PUBLIC_WEB), sockets.outlet, signal)] },
     clock
   );
 });

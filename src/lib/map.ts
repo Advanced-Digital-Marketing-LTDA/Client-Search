@@ -55,7 +55,7 @@ export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
 export const CHECK_OUTCOME_TEXT: Record<CheckOutcome, string> = {
   done: 'Checked every website.',
   'key-refused': 'Claude turned down the key, or it cannot be read.',
-  failed: 'This check could not be finished. Check again in a few minutes to go on from there.',
+  failed: 'Not every website could be checked. Check again in a few minutes to go on from there.',
   lost: 'The server stopped during this check. Check again to go on from there.'
 };
 

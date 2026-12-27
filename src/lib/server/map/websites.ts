@@ -10,7 +10,8 @@ export const PAGE_HOSTS = [
   'doordash.com', 'ubereats.com', 'grubhub.com', 'ifood.com.br', 'etsy.com', 'google.com', 'goo.gl'
 ] as const;
 
-const isOn = (hostname: string, hosts: readonly string[]) => hosts.some(host => hostname === host || hostname.endsWith(`.${host}`));
+/** Whether a host is one of these or under it. It may end in the dot of a full name, which leads to the same place. */
+const isOn = (hostname: string, hosts: readonly string[]) => hosts.some(host => `.${hostname.replace(/\.$/, '')}`.endsWith(`.${host}`));
 
 /** What a business whose listing links to this address has on the web. */
 export function websiteKindOf(website: string | null): WebsiteKind {

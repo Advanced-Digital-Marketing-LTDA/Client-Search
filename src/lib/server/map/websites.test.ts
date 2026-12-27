@@ -12,6 +12,7 @@ describe('websiteKindOf', () => {
     ['https://notfacebook.com/', 'own'],
     ['https://facebook.com.evil.example/', 'own'],
     ['https://grapevinesalons.com/', 'own'],
+    ['https://www.facebook.com./salon', 'page'],
     ['HTTPS://WWW.INSTAGRAM.COM/salon', 'page']
   ] as const)('%s is %s', (website, kind) => expect(websiteKindOf(website)).toBe(kind));
 

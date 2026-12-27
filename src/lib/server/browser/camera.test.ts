@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as fc from 'fast-check';
+import type { LaunchOptions } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TEST_BROWSER } from '../testing/browser.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -20,6 +21,11 @@ const pages: Record<string, (answer: ServerResponse) => void> = {
   '/moved': answer => answer.writeHead(302, { location: 'http://refused.example/joes' }).end(),
   '/sends-on': answer => answer.end('<script>location.href = "http://refused.example/joes"</script>'),
   '/busy': answer => answer.end('<p>Joe’s</p><script>setTimeout(() => { for (;;) {} }, 100)</script>'),
+  '/menu.pdf': answer => answer.writeHead(200, { 'content-type': 'application/pdf' }).end('%PDF-1.4'),
+  '/blank': answer => answer.end('<script>location.href = "about:blank"</script>'),
+  '/blob': answer => answer.end('<script>location.href = URL.createObjectURL(new Blob(["Joe’s"], { type: "text/html" }))</script>'),
+  '/frames': answer => answer.end('<iframe src="http://refused.example/joes"></iframe><script>setTimeout(() => { for (;;) {} }, 500)</script>'),
+  '/greedy': answer => answer.end('<script>setTimeout(() => { const kept = []; for (;;) kept.push(Array.from({ length: 100_000 }, () => ({}))); }, 100)</script>'),
   '/never': answer => {
     answer.write('<p>Joe’s</p>');
   }
@@ -27,7 +33,8 @@ const pages: Record<string, (answer: ServerResponse) => void> = {
 const asked: string[] = [];
 let site: Server;
 let outlet: Server;
-const { logger } = captureLogs();
+const logs = captureLogs();
+const { logger } = logs;
 beforeAll(async () => {
   site = createServer((request, answer) => {
     asked.push(request.url!);
@@ -49,7 +56,7 @@ afterAll(() => {
 const port = () => (site.address() as AddressInfo).port;
 const at = (path: string) => `http://joes.example:${port()}${path}`;
 const WAITS = { answer: 5_000, load: 1_000, settle: 300, all: 20_000 };
-const take = (path: string, waits = WAITS) => photograph(logger, { proxy: `http://127.0.0.1:${(outlet.address() as AddressInfo).port}`, launch: TEST_BROWSER, waits }, at(path));
+const take = (path: string, waits = WAITS, launch: LaunchOptions = TEST_BROWSER) => photograph(logger, { proxy: `http://127.0.0.1:${(outlet.address() as AddressInfo).port}`, launch, waits }, at(path));
 
 /** How wide and high a JPEG file is, from its frame header. */
 function sizeOf(file: Buffer): { width: number; height: number } {
@@ -81,6 +88,16 @@ describe('photographing a homepage', { timeout: 60_000 }, () => {
     expect(await take('/keep-out')).toMatchObject({ shown: true });
   });
 
+  it('takes no picture of what is no page, and says which address it was at', async () => {
+    for (const path of ['/menu.pdf', '/blank', '/blob']) expect(await take(path), path).toEqual({ shown: false, url: at(path) });
+  });
+
+  it('gives up on one that crashes', async () => {
+    const launch = { ...TEST_BROWSER, args: ['--js-flags=--max-old-space-size=30'] };
+    expect(await take('/greedy', { ...WAITS, settle: 15_000, all: 19_000 }, launch)).toEqual({ shown: false, url: at('/greedy') });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Homepage not photographed: it crashed or kept the browser busy for too long' }));
+  });
+
   it('tells where one leads that the outlet keeps it from', async () => {
     expect(await take('/moved')).toEqual({ shown: false, url: 'http://refused.example/joes' });
     expect(await take('/sends-on')).toEqual({ shown: false, url: 'http://refused.example/joes' });
@@ -88,6 +105,7 @@ describe('photographing a homepage', { timeout: 60_000 }, () => {
 
   it('gives up on one that keeps the browser busy, and takes one that never finishes loading as far as it got', async () => {
     expect(await take('/busy', { ...WAITS, all: 3_000 })).toEqual({ shown: false, url: at('/busy') });
+    expect(await take('/frames', { ...WAITS, all: 3_000 })).toEqual({ shown: false, url: at('/frames') });
     expect(await take('/never')).toMatchObject({ shown: true });
   });
 

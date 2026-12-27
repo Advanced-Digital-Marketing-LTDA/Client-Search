@@ -20,5 +20,9 @@ export async function startStudio(logger: Logger, take: (url: string) => Promise
   const socket = newSocket();
   const studio = openStudio(logger, take);
   await listenOn(logger, studio, socket);
-  return { socket, close: () => studio.close() };
+  const close = () => {
+    studio.close();
+    studio.closeAllConnections();
+  };
+  return { socket, close };
 }

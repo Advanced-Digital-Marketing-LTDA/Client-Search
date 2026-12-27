@@ -64,7 +64,7 @@ const business = placeId
     primaryTypeDisplayName: z.object({ text: z.string().min(1) }).optional(),
     formattedAddress: z.string().min(1).optional(),
     internationalPhoneNumber: z.string().min(1).optional(),
-    websiteUri: webUrl.optional(),
+    websiteUri: webUrl.transform(address => new URL(address).href).optional(),
     rating: z.number().min(1).max(5).optional(),
     userRatingCount: z.number().int().nonnegative().default(0),
     businessStatus: z.string().optional()

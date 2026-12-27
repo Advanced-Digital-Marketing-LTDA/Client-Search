@@ -22,6 +22,8 @@ export const CHECK_REASON = 'website check';
 export const WEBSITE_CREDITS = 1;
 /** How long what a check found of a website counts. */
 export const CHECKED_MS = 30 * DAY_MS;
+/** By when a homepage that did not open is opened again. One that was not may be checked anew. */
+export const RETRIED_MS = 2 * DAY_MS;
 
 const MOST_TEXTS: ReadonlySet<string> = new Set(MOST_WEBSITES.map(String));
 
@@ -47,11 +49,11 @@ export const typedForm = z.object({
     })
 });
 
-/** Queues the next job of a check. It is tried once: a check that fails is over, and its user can check again. */
-export const queueCheck = (tx: Queryable, logger: Logger, checkId: string, runAt: Date) => enqueueJob(tx, logger, { kind: CHECK_JOB, payload: { checkId }, runAt, maxAttempts: 1 });
+/** Queues the next job of a check, with the homepages it passed over. It is tried once: a check that fails is over, and its user can check again. */
+export const queueCheck = (tx: Queryable, logger: Logger, { checkId, passed }: { checkId: string; passed: readonly string[] }, runAt: Date) => enqueueJob(tx, logger, { kind: CHECK_JOB, payload: { checkId, passed }, runAt, maxAttempts: 1 });
 
 /** The websites whose last check still counts. */
-export const stillCounts = (now: Date): SQL => gt(websites.checkedAt, new Date(now.getTime() - CHECKED_MS));
+export const stillCounts = (now: Date): SQL => gt(websites.checkedAt, sql`case when ${websites.state} = 'unreached' then ${new Date(now.getTime() - RETRIED_MS)}::timestamptz else ${new Date(now.getTime() - CHECKED_MS)}::timestamptz end`);
 
 /** The open businesses on a workspace's list, not hidden, whose website was not checked lately; of one search, when given. */
 const unchecked = (db: Queryable, workspaceId: string, search: string, now: Date) =>
@@ -72,7 +74,7 @@ async function begin(tx: Queryable, { logger, clock }: MapContext, { workspaceId
   const holdId = charged ? await holdCredits(tx, logger, { workspaceId, credits: homepages.length * WEBSITE_CREDITS, reason: CHECK_HOLD }, now) : null;
   if (charged && holdId === null) return 'no-credits';
   const { id } = single(await tx.insert(websiteChecks).values({ workspaceId, holdId, total: homepages.length, remaining: homepages, createdAt: now, progressedAt: now }).returning({ id: websiteChecks.id }));
-  await queueCheck(tx, logger, id, now);
+  await queueCheck(tx, logger, { checkId: id, passed: [] }, now);
   logger.info({ workspaceId, checkId: id, websites: homepages.length }, 'Check of websites begun');
   return { websites: homepages.length };
 }
@@ -101,9 +103,10 @@ class NotAdded extends Error {
   }
 }
 
-/** Puts the businesses these homepages are of on a workspace's list. One it has already, from any source, is not added twice. */
+/** Puts the businesses these homepages are of on a workspace's list. An open one it has already, from any source, is not added twice, and is new again if it was hidden. */
 async function addTyped(tx: Queryable, workspaceId: string, homepages: readonly string[], now: Date): Promise<void> {
-  const has = await tx.select({ homepage: businesses.homepage }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), inArray(businesses.homepage, [...homepages])));
+  const has = await tx.select({ businessId: businesses.id, homepage: businesses.homepage }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(businesses.closed, false), inArray(businesses.homepage, [...homepages])));
+  await tx.update(workspaceBusinesses).set({ status: 'new' }).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(workspaceBusinesses.status, 'hidden'), inArray(workspaceBusinesses.businessId, has.map(({ businessId }) => businessId))));
   const had = new Set(has.map(({ homepage }) => homepage));
   // In one order everywhere, so two users who type the same ones cannot deadlock.
   const missing = homepages.filter(homepage => !had.has(homepage)).toSorted();

@@ -25,7 +25,7 @@
     elsewhere: 'Only leads to a page on another site',
     down: 'Did not open on two days in a row',
     unreached: 'Did not open. ClientSearch tries once more after a day.',
-    blocked: 'Could not be checked: it did not show its page to ClientSearch'
+    blocked: 'Could not be checked: it did not show its page to ClientSearch, or Claude refused to look at it'
   };
   /** The address of the list with some of what it asks for changed. */
   const listed = (changes: Partial<WebsiteQuery>) => websitesAddress({ ...query, ...changes });

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer, request, type Server } from 'node:http';
-import { connect, type AddressInfo, type Socket } from 'node:net';
+import { createServer as createRawServer, type AddressInfo, type Socket } from 'node:net';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import { captureLogs } from '../testing/log-capture.js';
@@ -61,7 +61,7 @@ describe('which addresses are public', () => {
 
 describe('the public web', () => {
   it('leaves out the platforms searched and the sites a business only has a page on, but not the maps of Google', () => {
-    for (const host of ['www.reddit.com', 'reddit.com', 'upwork.com', 'm.facebook.com', 'www.instagram.com', 'x.com', 'yelp.com', 'goo.gl']) expect(PUBLIC_WEB.refuses(host), host).toBe(true);
+    for (const host of ['www.reddit.com', 'reddit.com', 'www.reddit.com.', 'facebook.com.', 'upwork.com', 'm.facebook.com', 'www.instagram.com', 'x.com', 'yelp.com', 'goo.gl']) expect(PUBLIC_WEB.refuses(host), host).toBe(true);
     for (const host of ['joes.example', 'notreddit.com', 'www.google.com', 'connect.facebook.net', 'fonts.googleapis.com', 'google.com.evil.example']) expect(PUBLIC_WEB.refuses(host), host).toBe(false);
   });
 });
@@ -80,6 +80,26 @@ describe('the outlet', () => {
   it('passes a plain request on without what was meant for it', async () => {
     const site = await newSite();
     expect(await plain(await outletTo(site), `http://joes.example:${site}/menu?day=1`)).toEqual({ status: 200, body: `/menu?day=1 for joes.example:${site}, direct`, site: 'yes' });
+  });
+
+  it('breaks off an answer that cannot be passed on, and goes on', async () => {
+    const odd = createRawServer(socket => {
+      socket.once('data', said => socket.end(String(said).includes('/trailer') ? 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTrailer: X-A\r\n\r\nok' : 'HTTP/1.1 099 Odd\r\n\r\n'));
+    }).listen(0, '127.0.0.1');
+    await once(odd, 'listening');
+    open.push(odd);
+    const { port } = odd.address() as AddressInfo;
+    const logs = captureLogs();
+    const outlet = await outletTo(port, {}, logs);
+    for (const path of ['trailer', 'status']) await expect(plain(outlet, `http://joes.example:${port}/${path}`), path).rejects.toThrow('hang up');
+    expect(logs.lines().map(({ level, msg }) => [level, msg])).toEqual(Array(2).fill([40, 'A website could not be reached']));
+  });
+
+  it('tries the next address of a website when one does not answer', async () => {
+    const site = await newSite();
+    const outlet = await outletTo(site, { isPublic: address => address !== '10.0.0.5', addressesOf: async () => ['127.0.0.2', '10.0.0.5', '127.0.0.1'] });
+    expect((await plain(outlet, `http://joes.example:${site}/`)).status).toBe(200);
+    expect((await tunnel(outlet, `joes.example:${site}`)).status).toBe(200);
   });
 
   it('refuses a host it may not reach, another port and a name that leads to a private address', async () => {

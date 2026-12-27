@@ -26,6 +26,8 @@ export interface CameraSettings {
 /** Whether a page's answer says there is no such page or that its server broke. */
 const isBroken = (status: number): boolean => status === 404 || status === 410 || status >= 500;
 
+const isWeb = (url: string): boolean => /^https?:/.test(url);
+
 /** Waits until a page has loaded all of itself, or as much as it does in the time it has: many never finish, and show all the same. */
 async function settle(logger: Logger, page: Page, waits: Waits): Promise<void> {
   try {
@@ -46,14 +48,14 @@ async function opens(logger: Logger, page: Page, url: string, waits: Waits): Pro
       return false;
     }
   } catch (err) {
-    // A page that does not open fails with the browser's own name for why; anything else is a fault here.
-    if (!(err instanceof errors.TimeoutError) && !(err instanceof Error && err.message.includes('net::ERR_'))) throw err;
+    // A page that does not open fails with the browser's own name for why, and a file that is no page as a download; anything else is a fault here.
+    if (!(err instanceof errors.TimeoutError) && !(err instanceof Error && /net::ERR_|Download is starting/.test(err.message))) throw err;
     logger.info({ err }, 'Homepage not photographed: it did not open');
     return false;
   }
   await settle(logger, page, waits);
-  // A script can send the page on to one that does not open.
-  return !page.url().startsWith('chrome-error:');
+  // A script can send the page on to one that does not open, or to what is no website.
+  return isWeb(page.url());
 }
 
 /**
@@ -77,10 +79,11 @@ async function shoot(page: Page, waits: Waits): Promise<{ desktop: Buffer; phone
 }
 
 /** Photographs a homepage in this browser, and keeps in `at` where its page was last sent. */
-async function photographIn(logger: Logger, browser: Browser, at: { url: string }, waits: Waits): Promise<Photo> {
+async function photographIn(logger: Logger, browser: Browser, at: { url: string }, waits: Waits, giveUp: () => void): Promise<Photo> {
   const page = await browser.newPage({ viewport: { width: VIEWS.desktop.width, height: 800 }, serviceWorkers: 'block', acceptDownloads: false, locale: 'en-US' });
+  page.on('crash', giveUp);
   page.on('request', asked => {
-    if (asked.isNavigationRequest() && asked.frame() === page.mainFrame()) at.url = asked.url();
+    if (asked.isNavigationRequest() && asked.frame() === page.mainFrame() && isWeb(asked.url())) at.url = asked.url();
   });
   if (!(await opens(logger, page, at.url, waits))) return { shown: false, url: at.url };
   return { shown: true, url: page.url(), ...(await shoot(page, waits)) };
@@ -89,20 +92,21 @@ async function photographIn(logger: Logger, browser: Browser, at: { url: string 
 /** Opens a homepage in a browser of its own, once, and photographs its top as a computer and as a phone shows it. Opens no other page of it. */
 export async function photograph(logger: Logger, { proxy, launch, waits = WAITS }: CameraSettings, url: string): Promise<Photo> {
   const at = { url };
-  let late = false;
+  let gaveUp = false;
   // Its container, which has no network, is what keeps the browser in, and Chromium's own sandbox cannot run in it.
   const browser = await chromium.launch({ chromiumSandbox: false, ...launch, proxy: { server: proxy, bypass: '<-loopback>' } });
-  const timer = setTimeout(() => {
-    late = true;
+  const giveUp = () => {
+    gaveUp = true;
     void browser.close();
-  }, waits.all);
+  };
+  const timer = setTimeout(giveUp, waits.all);
   try {
-    const photo = await photographIn(logger, browser, at, waits);
+    const photo = await photographIn(logger, browser, at, waits, giveUp);
     logger.debug({ shown: photo.shown }, 'Homepage opened');
     return photo;
   } catch (err) {
-    if (!late) throw err;
-    logger.warn({ err }, 'Homepage not photographed: it kept the browser busy for too long');
+    if (!gaveUp) throw err;
+    logger.warn({ err }, 'Homepage not photographed: it crashed or kept the browser busy for too long');
     return { shown: false, url: at.url };
   } finally {
     clearTimeout(timer);

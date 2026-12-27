@@ -17,7 +17,7 @@ import { appConnection } from '../testing/database.js';
 import { newWorkspace } from '../testing/finds.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { CHECK_JOB, CHECK_REASON, CHECKED_MS, checkListed, checksOf, checkTyped, dropLostChecks, endCheck, RETRY_JOB } from './checks.js';
+import { CHECK_JOB, CHECK_REASON, CHECKED_MS, checkListed, checksOf, checkTyped, dropLostChecks, endCheck, RETRIED_MS, RETRY_JOB } from './checks.js';
 import { homepageOf } from './addresses.js';
 import { retryWebsite, runWebsiteCheck, type LookContext } from './look.js';
 import { LOST_MS } from './searches.js';
@@ -204,28 +204,93 @@ describe('a check of the websites on a list', () => {
     await runAll(workspaceId, contextOf({}, logs));
     expect(await websiteOf(homepage)).toMatchObject({ state: 'blocked', score: null });
     expect(await creditBalance(db, workspaceId)).toBe(1_000);
-    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Website not scored: Claude turned it down' }));
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Website not scored: Claude refused to look at it' }));
   });
 
-  it('ends as failed when the browser or Claude fails, and keeps and charges what it got', async () => {
-    for (const fail of ['browser', 'claude'] as const) {
-      const workspaceId = await funded();
-      const [good, bad] = [await listed(workspaceId, { reviews: 2 }), await listed(workspaceId, { reviews: 1 })];
-      take = url => {
-        if (fail === 'browser' && url === bad) throw new Error('The browser crashed');
+  const serverError = () => ({ status: 500, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'api_error', message: 'no' } } });
+  /** A check of so many websites, the first of the business with the most reviews. */
+  async function begun(count: number) {
+    const workspaceId = await funded();
+    const homepages: string[] = [];
+    for (let reviews = count; reviews > 0; reviews -= 1) homepages.push(await listed(workspaceId, { reviews }));
+    await checkListed(contextOf(), workspaceId, ALL);
+    const logs = captureLogs();
+    return { workspaceId, homepages, logs };
+  }
+
+  it('ends as failed when the browser’s container or Claude is gone, and keeps and charges what it got', async () => {
+    for (const gone of ['browser', 'claude'] as const) {
+      const { workspaceId, homepages: [good, bad], logs } = await begun(2);
+      const own = await startStudio(captureLogs().logger, async url => {
+        if (gone === 'browser' && url === bad) own.close();
         return shown(url);
-      };
+      });
       outside.answer(MESSAGES_PATH, claudeAnswer(POOR));
-      if (fail === 'claude') outside.respond(MESSAGES_PATH, () => ({ status: 500, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'api_error', message: 'no' } } }));
-      await checkListed(contextOf(), workspaceId, ALL);
-      const logs = captureLogs();
-      await expect(runAll(workspaceId, contextOf({}, logs))).rejects.toThrow();
+      if (gone === 'claude') outside.respond(MESSAGES_PATH, serverError);
+      await expect(runAll(workspaceId, contextOf({ camera: own.socket }, logs))).rejects.toThrow();
+      own.close();
       expect(await checkOf(workspaceId)).toMatchObject({ outcome: 'failed', taken: 1, remaining: [bad], holdId: null });
-      expect([(await websiteOf(good))?.state, await websiteOf(bad)]).toEqual(['scored', undefined]);
+      expect([(await websiteOf(good!))?.state, await websiteOf(bad!)]).toEqual(['scored', undefined]);
       expect(await creditBalance(db, workspaceId)).toBe(999);
       expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Check of websites failed' }));
-      expect(await takenJobs(workspaceId)).toEqual([]);
     }
+  });
+
+  it('gets past a website it cannot be done with, across jobs too, and leaves that one unchecked', async () => {
+    for (const why of ['browser', 'answer', 'request'] as const) {
+      const { workspaceId, homepages, logs } = await begun(4);
+      const [odd, ...others] = homepages;
+      take = url => {
+        if (why === 'browser' && url === odd) throw new Error('The browser tripped');
+        return shown(url);
+      };
+      const answers = { browser: [], answer: Array(3).fill(claudeAnswer('?')), request: [{ status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'no' } } }] }[why];
+      for (const answer of answers) outside.answer(MESSAGES_PATH, answer);
+      let time = NOW.getTime();
+      expect(await runAll(workspaceId, contextOf({ clock: () => new Date((time += SLICE_MS / 4)) }, logs)), why).toBeGreaterThan(1);
+      expect(opened.filter(url => url === odd), why).toHaveLength(1);
+      expect(await checkOf(workspaceId)).toMatchObject({ outcome: 'failed', taken: 3, remaining: [odd], holdId: null });
+      expect(await websiteOf(odd!)).toBeUndefined();
+      for (const other of others) expect(await websiteOf(other)).toMatchObject({ state: 'scored' });
+      expect(await creditBalance(db, workspaceId)).toBe(997);
+      expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Website passed over: it could not be checked' }));
+      opened = [];
+    }
+  });
+
+  it('stops at the third website in one check that fails, since then more is wrong than a website', async () => {
+    const { workspaceId, homepages, logs } = await begun(5);
+    take = url => {
+      if (url !== homepages[1]) throw new Error('The browser tripped');
+      return shown(url);
+    };
+    await expect(runAll(workspaceId, contextOf({}, logs))).rejects.toThrow('The browser answered 500');
+    expect(opened).toEqual(homepages.slice(0, 4));
+    expect(await checkOf(workspaceId)).toMatchObject({ outcome: 'failed', taken: 1 });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 50, msg: 'Check of websites failed' }));
+  });
+
+  it('forgets the pictures and the score of a website that shows none any more', async () => {
+    for (const [now, state] of [[closed, 'unreached'], [() => closed('https://www.facebook.com/joes'), 'elsewhere']] as const) {
+      const workspaceId = await funded();
+      const homepage = await listed(workspaceId);
+      await db.insert(websites).values({ homepage, state: 'scored', score: 70, reasons: ['Old'], desktop: JPEG, phone: JPEG, checkedAt: later(-CHECKED_MS) });
+      take = now;
+      await checkListed(contextOf(), workspaceId, ALL);
+      await runAll(workspaceId);
+      expect(await websiteOf(homepage)).toMatchObject({ state, score: null, reasons: [], desktop: null, phone: null, checkedAt: NOW });
+    }
+  });
+
+  it('checks one anew that did not open and was not opened again when it should have been', async () => {
+    const workspaceId = await funded();
+    const [waiting, forgotten] = [await listed(workspaceId), await listed(workspaceId)];
+    await db.insert(websites).values([
+      { homepage: waiting, state: 'unreached', reasons: [], checkedAt: later(1 - RETRIED_MS) },
+      { homepage: forgotten, state: 'unreached', reasons: [], checkedAt: later(-RETRIED_MS) }
+    ]);
+    expect(await checkListed(contextOf(), workspaceId, ALL)).toEqual({ websites: 1 });
+    expect((await checkOf(workspaceId)).remaining).toEqual([forgotten]);
   });
 
   it('says when Claude turned down the key', async () => {
@@ -320,6 +385,26 @@ describe('websites a user types in', () => {
     expect(await namesOf(other)).toEqual([{ name, source: 'typed', website: homepages[0] }]);
     expect(await db.select().from(websiteChecks).where(eq(websiteChecks.workspaceId, other))).toEqual([]);
     expect(await holds(other)).toEqual([]);
+  });
+
+  it('come back to the list of new ones when they were hidden, or their business on the map has closed', async () => {
+    const workspaceId = await funded();
+    const [hidden, shut, contacted] = [await listed(workspaceId, {}, { status: 'hidden' }), await listed(workspaceId, { closed: true }), await listed(workspaceId, {}, { status: 'contacted' })];
+    expect(await checkTyped(contextOf(), workspaceId, [hidden, shut, contacted])).toEqual({ websites: 3 });
+    const rows = await db.select({ website: businesses.website, source: businesses.source, status: workspaceBusinesses.status }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).where(and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(businesses.closed, false)));
+    expect(rows).toHaveLength(3);
+    expect(rows).toEqual(expect.arrayContaining([{ website: hidden, source: 'google', status: 'new' }, { website: shut, source: 'typed', status: 'new' }, { website: contacted, source: 'google', status: 'contacted' }]));
+  });
+
+  it('are checked again once their last check is too old', async () => {
+    const workspaceId = await funded();
+    const [fresh, stale] = [site(), site()];
+    await db.insert(websites).values([
+      { homepage: fresh, state: 'down', reasons: [], checkedAt: later(1 - CHECKED_MS) },
+      { homepage: stale, state: 'down', reasons: [], checkedAt: later(-CHECKED_MS) }
+    ]);
+    expect(await checkTyped(contextOf(), workspaceId, [fresh, stale])).toEqual({ websites: 1 });
+    expect((await checkOf(workspaceId)).remaining).toEqual([stale]);
   });
 
   it('are not added when no check of them can begin', async () => {

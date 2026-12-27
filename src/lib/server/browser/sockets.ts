@@ -5,6 +5,7 @@ import { connect, createServer, type AddressInfo, type Server } from 'node:net';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream';
 import type { Logger } from 'pino';
+import type { Photo } from './photo.js';
 
 /** The sockets the worker and the browser's container meet at, in the folder they share: the way out for the browser, and the camera for the worker. */
 export const socketsIn = (folder: string) => ({ outlet: join(folder, 'outlet.sock'), camera: join(folder, 'camera.sock') });
@@ -31,6 +32,16 @@ export async function serveUntil(logger: Logger, server: HttpServer, path: strin
   await closed;
   logger.info({ path }, 'Socket closed');
 }
+
+/** Takes photos as `take` does, and throws when one shows nothing while the outlet is gone, which says nothing about the homepage. */
+export const throughOutlet = (path: string, take: (url: string) => Promise<Photo>) => async (url: string): Promise<Photo> => {
+  const photo = await take(url);
+  if (photo.shown) return photo;
+  const outlet = connect(path);
+  await once(outlet, 'connect');
+  outlet.destroy();
+  return photo;
+};
 
 /** A door on this machine to a socket, since a browser takes no socket as its proxy. Returns the server with its address. */
 export async function openDoor(logger: Logger, path: string): Promise<{ address: string; door: Server }> {

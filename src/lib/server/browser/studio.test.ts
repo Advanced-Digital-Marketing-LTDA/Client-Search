@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { JPEG, newSocket } from '../testing/browser.js';
 import { captureLogs } from '../testing/log-capture.js';
 import type { Photo } from './photo.js';
-import { listenOn, openDoor, serveUntil, socketsIn } from './sockets.js';
-import { askForPhoto, MOST_BYTES, openStudio } from './studio.js';
+import { listenOn, openDoor, serveUntil, socketsIn, throughOutlet } from './sockets.js';
+import { askForPhoto, MOST_BYTES, openStudio, PhotoFailed } from './studio.js';
 
 const open: { close: () => unknown }[] = [];
 afterEach(() => {
@@ -46,8 +46,9 @@ describe('asking for a photo', () => {
   it('fails when the browser does, with why in the logs of both', async () => {
     const logs = captureLogs();
     const studio = await on(openStudio(logs.logger, () => Promise.reject(new Error('no memory'))));
-    await expect(askForPhoto(logs.logger, studio, 'https://joes.example/', signal)).rejects.toThrow('The browser answered 500');
-    expect(logs.lines()).toMatchObject([{ msg: 'Homepage not photographed: the browser failed', err: { message: 'no memory' } }, { msg: 'The browser could not be asked for a photo' }]);
+    await expect(askForPhoto(logs.logger, studio, 'https://joes.example/', signal)).rejects.toThrow(new PhotoFailed('The browser answered 500'));
+    await expect(askForPhoto(logs.logger, newSocket(), 'https://joes.example/', signal)).rejects.not.toBeInstanceOf(PhotoFailed);
+    expect(logs.lines()).toMatchObject([{ msg: 'Homepage not photographed: the browser failed', err: { message: 'no memory' } }, { msg: 'The browser gave no photo' }, { msg: 'The browser gave no photo' }]);
   });
 
   it('fails when nobody is there or the worker stops', async () => {
@@ -63,10 +64,10 @@ describe('asking for a photo', () => {
     const good = { shown: true, url: 'https://joes.example/', desktop: JPEG.toString('base64'), phone: JPEG.toString('base64') };
     for (const bad of [{ ...good, desktop: Buffer.from('<script>').toString('base64') }, { ...good, phone: '?' }, { ...good, url: 'file:///etc/passwd' }, { ...good, more: 1 }, { shown: false }, 'x']) {
       const socket = await impostor((_asked, answer) => answer.end(JSON.stringify(bad)));
-      await expect(askForPhoto(logger, socket, 'https://joes.example/', signal), JSON.stringify(bad)).rejects.toThrow();
+      await expect(askForPhoto(logger, socket, 'https://joes.example/', signal), JSON.stringify(bad)).rejects.toBeInstanceOf(PhotoFailed);
     }
     const endless = await impostor((_asked, answer) => answer.end(Buffer.alloc(MOST_BYTES + 1, ' ')));
-    await expect(askForPhoto(logger, endless, 'https://joes.example/', signal)).rejects.toThrow('more than the pictures can take');
+    await expect(askForPhoto(logger, endless, 'https://joes.example/', signal)).rejects.toThrow(new PhotoFailed('The browser sent more than the pictures can take'));
   });
 });
 
@@ -127,6 +128,17 @@ describe('the sockets', () => {
     open.push(nowhere.door);
     await expect(fetch(nowhere.address)).rejects.toThrow();
     expect(logs.lines()).toMatchObject([{ level: 40, msg: 'A connection to the outlet broke off' }]);
+  });
+
+  it('tell a homepage that did not open from an outlet that is gone', async () => {
+    const outlet = newSocket();
+    const closed: Photo = { shown: false, url: 'https://joes.example/' };
+    const take = throughOutlet(outlet, async () => closed);
+    await expect(take('https://joes.example/')).rejects.toThrow(outlet);
+    const server = createServer();
+    open.push(server);
+    await listenOn(logger, server, outlet);
+    expect(await take('https://joes.example/')).toEqual(closed);
   });
 
   it('take a browser that drops its connection for what it is after every photo', async () => {

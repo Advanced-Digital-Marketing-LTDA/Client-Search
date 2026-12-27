@@ -1,11 +1,11 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { ClaudeDeclined, type Claude } from '../ai/claude.js';
+import { ClaudeDeclined, ClaudeRefused, type Claude } from '../ai/claude.js';
 import { judgeDesign } from '../ai/design.js';
 import { claudeOf } from '../assistant.js';
 import { holdWorkspace } from '../billing/credits.js';
-import { askForPhoto } from '../browser/studio.js';
+import { askForPhoto, PhotoFailed } from '../browser/studio.js';
 import type { Queryable } from '../db/client.js';
 import { websiteChecks, websites } from '../db/schema.js';
 import { enqueueJob } from '../jobs/queue.js';
@@ -34,6 +34,12 @@ interface Check {
   claude: Claude;
 }
 
+/** How many websites one check passes over before it fails: that many are not each at fault. */
+const MOST_PASSED = 3;
+
+/** What a check's job holds: the check, and the homepages it passed over so far, which it does not open again. */
+const checkJob = z.object({ checkId: z.uuid(), passed: z.array(z.string()) });
+
 /** A check is over: it was ended while it worked. */
 class CheckOver extends Error {}
 
@@ -49,14 +55,14 @@ async function openHomepage({ logger, camera, signal }: Pick<LookContext, 'logge
   return photo.shown ? { desktop: photo.desktop, phone: photo.phone } : { state: 'unreached', ...NOTHING_SEEN };
 }
 
-/** What Claude makes of a homepage's pictures, and whether it did: one it turns down could not be checked. */
+/** What Claude makes of a homepage's pictures, and whether it did: one it refuses to look at could not be checked. */
 async function judge(claude: Claude, logger: Logger, signal: AbortSignal, pictures: { desktop: Buffer; phone: Buffer }): Promise<{ found: Found; judged: boolean }> {
   try {
     const { page, score, reasons } = await judgeDesign(claude, logger, signal, pictures);
     return { found: { state: page === 'website' ? 'scored' : page, score, reasons, ...pictures }, judged: true };
   } catch (err) {
-    if (!(err instanceof ClaudeDeclined)) throw err;
-    logger.warn({ err }, 'Website not scored: Claude turned it down');
+    if (!(err instanceof ClaudeRefused)) throw err;
+    logger.warn({ err }, 'Website not scored: Claude refused to look at it');
     return { found: { state: 'blocked', score: null, reasons: [], ...pictures }, judged: false };
   }
 }
@@ -104,8 +110,20 @@ async function checkOf(context: LookContext, id: string): Promise<{ check: Check
   return { check: { context, id, workspaceId, charged, claude: claude.reading }, remaining };
 }
 
+/** Looks at a website and keeps what that finds, or passes it over when the browser or Claude fails at this one alone. Throws when too many were passed over, or when more is wrong. */
+async function lookOrPass(check: Check, homepage: string, passed: string[]): Promise<void> {
+  try {
+    await record(check, homepage, await look(check, homepage));
+  } catch (err) {
+    if (!(err instanceof PhotoFailed || err instanceof ClaudeDeclined)) throw err;
+    passed.push(homepage);
+    if (passed.length === MOST_PASSED) throw err;
+    check.context.logger.warn({ checkId: check.id, err }, 'Website passed over: it could not be checked');
+  }
+}
+
 /** Works on a check until it ends or its slice of time is over, and queues what is left of it. */
-async function work(context: LookContext, id: string): Promise<void> {
+async function work(context: LookContext, id: string, passed: string[]): Promise<void> {
   const { db, logger, clock } = context;
   const until = clock().getTime() + SLICE_MS;
   const going = await checkOf(context, id);
@@ -113,25 +131,26 @@ async function work(context: LookContext, id: string): Promise<void> {
     await endCheck({ db, logger, now: clock() }, id, 'key-refused');
     return;
   }
-  for (const homepage of going.remaining) {
+  for (const homepage of going.remaining.filter(each => !passed.includes(each))) {
     if (clock().getTime() >= until) {
-      await queueCheck(db, logger, id, clock());
+      await queueCheck(db, logger, { checkId: id, passed }, clock());
       return;
     }
-    await record(going.check, homepage, await look(going.check, homepage));
+    await lookOrPass(going.check, homepage, passed);
   }
-  await endCheck({ db, logger, now: clock() }, id, 'done');
+  await endCheck({ db, logger, now: clock() }, id, passed.length === 0 ? 'done' : 'failed');
 }
 
 /**
  * Gets on with a check of websites: opens each homepage, has Claude judge what it shows, and keeps that. What it found
- * is kept website by website, so a check that fails keeps and charges what it got. Throws, after ending it, when it fails.
+ * is kept website by website, so a check that fails keeps and charges what it got. A website it cannot be done with is
+ * passed over and stays unchecked, and the check ends as failed. Throws, after ending it, when more than that fails.
  */
 export async function runWebsiteCheck(context: LookContext, job: unknown): Promise<void> {
   const { db, logger, clock } = context;
-  const { checkId } = z.object({ checkId: z.uuid() }).parse(job);
+  const { checkId, passed } = checkJob.parse(job);
   try {
-    await work(context, checkId);
+    await work(context, checkId, passed);
   } catch (err) {
     if (err instanceof CheckOver) {
       logger.info({ checkId }, 'Check of websites stopped: it was ended meanwhile');
