@@ -54,7 +54,10 @@ describe('checkCompanies', () => {
   it('checks a long list in parts, and asks nothing for an empty one', async () => {
     const all = Array.from({ length: CHECKED_AT_ONCE + 1 }, (_, at) => company(`Shop ${at}`));
     standIn.respond(MESSAGES_PATH, request => claudeAnswer({ companies: (claudeRequest(request).input as { companies: { number: number }[] }).companies.map(({ number }) => verdict(number)) }));
+    const asked = standIn.received().length;
     expect((await check(all)).map(kept => kept.company)).toEqual(all);
+    const sizes = standIn.received().slice(asked).map(request => (claudeRequest(request).input as { companies: unknown[] }).companies.length);
+    expect(sizes.toSorted((one, other) => one - other)).toEqual([1, CHECKED_AT_ONCE]);
     const before = standIn.received().length;
     expect(await check([])).toEqual([]);
     expect(standIn.received()).toHaveLength(before);
