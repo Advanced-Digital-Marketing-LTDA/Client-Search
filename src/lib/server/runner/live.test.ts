@@ -353,7 +353,7 @@ describe('listenToBluesky', () => {
     const connection = await standIn.connection();
     connection.send(jetstreamPost(seq, {}, phrase));
     await expect.poll(() => claude.received().length, { timeout: 5_000 }).toBe(before + 1);
-    // Twice as many as may wait to be read, in halves, so only a held-up reader runs over.
+    // Twice as many as may wait to be read, in halves, so only a held-up reader has the stream held back.
     for (const half of [0, 1]) {
       for (let n = 1; n <= MAX_PENDING; n += 1) connection.send(jetstreamPost(seq + half * MAX_PENDING + n, {}, 'nothing to see'));
       await new Promise(resolve => setTimeout(resolve, 400));
@@ -363,7 +363,7 @@ describe('listenToBluesky', () => {
     listening.stop.abort();
     await listening.done;
     expect(await savedCursor()).toBe(seq + 2 * MAX_PENDING);
-    expect(listening.logs.lines().filter(line => Number(line.level) >= 40)).toEqual([]);
+    expect(listening.logs.lines().filter(line => Number(line.level) >= 40 || line.msg === 'Bluesky stream held back')).toEqual([]);
   });
 
   it('reads no further while as many posts wait as may, and gives each once there is room', async () => {
@@ -386,22 +386,21 @@ describe('listenToBluesky', () => {
     expect(await savedCursor()).toBe(seq + 3);
   });
 
-  it('takes a post once when the stream runs over and sends it again while it waits for room', async () => {
+  it('takes a post once when it waits for room too long and the stream sends it again', async () => {
     const workspaceId = await newWorkspace();
     const phrase = newPhrase();
     await saveSearch(db, captureLogs().logger, keys, workspaceId, search(phrase), SAVED_AT);
     const seq = 9_200_000 + Math.floor(Math.random() * 1_000_000);
     claude.respond(MESSAGES_PATH, () => ({ status: 529, headers: { 'x-should-retry': 'false' }, body: {} }));
-    const listening = listen(settingsOf({ mostWaiting: 1 }));
+    const listening = listen(settingsOf({ mostWaiting: 1, idleMs: 300 }));
     let connection = await standIn.connection();
     const matching = () => [0, 1, 2].forEach(n => connection.send(jetstreamPost(seq + n, {}, `${phrase} ${n}`)));
-    // The second post waits for room while the stream runs over, twice.
+    // The second post waits for room for longer than reading one may take, twice.
     for (let run = 0; run < 2; run += 1) {
       matching();
       await expect.poll(() => listening.logs.lines().some(line => line.waiting === 1), { timeout: 5_000 }).toBe(true);
       // The first post is read once its place is saved; a stream that breaks before then goes back further.
       await expect.poll(() => listening.logs.lines().some(line => line.msg === 'Bluesky place saved' && line.cursor === seq), { timeout: 5_000 }).toBe(true);
-      for (let n = 0; n <= MAX_PENDING; n += 1) connection.send(jetstreamPost(seq + 3 + n, {}, 'nothing to see'));
       connection = await standIn.connection();
       expect(connection.query.get('cursor')).toBe(String(seq));
     }
