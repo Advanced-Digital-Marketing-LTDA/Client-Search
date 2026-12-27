@@ -216,8 +216,11 @@ interface Scoring {
 /** A post Claude refused or gave no usable answer for, and the workspace it was asked for. */
 type Declined = Pick<typeof declinedPosts.$inferInsert, 'workspaceId' | 'urlHash'>;
 
-/** Whether Claude would decline the same post again. A request it turned down for what it is, such as its size, tells nothing of the post. */
-const isOfThePost = (declined: ClaudeDeclined) => declined instanceof ClaudeRefused || declined instanceof ClaudeUnusable;
+/** Counts a post Claude declined, and notes it when Claude would decline it again. A request turned down for what it is, such as its size, tells nothing of the post. */
+function noteDeclined({ counts, refused }: Scoring, post: Declined, err: ClaudeDeclined): void {
+  counts.declined += 1;
+  if (err instanceof ClaudeRefused || err instanceof ClaudeUnusable) refused.push(post);
+}
 
 /** Keeps the posts Claude declined for the workspaces that still exist, so it is not asked about them again. */
 async function keepDeclined(db: Database, declinedAt: Date, declined: readonly Declined[]): Promise<void> {
@@ -230,7 +233,8 @@ async function keepDeclined(db: Database, declinedAt: Date, declined: readonly D
 }
 
 /** Has Claude do one task, or counts why it did not. Throws when the failure is neither the post's nor a workspace's own key's. */
-async function scoreOne({ logger, scorers, leftOut, counts, refused }: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
+async function scoreOne(scoring: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
+  const { logger, scorers, leftOut, counts } = scoring;
   const { workspaceId, searchId } = recipient;
   if (leftOut.has(workspaceId)) {
     counts.skipped += 1;
@@ -243,8 +247,7 @@ async function scoreOne({ logger, scorers, leftOut, counts, refused }: Scoring, 
     counts.scored += 1;
   } catch (err) {
     if (err instanceof ClaudeDeclined) {
-      counts.declined += 1;
-      if (isOfThePost(err)) refused.push({ workspaceId, urlHash: find.urlHash });
+      noteDeclined(scoring, { workspaceId, urlHash: find.urlHash }, err);
       postLogger.warn({ err }, 'Find left out: Claude could not score it');
       return;
     }
