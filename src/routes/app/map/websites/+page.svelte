@@ -4,6 +4,7 @@
   import LeadTabs from '#lib/components/LeadTabs.svelte';
   import MapFeeds from '#lib/components/MapFeeds.svelte';
   import SearchPick from '#lib/components/SearchPick.svelte';
+  import { focused } from '#lib/focus.js';
   import { submitting } from '#lib/forms.js';
   import { CHECK_OUTCOME_TEXT, pictureAddress, reviewsOf, websitesAddress, type WebsiteState } from '#lib/map.js';
   import { keepFresh } from '#lib/refresh.js';
@@ -54,7 +55,8 @@
     <h2 id="check">Check websites</h2>
     <p>ClientSearch opens each homepage once and takes a picture of it on a computer and on a phone. Claude looks at both and scores how bad the design is, from 0 to 100.</p>
     {#if latest && running}
-      <p role="status">Checking. {count(latest.checked)} of {websites(latest.total)} done.</p>
+      <!-- The form goes as its check begins, so this takes the focus, but not on a page opened meanwhile. -->
+      <p role="status" tabindex="-1" {@attach form?.checking ? focused : undefined}>Checking. {count(latest.checked)} of {websites(latest.total)} done.</p>
     {:else}
       {#if form?.checking === 0}<p role="status">Added to your list. They were all checked in the last 30 days.</p>{/if}
       {#if latest?.outcome}<p>{CHECK_OUTCOME_TEXT[latest.outcome]} <span class="muted">Last check: {count(latest.checked)} of {websites(latest.total)}{latest.taken > 0 ? `, for ${credits(latest.taken)}` : ''}.</span></p>{/if}
@@ -71,7 +73,7 @@
               </select>
             </label>
             {@render problem('most')}
-            <SearchPick value={form?.values?.search ?? ''} searches={data.searches} />
+            <SearchPick value={form?.values?.search ?? ''} searches={data.searches} problem={form?.errors?.search ? 'search-error' : undefined} />
             {@render problem('search')}
             <button class="primary" disabled={busy}>Check websites</button>
           {/if}

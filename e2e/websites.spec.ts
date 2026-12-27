@@ -32,6 +32,8 @@ test('check typed websites, see the worst with its pictures, and mark it contact
   await addresses.fill(both);
   await page.getByRole('button', { name: 'Add and check' }).click();
   await expect(page.getByRole('status')).toHaveText(/^Checking\. \d of 2 websites done\.$/);
+  // The form with the pressed button is gone, so a keyboard goes on from here.
+  await expect(page.getByRole('status')).toBeFocused();
 
   await runMapNext(user);
   // The worker has the browser open them, and the page shows the result without a reload.
