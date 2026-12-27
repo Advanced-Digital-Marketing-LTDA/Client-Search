@@ -87,11 +87,12 @@ export const alertLinks = (origin: string, emailKey: string, label: string): Ale
 /** An email alert: what it says first, what it lists, where the app lists the rest and how to stop it. */
 export function letter({ to, subject, opening, entries, list, links }: { to: string; subject: string; opening: readonly string[]; entries: readonly Entry[]; list: { label: string; href: string }; links: AlertLinks }): Mail {
   const paragraphs = [...opening, ...entries.map(({ text }) => text), `${list.label}: ${list.href}`, `${links.label}: ${links.pause}\nUnsubscribe from all email alerts: ${links.stop}`];
+  const said = opening.map(text => `<p>${escapeHtml(text)}</p>`).join('');
   return {
     to,
     subject,
     text: paragraphs.join('\n\n') + '\n',
-    html: `${opening.map(text => `<p>${escapeHtml(text)}</p>`).join('')}${entries.map(({ html }) => html).join('')}<p><a href="${escapeHtml(list.href)}">${escapeHtml(list.label)}</a></p><p><a href="${escapeHtml(links.pause)}">${escapeHtml(links.label)}</a> · <a href="${escapeHtml(links.stop)}">Unsubscribe from all email alerts</a></p>`,
+    html: `${said}${entries.map(({ html }) => html).join('')}<p><a href="${escapeHtml(list.href)}">${escapeHtml(list.label)}</a></p><p><a href="${escapeHtml(links.pause)}">${escapeHtml(links.label)}</a> · <a href="${escapeHtml(links.stop)}">Unsubscribe from all email alerts</a></p>`,
     unsubscribe: links.stop
   };
 }

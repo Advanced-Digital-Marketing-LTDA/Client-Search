@@ -31,10 +31,11 @@ export function listingsMessage({ to, origin, watch }: { to: string; origin: str
   if (!first) throw new Error('An email of new listings needs at least one');
   const name = oneLine(watch.name);
   const one = told.length === 1;
+  const news = one ? 'a new listing on Google Maps.' : `${count(told.length)} new listings on Google Maps, the newest first.`;
   return letter({
     to,
     subject: one ? `New listing: ${short(first.name)}` : `${count(told.length)} new listings: ${short(name)}`,
-    opening: [`Your map search “${name}” has ${one ? 'a new listing on Google Maps.' : `${count(told.length)} new listings on Google Maps, the newest first.`}`],
+    opening: [`Your map search “${name}” has ${news}`],
     entries: listed.map(listing => ({ text: textOf(listing), html: htmlOf(listing) })),
     list: { label: more > 0 ? `See the other ${count(more)} in ClientSearch` : 'See all your new listings in ClientSearch', href: new URL(LISTINGS_PATH, origin).href },
     links: alertLinks(origin, watch.emailKey, 'Stop the emails of this map search')

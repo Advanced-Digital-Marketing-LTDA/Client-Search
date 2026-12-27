@@ -90,7 +90,8 @@ export function listingsPush(tag: string, { name }: Watch, told: readonly ToldLi
   const names = told.slice(0, NAMED).map(listing => cut(listing.name, LONGEST.name));
   const more = told.length - names.length;
   if (told.length === 1) return { title: names[0]!, body: ['New listing', ...shortKind(told[0]!), watch].join(' · '), path: LISTINGS_PATH, tag };
-  return { title: `${told.length} new listings: ${watch}`, body: `${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`, path: LISTINGS_PATH, tag };
+  const rest = more > 0 ? ` and ${more} more` : '';
+  return { title: `${told.length} new listings: ${watch}`, body: names.join(', ') + rest, path: LISTINGS_PATH, tag };
 }
 
 /** One business in a Telegram message, a line for each thing known of it. */
