@@ -41,7 +41,7 @@ export const EMAILS: SendOnce = {
   job: EMAIL_JOB,
   label: 'Email alert',
   taker: 'the mail server',
-  dropped: 'its search or client is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed',
+  dropped: 'its search, client or watch is gone, paused or emails no more, or what it tells of was hidden, marked or closed or came before its emails were turned on',
   wanted: or(emailing, eq(clients.email, true)),
   // Only the mailer can tell that nothing went out.
   notSent: err => err instanceof MailNotSent && !err.mayHaveArrived

@@ -101,6 +101,21 @@ describe('the alerts of a watch', () => {
     expect(await save(1, { notify: true, email: true })).toEqual([dayAt(0), dayAt(0, 1)]);
     expect(await save(2, { notify: false, email: true })).toEqual([null, dayAt(0, 1)]);
     expect(await save(3, { notify: true, email: false })).toEqual([dayAt(0, 3), null]);
+    expect(await save(4, { notify: false, email: false })).toEqual([null, null]);
+  });
+
+  it('change without a key, and without the credits for another look', async () => {
+    const own = await owned();
+    const alerts = { most: 5, notify: true, email: true };
+    await watchSearch(contextOf(), own, alerts);
+    const keyless = contextOf(dayAt(0, 1), { keys: { ...hosted, appKeys: {} } });
+    expect(await watchSearch(keyless, own, { ...alerts, most: 10, email: false })).toEqual({ kind: 'plumbers', place: 'Austin, TX' });
+    expect(await watchOf(own)).toMatchObject({ most: 10, notifySince: dayAt(0), emailSince: null });
+    await db.update(mapWatches).set({ nextLookAt: null }).where(eq(mapWatches.searchId, own.searchId));
+    expect(await watchSearch(keyless, own, upTo(10))).toBe('no-key');
+    expect(await watchOf(own)).toMatchObject({ notifySince: null, nextLookAt: null });
+    expect(await watchSearch(contextOf(), { ...own, workspaceId: (await owned()).workspaceId }, alerts)).toBe('missing');
+    expect(await watchOf(own)).toMatchObject({ notifySince: null });
   });
 });
 

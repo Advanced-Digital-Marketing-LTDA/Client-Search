@@ -342,7 +342,7 @@ describe('sendAlert', () => {
     await db.update(searches).set(change).where(eq(searches.id, search.id));
     const logs = captureLogs();
     await send(id, now, { logs });
-    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search or client is gone, paused or emails no more, or its finds were hidden or came before its emails were resumed' }]);
+    expect(logs.lines()).toMatchObject([{ level: 30, notificationId: id, msg: 'Email alert dropped: its search, client or watch is gone, paused or emails no more, or what it tells of was hidden, marked or closed or came before its emails were turned on' }]);
     expect(await told(owner.workspaceId)).toEqual([]);
     expect(mailsTo(owner.email)).toEqual([]);
   });

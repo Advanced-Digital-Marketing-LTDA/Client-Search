@@ -31,7 +31,10 @@ const byEmail: Channel = async (tx, logger, teller, now) => {
 const toDevices: Channel = async (tx, logger, teller, now) => {
   const devices = await devicesOf(tx, teller.workspaceId, now);
   const [first] = devices;
-  if (!first) return [];
+  if (!first) {
+    logger.debug({ watchId: teller.id }, 'Notification not queued: no device of its owner takes any');
+    return [];
+  }
   const waiting = await waitingListings(tx, teller.id, 'push', gte(workspaceBusinesses.listedAt, first.createdAt));
   if (waiting.length > 0) await queueFor(tx, logger, devices, teller, waiting, now);
   return waiting;
@@ -40,7 +43,10 @@ const toDevices: Channel = async (tx, logger, teller, now) => {
 /** Tells the owner's chat of none that came before it was connected. */
 const toTelegram: Channel = async (tx, logger, teller, now) => {
   const chat = await chatOfWorkspace(tx, teller.workspaceId);
-  if (!chat) return [];
+  if (!chat) {
+    logger.debug({ watchId: teller.id }, 'Telegram alert not queued: its owner’s chat takes none');
+    return [];
+  }
   const waiting = await waitingListings(tx, teller.id, 'telegram', gte(workspaceBusinesses.listedAt, chat.createdAt));
   if (waiting.length > 0) await queueMessage(tx, logger, TELEGRAMS, teller, waiting, now);
   return waiting;

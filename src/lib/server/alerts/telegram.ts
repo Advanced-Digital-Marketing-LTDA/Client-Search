@@ -57,7 +57,7 @@ export const TELEGRAMS: SendOnce = {
   job: TELEGRAM_JOB,
   label: 'Telegram alert',
   taker: 'Telegram',
-  dropped: 'its search or client is gone, paused or notifies no more, its user’s chat is gone, or its finds were hidden or came before it notified',
+  dropped: 'its search, client or watch is gone, paused or notifies no more, its user’s chat is gone, or what it tells of was hidden, marked or closed or came before it notified',
   wanted: or(notifying, eq(clients.notify, true)),
   notSent: err => err instanceof TelegramRefused && !err.mayHaveArrived,
   gaveUp: async (db, message, now) => {

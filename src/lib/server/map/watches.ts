@@ -87,17 +87,28 @@ class TooFewCredits extends Error {}
 /** When an alert of a watch was turned on, for the row that changes: it stays as it is while the alert is on, so nothing is left out. */
 const sinceOn = (on: boolean, column: AnyColumn, now: Date) => (on ? sql`coalesce(${column}, ${now.toISOString()}::timestamptz)` : null);
 
+/** What a user asks of a watch they have already, as its row takes it. */
+const changesOf = ({ most, notify, email }: WatchWish, now: Date) => ({ most, notifySince: sinceOn(notify, mapWatches.notifySince, now), emailSince: sinceOn(email, mapWatches.emailSince, now) });
+
+/** Changes a watch the workspace has already, which needs no key or credits. Returns whether it goes on looking, so nothing is left to do. */
+async function changeWatch({ db, logger, clock }: MapContext, { workspaceId, searchId }: OwnSearch, wish: WatchWish): Promise<boolean> {
+  const [changed] = await db.update(mapWatches).set(changesOf(wish, clock())).where(and(eq(mapWatches.searchId, searchId), eq(mapWatches.workspaceId, workspaceId))).returning({ nextLookAt: mapWatches.nextLookAt });
+  if (changed) logger.info({ workspaceId, searchId, ...wish }, 'Watch of a map search changed');
+  return changed !== undefined && changed.nextLookAt !== null;
+}
+
 /** Saves a watch and begins its first look. Returns false when its search was deleted meanwhile, and throws, which keeps nothing, when the workspace has too few credits. The caller has locked them. */
-async function saveWatch(tx: Queryable, context: MapContext, own: OwnSearch, { most, notify, email, charged }: WatchWish & { charged: boolean }): Promise<boolean> {
+async function saveWatch(tx: Queryable, context: MapContext, own: OwnSearch, { charged, ...wish }: WatchWish & { charged: boolean }): Promise<boolean> {
   const { workspaceId, searchId } = own;
   const [saved] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own)).for('no key update');
   if (!saved) return false;
+  const { most, notify, email } = wish;
   const now = context.clock();
   const watch = single(
     await tx
       .insert(mapWatches)
       .values({ searchId, workspaceId, most, createdAt: now, notifySince: notify ? now : null, emailSince: email ? now : null })
-      .onConflictDoUpdate({ target: mapWatches.searchId, set: { most, notifySince: sinceOn(notify, mapWatches.notifySince, now), emailSince: sinceOn(email, mapWatches.emailSince, now) } })
+      .onConflictDoUpdate({ target: mapWatches.searchId, set: changesOf(wish, now) })
       .returning()
   );
   // Only a new watch, or one whose last look was its last, has no next look.
@@ -113,6 +124,7 @@ export async function watchSearch(context: MapContext, own: OwnSearch, wish: Wat
   const { workspaceId, searchId } = own;
   const [search] = await db.select({ kind: mapSearches.kind, place: mapSearches.place }).from(mapSearches).where(isOwn(own));
   if (!search) return 'missing';
+  if (await changeWatch(context, own, wish)) return search;
   try {
     return await withKey(context, workspaceId, await runKeyOf(context, workspaceId, 'google'), async (tx, charged) => ((await saveWatch(tx, context, own, { ...wish, charged })) ? search : 'missing'));
   } catch (err) {

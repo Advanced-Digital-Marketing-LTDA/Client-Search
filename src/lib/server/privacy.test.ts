@@ -12,7 +12,7 @@ import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, memberships, notificationBusinesses, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, memberships, notificationBusinesses, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -133,6 +133,10 @@ async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; el
     const { id: notificationId } = single(await db.insert(notifications).values({ workspaceId, watchId: search.id, channel, attemptedAt: sentAt, sentAt }).returning({ id: notifications.id }));
     await db.insert(notificationBusinesses).values({ workspaceId, businessId, channel, notificationId });
   }
+  // Another workspace that has the same business was told of it at another time.
+  await db.insert(workspaceBusinesses).values({ workspaceId: elsewhere, businessId });
+  const { id: toldElsewhere } = single(await db.insert(notifications).values({ workspaceId: elsewhere, channel: 'email', attemptedAt: now, sentAt: now }).returning({ id: notifications.id }));
+  await db.insert(notificationBusinesses).values({ workspaceId: elsewhere, businessId, channel: 'email', notificationId: toldElsewhere });
   const { id: theirs } = await newMapSearch(db, elsewhere);
   await newLead(db, elsewhere, { name: 'Theirs' }, { searchId: theirs });
   // What another workspace searched for stays out of the copy, even beside a business of this one.

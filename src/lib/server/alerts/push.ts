@@ -201,26 +201,30 @@ interface Due {
   about: { finds: number; searchId?: string; clientId?: string; watchId?: string };
 }
 
-/** What a notification of a watch still tells of, or null when that is nothing. */
+/** Forgets a notification that no device had yet, so what it told of can go in another. */
+const forget = (db: Database, notificationId: string) => db.delete(notifications).where(and(eq(notifications.id, notificationId), isNull(notifications.sentAt)));
+
+/** What a notification of a watch still tells of, or null when that is nothing. Its record then goes, so another watch can tell of its businesses. */
 async function listingsDueOn(db: Database, notificationId: string, watchId: string): Promise<Due | null> {
   const told = await toldListings(db, notificationId, 'push');
   const watch = await watchOf(db, watchId);
-  return watch && told.length > 0 ? { message: listingsPush(notificationId, watch, told), about: { finds: told.length, watchId } } : null;
+  if (watch && told.length > 0) return { message: listingsPush(notificationId, watch, told), about: { finds: told.length, watchId } };
+  await forget(db, notificationId);
+  return null;
 }
 
 /** What a notification of a search or client still tells of, or null when that is nothing. When its sender is gone, paused or turned off and no device had it yet, its record goes, so its finds can be told of later. */
 async function findsDueOn(db: Database, logger: Logger, notificationId: string): Promise<Due | null> {
-  const isThis = eq(notifications.id, notificationId);
   const [row] = await db
     .select({ workspaceId: notifications.workspaceId, search: { id: searches.id, name: searches.name }, client: { id: clients.id, name: clients.name } })
     .from(notifications)
     .leftJoin(searches, and(eq(searches.id, notifications.searchId), notifying))
     .leftJoin(clients, and(eq(clients.id, notifications.clientId), eq(clients.notify, true)))
-    .where(isThis);
+    .where(eq(notifications.id, notificationId));
   const { search, client } = row ?? {};
   const sender = search ?? client;
   if (!row || !sender) {
-    await db.delete(notifications).where(and(isThis, isNull(notifications.sentAt)));
+    await forget(db, notificationId);
     return null;
   }
   const told = await unseenFinds(db, notificationId);

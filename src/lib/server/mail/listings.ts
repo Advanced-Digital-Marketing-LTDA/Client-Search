@@ -6,16 +6,19 @@ import { escapeHtml } from './messages.js';
 
 const NO_WEBSITE = 'No website on Google Maps';
 
+/** What Google Maps says a business is, where it is and how to call it, a line for each thing known of it. */
+const knownOf = (listing: ToldListing): string[] => [kindOf(listing).join(' · '), listing.address, listing.phone].flatMap(line => (line ? [oneLine(line)] : []));
+
 /** A new listing as the text of an email has it, a line for each thing known of it. */
 const textOf = (listing: ToldListing): string => {
-  const { name, address, phone, website, mapUrl } = listing;
-  return [oneLine(name), kindOf(listing).join(' · '), address, phone, website === null ? NO_WEBSITE : `Website: ${website}`, `On Google Maps: ${mapUrl}`].filter(line => line !== null && line !== '').join('\n');
+  const { name, website, mapUrl } = listing;
+  return [oneLine(name), ...knownOf(listing), website === null ? NO_WEBSITE : `Website: ${website}`, `On Google Maps: ${mapUrl}`].join('\n');
 };
 
 /** A new listing as the page of an email has it. */
 const htmlOf = (listing: ToldListing): string => {
-  const { name, address, phone, website, mapUrl } = listing;
-  const known = [kindOf(listing).join(' · '), address, phone].filter(line => line !== null && line !== '').map(line => `<br>${escapeHtml(line!)}`);
+  const { name, website, mapUrl } = listing;
+  const known = knownOf(listing).map(line => `<br>${escapeHtml(line)}`);
   const site = website === null ? NO_WEBSITE : `<a href="${escapeHtml(website)}">Open the website</a>`;
   return `<p><strong><a href="${escapeHtml(mapUrl)}">${escapeHtml(oneLine(name))}</a></strong>${known.join('')}<br>${site}</p>`;
 };

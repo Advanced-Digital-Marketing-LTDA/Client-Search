@@ -11,7 +11,7 @@ import { EMAILED_FINDS } from '../mail/finds.js';
 import { sweepRetention } from '../retention.js';
 import { newOwner, TEST_PUSH, type Owned } from '../testing/alerts.js';
 import { ORIGIN } from '../testing/auth.js';
-import { newLead, newMapSearch, newWatch } from '../testing/businesses.js';
+import { newLead, newLook, newMapSearch, newWatch } from '../testing/businesses.js';
 import { appConnection } from '../testing/database.js';
 import { unseen } from '../testing/jobs.js';
 import { captureLogs } from '../testing/log-capture.js';
@@ -20,7 +20,7 @@ import { newPushBrowser } from '../testing/push-browser.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { answerAsTelegram, TEST_BOT_TOKEN, type TestBot } from '../testing/telegram.js';
 import { saveDevice } from './devices.js';
-import { dispatchListings } from './dispatch.js';
+import { dispatchAlerts, dispatchListings } from './dispatch.js';
 import { EMAIL_JOB, failedEmails, sendAlert } from './email.js';
 import { listingsPush, listingsText, type ToldListing } from './listings.js';
 import { PUSH_JOB, sendPush } from './push.js';
@@ -175,6 +175,26 @@ describe('dispatchListings', () => {
     });
   });
 
+  it('is part of dispatching every alert, which fails when a watch does', () =>
+    unseen(db, async tx => {
+      await newOnMap(tx, await watching(tx), after(1));
+      const failing = Object.assign(Object.create(tx) as typeof tx, { transaction: () => Promise.reject(new Error('no database')) });
+      await expect(dispatchAlerts(failing, quiet(), after(2))).rejects.toThrow(/^(\d+) of \1 alerts could not be queued/);
+      expect(await dispatchAlerts(tx, quiet(), after(2))).toMatchObject({ listings: 1 });
+    }));
+
+  it('leaves a watch alone whose look began meanwhile, and says why a channel reaches nobody', () =>
+    unseen(db, async tx => {
+      const owner = await watching(tx, { emailSince: null });
+      await newOnMap(tx, owner, after(1));
+      const logs = captureLogs();
+      expect(await queueListings(tx, logs.logger, owner.searchId, after(2))).toEqual({ messages: 0, finds: 0 });
+      for (const msg of ['Notification not queued: no device of its owner takes any', 'Telegram alert not queued: its owner’s chat takes none']) expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg, watchId: owner.searchId }));
+      await connect(tx, owner, NOW);
+      await tx.update(mapWatches).set(newLook()).where(eq(mapWatches.searchId, owner.searchId));
+      expect(await queueListings(tx, quiet(), owner.searchId, after(2))).toEqual({ messages: 0, finds: 0 });
+    }));
+
   it('never tells of a business twice, and tells of each that came while the watch emailed', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(fc.record({ listings: fc.nat({ max: 3 }), on: fc.boolean() }), { minLength: 1, maxLength: 5 }), steps =>
@@ -201,14 +221,14 @@ describe('dispatchListings', () => {
 });
 
 /** An owner as `watching` makes them whose watch has a look going on, so what other tests dispatch meanwhile leaves it alone. */
-const watchingAside = (watch: Partial<typeof mapWatches.$inferInsert> = {}) => watching(db, { lookId: randomUUID(), progressedAt: NOW, ...watch });
+const watchingAside = (watch: Partial<typeof mapWatches.$inferInsert> = {}) => watching(db, { ...newLook(), ...watch });
 /** Queues what such a watch tells of, as once its look ended. */
 const queueAside = ({ searchId }: Watching, now: Date) =>
   db.transaction(async tx => {
-    const look = (lookId: string | null) => tx.update(mapWatches).set({ lookId, progressedAt: lookId === null ? null : NOW }).where(eq(mapWatches.searchId, searchId));
-    await look(null);
+    const look = (set: ReturnType<typeof newLook> | typeof NO_LOOK) => tx.update(mapWatches).set(set).where(eq(mapWatches.searchId, searchId));
+    await look(NO_LOOK);
     const queued = await queueListings(tx, quiet(), searchId, now);
-    await look(randomUUID());
+    await look(newLook());
     return queued;
   });
 
@@ -253,7 +273,45 @@ describe('the messages of new listings', () => {
     expect(phone.read()).toEqual([]);
     expect(telegram.sent()).toHaveLength(before);
     expect(catcher.messages().filter(({ to }) => to.includes(owner.email))).toEqual([]);
-    expect((await db.select().from(notifications).where(eq(notifications.workspaceId, owner.workspaceId))).filter(({ sentAt }) => sentAt !== null)).toEqual([]);
+    expect(await db.select().from(notifications).where(eq(notifications.workspaceId, owner.workspaceId))).toEqual([]);
+  });
+
+  it('that were dropped leave their business to another watch that saw it', async () => {
+    const owner = await watchingAside({ emailSince: null });
+    const second = await newWatch(db, await newMapSearch(db, owner.workspaceId, { kind: 'roofers' }), { notifySince: NOW });
+    const phone = await device(db, owner, NOW);
+    const { sourceId } = await newLead(db, owner.workspaceId, { name: 'Seen twice' }, { listedAt: after(2) });
+    for (const { searchId } of [owner, second]) await db.insert(mapSightings).values({ searchId, sourceId });
+    await queueAside(owner, after(3));
+    await db.update(mapWatches).set({ notifySince: null }).where(eq(mapWatches.searchId, owner.searchId));
+    await sendAll(owner, after(4));
+    expect(phone.read()).toEqual([]);
+    await queueAside({ ...owner, searchId: second.searchId }, after(5));
+    await sendAll(owner, after(6));
+    expect(phone.read()).toMatchObject([{ title: 'Seen twice' }]);
+  });
+
+  it('tell each workspace on its own of a business that both have on their lists', async () => {
+    const [mine, theirs] = [await watchingAside({ notifySince: null }), await watchingAside({ notifySince: null })];
+    const shared = await newLead(db, mine.workspaceId, { name: `Shared ${randomUUID()}` }, { listedAt: after(1) });
+    await db.insert(workspaceBusinesses).values({ workspaceId: theirs.workspaceId, businessId: shared.id, listedAt: after(1) });
+    for (const { searchId } of [mine, theirs]) await db.insert(mapSightings).values({ searchId, sourceId: shared.sourceId });
+    for (const owner of [mine, theirs]) expect(await queueAside(owner, after(2))).toEqual({ messages: 1, finds: 1 });
+    await db.update(workspaceBusinesses).set({ status: 'contacted' }).where(eq(workspaceBusinesses.workspaceId, mine.workspaceId));
+    for (const owner of [mine, theirs]) await sendAll(owner, after(3));
+    expect((await catcher.waitFor(theirs.email)).subject).toBe(`New listing: ${shared.name}`);
+    expect(catcher.messages().filter(({ to }) => to.includes(mine.email))).toEqual([]);
+  });
+
+  it('show all that Google Maps says of a business in the email, each on one line and as text', async () => {
+    const owner = await watchingAside({ notifySince: null });
+    await newOnMap(db, owner, after(1), { name: 'Joe’s', category: 'Plumber\n<i>', address: '1 <b>Main</b> St\r\nAustin', phone: '+1\n512', website: 'https://joe.example/?a=1&b=2', websiteKind: 'own', sourceId: 'place-joe' });
+    await queueAside(owner, after(2));
+    await sendAll(owner, after(3));
+    const mail = await catcher.waitFor(owner.email);
+    expect(mail.text).toContain('Joe’s\nPlumber <i>\n1 <b>Main</b> St Austin\n+1 512\nWebsite: https://joe.example/?a=1&b=2\nOn Google Maps: https://www.google.com/maps/');
+    expect(mail.html).toContain('Plumber &lt;i&gt;<br>1 &lt;b&gt;Main&lt;/b&gt; St Austin<br>+1 512<br><a href="https://joe.example/?a=1&amp;b=2">Open the website</a>');
+    expect(mail.html).toMatch(/<a href="https:\/\/www\.google\.com\/maps\/[^"]*query_place_id=place-joe[^"]*">Joe’s<\/a>/);
   });
 
   it('list the newest first, and count the rest', async () => {
@@ -291,6 +349,13 @@ describe('the messages of new listings', () => {
 describe('the texts for a phone', () => {
   const watch = { id: randomUUID(), name: 'plumbers in Austin, TX' };
   const listing = (fields: Partial<ToldListing> = {}): ToldListing => ({ id: randomUUID(), name: 'Joe’s', category: null, address: null, phone: null, website: null, opening: null, mapUrl: 'https://www.google.com/maps/', ...fields });
+
+  it('keep each thing known of a business on one line', () => {
+    const odd = listing({ name: 'Joe’s\nPlumbing', address: '1 A St\r\nAustin' });
+    expect(listingsText(ORIGIN, watch, [odd])).toContain('Joe’s Plumbing\n');
+    expect(listingsText(ORIGIN, watch, [odd])).toContain('1 A St Austin');
+    expect(listingsPush('t', watch, [odd]).title).toBe('Joe’s Plumbing');
+  });
 
   it('name the first businesses of several', () => {
     const told = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map(name => listing({ name: `${name} Plumbing` }));
