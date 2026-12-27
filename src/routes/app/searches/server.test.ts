@@ -565,6 +565,9 @@ describe('the list of searches', () => {
       { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, freeOnly: false, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
       { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, freeOnly: false, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
+    const free = await newUser();
+    await saved(free, fields({ sites: [], providers: [] }));
+    expect(await listOf(free)).toMatchObject([{ freeOnly: true, estimate: null }]);
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);
     expect(await listOf(own)).toMatchObject([{ estimate: null }]);

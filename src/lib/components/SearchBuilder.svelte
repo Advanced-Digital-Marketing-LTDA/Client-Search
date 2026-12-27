@@ -233,7 +233,9 @@
   <fieldset class="card stack" disabled={busy}>
     <legend>5. Preview and rate</legend>
     <input type="hidden" name="examples" value={JSON.stringify(marks)} />
-    {#if builder.canPreview}
+    {#if freeOnly}
+      <p class="muted">A preview shows what your search engines find. Pick a platform and a search engine to see one.</p>
+    {:else if builder.canPreview}
       <p class="muted">See up to 20 finds before you save. {builder.takesCredits ? 'Your workspace gets one preview, free.' : 'It searches on your own keys.'} Mark each find, and Claude scores later ones by your marks.</p>
       <div><button formaction="?/preview" disabled={busy} onclick={() => (sent = 'preview')}>{busy && sent === 'preview' ? 'Searching…' : 'Preview this search'}</button></div>
     {:else if !shown}

@@ -37,7 +37,7 @@ export const load: PageServerLoad = async event => {
       slowed: slowedText(search),
       paused: search.pausedAt !== null,
       keyless: keylessFor(search),
-      estimate: credits ? estimateOf(search) : null,
+      estimate: credits && search.routes.length > 0 ? estimateOf(search) : null,
       client: clients.find(client => client.id === search.clientId)?.name ?? null,
       notifies: search.notifySince !== null,
       emails: emailText(search),

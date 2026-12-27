@@ -338,8 +338,11 @@ test('search the free platforms alone with no search engine key', async ({ page 
   await expect(figure(page, 'Runs a month')).toHaveCount(0);
   const schedule = page.getByText('The free platforms are read at least every 15 minutes, whatever you pick here.');
   await expect(schedule).toBeVisible();
+  const preview = page.getByRole('button', { name: 'Preview this search' });
+  await expect(preview).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Reddit', exact: true }).check();
   await expect(schedule).toHaveCount(0);
+  await expect(preview).toBeVisible();
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByText('Pick at least one search engine for these platforms, or clear them to search only the free ones.').first()).toBeVisible();
   await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
