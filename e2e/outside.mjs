@@ -26,14 +26,14 @@ globalThis.fetch = (input, init) => {
   return path === undefined ? send(input, init) : send(new URL(`${path}${url.pathname}${url.search}`, standIn), init);
 };
 
-// The worker opens a homepage at the address its name leads to, which has to be a public one. Here the suite's names lead to one that is never connected to.
-const HOMEPAGES = '8.8.8.8';
+// The worker looks up where a homepage's name leads, which has to be a public address, and connects to it by that name. The suite's names get such an address, which is never connected to.
+const isHomepage = host => typeof host === 'string' && host.endsWith('.homepages.example');
 const { lookup } = dns;
-dns.lookup = (host, options) => (host.endsWith('.homepages.example') ? Promise.resolve([{ address: HOMEPAGES, family: 4 }]) : lookup(host, options));
+dns.lookup = (host, options) => (isHomepage(host) ? Promise.resolve([{ address: '8.8.8.8', family: 4 }]) : lookup(host, options));
 syncBuiltinESMExports();
 const { connect } = Socket.prototype;
 Socket.prototype.connect = function (...args) {
   const options = Array.isArray(args[0]) ? args[0][0] : args[0];
-  if (options?.host === HOMEPAGES) Object.assign(options, { host: '127.0.0.1', port });
+  if (isHomepage(options?.host)) Object.assign(options, { host: '127.0.0.1', port });
   return connect.apply(this, args);
 };

@@ -47,13 +47,15 @@ A user has the websites on their list checked, those of the businesses with the 
 
 A job works for 30 seconds, then queues another, as a run does. A check ends as `done`, `key-refused`, `failed` or `lost`, for the same reasons as a run, and `lost-website-checks` ends the lost ones.
 
+A website at which only the browser or Claude's answer fails is passed over: it stays unchecked, the check goes on with the others and ends as `failed`. At the third one the check stops, since then more is wrong than a website. It also stops when the browser's container is gone, or when that container can no longer reach the outlet, so a fault here never counts as a website that is down.
+
 | State | What it means | Credits |
 | --- | --- | --- |
 | `scored` | Claude scored the design. | 1 |
 | `lost` | Something else is there now, such as a page that sells the domain. | 1 |
-| `blocked` | It shows a bot check, an error or nothing. Or Claude turned the pictures down, which takes no credit. | 1 |
+| `blocked` | It shows a bot check, an error or nothing. Or Claude refused to look at the pictures, which takes no credit. | 1 |
 | `elsewhere` | It leads to a page on another site (`PAGE_HOSTS`) or on a platform ClientSearch searches. | 0 |
-| `unreached` | It did not open. The `website-retry` job opens it again a day later. If it opens then, it counts as not checked. | 0 |
+| `unreached` | It did not open. The `website-retry` job opens it again a day later. If it opens then, it counts as not checked, and so does one that was not opened again after two days (`RETRIED_MS`). | 0 |
 | `down` | It did not open a day later either. | 0 |
 
 The list starts with websites that score at least 50 and those that are `lost`, `elsewhere` or `down`.
