@@ -87,7 +87,7 @@ const isGoingOn = (id: string) => and(eq(websiteChecks.id, id), isNull(websiteCh
 /** Keeps what a look at a website found, in place of what was known of it. One that did not open is opened again a day later. */
 async function keep(tx: Queryable, { logger, now }: Pick<Books, 'logger' | 'now'>, homepage: string, found: Found): Promise<void> {
   await tx.insert(websites).values({ homepage, ...found, checkedAt: now }).onConflictDoUpdate({ target: websites.homepage, set: { ...found, checkedAt: now } });
-  if (found.state === 'unreached') await enqueueJob(tx, logger, { kind: RETRY_JOB, payload: { homepage }, runAt: new Date(now.getTime() + DAY_MS) });
+  if (found.state === 'unreached') await enqueueJob(tx, logger, { kind: RETRY_JOB, payload: { homepage, checkedAt: now.toISOString() }, runAt: new Date(now.getTime() + DAY_MS) });
 }
 
 /** Counts a website Claude judged as used, and returns the credits it takes. */
@@ -185,11 +185,14 @@ export async function runWebsiteCheck(context: LookContext, job: unknown): Promi
   }
 }
 
-/** Opens a homepage again that did not open a day ago. One that still does not is down; one that does may be checked anew. */
+/** What the job that opens a homepage again is told: which one, and when it did not open. */
+const retryJob = z.object({ homepage: z.string(), checkedAt: z.iso.datetime().transform(at => new Date(at)) });
+
+/** Opens a homepage again that did not open a day ago, unless it was checked since. One that still does not is down; one that does may be checked anew. */
 export async function retryWebsite(context: Pick<LookContext, 'db' | 'logger' | 'camera' | 'signal' | 'clock'>, job: unknown): Promise<void> {
   const { db, logger, clock } = context;
-  const { homepage } = z.object({ homepage: z.string() }).parse(job);
-  const isUnreached = and(eq(websites.homepage, homepage), eq(websites.state, 'unreached'));
+  const { homepage, checkedAt } = retryJob.parse(job);
+  const isUnreached = and(eq(websites.homepage, homepage), eq(websites.state, 'unreached'), eq(websites.checkedAt, checkedAt));
   const [waiting] = await db.select({ id: websites.id }).from(websites).where(isUnreached);
   if (!waiting) {
     logger.debug('Homepage not opened again: it was checked meanwhile');

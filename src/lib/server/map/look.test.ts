@@ -135,7 +135,7 @@ describe('a check of the websites on a list', () => {
           expect(state).toBe(kindOf.get(homepage)![2]);
           expect(score).toBe(state === 'scored' ? 85 : null);
           expect(desktop === null).toBe(state === 'elsewhere' || state === 'unreached');
-          expect(await retries(homepage)).toEqual(state === 'unreached' ? [{ runAt: later(DAY_MS), payload: { homepage } }] : []);
+          expect(await retries(homepage)).toEqual(state === 'unreached' ? [{ runAt: later(DAY_MS), payload: { homepage, checkedAt: NOW.toISOString() } }] : []);
         }
       }),
       { numRuns: 12 }
@@ -431,7 +431,7 @@ describe('opening a homepage again', () => {
     await db.insert(websites).values({ homepage, state, reasons: [], checkedAt: NOW });
     return homepage;
   };
-  const retry = (homepage: string, context: Partial<LookContext> = {}) => retryWebsite(contextOf({ clock: () => later(DAY_MS), ...context }), { homepage });
+  const retry = (homepage: string, context: Partial<LookContext> = {}) => retryWebsite(contextOf({ clock: () => later(DAY_MS), ...context }), { homepage, checkedAt: NOW.toISOString() });
 
   it('says it is down when it does not open the next day either', async () => {
     const homepage = await waiting();
@@ -446,6 +446,16 @@ describe('opening a homepage again', () => {
     await retry(homepage);
     expect(await websiteOf(homepage)).toBeUndefined();
     expect(asked()).toBe(before);
+  });
+
+  it.each([['does not open', closed], ['opens', shown]])('leaves a website that was checked again since to the retry of that check, when it %s', async (_what, now) => {
+    const homepage = await waiting();
+    const checkedAt = later(RETRIED_MS + 1);
+    await db.update(websites).set({ checkedAt }).where(eq(websites.homepage, homepage));
+    take = now;
+    await retry(homepage, { clock: () => later(RETRIED_MS + 2) });
+    expect(await websiteOf(homepage)).toMatchObject({ state: 'unreached', checkedAt });
+    expect(opened).toEqual([]);
   });
 
   it('says where it leads now', async () => {
@@ -481,9 +491,9 @@ describe('the worker’s jobs', () => {
     await checkListed(contextOf({ clock: () => new Date() }), workspaceId, ALL);
     await run(CHECK_JOB, (await takenJobs({ workspaceId }))[0]);
     expect(await checkOf({ workspaceId })).toMatchObject({ outcome: 'done' });
-    await db.update(websites).set({ state: 'unreached', score: null, desktop: null, phone: null }).where(eq(websites.homepage, homepage));
+    await db.update(websites).set({ state: 'unreached', score: null, desktop: null, phone: null, checkedAt: NOW }).where(eq(websites.homepage, homepage));
     take = closed;
-    await run(RETRY_JOB, { homepage });
+    await run(RETRY_JOB, { homepage, checkedAt: NOW.toISOString() });
     expect(await websiteOf(homepage)).toMatchObject({ state: 'down' });
     const lost = await funded();
     await db.insert(websiteChecks).values({ workspaceId: lost, total: 1, remaining: [homepage], progressedAt: later(-LOST_MS) });
