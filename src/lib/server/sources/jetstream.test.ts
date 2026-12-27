@@ -184,22 +184,25 @@ describe('listenToJetstream', () => {
   });
 
   it('stays connected while events keep coming, whose handling and the wait for the next are each in time', async () => {
+    const idleMs = 400;
+    // Handling a post and the gap after it each fit in the time to be quiet, but together they do not.
+    const [handlingMs, gapMs] = [idleMs * 0.6, idleMs * 0.65];
     const listening = listen({
-      idleMs: 400,
+      idleMs,
       onPost: async post => {
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await new Promise(resolve => setTimeout(resolve, handlingMs));
         listening.posts.push(post);
       }
     });
     const connection = await standIn.connection();
-    for (let seq = 1; seq <= 6; seq += 1) {
+    const opened = standIn.connections();
+    for (const seq of upTo(6)) {
       connection.send(event(seq));
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise(resolve => setTimeout(resolve, handlingMs + gapMs));
     }
-    expect(listening.posts).toHaveLength(6);
+    await vi.waitFor(() => expect(listening.posts.map(post => post.seq)).toEqual(upTo(6)));
+    expect(standIn.connections()).toBe(opened);
     await stopsWithoutWarning(listening);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    expect(logged(listening.logs, 'Bluesky stream went quiet')).toEqual([]);
   });
 
   it('does not call a connection quiet that is slow to close once it was told to stop', async () => {
