@@ -66,8 +66,8 @@ jobs:
 
   mutation:
     runs-on: ubuntu-24.04
-    # A large pull request takes over 30 minutes, and all files, after a merge, over an hour.
-    timeout-minutes: ${{ github.event_name == 'push' && 240 || 60 }}
+    # A large pull request takes over an hour, and all files, after a merge, longer still.
+    timeout-minutes: ${{ github.event_name == 'push' && 240 || 120 }}
     env:
       TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:

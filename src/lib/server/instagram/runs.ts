@@ -10,7 +10,7 @@ import { endRun, RESULTS_CREDITS, type MapContext, type RunId } from '../map/sea
 import { UnreadableKey } from '../providers/keys.js';
 import { CALL_TIMEOUT_MS } from '../runner/runs.js';
 import type { InstagramCompany } from './profiles.js';
-import { findCompanies } from './search.js';
+import { findCompanies, InstagramStopped, type CompaniesFound } from './search.js';
 
 export interface InstagramContext extends MapContext {
   /** Where PrismCrawl and Claude are called. */
@@ -46,16 +46,29 @@ const FULLER = {
 const store = (tx: Queryable, found: readonly CheckedCompany<InstagramCompany>[], fetchedAt: Date) =>
   storeBusinesses(tx, found.map(({ company: { handle, name, phone, email }, city }) => ({ source: 'instagram', sourceId: handle, name: name ?? handle, phone, email, city, websiteKind: 'none', reviews: 0, closed: false, fetchedAt })), FULLER);
 
+/** Finds the companies a run looks for, and counts the pages read as its usage, also when the search stops before its end. */
+async function findCounted({ endpoint, signal, ...context }: InstagramContext, { apiKey, ...run }: Run & { apiKey: string }): Promise<CompaniesFound> {
+  const { kind, place, words, country } = run.search;
+  const count = (calls: number) => record(run, { paid: calls, pages: calls, credits: 0 }, async () => ({}));
+  try {
+    const found = await findCompanies({ logger: context.logger, endpoint, apiKey, signal, timeoutMs: CALL_TIMEOUT_MS }, { words: [kind, ...words!], place, country: country! });
+    await count(found.calls);
+    return found;
+  } catch (err) {
+    if (err instanceof InstagramStopped) await count(err.calls);
+    throw err;
+  }
+}
+
 /**
  * Runs a search of Instagram: finds the accounts Google shows for its words, has Claude check those the workspace does not
- * have, and puts the companies on its list. The credits are charged with that, so a run that fails takes none, but the pages read count as its usage as soon as they are. Throws, after ending the run, when it fails.
+ * have, and puts the companies on its list. The credits are charged with that, so a run that fails takes none, but the pages it read count as its usage. Throws, after ending the run, when it fails.
  */
 export async function runInstagramSearch(context: InstagramContext, job: unknown): Promise<void> {
   const { db, logger, clock, signal } = context;
-  await inRun(context, runPayload.parse(job), async ({ apiKey, ...run }) => {
-    const { workspaceId, kind, place, words, country } = run.search;
-    const { companies, calls } = await findCompanies({ logger, endpoint: context.endpoint, apiKey, signal, timeoutMs: CALL_TIMEOUT_MS }, { words: [kind, ...words!], place, country: country! });
-    await record({ ...run, context }, { paid: calls, pages: calls, credits: 0 }, async () => ({}));
+  await inRun(context, runPayload.parse(job), async run => {
+    const { workspaceId, kind, place } = run.search;
+    const { companies, calls } = await findCounted(context, run);
     const claude = await claudeOf(context, workspaceId);
     if (claude === null) throw new UnreadableKey(`The Claude key of workspace ${workspaceId} was deleted while its search ran`);
     const checked = await checkCompanies(claude.reading, logger, signal, { kind, place, companies: await notYetOf(run, companies) });

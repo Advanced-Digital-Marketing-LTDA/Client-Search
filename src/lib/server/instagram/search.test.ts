@@ -74,9 +74,9 @@ describe('findCompanies', () => {
   });
 
   it('stops, logged, when a call fails, so no part of a search passes for the whole', async () => {
-    const { outcome, logs } = await searched(['estamparia', 'silk'], query => (query.includes('silk') ? null : { handles: ['kong'], more: false }));
-    await expect(outcome).rejects.toThrow(/^PrismCrawl answered 503$/);
-    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', callsStarted: 2, err: { message: 'PrismCrawl answered 503' } });
+    const { outcome, logs } = await searched(['silk'], (_, start) => (start === 0 ? { handles: ['kong'], more: true } : null));
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', provider: 'PrismCrawl', calls: 1 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', calls: 1, err: { message: 'PrismCrawl answered 503' } });
   });
 
   it('refuses, before any call, a search it cannot run', async () => {
