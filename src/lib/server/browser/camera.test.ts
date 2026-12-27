@@ -30,7 +30,6 @@ const pages: Record<string, (answer: ServerResponse) => void> = {
     answer.write('<p>Joe’s</p>');
   }
 };
-const served = new Map(Object.entries(pages));
 const asked: string[] = [];
 let site: Server;
 let outlet: Server;
@@ -40,7 +39,7 @@ beforeAll(async () => {
   site = createServer((request, answer) => {
     asked.push(request.url!);
     answer.setHeader('content-type', 'text/html; charset=utf-8');
-    const page = served.get(request.url!);
+    const page = Object.entries(pages).find(([path]) => path === request.url)?.[1];
     if (page) page(answer);
     else answer.writeHead(404).end();
   }).listen(0, '127.0.0.1');
