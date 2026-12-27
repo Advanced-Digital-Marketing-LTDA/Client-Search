@@ -50,7 +50,7 @@ beforeEach(() => {
 const NOW = new Date('2981-12-22T15:00:00.000Z');
 const sealKey = Buffer.alloc(32, 7);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { prismcrawl: { apiKey: 'crawl' }, anthropic: { apiKey: 'sk-ant' } }, sealKey };
-const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, retryWaitMs: 1, clock: () => NOW, ...overrides });
+const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
 const wanted = { kind: 'print shop', place: 'Austin, TX', country: 'us', words: ['dtf'] };
 
 async function funded(credits = 1_000) {
@@ -356,6 +356,16 @@ describe('beginning a search of Instagram', () => {
 
 describe('the worker’s Instagram jobs', () => {
   const work = (kind: string, payload: unknown, now: Date) => jobHandlers(db, { keys: hosted, endpoints: outside.endpoints, claude: outside.origin } as never, NO_EMAILS, null)[kind]!(payload, { job: {} as never, logger: captureLogs().logger, now, signal: new AbortController().signal });
+
+  it('ask again, a moment later, for a page PrismCrawl did not answer with', async () => {
+    const own = await begun(await funded(), { words: [] });
+    const asked: number[] = [];
+    answerAsPrismCrawl(outside, () => (asked.push(performance.now()) === 1 ? { status: 503, body: {} } : resultsAnswer([profile(handle())])));
+    await work(INSTAGRAM_JOB, await taken(own), NOW);
+    expect(await searchOf(own)).toMatchObject({ outcome: 'done', added: 1, calls: 1 });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]! - asked[0]!).toBeGreaterThan(1_000);
+  });
 
   it('run a search, and end one whose server stopped, giving its credits back', async () => {
     onGoogle = () => [profile(handle())];

@@ -9,15 +9,15 @@ import { give, inRun, newest, record, storeBusinesses, type Run } from '../map/r
 import { endRun, RESULTS_CREDITS, type MapContext, type RunId } from '../map/searches.js';
 import { UnreadableKey } from '../providers/keys.js';
 import type { InstagramCompany } from './profiles.js';
-import { findCompanies, InstagramStopped, PAGE_TIMEOUT_MS, type CompaniesFound } from './search.js';
+import { findCompanies, InstagramStopped, type CompaniesFound, type Patience } from './search.js';
 
 export interface InstagramContext extends MapContext {
   /** Where PrismCrawl and Claude are called. */
   endpoint: string;
   claude: string;
   signal: AbortSignal;
-  /** How long a page that failed is left before it is asked for again. */
-  retryWaitMs: number;
+  /** How long PrismCrawl is waited for. */
+  patience: Patience;
 }
 
 const runPayload: z.ZodType<RunId> = z.object({ searchId: z.uuid(), runId: z.uuid() });
@@ -48,11 +48,11 @@ const store = (tx: Queryable, found: readonly CheckedCompany<InstagramCompany>[]
   storeBusinesses(tx, found.map(({ company: { handle, name, phone, email }, city }) => ({ source: 'instagram', sourceId: handle, name: name ?? handle, phone, email, city, websiteKind: 'none', reviews: 0, closed: false, fetchedAt })), FULLER);
 
 /** Finds the companies a run looks for, and counts the pages read as its usage, also when the search stops before its end. */
-async function findCounted({ endpoint, signal, retryWaitMs, ...context }: InstagramContext, { apiKey, ...run }: Run & { apiKey: string }): Promise<CompaniesFound> {
+async function findCounted({ endpoint, signal, patience, ...context }: InstagramContext, { apiKey, ...run }: Run & { apiKey: string }): Promise<CompaniesFound> {
   const { kind, place, words, country } = run.search;
   const count = (calls: number) => record(run, { paid: calls, pages: calls, credits: 0 }, async () => ({}));
   try {
-    const found = await findCompanies({ logger: context.logger, endpoint, apiKey, signal, timeoutMs: PAGE_TIMEOUT_MS, retryWaitMs }, { words: [kind, ...words!], place, country: country! });
+    const found = await findCompanies({ logger: context.logger, endpoint, apiKey, signal, ...patience }, { words: [kind, ...words!], place, country: country! });
     await count(found.calls);
     return found;
   } catch (err) {

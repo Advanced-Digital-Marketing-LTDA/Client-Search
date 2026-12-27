@@ -38,7 +38,7 @@ export const MAP_OUTCOME_TEXT: Record<Exclude<MapOutcome, 'partial'>, string> = 
 /** What the user is told of how a search of Instagram ended, which goes no other way. */
 export const INSTAGRAM_OUTCOME_TEXT: Partial<Record<MapOutcome, string>> = {
   done: 'Went through every result Google shows for these words.',
-  partial: 'Some of Google’s results could not be read. The companies in the rest are on your list. Search again in a few minutes to look for the others, which reads every word again.',
+  partial: 'Some of Google’s results could not be read. Any companies found in the rest are on your list. Search again in a few minutes to look for the others, which reads every word again.',
   'key-refused': 'PrismCrawl or Claude turned down the key or the model it was asked with, or the key cannot be read.',
   failed: 'This search could not be finished. Try again in a few minutes.',
   lost: 'The server stopped during this search. Run it again.'

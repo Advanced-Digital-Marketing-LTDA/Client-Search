@@ -24,7 +24,7 @@ async function searched(words: string[], pages: (query: string, start: number) =
   });
   const logs = captureLogs();
   const asked = () => standIn.received().filter(request => request.path === path).map(({ body }) => JSON.parse(body) as { query: string; start: number; gl: string });
-  const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words, place: 'Campinas, SP', country: 'BR', ...input });
+  const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, { words, place: 'Campinas, SP', country: 'BR', ...input });
   return { outcome, asked, logs };
 }
 
@@ -61,7 +61,7 @@ describe('findCompanies', () => {
     const path = '/prismcrawl/goto';
     standIn.answer(path, { body: { success: true, data: { content: { has_next_page: false, results: [{ url: 'https://google.com/goto?url=CAES', title: 'Kong (@kong)', snippet: '' }] } } } });
     const redirected = captureLogs();
-    const search = findCompanies({ logger: redirected.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words: ['silk'], place: 'Austin', country: 'us' });
+    const search = findCompanies({ logger: redirected.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, { words: ['silk'], place: 'Austin', country: 'us' });
     await expect(search).rejects.toThrow(/^PrismCrawl gave no link to Instagram among 1 results$/);
     expect(redirected.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped' });
   });
@@ -72,12 +72,12 @@ describe('findCompanies', () => {
     page(['https://www.instagram.com/kong/', 'https://google.com/goto?url=CAES'], true);
     page(['https://help.instagram.com/1'], false);
     const logs = captureLogs();
-    expect(await findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1 }, { words: ['silk'], place: 'Austin', country: 'us' })).toMatchObject({ calls: 2, companies: [{ handle: 'kong' }] });
+    expect(await findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, { words: ['silk'], place: 'Austin', country: 'us' })).toMatchObject({ calls: 2, companies: [{ handle: 'kong' }] });
     expect(logs.lines().filter(({ level }) => level === 40)).toMatchObject([{ msg: 'Instagram search results left out: their links are not on Instagram', offSite: 1, results: 3 }]);
   });
 
   /** A search of `words` at a path of its own, whose calls `answer` answers. */
-  const askedOf = (words: string[], answer: (asked: { word: string; start: number }) => Answer, { timeoutMs = 2_000, retryWaitMs = 1, signal = new AbortController().signal } = {}) => {
+  const askedOf = (words: string[], answer: (asked: { word: string; start: number }) => Answer, { timeoutMs = 2_000, retryWaitMs = 1, readingMs = 10_000, signal = new AbortController().signal } = {}) => {
     const path = `/prismcrawl/${(paths += 1)}`;
     const calls: string[] = [];
     standIn.respond(path, ({ body }) => {
@@ -87,7 +87,7 @@ describe('findCompanies', () => {
       return answer({ word, start });
     });
     const logs = captureLogs();
-    return { outcome: findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal, timeoutMs, retryWaitMs }, { words, place: 'Campinas, SP', country: 'BR' }), calls, logs };
+    return { outcome: findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal, timeoutMs, retryWaitMs, readingMs }, { words, place: 'Campinas, SP', country: 'BR' }), calls, logs };
   };
   const shop = (handle: string) => ({ url: `https://www.instagram.com/${handle}`, title: handle, snippet: '' });
 
@@ -151,8 +151,19 @@ describe('findCompanies', () => {
   });
 
   it('fails when a word cannot be read and Google has nothing for the others', async () => {
-    const { outcome } = askedOf(['silk', 'dtf'], ({ word }) => (word === 'silk' ? resultsAnswer([]) : { status: 503, body: {} }));
+    const { outcome, calls } = askedOf(['silk', 'dtf'], ({ word }) => (word === 'silk' ? resultsAnswer([]) : { status: 503, body: {} }));
     await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', keyRefused: false, calls: 1 });
+    expect(calls.toSorted()).toEqual(['dtf 0', 'dtf 0', 'silk 0']);
+  });
+
+  it('ends the reading in time, with what was read by then', async () => {
+    const never = new Promise<void>(() => {});
+    const { outcome, calls } = askedOf(['silk', 'dtf', 'print'], ({ word, start }) => {
+      if (word === 'print') return { status: 503, body: {} };
+      return { ...resultsAnswer([shop(`${word}${start}`)], word === 'silk'), ...(start === 10 && { after: never }) };
+    }, { timeoutMs: 60_000, retryWaitMs: 60_000, readingMs: 500 });
+    expect(await outcome).toMatchObject({ calls: 2, used: 2, unread: 2, companies: [{ handle: 'silk0' }, { handle: 'dtf0' }] });
+    expect(calls.toSorted()).toEqual(['dtf 0', 'print 0', 'silk 0', 'silk 10']);
   });
 
   it.each([
@@ -164,8 +175,8 @@ describe('findCompanies', () => {
       if (word === 'silk') return resultsAnswer([shop('kong')]);
       asked.resolve();
       return unread;
-    }, { timeoutMs: 60_000, retryWaitMs: 60_000, signal: stop.signal });
-    const stopped = expect(outcome).rejects.toMatchObject({ provider: 'PrismCrawl', calls: 1 });
+    }, { timeoutMs: 60_000, retryWaitMs: 60_000, readingMs: 60_000, signal: stop.signal });
+    const stopped = expect(outcome).rejects.toMatchObject({ provider: 'PrismCrawl', message: 'The job is over', calls: 1 });
     await asked.promise;
     // The other word's page is read, and the page that failed has been seen to.
     await setTimeout(100);

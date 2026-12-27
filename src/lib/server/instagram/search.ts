@@ -12,12 +12,20 @@ import { together } from '../together.js';
 export const MOST_WORDS = 8;
 /** The most pages read for each word: Google shows no more to someone not signed in. */
 export const MOST_PAGES = 3;
-/** How long PrismCrawl gets to answer with a page: many take it 15 to 30 seconds. */
-export const PAGE_TIMEOUT_MS = 60_000;
-/** How often a word asks again for a page PrismCrawl did not answer with. More would let slow pages outlast the 5 minutes of the run's job. */
+/** How often a word asks again for a page PrismCrawl did not answer with. */
 export const MOST_RETRIES = 1;
-/** How long a word waits before it asks again, so a short outage can pass. */
-export const RETRY_WAIT_MS = 2_000;
+
+/** How long a search waits for PrismCrawl. */
+export interface Patience {
+  /** For one page. */
+  timeoutMs: number;
+  /** Before a page is asked for again, so a short outage can pass. */
+  retryWaitMs: number;
+  /** For all its pages. What is not read by then is left out. */
+  readingMs: number;
+}
+/** Many pages take 15 to 30 seconds. The reading ends early enough for Claude's check to fit in the 5 minutes of the run's job. */
+export const PATIENCE: Patience = { timeoutMs: 60_000, retryWaitMs: 2_000, readingMs: 180_000 };
 
 /** The longest word for a kind of company and the longest place, in characters. */
 export const LONGEST_WORD = 80;
@@ -57,10 +65,8 @@ export class InstagramStopped extends SearchStopped {
 /** Whether a call that failed so may well be answered when it is made again. */
 const passes = (err: unknown) => err instanceof CallUnanswered || (err instanceof CallRefused && err.status >= 500);
 
-/** PrismCrawl, and how long to wait before a page is asked for again. */
-export interface PatientPrismCrawl extends PrismCrawl {
-  retryWaitMs: number;
-}
+/** PrismCrawl, and how long to wait for it. */
+export type PatientPrismCrawl = PrismCrawl & Patience;
 
 /** What a word looks for: the query, and the two-letter code of the country it is searched from. */
 type Ask = Omit<GooglePage, 'page'>;
@@ -106,11 +112,11 @@ async function* pagesOf(provider: PatientPrismCrawl, ask: Ask) {
   }
 }
 
-/** The results on a word's pages, up to one that cannot be read. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
-async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => void): Promise<WordRead> {
+/** The results on a word's pages, up to one that cannot be read, also since `late` ended the reading. Throws when the key is refused or the search is told to stop, since every other word ends there too. */
+async function readWord(provider: PatientPrismCrawl, late: AbortSignal, ask: Ask, wasRead: () => void): Promise<WordRead> {
   const word: WordRead = { results: [], used: 0, more: false };
   try {
-    for await (const { results, more } of pagesOf(provider, ask)) {
+    for await (const { results, more } of pagesOf({ ...provider, signal: AbortSignal.any([provider.signal, late]) }, ask)) {
       wasRead();
       refuseRedirects(results);
       word.results.push(...results);
@@ -119,7 +125,8 @@ async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => vo
     }
     return word;
   } catch (err) {
-    if (provider.signal.aborted || refusesKey(err)) throw err;
+    provider.signal.throwIfAborted();
+    if (refusesKey(err)) throw err;
     provider.logger.warn({ page: word.used, results: word.results.length, err }, 'Google’s results for a word not all read');
     return { ...word, more: false, failure: err };
   }
@@ -128,11 +135,12 @@ async function readWord(provider: PatientPrismCrawl, ask: Ask, wasRead: () => vo
 /** Reads every word at the same time. Throws, after logging, an InstagramStopped when the key is refused, the search is told to stop or no result could be read. */
 async function readWords(provider: PatientPrismCrawl, { words, place, country }: z.output<typeof companySearch>): Promise<{ read: WordRead[]; calls: number }> {
   const { logger } = provider;
+  const late = AbortSignal.timeout(provider.readingMs);
   let calls = 0;
   // The log names a word by its place in the search, since its text is the user's own.
   const numbered = words.map((word, at) => ({ query: `site:instagram.com ${word} ${place}`, logger: logger.child({ word: at }) }));
   try {
-    const read = await together(logger, provider.signal, numbered, ({ query, logger }, signal) => readWord({ ...provider, logger, signal }, { query, country }, () => (calls += 1)));
+    const read = await together(logger, provider.signal, numbered, ({ query, logger }, signal) => readWord({ ...provider, logger, signal }, late, { query, country }, () => (calls += 1)));
     const failed = read.find(({ failure }) => failure !== undefined);
     if (failed && read.every(({ results }) => results.length === 0)) throw failed.failure;
     return { read, calls };
