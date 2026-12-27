@@ -12,7 +12,7 @@ import { createUser, findUserByEmail, type User } from './auth/users.js';
 import { END_BILLING_JOB } from './billing/end.js';
 import { saveBusiness } from './business.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, memberships, notificationBusinesses, notificationFinds, notifications, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, finds, findScores, jobs, mapSightings, memberships, notificationBusinesses, notificationFinds, notifications, openings, passkeys, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
 import { acceptTerms, LEGAL_VERSION } from './legal.js';
 import { accountExport, confirmEmailChange, deleteAccount, renameWorkspace, requestEmailChange, workspaceName } from './privacy.js';
 import { rateFind } from './runner/scoring.js';
@@ -144,9 +144,13 @@ async function mapped({ workspaceId, elsewhere, now }: { workspaceId: string; el
   const check = { taken: 1, outcome: 'failed', createdAt: now } as const;
   for (const [owner, left] of [[workspaceId, 'https://a.example/'], [elsewhere, 'https://b.example/']] as const) await db.insert(websiteChecks).values({ ...check, workspaceId: owner, total: 2, remaining: [left], progressedAt: now });
   const asked = { kind: 'plumbers', place: 'Austin, TX' };
+  const opening = { title: 'Freelance plumber', company: 'Bright Dental', location: 'Austin, TX', url: 'https://jobs.example/1', board: 'Jobs', hires: ['freelancer' as const], business: 'dental clinic', pay: '$60', summary: 'Pipes.', postedAt: now, status: 'contacted' as const, createdAt: now, seenAt: foundAt };
+  const forJobs = await newMapSearch(db, workspaceId, { ...run, source: 'jobs', words: ['plumber jobs'], country: 'us', businessTypes: ['dental clinic'], createdAt: new Date(now.getTime() + 2_000) });
+  await db.insert(openings).values([{ ...opening, workspaceId, searchId: forJobs.id, key: 'k' }, { ...opening, workspaceId, key: 'searchless', createdAt: foundAt }, { ...opening, workspaceId: elsewhere, key: 'k' }]);
   return {
-    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25, watchNotifiesSince: now, watchEmailsSince: foundAt, idsSeen: ['seen-a', 'seen-b'] }, { ...asked, source: 'google', words: null, country: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null, watchNotifiesSince: null, watchEmailsSince: null, idsSeen: [] }],
+    mapSearches: [{ ...asked, source: 'instagram', words: ['pipes'], country: 'us', businessTypes: null, most: 100, ...run, createdAt: now, watchedSince: now, mostNewADay: 25, watchNotifiesSince: now, watchEmailsSince: foundAt, idsSeen: ['seen-a', 'seen-b'] }, { ...asked, source: 'google', words: null, country: null, businessTypes: null, most: 100, ...run, createdAt: onMap.createdAt, watchedSince: null, mostNewADay: null, watchNotifiesSince: null, watchEmailsSince: null, idsSeen: [] }, { ...asked, source: 'jobs', words: ['plumber jobs'], country: 'us', businessTypes: ['dental clinic'], most: 100, ...run, createdAt: forJobs.createdAt, watchedSince: null, mostNewADay: null, watchNotifiesSince: null, watchEmailsSince: null, idsSeen: [] }],
     businesses: [{ ...about, source: 'instagram', sourceId, status: 'contacted', ...asked, foundAt: now, listedAt: now, emailedAt: toldAt.email, notifiedAt: toldAt.push, sentToTelegramAt: toldAt.telegram }, { ...about, source: 'google', sourceId: stray.sourceId, status: 'new', kind: null, place: null, foundAt, listedAt: null, emailedAt: null, notifiedAt: null, sentToTelegramAt: null }],
+    jobOpenings: [{ ...opening, service: 'plumbers', place: 'Austin, TX' }, { ...opening, createdAt: foundAt, service: null, place: null }],
     websiteChecks: [{ ...check, websites: 2, left: ['https://a.example/'] }]
   };
 }

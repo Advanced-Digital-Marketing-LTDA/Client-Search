@@ -87,4 +87,4 @@ A watch tells its user of new listings by email, on their devices and in Telegra
 
 Finding the place takes 5 credits, once, and each business that is read 20, also one that turns out not to be new, on the app's key. A look keeps to the number that was set when it began, which its credits are held for. The daily look itself takes none.
 
-Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)).
+Companies found on Instagram are kept in the same tables ([INSTAGRAM.md](INSTAGRAM.md)), and searches for job openings in `map_searches` ([OPENINGS.md](OPENINGS.md)).

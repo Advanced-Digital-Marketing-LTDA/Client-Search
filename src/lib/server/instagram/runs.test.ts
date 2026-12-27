@@ -17,7 +17,8 @@ import { whileHeld } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { answerAsPrismCrawl, resultsAnswer, RESULTS_PATH, type AskedResults } from '../testing/prismcrawl.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { runInstagramSearch, type InstagramContext } from './runs.js';
+import type { ResultsContext } from '../map/results.js';
+import { runInstagramSearch } from './runs.js';
 import { addInstagramSearch, creditsFor } from './searches.js';
 
 const { db, pool } = appConnection('clientsearch-test-instagram');
@@ -50,7 +51,7 @@ beforeEach(() => {
 const NOW = new Date('2981-12-22T15:00:00.000Z');
 const sealKey = Buffer.alloc(32, 7);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { prismcrawl: { apiKey: 'crawl' }, anthropic: { apiKey: 'sk-ant' } }, sealKey };
-const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
+const contextOf = (overrides: Partial<ResultsContext> = {}, logs = captureLogs()): ResultsContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
 const wanted = { kind: 'print shop', place: 'Austin, TX', country: 'us', words: ['dtf'] };
 
 async function funded(credits = 1_000) {

@@ -64,7 +64,7 @@ export function count<Kept extends object>({ db, clock }: Pick<MapContext, 'db' 
 export async function record({ context, payload: { searchId, runId }, search: { workspaceId, source }, charged }: Run, { paid, pages, credits }: Step, keep: (tx: Queryable) => Promise<{ added?: number; area?: string }>): Promise<void> {
   const tally: Tally<{ area?: string }> = {
     workspaceId,
-    provider: RUN_KINDS[source].providers[0],
+    provider: RUN_KINDS[source].usedAs,
     charged,
     columns: mapSearches,
     // Not `for update`: that would wait for every write that points at the search, such as those of a look at its place.

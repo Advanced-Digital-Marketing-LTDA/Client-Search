@@ -3,9 +3,10 @@ import { z } from 'zod';
 import type { SearchSource } from '../../map.js';
 import { appServices } from '../app.js';
 import { signedIn } from '../auth/requests.js';
-import { missingKeys, unreadableKeys } from '../claude-requests.js';
+import type { AssistantContext, Undrafted } from '../assistant.js';
+import { assistantContext, claudeProblem, missingKeys, unreadableKeys } from '../claude-requests.js';
 import { webDatabase } from '../db/web.js';
-import { formError, readForm } from '../forms.js';
+import { fieldError, formError, readForm } from '../forms.js';
 import { httpError } from '../http-error.js';
 import { limitForm, LIMITS } from '../limits.js';
 import { providerKeyStatus } from '../providers/keys.js';
@@ -15,7 +16,7 @@ import { markForm, markLead, searchName } from './leads.js';
 import { deleteMapSearch, mapSearchesOf, RUN_KINDS, runAgain, type MapContext, type NotBegun } from './searches.js';
 
 /** What the pages of each source call its searches. */
-const WHAT = { google: 'map searches', instagram: 'Instagram searches' } as const satisfies Record<SearchSource, string>;
+const WHAT = { google: 'map searches', instagram: 'Instagram searches', jobs: 'job searches' } as const satisfies Record<SearchSource, string>;
 /** The workspace whose searches on a source, and what they found, the signed-in user may see and change. */
 export const searchesOwner = (event: Pick<RequestEvent, 'locals'>, source: SearchSource): Promise<OwnedWorkspace> => ownWorkspace(event, WHAT[source]);
 
@@ -41,20 +42,20 @@ export async function loadList<Shape extends z.ZodType, List>(event: RequestEven
   const { db, logger } = context;
   const query = shape.safeParse(Object.fromEntries(event.url.searchParams));
   if (!query.success) {
-    logger.warn({ workspaceId, source, fields: query.error.issues.map(issue => issue.path[0]) }, 'Businesses not listed: the address asks for something the list does not have');
-    return httpError(event.locals, 400, 'This address asks for a list of businesses that does not exist.');
+    logger.warn({ workspaceId, source, fields: query.error.issues.map(issue => issue.path[0]) }, 'List not shown: the address asks for something the list does not have');
+    return httpError(event.locals, 400, 'This address asks for a list that does not exist.');
   }
   const searches = (await mapSearchesOf(db, logger, workspaceId, source)).map(search => ({ id: search.id, name: searchName(search) }));
   return { query: query.data, searches, ...(await list(context, workspaceId, query.data)) };
 }
 
-/** Marks where the workspace stands with a business on its list. */
-export const markAction = (source: SearchSource) => async (event: RequestEvent) => {
+/** Marks where the workspace stands with a business, or with what else `mark` marks, on its list. */
+export const markAction = (source: SearchSource, mark = markLead, what = 'business') => async (event: RequestEvent) => {
   const { id: workspaceId } = await searchesOwner(event, source);
   const form = await readForm(event.request, markForm);
   if (!form.ok) return form.failure;
   const { business: businessId, status } = form.data;
-  if (!(await markLead(webDatabase().db, event.locals.log, { workspaceId, businessId }, status))) return formError(404, 'That business is not on your list any more.');
+  if (!(await mark(webDatabase().db, event.locals.log, { workspaceId, businessId }, status))) return formError(404, `That ${what} is not on your list any more.`);
   return { marked: status };
 };
 
@@ -73,6 +74,26 @@ export const runAction = (source: SearchSource) => async (event: RequestEvent) =
   if (typeof begun !== 'string') return { began: searchName(begun) };
   if (begun === 'missing') return formError(404, GONE);
   return begun === 'busy' ? formError(409, 'This search is still running.') : notBegun(event, { workspace, providers: RUN_KINDS[source].providers, why: begun });
+};
+
+/** Has Claude write the words a new search looks for, one on each line, and fills its form with them, or says what the user can do when there are none. `about` is what they are for. */
+export const suggestAction = <Shape extends z.ZodObject<{ words: z.ZodString }>>(source: SearchSource, shape: Shape, { about, wordsFor }: { about: string; wordsFor: (context: AssistantContext, workspaceId: string, asked: z.output<Shape>) => Promise<string[] | Undrafted> }) => async (event: RequestEvent) => {
+  const workspace = await searchesOwner(event, source);
+  const form = await readForm(event.request, shape);
+  if (!form.ok) return form.failure;
+  const values = Object.fromEntries(Object.entries(form.data).map(([name, value]) => [name, Array.isArray(value) ? value.join('\n') : String(value)]));
+  const refused = await limitForm(event, [[LIMITS.drafts, signedIn(event).user.id]], values);
+  if (refused) return refused;
+  try {
+    const words = await wordsFor(assistantContext(event), workspace.id, form.data);
+    if (words === 'no-key') return fieldError(409, 'words', missingKeys(workspace, ['Claude']), values);
+    if (words === 'declined') return fieldError(422, 'words', `Claude could not suggest words for this ${about}. Reword it, or write the words yourself.`, values);
+    if (words === 'unusable') return fieldError(503, 'words', 'Claude’s words could not be used. Try again, or write them yourself.', values);
+    return { suggested: words.length, values: { ...values, words: words.join('\n') } };
+  } catch (err) {
+    const { status, message } = claudeProblem(event.locals.log, err, workspace, 'Try again in a minute, or write the words yourself.');
+    return fieldError(status, 'words', message, values);
+  }
 };
 
 /** Deletes a saved search. */

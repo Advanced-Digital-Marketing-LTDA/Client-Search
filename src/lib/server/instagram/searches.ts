@@ -1,21 +1,21 @@
 import { z } from 'zod';
 import { COUNTRIES } from '../../countries.js';
 import { besides, phrasesIn } from '../../search/phrases.js';
+import { formLine } from '../forms.js';
 import { addSearch, RESULTS_CREDITS, type MapContext } from '../map/searches.js';
 import { PAGE_SIZE } from '../search/providers/prismcrawl.js';
-import { companyPlace, companyWord, LONGEST_PLACE, LONGEST_WORD, MOST_PAGES, MOST_WORDS } from './search.js';
+import { MOST_PAGES, MOST_WORDS } from '../search/words.js';
+import { companyPlace, companyWord, LONGEST_PLACE, LONGEST_WORD } from './search.js';
 
 /** The most other words a search takes besides the kind of company. */
 export const MOST_OTHER_WORDS = MOST_WORDS - 1;
 /** The most credits each word takes. */
 export const WORD_CREDITS = MOST_PAGES * RESULTS_CREDITS;
 
-const line = (rule: z.ZodString, missing: string, longest: number) => z.string().trim().min(1, missing).max(longest, `Use ${longest} characters or fewer.`).pipe(rule);
-
 /** What a search looks for. */
 const sought = {
-  kind: line(companyWord, 'Type a kind of company, such as print shop.', LONGEST_WORD),
-  place: line(companyPlace, 'Type a place, such as Austin, TX.', LONGEST_PLACE)
+  kind: formLine('Type a kind of company, such as print shop.', LONGEST_WORD).pipe(companyWord),
+  place: formLine('Type a place, such as Austin, TX.', LONGEST_PLACE).pipe(companyPlace)
 };
 
 /** What the form must hold for Claude to suggest words. The country and the words may still be empty or wrong, and are kept as typed. */

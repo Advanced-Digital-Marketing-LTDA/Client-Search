@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql, getTableColumns } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { AlertChannel } from './alerts/record.js';
@@ -10,7 +10,7 @@ import { findUserByEmail, lockUser, type User } from './auth/users.js';
 import { queueEndOfBilling } from './billing/end.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, mapSightings, mapWatches, memberships, notificationBusinesses, notificationFinds, notifications, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
+import { accessLogs, actions, billingAccounts, businesses, businessProfiles, checkouts, clientDays, clientReports, clients, clientTasks, communities, communityPosts, creditEntries, emailTokens, findRatings, finds, findScores, mapSearches, mapSightings, mapWatches, memberships, notificationBusinesses, notificationFinds, notifications, openings, passkeys, pushDevices, providerKeys, recoveryCodes, replyIdeas, searches, searchUsageDays, securityEvents, sessions, telegramChats, topUps, totpCredentials, usageDays, users, websiteChecks, workspaceBusinesses, workspaceFinds, workspaces } from './db/schema.js';
 import { changeEmailMessage, emailChangedMessage, emailInUseMessage, linkTo } from './mail/messages.js';
 
 /** Where the link to confirm a new email address leads. */
@@ -149,10 +149,10 @@ const toldAt = (channel: AlertChannel) =>
 
 /** The map searches of these workspaces with how each is watched and the ids of the businesses that saw, and the businesses on their lists with where each stands, which search brought it and when its user was told of it. */
 async function mapsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
-  const { source, kind, place, words, country } = mapSearches;
+  const { source, kind, place, words, country, businessTypes } = mapSearches;
   const idsSeen = sql<string[]>`array(select ${mapSightings.sourceId} from ${mapSightings} where ${mapSightings.searchId} = ${mapSearches.id} order by ${mapSightings.sourceId})`;
   const mapSearchRows = await db
-    .select({ workspaceId: mapSearches.workspaceId, source, kind, place, words, country, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt, watchedSince: mapWatches.createdAt, mostNewADay: mapWatches.most, watchNotifiesSince: mapWatches.notifySince, watchEmailsSince: mapWatches.emailSince, idsSeen })
+    .select({ workspaceId: mapSearches.workspaceId, source, kind, place, words, country, businessTypes, most: mapSearches.most, area: mapSearches.area, calls: mapSearches.calls, taken: mapSearches.taken, added: mapSearches.added, outcome: mapSearches.outcome, ranAt: mapSearches.ranAt, createdAt: mapSearches.createdAt, watchedSince: mapWatches.createdAt, mostNewADay: mapWatches.most, watchNotifiesSince: mapWatches.notifySince, watchEmailsSince: mapWatches.emailSince, idsSeen })
     .from(mapSearches)
     .leftJoin(mapWatches, eq(mapWatches.searchId, mapSearches.id))
     .where(inArray(mapSearches.workspaceId, workspaceIds))
@@ -171,6 +171,17 @@ async function mapsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] 
     .where(inArray(websiteChecks.workspaceId, workspaceIds))
     .orderBy(asc(websiteChecks.createdAt), asc(websiteChecks.id));
   return { mapSearchRows, leadRows, checkRows };
+}
+
+/** The job openings on the lists of these workspaces, with the search that found each. */
+async function openingsIn(db: Queryable, { workspaceIds }: { workspaceIds: string[] }) {
+  const { key: _key, id: _id, searchId: _searchId, ...opening } = getTableColumns(openings);
+  return await db
+    .select({ ...opening, service: mapSearches.kind, place: mapSearches.place })
+    .from(openings)
+    .leftJoin(mapSearches, eq(mapSearches.id, openings.searchId))
+    .where(inArray(openings.workspaceId, workspaceIds))
+    .orderBy(asc(openings.createdAt), asc(openings.id));
 }
 
 /** The billing accounts and purchases of these workspaces. */
@@ -251,6 +262,7 @@ async function workspacesOf(db: Queryable, user: User) {
   const { clientRows, clientDayRows, reportRows } = await clientsIn(db, { workspaceIds });
   const { communityRows, postRows } = await communitiesIn(db, { workspaceIds });
   const { mapSearchRows, leadRows, checkRows } = await mapsIn(db, { workspaceIds });
+  const openingRows = await openingsIn(db, { workspaceIds });
   const { billingRows, checkoutRows, topUpRows } = await billingIn(db, { ownedIds });
   const { creditRows, usageRows, searchUsageRows } = await usageIn(db, { workspaceIds });
   return workspaceRows.map(workspace => ({
@@ -265,6 +277,7 @@ async function workspacesOf(db: Queryable, user: User) {
     ordinaryPosts: rowsOf(postRows, workspace.id),
     mapSearches: rowsOf(mapSearchRows, workspace.id),
     businesses: rowsOf(leadRows, workspace.id),
+    jobOpenings: rowsOf(openingRows, workspace.id),
     websiteChecks: rowsOf(checkRows, workspace.id),
     finds: rowsOf(findRows, workspace.id),
     ratings: rowsOf(ratingRows, workspace.id),

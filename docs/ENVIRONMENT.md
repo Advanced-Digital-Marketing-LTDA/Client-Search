@@ -101,7 +101,7 @@ The app's own keys, read only when `DEPLOYMENT_MODE` is `hosted`. Each is option
 | `TAVILY_API_KEY` | Tavily | Second index |
 | `EXA_API_KEY` | Exa | Industry forums by path |
 | `GOOGLE_MAPS_API_KEY` | Google Maps | Map search ([MAPS.md](MAPS.md)). A key from a Google Cloud project with billing on and Places API (New) enabled, restricted to that API. |
-| `PRISMCRAWL_API_KEY` | PrismCrawl | Instagram search ([INSTAGRAM.md](INSTAGRAM.md)). It needs `ANTHROPIC_API_KEY` too. |
+| `PRISMCRAWL_API_KEY` | PrismCrawl | Instagram search ([INSTAGRAM.md](INSTAGRAM.md)) and job search ([OPENINGS.md](OPENINGS.md)). They need `ANTHROPIC_API_KEY` too. |
 | `ANTHROPIC_API_KEY` | Anthropic | Scoring, drafts of buyer phrases, reply ideas and checks of websites ([MAPS.md](MAPS.md#checks-of-websites)). Searches on the app's keys need it: without it none can be saved and none run. |
 | `TELEGRAM_BOT_TOKEN` | Telegram | Telegram alerts. The token @BotFather gives for a bot of the app's own: one with no webhook, whose messages no other program reads ([ALERTS.md](ALERTS.md#telegram)). |
 

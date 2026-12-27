@@ -192,7 +192,7 @@ function notAMessage(logger: Logger, asked: Asked, problem: string): ClaudeUnava
 }
 
 /** The fields that do not fit and how, never their values. */
-const problemsOf = (error: z.ZodError) => error.issues.map(issue => `${issue.path.join('.')} ${issue.code}`).join(', ');
+export const problemsOf = (error: z.ZodError) => error.issues.map(issue => `${issue.path.join('.')} ${issue.code}`).join(', ');
 
 /** The answer in the message, or what is wrong with it: the fields that do not fit, never their values. */
 function readAnswer<T>(message: Anthropic.Message, schema: z.ZodType<T>): { value: T } | { problem: string } {

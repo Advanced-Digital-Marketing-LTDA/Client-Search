@@ -13,15 +13,16 @@ const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
 /** The reason of the credits a refunded payment takes back. */
 const REFUND_REASON = 'refund';
-/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts, for a map search, for a search of Instagram, for a check of websites and for a look for new listings until each is done and charged. */
+/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts, for a map search, for a search of Instagram, for a search for job openings, for a check of websites and for a look for new listings until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
 export const POSTS_HOLD = 'ordinary posts hold';
 export const MAP_HOLD = 'map search hold';
 export const INSTAGRAM_HOLD = 'instagram search hold';
+export const OPENINGS_HOLD = 'job search hold';
 export const CHECK_HOLD = 'website check hold';
 export const LOOK_HOLD = 'new listings hold';
-export const HOLDS = [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD, INSTAGRAM_HOLD, CHECK_HOLD, LOOK_HOLD] as const;
+export const HOLDS = [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD, INSTAGRAM_HOLD, OPENINGS_HOLD, CHECK_HOLD, LOOK_HOLD] as const;
 /** The holds that one charge, or none, takes the place of. */
 export type SingleHold = Exclude<(typeof HOLDS)[number], typeof RUN_HOLD>;
 
@@ -37,8 +38,8 @@ async function sumOf(db: Queryable, workspaceId: string, which?: SQL): Promise<n
 /** A workspace's credits: its grants less its charges. */
 export const creditBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId);
 
-/** What automatic top-up counts as a workspace's credits. A search for businesses, or a check of their websites, holds more than most take, so only what it took counts, once it ends. */
-export const countsForTopUp = notInArray(creditEntries.reason, [MAP_HOLD, INSTAGRAM_HOLD, CHECK_HOLD, LOOK_HOLD]);
+/** What automatic top-up counts as a workspace's credits. A search for businesses or job openings, or a check of their websites, holds more than most take, so only what it took counts, once it ends. */
+export const countsForTopUp = notInArray(creditEntries.reason, [MAP_HOLD, INSTAGRAM_HOLD, OPENINGS_HOLD, CHECK_HOLD, LOOK_HOLD]);
 export const topUpBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId, countsForTopUp);
 
 /** Sets credits aside for the given reason and returns the hold's id, or null, after logging, when the workspace has too few. The caller has locked its credits. */

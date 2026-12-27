@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { captureLogs } from '../testing/log-capture.js';
 import { resultsAnswer, type AskedResults } from '../testing/prismcrawl.js';
 import { startSearchStandIn, type Answer, type SearchStandIn } from '../testing/search-stand-in.js';
-import { findCompanies, MOST_PAGES, MOST_RETRIES, MOST_WORDS } from './search.js';
+import { MOST_PAGES, MOST_RETRIES, MOST_WORDS } from '../search/words.js';
+import { findCompanies } from './search.js';
 
 let standIn: SearchStandIn;
 beforeAll(async () => {
