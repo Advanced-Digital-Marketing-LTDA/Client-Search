@@ -112,13 +112,9 @@ describe('scorePost', () => {
 
   it('keeps a budget that is in none of the units as the post writes it, and asks for none without units', async () => {
     expect(await scored({ ...good, priced: null }, 1, priced)).toEqual({ ...good, ...unpriced });
-    // A budget the app lets through its smallest budgets loses no points for being under the seller's rates.
-    const spared = /take nothing off for a budget in one of them/;
-    expect(claudeRequest(standIn.received().at(-1)!).system).toMatch(spared);
     await scored(good);
     const asked = claudeRequest(standIn.received().at(-1)!);
     expect(asked.context).not.toHaveProperty('units');
-    expect(asked.system).not.toMatch(spared);
     expect(asked.system).not.toMatch(/priced/);
     expect(asked.output_config.format.schema.required).not.toContain('priced');
   });

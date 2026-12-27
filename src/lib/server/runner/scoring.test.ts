@@ -40,12 +40,12 @@ const newRecipient = async (overrides: Partial<Recipient> = {}, offer: string | 
 };
 const newPost = (overrides: Partial<FoundPost> = {}): FoundPost => ({ url: `https://www.reddit.com/r/pools/comments/${randomUUID()}/`, title: 'Need a pool', snippet: 'Who can build one?', published: null, site: 'reddit', ...overrides });
 /** Scores the posts, and returns the finds it was handed to store, by group, with what came of the rest. */
-const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = []) => {
+const scoring = async (posts: FoundPost[], recipients: Recipient[], logs = captureLogs(), groups: ScoredFind[][] = [], startedAt = new Date()) => {
   const store = async (group: readonly ScoredFind[]) => {
     groups.push([...group]);
     return { stored: group.length, given: group.flatMap(find => find.scores).length, expired: 0 };
   };
-  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, store }, posts, recipients);
+  const scored = await scoreFound(db, { logger: logs.logger, signal: new AbortController().signal, claude: claude.origin, now: new Date(), startedAt, store }, posts, recipients);
   return { ...scored, finds: groups.flat(), groups };
 };
 const run = (posts: FoundPost[], recipients: Recipient[], logs = captureLogs()) => ({ logs, done: scoring(posts, recipients, logs) });
@@ -130,8 +130,8 @@ describe('scoreFound', () => {
     await db.delete(workspaces).where(eq(workspaces.id, gone.workspaceId));
     expect(await run([bad, good], [stays, gone]).done).toMatchObject({ declined: 2 });
     const [before, joining] = [claude.received().length, await newRecipient()];
-    expect(await run([bad], [stays]).done).toMatchObject({ declined: 0, repeated: 1 });
-    expect(await run([bad], [stays, joining]).done).toMatchObject({ declined: 1, repeated: 0 });
+    expect(await run([bad], [stays]).done).toMatchObject({ declined: 0, repeated: 0, refused: 1 });
+    expect(await run([bad], [stays, joining]).done).toMatchObject({ declined: 1, repeated: 0, refused: 0 });
     expect([callsOn(stays, before), callsOn(joining, before)]).toEqual([0, 1]);
     // Every workspace it was refused for is gone.
     const alone = await newRecipient();
@@ -202,10 +202,22 @@ describe('scoreFound', () => {
     const [bad, ...posts] = Array.from({ length: SCORES_AT_A_TIME + 1 }, (_, n) => newPost({ title: n === 0 ? 'bad' : n < SCORES_AT_A_TIME ? 'good' : 'last' }));
     const answers: Record<string, ReturnType<typeof claudeAnswer>> = { bad: claudeAnswer('', { stop_reason: 'refusal' }), good: claudeAnswer(PLAIN_SCORE) };
     claude.respond(MESSAGES_PATH, request => answers[String(claudeRequest(request).input.title)] ?? down);
+    const startedAt = new Date();
     await expect(run([bad!, ...posts], [recipient]).done).rejects.toBeInstanceOf(ClaudeUnavailable);
     const before = claude.received().length;
-    expect(await run([bad!], [recipient]).done).toMatchObject({ declined: 0, repeated: 1 });
+    expect(await run([bad!], [recipient]).done).toMatchObject({ declined: 0, repeated: 0, refused: 1 });
+    // The next attempt of the run it was refused in counts it as its own.
+    expect(await scoring([bad!], [recipient], captureLogs(), [], startedAt)).toMatchObject({ declined: 1, repeated: 0, refused: 1 });
     expect(callsOn(recipient, before)).toBe(0);
+  });
+
+  it('asks again about a post whose request Claude turned down, as that tells nothing of the post', async () => {
+    const recipient = await newRecipient();
+    const posts = [newPost(), newPost()];
+    claude.respond(MESSAGES_PATH, () => ({ status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long' } } }));
+    expect(await run(posts, [recipient]).done).toMatchObject({ declined: 2, stored: 0 });
+    answerScores(claude);
+    expect(await run(posts, [recipient]).done).toMatchObject({ declined: 0, refused: 0, stored: 2 });
   });
 
   it('hands over what it scored in groups, so a failure loses only its own group', async () => {
@@ -266,7 +278,7 @@ describe('deliver', () => {
     const runFor = async (recipient: Recipient, minute: number) => {
       const before = claude.received().length;
       const at = new Date(NOW.getTime() + minute * 60_000);
-      const { given } = await scoreFound(db, { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, store: found => deliver(db, captureLogs().logger, found, at) }, [post], [recipient]);
+      const { given } = await scoreFound(db, { logger: captureLogs().logger, signal: new AbortController().signal, claude: claude.origin, now: at, startedAt: at, store: found => deliver(db, captureLogs().logger, found, at) }, [post], [recipient]);
       const kept = await db
         .select({ searchId: workspaceFinds.searchId, foundAt: workspaceFinds.createdAt, notes: workspaceFinds.notes, intent: findScores.intent, notIn: findScores.notIn, scoredAt: findScores.scoredAt })
         .from(findScores)

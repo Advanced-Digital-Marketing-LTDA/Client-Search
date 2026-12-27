@@ -546,7 +546,7 @@ export async function runQuery(db: Database, settings: RunnerSettings, payload: 
   }
   try {
     const { found, ...called } = await callQuery(db, settings, { logger, signal, now }, query, run, first.workspaceId);
-    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, store: finds => db.transaction(tx => giveGroup(tx, attempt, recipients, finds)) }, found, recipients);
+    const scored = await scoreFound(db, { logger, signal, claude: settings.claude, now, startedAt: run.startedAt, store: finds => db.transaction(tx => giveGroup(tx, attempt, recipients, finds)) }, found, recipients);
     checkLeftOut(scored, recipients.length, last);
     await db.transaction(tx => endRun(tx, { ...attempt, recipients, scored, ...called }));
   } catch (err) {

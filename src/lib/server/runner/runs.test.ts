@@ -1432,20 +1432,21 @@ describe('free sources', () => {
   });
 });
 
+const claudeDown = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+/** A workspace with credits and a search whose first run is queued. */
+const queued = async (overrides: Partial<NewSearch> = {}) => {
+  const now = nextNow();
+  const workspaceId = await newWorkspace();
+  await grant(workspaceId, 10);
+  const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(overrides), now);
+  await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+  const [query] = await queriesOf(searchId);
+  const [run] = await runsOf(query!.id);
+  return { now, workspaceId, searchId, query: query!, runId: run!.id };
+};
+
 describe('scoring in runs', () => {
-  const claudeDown = { status: 529, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
   const claudeLimited = { status: 429, headers: { 'x-should-retry': 'false' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } } };
-  /** A workspace with credits and a search whose first run is queued. */
-  const queued = async (overrides: Partial<NewSearch> = {}) => {
-    const now = nextNow();
-    const workspaceId = await newWorkspace();
-    await grant(workspaceId, 10);
-    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search(overrides), now);
-    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
-    const [query] = await queriesOf(searchId);
-    const [run] = await runsOf(query!.id);
-    return { now, workspaceId, searchId, query: query!, runId: run!.id };
-  };
   const scoresOf = (workspaceId: string) => db.select({ url: finds.url, type: findScores.type, intent: findScores.intent, summary: findScores.summary, location: findScores.location, budget: findScores.budget }).from(findScores).innerJoin(finds, eq(finds.id, findScores.findId)).where(eq(findScores.workspaceId, workspaceId));
 
   it('keeps a blank title as none, so the find is named by its summary', async () => {
@@ -1681,9 +1682,9 @@ describe('scoring in runs', () => {
       await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
       standIn.answer(pathOf('perplexity'), perplexityAnswer(url));
       const run = await runOnce(runnerOf('hosted'), (await runsOf(query!.id)).at(-1)!.id, now);
-      return [run.status, run.error, await creditBalance(db, workspaceId)];
+      return [run.status, run.finds, run.error, await creditBalance(db, workspaceId)];
     };
-    expect([await runAt(0), await runAt(1)]).toEqual([['done', 'Left unscored: 1', 10], ['done', null, 9]]);
+    expect([await runAt(0), await runAt(1)]).toEqual([['done', 0, 'Left unscored: 1', 10], ['done', 0, null, 9]]);
     expect(claude.received()).toHaveLength(before + 1);
     // Another workspace is asked for on its own, as its search differs.
     const other = await queued();
@@ -2210,5 +2211,24 @@ describe('searches whose phrases rotate', () => {
     await expect(edit('7d')).rejects.toThrow(/rotates more phrases than can each be searched within 30 days/);
     expect(await saved()).toEqual(before);
     expect(await edit('1d')).toBe(true);
+  });
+});
+
+describe('a run tried again', () => {
+  it('counts what Claude refused in an attempt that failed, so a run whose every find went unscored charges nothing', async () => {
+    const { now, workspaceId, runId } = await queued();
+    const answer = perplexityAnswer(...Array.from({ length: SCORES_AT_A_TIME + 2 }, () => `https://www.reddit.com/r/pools/comments/${randomUUID()}/`));
+    const refusal = claudeAnswer('', { stop_reason: 'refusal' });
+    standIn.answer(pathOf('perplexity'), answer);
+    let asked = 0;
+    claude.respond(MESSAGES_PATH, () => ((asked += 1) > SCORES_AT_A_TIME ? claudeDown : refusal));
+    await expect(runOnce(runnerOf('hosted'), runId, now)).rejects.toThrow('Claude answered 529');
+    const before = claude.received().length;
+    claude.respond(MESSAGES_PATH, () => refusal);
+    standIn.answer(pathOf('perplexity'), answer);
+    expect(await runOnce(runnerOf('hosted'), runId, now)).toMatchObject({ status: 'done', finds: 0, error: `Left unscored: ${SCORES_AT_A_TIME + 2}` });
+    answerScores(claude);
+    expect(claude.received()).toHaveLength(before + 2);
+    expect(await creditBalance(db, workspaceId)).toBe(10);
   });
 });
