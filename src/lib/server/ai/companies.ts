@@ -1,12 +1,14 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { besides, normalPhrase, unique } from '../../search/phrases.js';
-import { companyWord, MOST_WORDS } from '../instagram/search.js';
+import { besides, unique } from '../../search/phrases.js';
+import { companyWord } from '../instagram/search.js';
+import { MOST_WORDS } from '../search/words.js';
 import type { InstagramCompany } from '../instagram/profiles.js';
 import { askClaude, type Claude } from './claude.js';
 import { unmarked } from './draft.js';
 import { forClaude, withoutContacts } from './strip.js';
 import { together } from '../together.js';
+import { fitting, inParts, namesTown, oneForEach } from './verdicts.js';
 
 /** How many companies one call checks. */
 export const CHECKED_AT_ONCE = 20;
@@ -22,23 +24,9 @@ export interface Sought {
 /** What is looked for, as it may go to Claude: its user's own words, whose towns stay though they read as names. */
 const shared = ({ kind, place }: Sought) => ({ kind: withoutContacts(kind), place: withoutContacts(place) });
 
-/** A text's words in lower case without accents or marks between them, to find a town in it by. */
-const wordsOf = (text: string) => ` ${normalPhrase(text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' '))} `;
-/** Whether a text names the town a place starts with, such as Campinas in "Campinas, SP". */
-const names = (text: string, place: string) => wordsOf(text).includes(wordsOf(place.split(',', 1).join()));
-
 const verdict = z.object({ number: z.int(), rightKind: z.boolean(), place: z.enum(['there', 'elsewhere', 'unsaid']), city: z.string().nullable() });
 /** The town of a verdict that can be used. One that cannot costs its own company alone, not the whole answer. */
 const town = z.string().trim().min(1).max(80).refine(unmarked).nullable();
-/** One verdict for each of this many companies. */
-const verdictsOn = (companies: number) =>
-  z.object({
-    companies: z
-      .array(verdict)
-      .length(companies)
-      .refine(list => new Set(list.map(({ number }) => number)).size === companies && list.every(({ number }) => number >= 1 && number <= companies), { message: 'does not judge each company once' })
-  });
-
 const CHECK = `You help someone build a list of companies to contact, by checking Instagram accounts a search engine found.
 
 The first JSON object holds "kind", the kind of company they look for, and "place", where. The second holds numbered accounts, each with the title and text the search engine showed for its profile or for one of its posts, and "namesPlace", whether those name the place.
@@ -62,21 +50,21 @@ export interface CheckedCompany<C> {
 /** Has Claude tell which of the companies are of the kind looked for and not in another place. All are checked at the same time, `CHECKED_AT_ONCE` in a call, and each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
 export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 'text'>>(claude: Claude, logger: Logger, signal: AbortSignal, { companies, ...sought }: Sought & { companies: readonly C[] }): Promise<CheckedCompany<C>[]> {
   let unusable = 0;
-  const parts = Array.from({ length: Math.ceil(companies.length / CHECKED_AT_ONCE) }, (_, at) => companies.slice(at * CHECKED_AT_ONCE, (at + 1) * CHECKED_AT_ONCE));
+  const parts = inParts(companies, CHECKED_AT_ONCE);
   const checkPart = async (part: readonly C[], until: AbortSignal): Promise<CheckedCompany<C>[]> => {
     const judged = await askClaude(claude, logger, until, {
       name: 'check Instagram companies',
       maxTokens: 4_000,
       instructions: CHECK,
       context: shared(sought),
-      input: { companies: part.map(({ title, text }, at) => ({ number: at + 1, title: forClaude(title), text: forClaude(text), namesPlace: names(`${title} ${text}`, sought.place) })) },
-      answer: verdictsOn(part.length)
+      input: { companies: part.map(({ title, text }, at) => ({ number: at + 1, title: forClaude(title), text: forClaude(text), namesPlace: namesTown(`${title} ${text}`, sought.place) })) },
+      answer: z.object({ companies: oneForEach(verdict, part.length) })
     });
-    const verdicts = new Map(judged.companies.map(found => [found.number, found]));
+    const verdicts = new Map(fitting(logger, verdict, judged.companies).map(found => [found.number, found]));
     return part.flatMap((company, at) => {
-      const { rightKind, place, city: said } = verdicts.get(at + 1)!;
-      if (!rightKind || place === 'elsewhere') return [];
-      const city = town.safeParse(said);
+      const found = verdicts.get(at + 1);
+      if (!found?.rightKind || found.place === 'elsewhere') return [];
+      const city = town.safeParse(found.city);
       if (city.success) return [{ company, city: city.data }];
       unusable += 1;
       return [];

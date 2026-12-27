@@ -26,7 +26,7 @@ const total = <Each>(list: readonly Each[], of: (each: Each) => number) => list.
 const ENGINES = Object.keys(ADAPTERS) as SearchProviderId[];
 
 /** What runs when it is asked for, rather than on a search's schedule. */
-const ASKED = ['googlemaps', 'prismcrawl', 'websites'] satisfies UsedProvider[];
+const ASKED = ['googlemaps', 'prismcrawl', 'openings', 'websites'] satisfies UsedProvider[];
 
 /**
  * What each of a workspace's searches took in the month, beside what it is estimated to take, for those with either. A
@@ -71,12 +71,12 @@ async function readUsage(db: Queryable, logger: Logger, workspaceId: string, now
     .groupBy(usageDays.provider)
     .orderBy(asc(usageDays.provider));
   const used = all.filter(({ engine }) => !(ASKED as string[]).includes(engine));
-  /** What searches for businesses on a service, or checks of their websites, took. They run when asked, so nothing is estimated for them. */
+  /** What searches for businesses or job openings on a service, or checks of their websites, took. They run when asked, so nothing is estimated for them. */
   const foundOn = (service: (typeof ASKED)[number]) => {
     const { searches: calls, credits } = all.find(({ engine }) => engine === service) ?? { searches: 0, credits: 0 };
     return { calls, credits };
   };
-  const [maps, instagram, websites] = [foundOn('googlemaps'), foundOn('prismcrawl'), foundOn('websites')];
+  const [maps, instagram, openings, websites] = [foundOn('googlemaps'), foundOn('prismcrawl'), foundOn('openings'), foundOn('websites')];
   const unknown = used.filter(({ engine }) => !(ENGINES as string[]).includes(engine)).map(({ engine }) => engine);
   if (unknown.length > 0) logger.warn({ workspaceId, unknown }, 'Usage of engines the app no longer has is in the totals alone');
   const { replies } = single(
@@ -105,10 +105,11 @@ async function readUsage(db: Queryable, logger: Logger, workspaceId: string, now
     replies,
     maps,
     instagram,
+    openings,
     websites,
     searches: { used: total(used, each => each.searches), expected: total(engines, each => each.expected) },
     credits: {
-      total: total(used, each => each.credits) + replies + maps.credits + instagram.credits + websites.credits,
+      total: total(used, each => each.credits) + replies + maps.credits + instagram.credits + openings.credits + websites.credits,
       /** What searches took, without the X posts they read, as the estimate is. */
       used: total(engines, each => (CREDITS[each.id].perPost > 0 ? 0 : each.credits)),
       expected: Math.round(credits * share),

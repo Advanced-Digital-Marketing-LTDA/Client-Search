@@ -10,6 +10,7 @@
   const found = $derived([
     { name: 'Map searches', href: '/app/map/searches', took: usage.maps },
     { name: 'Instagram searches', href: '/app/instagram/searches', took: usage.instagram },
+    { name: 'Job searches', href: '/app/openings/searches', took: usage.openings },
     { name: 'Website checks', href: '/app/map/websites', took: usage.websites }
   ]);
   /** Whether an engine read X posts, which are counted beside its searches. */

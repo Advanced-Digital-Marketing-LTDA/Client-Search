@@ -1,8 +1,8 @@
-import { and, inArray, lt, sql, type SQL } from 'drizzle-orm';
+import { and, inArray, lt, ne, sql, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { closingAfter, connect, type Database, type Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, businesses, clientDays, clientTasks, communityPosts, declinedPosts, emailTokens, expiredFinds, finds, jobs, notificationBusinesses, notificationFinds, notifications, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceBusinesses, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, businesses, clientDays, clientTasks, communityPosts, declinedPosts, emailTokens, expiredFinds, finds, jobs, notificationBusinesses, notificationFinds, notifications, openings, rateLimits, securityEvents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceBusinesses, workspaceFinds } from './db/schema.js';
 
 /** How long a find nobody saved or marked done is kept after ClientSearch first found it. */
 export const UNSAVED_FIND_DAYS = 90;
@@ -18,6 +18,8 @@ export const BUSINESS_DAYS = 60;
 export const WEBSITE_DAYS = 60;
 /** How long the link of a post Claude could not score is kept: as far back as a run looks. */
 export const DECLINED_POST_DAYS = 30;
+/** How long a job opening nobody marked contacted is kept after a search last found it. */
+export const OPENING_DAYS = 90;
 /** How long the heartbeat of a worker that stopped beating is kept. */
 export const HEARTBEAT_DAYS = 1;
 
@@ -51,6 +53,7 @@ export interface SweepCounts {
   clientDays: number;
   businesses: number;
   websites: number;
+  openings: number;
   finishedJobs: number;
   workerHeartbeats: number;
 }
@@ -58,7 +61,7 @@ export interface SweepCounts {
 /**
  * Deletes what has outlived its purpose: expired sessions, sign-in links, passkey challenges and links to a Telegram chat, rate-limit counters
  * over a day old, logs older than 6
- * months, finds nobody saved or marked done and ordinary posts nobody answered 90 days after they were found, links of posts Claude could not score after 30 days, records of alerts none of whose finds are left, days of clients that old with no task left, businesses no workspace has that were last read over 60 days ago, what was found that long ago of websites that are of no business any more, jobs that finished over 30 days ago and heartbeats of
+ * months, finds nobody saved or marked done and ordinary posts nobody answered 90 days after they were found, links of posts Claude could not score after 30 days, records of alerts none of whose finds are left, days of clients that old with no task left, businesses no workspace has that were last read over 60 days ago, what was found that long ago of websites that are of no business any more, job openings not marked contacted that no search found for 90 days, jobs that finished over 30 days ago and heartbeats of
  * workers silent for a day. A find saved or marked done is never touched, and the URL hash of a deleted find or
  * ordinary post is kept so the post is not found again. Safe to run again at any time: each step deletes only what is still due.
  */
@@ -109,6 +112,7 @@ export async function sweepRetention(db: Database, logger: Logger, now: Date, si
           .where(and(lt(websites.checkedAt, new Date(now.getTime() - WEBSITE_DAYS * DAY_MS)), sql`not exists (select 1 from ${businesses} where ${businesses.homepage} = ${websites.homepage})`))
           .returning({ id: websites.id })
       ),
+    openings: () => rows(db.delete(openings).where(and(ne(openings.status, 'contacted'), lt(openings.seenAt, new Date(now.getTime() - OPENING_DAYS * DAY_MS)))).returning({ id: openings.id })),
     finishedJobs: () =>
       rows(
         db

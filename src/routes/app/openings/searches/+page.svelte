@@ -1,0 +1,36 @@
+<script lang="ts">
+  import SavedMapSearches from '#lib/components/SavedMapSearches.svelte';
+  import WordSearchForm from '#lib/components/WordSearchForm.svelte';
+  import { openingsAddress, OPENINGS_OUTCOME_TEXT } from '#lib/map.js';
+  import { count } from '#lib/text.js';
+
+  let { data, form } = $props();
+  let busy = $state(false);
+  const errors = $derived<Record<string, string>>(form?.errors ?? {});
+</script>
+
+<svelte:head><title>Job searches · ClientSearch</title></svelte:head>
+
+<main class="medium">
+  <p><a href="/app/openings">Back to your job openings</a></p>
+  <h1>Job searches</h1>
+  {#if errors.form ?? errors.search}<p class="error" role="alert">{errors.form ?? errors.search}</p>{/if}
+  {#if form && 'began' in form && data.searches.some(search => search.running)}<p class="success" role="status">Searching for {form.began}. Openings show up when the search ends.</p>{/if}
+
+  <WordSearchForm
+    title="New job search"
+    {data}
+    {form}
+    kind={{ label: 'Service you offer', placeholder: 'web design', help: 'Claude keeps only openings for this work that a freelancer, a contractor or an agency can take.' }}
+    typesHelp="Up to {data.mostTypes}. Leave it empty for any business."
+    placeHelp="Remote work that can be done from there counts too."
+    words={{ label: 'Searches of Google Jobs, one on each line', placeholder: 'freelance web designer jobs', help: `Up to ${data.mostSearches}. Name the role and the kind of contract, without the place or the types of business: Google Jobs shows nothing for longer searches.`, one: 'search', many: 'searches', required: true }}
+    bind:busy
+  >
+    {#snippet credits()}{#if data.searchCredits !== null && data.left !== null}<p class="muted">Each line takes up to {data.searchCredits} credits. You have {count(data.left)} left. A job search that fails takes none.</p>{/if}{/snippet}
+  </WordSearchForm>
+
+  <SavedMapSearches searches={data.searches} outcomeText={OPENINGS_OUTCOME_TEXT} listOf={search => openingsAddress({ status: 'new', search, hires: '', page: 1 })} finds={{ one: 'opening', many: 'openings', words: 'Searched for' }} bind:busy>
+    {#snippet none()}<p>No job searches yet.</p>{/snippet}
+  </SavedMapSearches>
+</main>

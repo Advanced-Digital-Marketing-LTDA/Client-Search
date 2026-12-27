@@ -14,10 +14,11 @@ import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
 import { runInstagramSearch } from '../instagram/runs.js';
-import { PATIENCE } from '../instagram/search.js';
+import { runOpeningsSearch } from '../openings/runs.js';
+import { PATIENCE } from '../search/words.js';
 import { CHECK_JOB, dropLostChecks, RETRY_JOB } from '../map/checks.js';
 import { retryWebsite, runWebsiteCheck } from '../map/look.js';
-import { dropLostMapRuns, INSTAGRAM_JOB, MAP_JOB } from '../map/searches.js';
+import { dropLostMapRuns, INSTAGRAM_JOB, MAP_JOB, OPENINGS_JOB } from '../map/searches.js';
 import { runLook } from '../map/look-around.js';
 import { runMapSearch } from '../map/sweep.js';
 import { dispatchLooks, dropLostLooks, LOOK_JOB } from '../map/watches.js';
@@ -104,6 +105,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     [LOST_MAPS_JOB]: (_payload, { logger, now, signal }) => dropLostMapRuns({ db, logger, now }, signal),
     [MAP_JOB]: (payload, { logger, signal }) => runMapSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.googlemaps, signal, clock: () => new Date() }, payload),
     [INSTAGRAM_JOB]: (payload, { logger, signal }) => runInstagramSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.prismcrawl, claude: runner.claude, signal, patience: PATIENCE, clock: () => new Date() }, payload),
+    [OPENINGS_JOB]: (payload, { logger, signal }) => runOpeningsSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.openings, claude: runner.claude, signal, patience: PATIENCE, clock: () => new Date() }, payload),
     [LOST_CHECKS_JOB]: (_payload, { logger, now, signal }) => dropLostChecks({ db, logger, now }, signal),
     [CHECK_JOB]: (payload, { logger, signal }) => runWebsiteCheck({ db, logger, keys: runner.keys, camera: runner.camera, claude: runner.claude, signal, clock: () => new Date() }, payload),
     [LOST_LOOKS_JOB]: (_payload, { logger, now, signal }) => dropLostLooks({ db, logger, now }, signal),

@@ -4,15 +4,17 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { MOST_BUSINESSES, type MapOutcome, type SearchSource } from '../../map.js';
-import { holdCredits, INSTAGRAM_HOLD, lockCredits, LOOK_HOLD, MAP_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
+import { holdCredits, INSTAGRAM_HOLD, lockCredits, LOOK_HOLD, MAP_HOLD, OPENINGS_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
 import type { Books } from '../billing/desk.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { creditEntries, jobs, mapSearches, mapWatches } from '../db/schema.js';
+import { formLine } from '../form-line.js';
 import { eachAlone } from '../jobs/each-alone.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { resolveProviderKey, UnreadableKey, type KeySettings, type ResolvedKey } from '../providers/keys.js';
 import { PROVIDERS, type KeySource, type ProviderId } from '../providers/registry.js';
+import type { UsedProvider } from '../search/adapter.js';
 import { PAGE_SIZE as RESULTS_PAGE_SIZE } from '../search/providers/prismcrawl.js';
 import { PAGE_SIZE } from './google.js';
 import type { Box } from './boxes.js';
@@ -28,9 +30,12 @@ export const PAGE_CREDITS = 35;
 export const INSTAGRAM_JOB = 'instagram-search';
 /** The reason of the charge for a run of a search of Instagram. */
 export const INSTAGRAM_REASON = 'instagram search';
+/** The job that runs a search for job openings, and the reason of its charge. */
+export const OPENINGS_JOB = 'openings-search';
+export const OPENINGS_REASON = 'job search';
 /** The hold and the charge of a look for new listings. */
 export const LOOK_CHARGE = { hold: LOOK_HOLD, reason: 'new listings' } as const;
-/** The credits each page of up to `RESULTS_PAGE_SIZE` results takes on Instagram. */
+/** The credits each page of up to `RESULTS_PAGE_SIZE` results takes on Instagram, and each page of job openings. */
 export const RESULTS_CREDITS = 1;
 /** How long after a run last got on it was lost with its server. It is past the longest a job may take. */
 export const LOST_MS = 15 * 60_000;
@@ -40,11 +45,16 @@ export const pagesAtMost = (most: number): number => Math.ceil(most / PAGE_SIZE)
 /** The most credits a run on the map may take. */
 export const creditsAtMost = (most: number): number => PLACE_CREDITS + pagesAtMost(most) * PAGE_CREDITS;
 
+/** The most credits a run that reads Google's results may take, given how many of them at most. */
+const resultsCreditsAtMost = (most: number): number => Math.ceil(most / RESULTS_PAGE_SIZE) * RESULTS_CREDITS;
+
 /** What a run on a source needs. */
 interface RunKind {
   job: string;
   /** Whose keys it runs on. The first is the one that finds businesses. */
   providers: readonly ['googlemaps' | 'prismcrawl', ...ProviderId[]];
+  /** What its calls are counted as on the usage page. */
+  usedAs: UsedProvider;
   hold: SingleHold;
   /** The reason of its charge. */
   reason: string;
@@ -53,17 +63,17 @@ interface RunKind {
   start: Record<string, unknown>;
 }
 export const RUN_KINDS: Record<SearchSource, RunKind> = {
-  google: { job: MAP_JOB, providers: ['googlemaps'], hold: MAP_HOLD, reason: MAP_REASON, creditsAtMost, start: { lookups: 0, crowded: false, boxes: null } },
-  instagram: { job: INSTAGRAM_JOB, providers: ['prismcrawl', 'anthropic'], hold: INSTAGRAM_HOLD, reason: INSTAGRAM_REASON, creditsAtMost: most => Math.ceil(most / RESULTS_PAGE_SIZE) * RESULTS_CREDITS, start: {} }
+  google: { job: MAP_JOB, providers: ['googlemaps'], usedAs: 'googlemaps', hold: MAP_HOLD, reason: MAP_REASON, creditsAtMost, start: { lookups: 0, crowded: false, boxes: null } },
+  instagram: { job: INSTAGRAM_JOB, providers: ['prismcrawl', 'anthropic'], usedAs: 'prismcrawl', hold: INSTAGRAM_HOLD, reason: INSTAGRAM_REASON, creditsAtMost: resultsCreditsAtMost, start: {} },
+  jobs: { job: OPENINGS_JOB, providers: ['prismcrawl', 'anthropic'], usedAs: 'openings', hold: OPENINGS_HOLD, reason: OPENINGS_REASON, creditsAtMost: resultsCreditsAtMost, start: {} }
 };
 
-const line = (missing: string) => z.string().trim().min(1, missing).max(100, 'Use 100 characters or fewer.');
 const MOST_TEXTS: ReadonlySet<string> = new Set(MOST_BUSINESSES.map(String));
 
 /** What the form that makes a map search must hold. */
 export const mapSearchForm = z.object({
-  kind: line('Type a kind of business, such as plumbers.'),
-  place: line('Type a place, such as Austin, TX.'),
+  kind: formLine('Type a kind of business, such as plumbers.', 100),
+  place: formLine('Type a place, such as Austin, TX.', 100),
   most: z
     .string()
     .refine(most => MOST_TEXTS.has(most), 'Pick how many businesses to get.')
@@ -150,7 +160,7 @@ const withStart = async <T>(context: MapContext, workspaceId: string, source: Se
   withKey(context, workspaceId, await runKeyOf(context, workspaceId, source), (tx, charged) => work(tx, most => begin(tx, context, { workspaceId, source, most, charged })));
 
 /** What a search looks for, and where. */
-type NewSearch = Pick<typeof mapSearches.$inferInsert, 'source' | 'kind' | 'place' | 'most' | 'words' | 'country'>;
+type NewSearch = Pick<typeof mapSearches.$inferInsert, 'source' | 'kind' | 'place' | 'most' | 'words' | 'country' | 'businessTypes'>;
 
 /** Saves a map search and begins its first run, or tells why it saved none. */
 export const addMapSearch = (context: MapContext, workspaceId: string, search: NewMapSearch) => addSearch(context, workspaceId, { source: 'google', ...search });
@@ -281,9 +291,9 @@ export async function dropLostMapRuns(books: Books, signal: AbortSignal): Promis
 
 /** A workspace's searches on a source, the newest first. */
 export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: string, source: SearchSource) {
-  const { id, kind, place, words, country, area, most, calls, taken, added, outcome, ranAt } = mapSearches;
+  const { id, kind, place, words, country, businessTypes, area, most, calls, taken, added, outcome, ranAt } = mapSearches;
   const rows = await db
-    .select({ id, kind, place, words, country, area, most, calls, taken, added, outcome, ranAt, running: sql<boolean>`${mapSearches.runId} is not null` })
+    .select({ id, kind, place, words, country, businessTypes, area, most, calls, taken, added, outcome, ranAt, running: sql<boolean>`${mapSearches.runId} is not null` })
     .from(mapSearches)
     .where(and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source)))
     .orderBy(desc(mapSearches.createdAt), desc(id));

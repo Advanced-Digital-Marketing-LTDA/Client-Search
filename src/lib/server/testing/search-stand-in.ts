@@ -95,7 +95,8 @@ export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
       tavily: at('/tavily/search'),
       exa: at('/exa/search'),
       googlemaps: origin,
-      prismcrawl: at('/prismcrawl/v1/google/search')
+      prismcrawl: at('/prismcrawl/v1/google/search'),
+      openings: at('/prismcrawl/v1/google/jobs')
     },
     answer: (path, answer) => queued.set(path, [...(queued.get(path) ?? []), answer]),
     respond: (path, respond) => responders.set(path, respond),

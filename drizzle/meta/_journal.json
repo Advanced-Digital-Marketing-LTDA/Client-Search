@@ -428,6 +428,13 @@
       "when": 1798389864886,
       "tag": "0060_declined_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1798403535199,
+      "tag": "0061_job_openings",
+      "breakpoints": true
     }
   ]
 }

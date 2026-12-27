@@ -29,6 +29,7 @@ export const load: PageServerLoad = async event => {
     map: { place: PLACE_CREDITS, page: PAGE_CREDITS, businesses: PAGE_SIZE },
     websiteCredits: WEBSITE_CREDITS,
     instagram: { page: RESULTS_CREDITS, results: RESULTS_PAGE_SIZE },
+    openings: { page: RESULTS_CREDITS },
     monthDays: MONTH_DAYS,
     frequencies: SCHEDULES.map(({ id, label, ms }) => ({ id, label, runs: Math.round((MONTH_DAYS * DAY_MS) / ms) }))
   };

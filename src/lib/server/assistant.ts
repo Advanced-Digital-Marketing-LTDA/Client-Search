@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { claudeClient, ClaudeDeclined, ClaudeTooSlow, ClaudeUnusable, type Claude } from './ai/claude.js';
 import { draftPainPoints, draftSearch, type AimedOffer, type Draft, type Offer, type Tried } from './ai/draft.js';
 import { suggestWords, type Sought } from './ai/companies.js';
+import { suggestSearches, type Wanted } from './ai/openings.js';
 import { modelsOf } from './ai/models.js';
 import { writeReply } from './ai/reply.js';
 import { businessOf, type Business } from './business.js';
@@ -111,6 +112,10 @@ export async function painPointsFor(context: AssistantContext, workspaceId: stri
 /** Drafts the other words companies of a kind use for themselves on Instagram. Throws as `drafted` does. */
 export const wordsFor = (context: AssistantContext, workspaceId: string, sought: Sought): Promise<string[] | Undrafted> =>
   drafted(context, workspaceId, (claude, signal) => suggestWords(claude, context.logger, signal, sought));
+
+/** Drafts searches of Google Jobs for a service. Throws as `drafted` does. */
+export const jobSearchesFor = (context: AssistantContext, workspaceId: string, wanted: Wanted): Promise<string[] | Undrafted> =>
+  drafted(context, workspaceId, (claude, signal) => suggestSearches(claude, context.logger, signal, wanted));
 
 /**
  * Gives back what the given reply ideas that have no text took, and deletes them. Returns their finds. The holds go

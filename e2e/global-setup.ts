@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '../src/lib/server/testing/claude-stand-in.js';
 import { answerAsGoogleMaps } from '../src/lib/server/testing/google-maps.js';
-import { answerAsPrismCrawl, resultsAnswer } from '../src/lib/server/testing/prismcrawl.js';
+import { answerAsPrismCrawl, answerJobs, jobAd, jobsAnswer, resultsAnswer } from '../src/lib/server/testing/prismcrawl.js';
 import { startMailCatcher } from '../src/lib/server/testing/mail-catcher.js';
 import { startSearchStandIn, type SearchStandIn } from '../src/lib/server/testing/search-stand-in.js';
 import { answerAsStripe } from '../src/lib/server/testing/stripe.js';
@@ -33,6 +33,11 @@ const ACCOUNTS = [
 /** The words the stand-in for Claude suggests for every kind of company. */
 export const COMPANY_WORDS = ['screen printing', 'dtf'];
 
+/** The ads the stand-in for PrismCrawl finds on Google Jobs for every search, of which Claude takes the one that is not for employees. */
+const ADS = [jobAd(), jobAd({ title: 'Staff web designer', description: 'Full-time, on our payroll.' })];
+/** The searches of Google Jobs the stand-in for Claude suggests for every service. */
+export const JOB_SEARCHES = ['freelance web designer jobs', 'contract web designer jobs'];
+
 /** Two homepages of the stand-in for the web that no test had checked yet, by host: one that opens, and one whose server is broken. */
 export const newHomepages = () => {
   const id = randomUUID().slice(0, 8);
@@ -47,6 +52,9 @@ function portIn(name: string, use: string): number {
   return port;
 }
 
+/** What it suggests to search for: a service on Google Jobs, or a kind of company on Instagram. */
+const wordsFor = (context: Record<string, unknown>) => ('service' in context ? JOB_SEARCHES : COMPANY_WORDS);
+
 /** Stands in for Claude for the app's pages: answers a model being tried, scores the posts of a search, one at a time, and picks every one of a list of ordinary posts. */
 function answerPagesAsClaude(outside: SearchStandIn): void {
   outside.respond(MESSAGES_PATH, request => {
@@ -54,7 +62,7 @@ function answerPagesAsClaude(outside: SearchStandIn): void {
     const wanted = asked.output_config.format.schema.properties as Record<string, unknown>;
     if ((asked.input as { offer?: string } | null)?.offer === DECLINED_OFFER) return claudeAnswer('', { stop_reason: 'refusal' });
     if ('painPoints' in wanted) return claudeAnswer({ painPoints: PAIN_POINTS });
-    if ('words' in wanted) return claudeAnswer({ words: COMPANY_WORDS });
+    if ('words' in wanted) return claudeAnswer({ words: wordsFor(asked.context) });
     if ('exclusions' in wanted) return claudeAnswer({ phrases: Array.from({ length: 10 }, (_, n) => `who builds pools ${String.fromCodePoint(97 + n)}`), exclusions: ['for hire'] });
     const input = asked.input as { posts?: { number: number }[] } | null;
     if (input === null) return claudeAnswer({ ready: true });
@@ -63,12 +71,13 @@ function answerPagesAsClaude(outside: SearchStandIn): void {
   });
 }
 
-/** Stands in for Claude for the worker, which has only accounts and homepages checked. Its key is refused for all else, so no post of a public feed is scored. */
+/** Stands in for Claude for the worker, which has only accounts, job ads and homepages checked. Its key is refused for all else, so no post of a public feed is scored. */
 function answerWorkerAsClaude(outside: SearchStandIn): void {
   outside.respond(`/worker${MESSAGES_PATH}`, request => {
     const asked = claudeRequest(request);
     if (asked.pictures.length === 2) return claudeAnswer(DESIGN);
-    const input = asked.input as { companies?: { number: number; text: string }[] } | null;
+    const input = asked.input as { companies?: { number: number; text: string }[]; ads?: { number: number; title: string }[] } | null;
+    if (input?.ads) return claudeAnswer({ ads: input.ads.map(({ number, title }) => ({ number, hires: title.includes('Freelance') ? ['freelancer', 'agency'] : [], rightWork: true, rightBusiness: true, place: 'there', business: 'dental clinic', pay: '$60 an hour', daysAgo: 3, summary: 'A dental clinic wants a new website.' })) });
     if (!input?.companies) return { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } };
     return claudeAnswer({ companies: input.companies.map(({ number, text }) => ({ number, rightKind: text.includes('print'), place: 'there', city: 'Austin' })) });
   });
@@ -82,7 +91,7 @@ function answerAsHomepages(outside: SearchStandIn): void {
 /**
  * Starts the local mail catcher the app under test sends to (its SMTP_URL must be smtp://127.0.0.1:E2E_SMTP_PORT) and
  * writes each message to a folder the test workers read. Also starts the stand-in for Perplexity, which finds two posts,
- * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts, Claude, which scores them, picks ordinary posts and checks the accounts and homepages, the homepages themselves, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
+ * Google Maps, with three businesses in Austin, PrismCrawl, with two Instagram accounts and two job ads, Claude, which scores them, picks ordinary posts and checks the accounts, ads and homepages, the homepages themselves, Telegram, where a test presses Start by posting to /telegram/start, and Stripe, with a page
  * to pay each checkout on; the app under test reaches it by preloading e2e/outside.mjs.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -94,6 +103,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   answerWorkerAsClaude(outside);
   answerAsHomepages(outside);
   answerAsPrismCrawl(outside, () => resultsAnswer(ACCOUNTS));
+  answerJobs(outside, () => jobsAnswer(ADS));
   answerAsGoogleMaps(outside, { south: 30, west: -98, north: 31, east: -97 }, () => BUSINESSES);
   const telegram = answerAsTelegram(outside, '/telegram');
   outside.respond('/telegram/start', ({ body }) => {

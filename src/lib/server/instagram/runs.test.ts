@@ -17,7 +17,9 @@ import { whileHeld } from '../testing/locks.js';
 import { captureLogs } from '../testing/log-capture.js';
 import { answerAsPrismCrawl, resultsAnswer, RESULTS_PATH, type AskedResults } from '../testing/prismcrawl.js';
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
-import { runInstagramSearch, type InstagramContext } from './runs.js';
+import { stoppingClock } from '../testing/stopping-clock.js';
+import type { ResultsContext } from '../map/results.js';
+import { runInstagramSearch } from './runs.js';
 import { addInstagramSearch, creditsFor } from './searches.js';
 
 const { db, pool } = appConnection('clientsearch-test-instagram');
@@ -50,7 +52,7 @@ beforeEach(() => {
 const NOW = new Date('2981-12-22T15:00:00.000Z');
 const sealKey = Buffer.alloc(32, 7);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { prismcrawl: { apiKey: 'crawl' }, anthropic: { apiKey: 'sk-ant' } }, sealKey };
-const contextOf = (overrides: Partial<InstagramContext> = {}, logs = captureLogs()): InstagramContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
+const contextOf = (overrides: Partial<ResultsContext> = {}, logs = captureLogs()): ResultsContext => ({ db, logger: logs.logger, keys: hosted, endpoint: outside.endpoints.prismcrawl, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
 const wanted = { kind: 'print shop', place: 'Austin, TX', country: 'us', words: ['dtf'] };
 
 async function funded(credits = 1_000) {
@@ -234,23 +236,14 @@ describe('a search of Instagram that breaks off', () => {
 
   it('keeps nothing and takes no credits whichever step of it fails', async () => {
     onGoogle = () => [profile(handle())];
-    // Each step of a run reads the time, so a clock that stops at one breaks the run there.
-    const failingAt = (step: number) => {
-      let reads = 0;
-      const clock = () => {
-        if ((reads += 1) === step) throw new Error('The clock stopped');
-        return NOW;
-      };
-      return { context: contextOf({ clock }), reads: () => reads };
-    };
-    const whole = failingAt(0);
-    await run(await begun(await funded()), whole.context);
+    const whole = stoppingClock(NOW, 0);
+    await run(await begun(await funded()), contextOf({ clock: whole.clock }));
     expect(whole.reads()).toBeGreaterThan(1);
     const counted: number[] = [];
     for (let step = 1; step <= whole.reads(); step += 1) {
       const workspaceId = await funded();
       const own = await begun(workspaceId);
-      await expect(run(own, failingAt(step).context), `step ${step}`).rejects.toThrow('The clock stopped');
+      await expect(run(own, contextOf({ clock: stoppingClock(NOW, step).clock })), `step ${step}`).rejects.toThrow('The clock stopped');
       counted.push((await searchOf(own)).calls);
       await expectNothingKept(own, 'failed', counted.at(-1)!);
     }

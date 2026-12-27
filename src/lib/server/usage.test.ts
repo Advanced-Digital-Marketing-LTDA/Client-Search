@@ -110,7 +110,7 @@ describe('usageOf', () => {
     expect(usage.elsewhere).toEqual({ searches: 4, credits: 5 });
   });
 
-  it('counts what map and Instagram searches and website checks took this month apart from engine searches, and in the credits used', async () => {
+  it('counts what map, Instagram and job searches and website checks took this month apart from engine searches, and in the credits used', async () => {
     const { id } = await newWorkspace(db);
     expect(await read(id)).toMatchObject({ maps: { calls: 0, credits: 0 }, credits: { total: 0 } });
     await use(id, [
@@ -118,11 +118,12 @@ describe('usageOf', () => {
       { day: '2026-05-02', provider: 'googlemaps', calls: 3, postsFetched: 0, credits: 75 },
       { day: '2026-05-03', provider: 'googlemaps', calls: 2, postsFetched: 0, credits: 70 },
       { day: '2026-05-03', provider: 'prismcrawl', calls: 6, postsFetched: 0, credits: 5 },
+      { day: '2026-05-03', provider: 'openings', calls: 4, postsFetched: 0, credits: 2 },
       { day: '2026-05-03', provider: 'websites', calls: 9, postsFetched: 0, credits: 8 },
       { day: '2026-05-03', provider: 'exa', calls: 1, postsFetched: 0, credits: 3 }
     ]);
     const logs = captureLogs();
-    expect(await usageOf(db, logs.logger, id, NOW)).toMatchObject({ maps: { calls: 5, credits: 145 }, instagram: { calls: 6, credits: 5 }, websites: { calls: 9, credits: 8 }, engines: [{ id: 'exa' }], elsewhere: { searches: 1, credits: 3 }, searches: { used: 1 }, credits: { total: 161, used: 3 } });
+    expect(await usageOf(db, logs.logger, id, NOW)).toMatchObject({ maps: { calls: 5, credits: 145 }, instagram: { calls: 6, credits: 5 }, openings: { calls: 4, credits: 2 }, websites: { calls: 9, credits: 8 }, engines: [{ id: 'exa' }], elsewhere: { searches: 1, credits: 3 }, searches: { used: 1 }, credits: { total: 163, used: 3 } });
     expect(logs.lines().filter(({ level }) => Number(level) >= 40)).toEqual([]);
   });
 

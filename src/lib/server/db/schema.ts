@@ -8,7 +8,7 @@ import { CURRENCIES, type Minimum } from '../../search/budgets.js';
 import { DEFAULT_LANGUAGE, LANGUAGES } from '../../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS } from '../../search/offers.js';
 import type { SiteId } from '../../search/sites.js';
-import { BUSINESS_SOURCES, CHECK_OUTCOMES, LEAD_STATUSES, LOOK_OUTCOMES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
+import { BUSINESS_SOURCES, CHECK_OUTCOMES, HIRES, LEAD_STATUSES, LOOK_OUTCOMES, MAP_OUTCOMES, MOST_BUSINESSES, WEBSITE_KINDS, WEBSITE_STATES, type SearchSource } from '../../map.js';
 import { LIFETIME_PLACES } from '../../pricing.js';
 import type { PackId, Purchase } from '../billing/products.js';
 import type { Box } from '../map/boxes.js';
@@ -1156,12 +1156,13 @@ export const streamCursors = pgTable(
 export const businessSource = pgEnum('business_source', BUSINESS_SOURCES);
 export const websiteKind = pgEnum('website_kind', WEBSITE_KINDS);
 export const leadStatus = pgEnum('lead_status', LEAD_STATUSES);
+export const openingHire = pgEnum('opening_hire', HIRES);
 export const mapOutcome = pgEnum('map_outcome', MAP_OUTCOMES);
 export const websiteState = pgEnum('website_state', WEBSITE_STATES);
 export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
 export const lookOutcome = pgEnum('look_outcome', LOOK_OUTCOMES);
 
-/** A workspace's search for businesses of a kind in a place. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
+/** A workspace's search for businesses of a kind in a place, or for job openings for a service there. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
 export const mapSearches = pgTable(
   'map_searches',
   {
@@ -1170,12 +1171,14 @@ export const mapSearches = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     source: businessSource('source').$type<SearchSource>().notNull(),
-    /** The kind of business and the place, in the user's words. */
+    /** The kind of business, or the service, and the place, in the user's words. */
     kind: text('kind').notNull(),
     place: text('place').notNull(),
-    /** For Instagram: the other words to look for, and the two-letter code of the country it is searched from. */
+    /** For Instagram: the other words to look for, and the two-letter code of the country it is searched from. For job openings: the searches of Google Jobs, and the country. */
     words: text('words').array(),
     country: text('country'),
+    /** For job openings: the kinds of business whose openings count, none for any. */
+    businessTypes: text('business_types').array(),
     /** How many businesses one run may get at most. */
     most: integer('most').notNull(),
     createdAt: createdAt(),
@@ -1199,8 +1202,47 @@ export const mapSearches = pgTable(
     check('map_searches_running', sql`(${table.runId} is null) = (${table.progressedAt} is null) and (${table.runId} is not null or ${table.holdId} is null)`),
     check('map_searches_ran', sql`(${table.outcome} is null) = (${table.ranAt} is null)`),
     check('map_searches_most', sql`${table.most} between 1 and ${sql.raw(String(Math.max(...MOST_BUSINESSES)))}`),
-    check('map_searches_instagram', sql`(${table.source} = 'instagram') = (${table.words} is not null) and (${table.source} = 'instagram') = (${table.country} is not null)`),
+    // Named by the sources that were there before job openings, since a migration cannot use a value it has just added.
+    check('map_searches_words', sql`(${table.source} = 'google') = (${table.words} is null) and (${table.source} = 'google') = (${table.country} is null)`),
+    check('map_searches_business_types', sql`(${table.source} in ('google', 'instagram')) = (${table.businessTypes} is null)`),
     check('map_searches_not_negative', sql`${table.calls} >= 0 and ${table.taken} >= 0 and ${table.added} >= 0`)
+  ]
+);
+
+/** A job opening for a freelancer, a contractor or an agency that a workspace's search found on Google Jobs. The ad's own text is never kept. */
+export const openings = pgTable(
+  'openings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** The search that found it first; null once that is deleted. */
+    searchId: uuid('search_id').references(() => mapSearches.id, { onDelete: 'set null' }),
+    /** A hash of its employer, title and location, by which it is known when it is found again. */
+    key: text('key').notNull(),
+    title: text('title').notNull(),
+    company: text('company').notNull(),
+    location: text('location'),
+    /** A page to apply on, and the name of the site it is on. */
+    url: text('url').notNull(),
+    board: text('board'),
+    hires: openingHire('hires').array().notNull(),
+    /** What Claude says of it: the kind of business that hires, the pay as the ad gives it, and what is wanted. */
+    business: text('business'),
+    pay: text('pay'),
+    summary: text('summary').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    status: leadStatus('status').notNull().default('new'),
+    createdAt: createdAt(),
+    /** When a search last found it. */
+    seenAt: timestamp('seen_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    unique('openings_workspace_key_unique').on(table.workspaceId, table.key),
+    index('openings_search_id_idx').on(table.searchId),
+    index('openings_seen_at_idx').on(table.seenAt),
+    check('openings_hires', sql`cardinality(${table.hires}) > 0`)
   ]
 );
 
