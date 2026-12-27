@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { CURRENCIES, isLow, MINIMUM_LIMITS, minimumIn, minimumText, type Currency, type Minimum } from './budgets.js';
+import { CURRENCIES, isGood, isLow, MINIMUM_LIMITS, minimumIn, minimumText, type Currency, type Minimum } from './budgets.js';
 
 const word = fc.stringMatching(/^[a-z]{1,10}$/);
 const currency = fc.constantFrom(...CURRENCIES);
@@ -65,6 +65,24 @@ describe('isLow', () => {
     [null, null, null, false]
   ])('of a budget of %s for each %s in %s says %s', (budgetAmount, budgetUnit, budgetCurrency, low) => {
     expect(isLow(minimums, { budgetAmount, budgetUnit, budgetCurrency })).toBe(low);
+  });
+
+  it.each<[number | null, string | null, Currency | null, boolean]>([
+    [100, 'month', 'BRL', true],
+    [100.01, 'month', 'BRL', true],
+    [99.99, 'month', 'BRL', false],
+    [1_000, 'month', 'USD', false],
+    [1_000, 'hour', 'BRL', false],
+    [null, null, null, false]
+  ])('has a good budget in %s for each %s in %s: %s', (budgetAmount, budgetUnit, budgetCurrency, good) => {
+    expect(isGood(minimums, { budgetAmount, budgetUnit, budgetCurrency })).toBe(good);
+  });
+
+  it('calls every budget in the unit and currency of a minimum either low or good, by which side of it it is on', async () => {
+    await fc.assert(fc.property(minimum, fc.double({ min: 0, max: 20_000_000, noNaN: true }), ({ amount, unit, currency }, budgetAmount) => {
+      const budget = { budgetAmount, budgetUnit: unit, budgetCurrency: currency };
+      expect([isLow([{ amount, unit, currency }], budget), isGood([{ amount, unit, currency }], budget)]).toEqual([budgetAmount < amount, budgetAmount >= amount]);
+    }));
   });
 
   it('never calls a budget low without a minimum', async () => {

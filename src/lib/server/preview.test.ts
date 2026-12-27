@@ -139,7 +139,7 @@ describe('previewSearch', () => {
     claude.respond(MESSAGES_PATH, () => claudeAnswer({ inLanguage: true, ...score }));
     const logs = captureLogs();
     const { finds: shownFinds, workspaceId } = await shown(searchFor({ examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }), {}, logs);
-    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
+    expect(shownFinds).toEqual([{ ...score, budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, good: false, url: `https://www.reddit.com/r/pools/comments/${id}/`, site: 'Reddit', title: `Post ${id}`, publishedAt: new Date('2026-12-21T00:00:00.000Z') }]);
     expect(claudeRequest(claude.received().at(-1)!)).toMatchObject({ context: { offer: 'Custom pools', examples: [{ title: 'Pumps', summary: 'Sells pumps.', relevant: false }] }, input: { title: `Post ${id}`, text: 'Call [name] at [phone]' } });
     expect(claudeRequest(claude.received().at(-1)!).context.business).toBeNull();
     for (const table of [searches, queries, workspaceFinds, findScores, creditEntries, usageDays]) expect(await db.select().from(table).where(eq(table.workspaceId, workspaceId))).toEqual([]);

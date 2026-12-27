@@ -145,6 +145,12 @@ describe('nextSlot', () => {
 });
 
 describe('queryPlan and queryHash', () => {
+  it('looks in a search’s subreddits, in one order, only on a route that searches Reddit', () => {
+    const wanted = { language: 'en' as const, exclusions: [], subreddits: ['seo', 'localseo'] };
+    const on = (site: 'reddit' | 'upwork') => queryPlan(wanted, 'x', { provider: 'perplexity', sites: [site] }, '1h').subreddits;
+    expect([on('reddit'), on('upwork')]).toEqual([['localseo', 'seo'], []]);
+  });
+
   const route = fc.record({ provider: fc.constantFrom(...providers), sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }) });
   const exclusions = fc.array(word, { maxLength: 4 });
 
@@ -171,6 +177,8 @@ describe('queryPlan and queryHash', () => {
       queryHash({ ...plan, text: 'need a pool cleaner' }, null),
       queryHash({ ...plan, exclusions: [] }, null),
       queryHash({ ...plan, sites: ['reddit', 'web'] }, null),
+      queryHash({ ...plan, subreddits: ['localseo'] }, null),
+      queryHash({ ...plan, subreddits: ['seo'] }, null),
       queryHash({ ...plan, language: 'es' }, null),
       queryHash({ ...plan, language: 'pt' }, null),
       queryHash({ ...plan, provider: 'brave' }, null),
@@ -184,7 +192,7 @@ describe('queryPlan and queryHash', () => {
   });
 
   it('keeps the key an English query had before searches had a language, so those saved then go on where they were', () => {
-    const plan = queryPlan({ language: 'en', exclusions: ['for hire'] }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
+    const plan = queryPlan({ language: 'en', exclusions: ['for hire'], subreddits: null }, 'need a pool builder', { provider: 'perplexity', sites: ['reddit'] }, '1h');
     expect(queryHash(plan, null)).toBe(createHash('sha256').update('[null,"perplexity","need a pool builder",["for hire"],["reddit"],"1h"]').digest('hex'));
   });
 });

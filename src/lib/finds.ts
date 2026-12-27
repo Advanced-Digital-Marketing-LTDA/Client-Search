@@ -10,6 +10,9 @@ export const KIND_NAMES: Record<FindType, string> = { request: 'Request', job: '
 /** What stands in the budget's place for a post that gives none. */
 export const NO_BUDGET = 'No budget given';
 
+/** What a budget at or over a smallest one is called. */
+export const GOOD_BUDGET = 'Good budget';
+
 /** What each status is called. */
 export const STATUS_NAMES: Record<FindStatus, string> = { new: 'New', opened: 'Opened', contacted: 'Contacted', won: 'Won', lost: 'Lost', hidden: 'Hidden' };
 

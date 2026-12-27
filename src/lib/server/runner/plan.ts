@@ -22,6 +22,9 @@ export const LOOK_BACK_MS: Record<LookBack, number> = { '1h': HOUR_MS, '6h': 6 *
 /** The longest span one run covers. A query whose runs failed or were skipped for longer picks up only this far back. */
 export const LONGEST_CATCH_UP_MS = LOOK_BACK_MS['30d'];
 
+/** How much further back than where the last one left off each run of a search engine looks, since engines list many posts only hours or days after they are written. */
+export const LATE_MS = 2 * DAY_MS;
+
 /** Where a search looks on one paid provider: the sites it limits that provider to. */
 export interface SearchRoute {
   provider: SearchProviderId;
@@ -38,6 +41,12 @@ export const LIVE_SOURCE = 'bluesky' satisfies FreeSourceId;
 /** What a query asks: a paid provider or a free source. */
 export type QueryProvider = SearchProviderId | FreeSourceId;
 export const isFreeSource = (provider: QueryProvider): provider is FreeSourceId => (FREE_SOURCES as readonly string[]).includes(provider);
+
+/** Whether a provider reads posts from their own site as they are written, rather than from an engine's index. */
+const readsAtOnce = (provider: QueryProvider) => isFreeSource(provider) || provider === 'xai';
+
+/** Where a run that goes on from `leftOffAt` starts, so that posts its engine listed late since are found too. */
+export const withLate = (provider: QueryProvider, leftOffAt: Date): Date => (readsAtOnce(provider) ? leftOffAt : new Date(leftOffAt.getTime() - LATE_MS));
 
 type Credits = Pick<EstimatedProvider, 'perCall' | 'perOpenCall' | 'perPost'>;
 const eachCall = (credits: number): Credits => ({ perCall: credits, perOpenCall: credits, perPost: 0 });
@@ -123,18 +132,22 @@ export interface QueryPlan {
   text: string;
   exclusions: string[];
   sites: SiteId[];
+  /** The subreddits it also looks in on their own. */
+  subreddits: string[];
   frequency: Frequency;
 }
 
-/** What every query of a search shares: the language of the posts it looks for and the phrases to leave out. */
+/** What every query of a search shares: the language of the posts it looks for, the phrases to leave out and the subreddits to look in on their own. */
 export interface Wanted {
   language: Language;
   exclusions: readonly string[];
+  /** Null for a search saved before searches had them. They count only where Reddit is searched. */
+  subreddits?: readonly string[] | null;
 }
 
 /** The query one buyer phrase of a search runs on one route, or on a free source, which has no sites to pick. */
-export function queryPlan({ language, exclusions }: Wanted, phrase: string, route: { provider: QueryProvider; sites: readonly SiteId[] }, frequency: Frequency): QueryPlan {
-  return { provider: route.provider, language, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), frequency };
+export function queryPlan({ language, exclusions, subreddits }: Wanted, phrase: string, route: { provider: QueryProvider; sites: readonly SiteId[] }, frequency: Frequency): QueryPlan {
+  return { provider: route.provider, language, text: normalPhrase(phrase), exclusions: sortedUnique(exclusions.map(normalPhrase)), sites: sortedUnique(route.sites), subreddits: route.sites.includes('reddit') ? sortedUnique(subreddits ?? []) : [], frequency };
 }
 
 /** The query one buyer phrase of a search runs on a free source, every `FREE_FREQUENCY`. */
@@ -143,12 +156,13 @@ export const freeQueryPlan = (wanted: Wanted, phrase: string, source: FreeSource
 /**
  * The key a query is shared by. Searches on the app's keys (`owner` null) share a query when they ask the same thing as
  * often; a workspace on its own keys keeps its own, and so does each search whose phrases rotate (`rotating` its id), since
- * its turns are its own. An English query has the key it had before searches had a language.
+ * its turns are its own. An English query has the key it had before searches had a language, and one with no subreddits of its own the key from before those.
  */
 export function queryHash(plan: QueryPlan, owner: string | null, rotating: string | null = null): string {
   const language = plan.language === DEFAULT_LANGUAGE ? [] : [plan.language];
+  const alone = plan.subreddits.length === 0 ? [] : [{ subreddits: plan.subreddits }];
   const turns = rotating === null ? [] : [{ rotating }];
-  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency, ...language, ...turns])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([owner, plan.provider, plan.text, plan.exclusions, plan.sites, plan.frequency, ...language, ...alone, ...turns])).digest('hex');
 }
 
 /** Query parameters that only say where a click came from, dropped so one post is stored once. */

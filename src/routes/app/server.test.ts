@@ -151,7 +151,7 @@ describe('the list of finds', () => {
     expect(inbox!.finds.map(find => find.id)).toEqual([newest, found, posted]);
     expect(inbox).toMatchObject({ workspace: 'My workspace', more: false, lower: 0, lowBudget: 0 });
     const link = single(await db().select({ url: finds.url }).from(finds).where(eq(finds.id, posted)));
-    expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', status: 'new', done: false, saved: false, search: 'Pools', place: null });
+    expect(inbox?.finds[2]).toEqual({ id: posted, url: link.url, site: 'example.com', title: null, publishedAt: at(3), foundAt: at(20), kind: 'request', score: 90, summary: 'Wants a pool.', location: 'Austin', budget: '$50,000', goodBudget: false, status: 'new', done: false, saved: false, search: 'Pools', place: null });
     expect(inbox!.finds[0]).toMatchObject({ kind: 'job', status: 'won', saved: true, search: null });
     expect((await listOf(other)).inbox!.finds).toEqual([expect.objectContaining({ id: posted, kind: 'gig', score: 99, summary: 'Theirs.', location: 'Denver', budget: '$1' })]);
   });
@@ -183,6 +183,8 @@ describe('the list of finds', () => {
     // It scores too low as well, so showing what pays too little does not bring it.
     await addFind(user, { searchId, pays: [1, 'design'], score: 39 });
     expect(new Set(await idsOf(user))).toEqual(new Set([...enough, ...kept]));
+    const good = (await listOf(user)).inbox!.finds.filter(find => (find as unknown as { goodBudget: boolean }).goodBudget).map(find => find.id);
+    expect(new Set(good)).toEqual(new Set(enough.slice(0, 2)));
     expect((await listOf(user)).inbox).toMatchObject({ lower: 0, lowBudget: 2 });
     expect((await listOf(user, 'kind=gig')).inbox).toMatchObject({ finds: [], lower: 0, lowBudget: 1 });
     expect((await listOf(user, 'score=0')).inbox).toMatchObject({ lowBudget: 3 });

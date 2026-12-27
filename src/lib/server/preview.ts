@@ -1,7 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { normalPhrase } from '../search/phrases.js';
-import { isLow } from '../search/budgets.js';
+import { isGood, isLow } from '../search/budgets.js';
 import type { GroupFound } from '../search/estimate.js';
 import { SITE_IDS, SITES } from '../search/sites.js';
 import type { Outside } from './app.js';
@@ -46,6 +46,8 @@ export interface PreviewFind extends Score {
   publishedAt: Date | null;
   /** Whether it pays under the search's smallest budget, so a saved search would leave it out. */
   low: boolean;
+  /** Whether it pays the search's smallest budget or more. */
+  good: boolean;
 }
 
 export interface Preview {
@@ -82,7 +84,7 @@ async function searchAll(context: PreviewContext, signal: AbortSignal, workspace
   const asks = search.phrases.flatMap(phrase => search.routes.map(route => ({ ...route, text: normalPhrase(phrase) })));
   const found: Find[] = [];
   await eachAtOnce(asks, SEARCHES_AT_ONCE, signal, async ({ provider, text, sites }, stopping) => {
-    const { finds } = await searchProvider({ db, logger, keys, endpoints: context.search, signal: stopping, timeoutMs: CALL_TIMEOUT_MS, now }, workspaceId, provider, { text, language: search.language, sites, exclusions: search.exclusions, since, until: null });
+    const { finds } = await searchProvider({ db, logger, keys, endpoints: context.search, signal: stopping, timeoutMs: CALL_TIMEOUT_MS, now }, workspaceId, provider, { text, language: search.language, sites, subreddits: search.subreddits, exclusions: search.exclusions, since, until: null });
     found.push(...finds);
   });
   return found;
@@ -158,7 +160,7 @@ async function scoreEach(context: PreviewContext, signal: AbortSignal, workspace
     const postLogger = logger.child({ workspaceId, site, urlHash: findLink(url).urlHash });
     try {
       const { score } = await scorePost(claude.reading, postLogger, stopping, brief, { title, snippet });
-      scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null, low: isLow(search.minBudgets, score) });
+      scored.set(post, { ...score, url, site: SITES[site].name, title, publishedAt: published?.at ?? null, low: isLow(search.minBudgets, score), good: isGood(search.minBudgets, score) });
     } catch (err) {
       if (!(err instanceof ClaudeDeclined)) throw err;
       postLogger.warn({ err }, 'Find left out of the preview: Claude could not score it');

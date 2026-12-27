@@ -1,6 +1,6 @@
 <script lang="ts">
   import RelevantChoice from '#lib/components/RelevantChoice.svelte';
-  import { NO_BUDGET } from '#lib/finds.js';
+  import { GOOD_BUDGET, NO_BUDGET } from '#lib/finds.js';
   import { hasUnscored } from '#lib/search/estimate.js';
   import { markOf, withMark } from '#lib/search/marks.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
@@ -9,7 +9,7 @@
   let { preview, marks = $bindable(), mostMarks }: { preview: Preview; marks: RatedExample[]; mostMarks: number } = $props();
 
   const day = (time: Date) => time.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' });
-  const facts = (find: PreviewFind) => [find.site, find.publishedAt && day(find.publishedAt), find.location, find.budget ?? NO_BUDGET, find.low && 'Under your smallest budget'].filter(Boolean).join(' · ');
+  const facts = (find: PreviewFind) => [find.site, find.publishedAt && day(find.publishedAt), find.location, find.budget ?? NO_BUDGET, find.low && 'Under your smallest budget', find.good && GOOD_BUDGET].filter(Boolean).join(' · ');
 </script>
 
 {#if preview.finds.length === 0}

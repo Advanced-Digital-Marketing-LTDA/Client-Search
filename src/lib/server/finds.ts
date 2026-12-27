@@ -46,8 +46,14 @@ const kept = sql`(${workspaceFinds.savedAt} is not null or ${workspaceFinds.stat
 /** Whether a find scores high enough for the search that brought it. One whose search was deleted needs the score a new search starts with. */
 const scoredEnough = sql`(${kept} or ${findScores.intent} >= coalesce(${searches.minScore}, ${DEFAULT_MIN_SCORE}))`;
 
+/** Whether a find's search has a smallest budget in the same unit and currency as the find's that compares so with it. */
+const comparesWithMinimum = (operator: '<' | '>=') => sql<boolean>`exists (select 1 from jsonb_array_elements(${searches.minBudgets}) minimum where minimum->>'unit' = ${findScores.budgetUnit} and minimum->>'currency' = ${findScores.budgetCurrency}::text and ${findScores.budgetAmount} ${sql.raw(operator)} (minimum->>'amount')::double precision)`;
+
+/** Whether a find pays the smallest budget of its search in the same unit and currency, or more. */
+const goodBudget = comparesWithMinimum('>=');
+
 /** Whether a find does not pay under the smallest budget of its search in the same unit and currency. A budget in none of its units, or none at all, is never too small. */
-const paysEnough = sql`(${kept} or not exists (select 1 from jsonb_array_elements(${searches.minBudgets}) minimum where minimum->>'unit' = ${findScores.budgetUnit} and minimum->>'currency' = ${findScores.budgetCurrency}::text and ${findScores.budgetAmount} < (minimum->>'amount')::double precision))`;
+const paysEnough = sql`(${kept} or not ${comparesWithMinimum('<')})`;
 
 /** Whether a find is worth showing or telling of: it scores and pays enough for its search. */
 export const goodEnough = sql`(${scoredEnough} and ${paysEnough})`;
@@ -72,6 +78,7 @@ export const shown = {
   summary: findScores.summary,
   location: findScores.location,
   budget: findScores.budget,
+  goodBudget,
   status: workspaceFinds.status,
   saved: sql<boolean>`${workspaceFinds.savedAt} is not null`,
   done,

@@ -1,17 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUser, type User } from '#lib/server/auth/users.js';
 import { saveBusiness } from '#lib/server/business.js';
 import { single } from '#lib/server/db/rows.js';
-import { clients, creditEntries, memberships, notifications, queries, searchQueries, searches, workspaces } from '#lib/server/db/schema.js';
+import { clients, creditEntries, memberships, notifications, queries, searchQueries, searches, workspaceFinds, workspaces } from '#lib/server/db/schema.js';
 import { saveProviderKey } from '#lib/server/providers/keys.js';
 import type { ProviderId } from '#lib/server/providers/registry.js';
 import { SITE_IDS } from '#lib/search/sites.js';
 import type { Builder, SearchValues } from '#lib/server/search-builder.js';
 import { uniqueEmail } from '#lib/server/testing/auth.js';
 import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE } from '#lib/server/testing/claude-stand-in.js';
-import { givePlan, randomWord } from '#lib/server/testing/finds.js';
+import { joinAt } from '#lib/server/testing/communities.js';
+import { givePlan, newWorkspaceFind, randomWord } from '#lib/server/testing/finds.js';
 import { captureLogs } from '#lib/server/testing/log-capture.js';
 import { startSearchStandIn, type SearchStandIn } from '#lib/server/testing/search-stand-in.js';
 import { outcomeOf, startWebApp, TEST_PROVIDER_KEY_ENCRYPTION_KEY, tokenFor, webEvent, type Outcome, type WebApp } from '#lib/server/testing/web.js';
@@ -59,7 +60,7 @@ const memberOf = async (owner: User) => {
   return member;
 };
 
-const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', language: 'en', sells: 'service', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: 'no builder calls back', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, rotates: false, exclusions: 'for hire', sites: ['reddit', 'forums'], providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
+const fields = (overrides: Partial<SearchValues> = {}): SearchValues => ({ name: 'Pools', language: 'en', sells: 'service', offer: 'Custom pools in Austin', audience: 'Homeowners', painPoints: 'no builder calls back', charges: 'job', minBudgets: '', phrases: `need a pool ${randomWord()}\npool builder ${randomWord()}`, rotates: false, exclusions: 'for hire', sites: ['reddit', 'forums'], subreddits: '', providers: ['perplexity'], lookBack: '3d', frequency: '1h', minScore: '80', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: false, client: '', examples: '[]', ...overrides });
 /** The fields as a browser sends them: a checkbox only when it is ticked. */
 const pairs = (values: SearchValues): [string, string][] => Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each): [string, string] => [name, each]) : typeof value === 'boolean' ? (value ? [[name, 'on'] as [string, string]] : []) : [[name, value] as [string, string]]));
 const storedSearches = async (user: User) => db().select().from(searches).where(eq(searches.workspaceId, await workspaceIdOf(user))).orderBy(asc(searches.createdAt));
@@ -124,7 +125,7 @@ describe('building a new search', () => {
     const paused = await saved(user);
     await ask(listActions.pause, user, { form: { search: paused.id } });
     const builder = builderIn(await ask(loadNew, user));
-    expect(builder.values).toEqual({ name: '', language: 'en', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: SITE_IDS.filter(id => id !== 'web'), providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '30', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
+    expect(builder.values).toEqual({ name: '', language: 'en', sells: 'service', offer: '', audience: '', painPoints: '', charges: 'job', minBudgets: '', phrases: '', rotates: false, exclusions: '', sites: SITE_IDS.filter(id => id !== 'web'), subreddits: '', providers: ['perplexity'], lookBack: '7d', frequency: '1d', minScore: '30', emailFrequency: '', emailHour: '9', emailWeekday: '1', emailTimeZone: '', notify: true, client: '', examples: '[]' });
     expect(builder.providers.filter(provider => provider.on).map(provider => provider.id).sort()).toEqual(['brave', 'perplexity', 'xai']);
     expect(builder.providers.find(provider => provider.id === 'brave')).toMatchObject({ name: 'Brave', perCall: 5, perOpenCall: 5, perPost: 0, sitesPerCall: 1 });
     // Two phrases in two calls each, for Reddit and the forums, once an hour, for the one search that is not paused.
@@ -199,6 +200,20 @@ describe('building a new search', () => {
     // A search saved before there were smallest budgets.
     await db().update(searches).set({ minBudgets: null }).where(eq(searches.id, row.id));
     expect(builderIn(await ask(loadEdit, user, { id: row.id })).values).toMatchObject({ charges: 'free_build', minBudgets: '' });
+  });
+
+  it('saves its subreddits, shows them again, and counts a search more for each, and an edit that clears Reddit drops them', async () => {
+    const user = await newUser();
+    const phrases = `need a pool ${randomWord()}`;
+    const row = await saved(user, fields({ phrases, subreddits: 'r/LocalSEO\nsmallbusiness' }));
+    expect(row.subreddits).toEqual(['localseo', 'smallbusiness']);
+    expect(builderIn(await ask(loadEdit, user, { id: row.id })).values.subreddits).toBe('r/localseo\nr/smallbusiness');
+    const listed = async () => single((await listOf(user)) as unknown as { estimate: { credits: number } }[]).estimate.credits;
+    // An hourly phrase: a call for Reddit, one for the forums and one for each subreddit.
+    expect(await listed()).toBe(720 * 4);
+    expect(await ask(editActions.save, user, { id: row.id, form: pairs(fields({ phrases, sites: ['forums'], subreddits: '' })) })).toEqual(TO_LIST);
+    expect(single(await storedSearches(user)).subreddits).toEqual([]);
+    expect(await listed()).toBe(720);
   });
 
   it('saves whether its phrases rotate, shows it again, and tells of it in the list with what one phrase a run takes', async () => {
@@ -394,7 +409,7 @@ describe('previewing a search', () => {
     await saveBusiness(app.connection.db, captureLogs().logger, await workspaceIdOf(user), { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin', portfolio: [] }, new Date());
     const { type, intent, summary, location, budget } = PLAIN_SCORE;
     expect(await preview(user, values)).toEqual({
-      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z'), budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false }], found: 1, days: 3, groups: [{ found: 1, scored: 1, scores: [intent] }] }, values }
+      data: { preview: { finds: [{ type, intent, summary, location, budget, url: 'https://www.reddit.com/r/pools/comments/0/', site: 'Reddit', title: 'Pool wanted 0', publishedAt: new Date('2449-12-31T00:00:00.000Z'), budgetAmount: null, budgetUnit: null, budgetCurrency: null, low: false, good: false }], found: 1, days: 3, groups: [{ found: 1, scored: 1, scores: [intent] }] }, values }
     });
     expect(claudeRequest(single(claude.received().slice(-1))).context).toEqual({ offer: values.offer, audience: 'Homeowners', painPoints: ['no builder calls back'], business: { industry: 'Pools', services: 'Gunite pools', rates: null, area: 'Austin' }, phrases: [values.phrases], examples: JSON.parse(values.examples) });
     expect(await storedSearches(user)).toEqual([]);
@@ -562,8 +577,8 @@ describe('the list of searches', () => {
     await ask(listActions.pause, user, { form: { search: second.id } });
     const noEmails = { slowed: null, client: null, notifies: false, emails: null, emailsPaused: false, emailFailedAt: null };
     expect(await listOf(user)).toEqual([
-      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, freeOnly: false, frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
-      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, freeOnly: false, frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
+      { id: first.id, name: 'Pools', offer: 'Custom pools in Austin', phrases: 2, rotates: false, freeOnly: false, subreddits: [], frequency: 'Every hour', paused: false, keyless: [], estimate: { credits: 2_880, perPost: 0 }, ...noEmails },
+      { id: second.id, name: 'Spas', offer: 'Custom pools in Austin', phrases: 1, rotates: false, freeOnly: false, subreddits: [], frequency: 'Every day', paused: true, keyless: [], estimate: { credits: 60, perPost: 0 }, ...noEmails }
     ]);
     const free = await newUser();
     await saved(free, fields({ sites: [], providers: [] }));
@@ -571,6 +586,23 @@ describe('the list of searches', () => {
     const own = await lifetimeUser('perplexity', 'anthropic');
     await saved(own);
     expect(await listOf(own)).toMatchObject([{ estimate: null }]);
+  });
+
+  it('names the subreddits where a search found good posts, on its page too, but not one it looks in already', async () => {
+    const user = await newUser();
+    const workspaceId = await workspaceIdOf(user);
+    const [row, quiet] = [await saved(user), await saved(user)];
+    for (const [name, count] of [['localseo', 2], ['pools', 1]] as const)
+      for (let n = 0; n < count; n += 1) {
+        const { id: findId } = await newWorkspaceFind(db(), workspaceId);
+        await db().update(workspaceFinds).set({ searchId: row.id, communityId: await joinAt(db(), workspaceId, `https://www.reddit.com/r/${name}/comments/0`, 'reddit') }).where(and(eq(workspaceFinds.workspaceId, workspaceId), eq(workspaceFinds.findId, findId)));
+      }
+    const suggestions = async () => [(await listOf(user) as unknown as { subreddits: unknown }[]).map(search => search.subreddits), builderIn(await ask(loadEdit, user, { id: row.id })).suggestedSubreddits, builderIn(await ask(loadEdit, user, { id: quiet.id })).suggestedSubreddits];
+    const [localseo, pools] = [{ name: 'localseo', finds: 2 }, { name: 'pools', finds: 1 }];
+    expect(await suggestions()).toEqual([[[localseo, pools], []], [localseo, pools], []]);
+    await db().update(searches).set({ subreddits: ['localseo'] }).where(eq(searches.id, row.id));
+    expect(await suggestions()).toEqual([[[pools], []], [pools], []]);
+    expect(builderIn(await ask(loadNew, user)).suggestedSubreddits).toEqual([]);
   });
 
   it('says how long a search that found nothing waits between runs, until it is resumed', async () => {

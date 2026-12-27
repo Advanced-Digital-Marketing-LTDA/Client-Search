@@ -756,6 +756,8 @@ export const searches = pgTable(
     rotates: boolean('rotates'),
     exclusions: text('exclusions').array().notNull(),
     routes: jsonb('routes').$type<SearchRoute[]>().notNull(),
+    /** The subreddits its engines that search Reddit also look in on their own. Null on a search saved before searches could. */
+    subreddits: text('subreddits').array(),
     lookBack: lookBack('look_back').notNull(),
     frequency: searchFrequency('frequency').notNull(),
     /** The lowest score, from 0 to 100, of a find this search shows and alerts about. */
@@ -875,6 +877,8 @@ export const queries = pgTable(
     language: searchLanguage('language').notNull().default(DEFAULT_LANGUAGE),
     exclusions: text('exclusions').array().notNull(),
     sites: text('sites').array().$type<SiteId[]>().notNull(),
+    /** The subreddits it also looks in on their own. Null on a query from before queries could. */
+    subreddits: text('subreddits').array(),
     frequency: searchFrequency('frequency').notNull(),
     createdAt: createdAt(),
     coveredUntil: timestamp('covered_until', { withTimezone: true }).notNull(),

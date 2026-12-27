@@ -155,11 +155,16 @@ describe('hasUnscored', () => {
 });
 
 describe('asksTheSame', () => {
-  const search = { language: 'en', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: 'no one calls back\nprices keep changing', charges: 'job', minBudgets: '$50 per design\n$100 per month', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], providers: ['brave', 'xai'] };
+  const search = { language: 'en', sells: 'service', offer: 'Custom pools', audience: 'Homeowners', painPoints: 'no one calls back\nprices keep changing', charges: 'job', minBudgets: '$50 per design\n$100 per month', phrases: 'need a pool\npool builder', exclusions: 'for hire', sites: ['reddit', 'x'], subreddits: 'r/localseo\nr/seo', providers: ['brave', 'xai'] };
 
   it('is so however the lists are ordered, spaced or repeated, and not once the offer or anything asked for changes', () => {
-    expect(asksTheSame(search, { language: 'en', sells: 'service', offer: ' Custom pools\n', audience: 'Homeowners ', painPoints: 'Prices keep  changing\nno one calls back', charges: 'job', minBudgets: '$100 per  month\n$50 PER design', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], providers: ['xai', 'brave'] })).toBe(true);
-    for (const change of [{ language: 'pt' }, { sells: 'product' }, { charges: 'monthly' }, { minBudgets: '$51 per design\n$100 per month' }, { minBudgets: '' }, { offer: 'Pool repairs' }, { audience: 'Hotels' }, { painPoints: 'no one calls back' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+    expect(asksTheSame(search, { language: 'en', sells: 'service', offer: ' Custom pools\n', audience: 'Homeowners ', painPoints: 'Prices keep  changing\nno one calls back', charges: 'job', minBudgets: '$100 per  month\n$50 PER design', phrases: 'Pool  Builder\n\nneed a pool\npool builder', exclusions: ' FOR HIRE ', sites: ['x', 'reddit'], subreddits: 'R/seo\n r/localseo', providers: ['xai', 'brave'] })).toBe(true);
+    for (const change of [{ language: 'pt' }, { sells: 'product' }, { charges: 'monthly' }, { minBudgets: '$51 per design\n$100 per month' }, { minBudgets: '' }, { offer: 'Pool repairs' }, { audience: 'Hotels' }, { painPoints: 'no one calls back' }, { phrases: 'need a pool' }, { phrases: 'need a pool\npool builders' }, { exclusions: '' }, { sites: ['reddit'] }, { sites: ['reddit', 'web'] }, { subreddits: 'r/seo' }, { providers: ['brave'] }]) expect(asksTheSame(search, { ...search, ...change })).toBe(false);
+  });
+
+  it('minds subreddits only while Reddit is picked', () => {
+    const elsewhere = { ...search, sites: ['x'] };
+    expect(asksTheSame(elsewhere, { ...elsewhere, subreddits: '' })).toBe(true);
   });
 
   it('takes any order, case, spacing or repeat of a list’s lines for the same, and any line more for another', async () => {
@@ -195,6 +200,16 @@ describe('queryCredits', () => {
       const second = queryCredits({ ...base, ...other });
       expect(creditsTogether(queryCredits(base), second)).toBe(60 + creditsTogether(second));
     }
+  });
+
+  it('takes a call more for each subreddit, and shares nothing with a search that looks in others, but for engines without Reddit', () => {
+    const alone = { ...daily, phrases: ['need a pool'], providers: [wide], subreddits: ['localseo', 'seo'] };
+    expect(creditsTogether(queryCredits(alone))).toBe(30 * 4);
+    expect(creditsTogether(queryCredits(alone), queryCredits({ ...alone, subreddits: ['seo', 'localseo'] }))).toBe(30 * 4);
+    expect(creditsTogether(queryCredits(alone), queryCredits({ ...alone, subreddits: [] }))).toBe(30 * (4 + 2));
+    const jobs = { ...alone, sites: ['upwork'] as SiteId[] };
+    expect(creditsTogether(queryCredits(jobs), queryCredits({ ...jobs, subreddits: [] }))).toBe(30);
+    expect(monthlyEstimate({ phrases: 1, everyMs: daily.everyMs, providers: [wide], sites: daily.sites, subreddits: ['localseo', 'seo'] })).toMatchObject({ creditsPerRun: 4, credits: 120 });
   });
 
   it('takes one phrase a run for a search whose phrases rotate, and shares none of it with another', () => {

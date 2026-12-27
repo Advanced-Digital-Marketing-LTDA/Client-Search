@@ -6,6 +6,7 @@ import { MINIMUM_LIMITS, minimumIn, minimumText, type Minimum } from '../search/
 import { LANGUAGE_OPTIONS, type Language } from '../search/languages.js';
 import { CHARGE_KINDS, DEFAULT_CHARGE_KIND, DEFAULT_OFFER_KIND, OFFER_KINDS, type ChargeKind, type OfferKind } from '../search/offers.js';
 import { phrasesIn } from '../search/phrases.js';
+import { MOST_SUBREDDITS, subredditIn } from '../search/subreddits.js';
 import { platformName, SITE_GROUP_IDS, SITE_GROUPS, SITE_IDS, SITES, sitesIn, type SiteId } from '../search/sites.js';
 import { EMAIL_FREQUENCIES, emailSchedule, HOURS, hourText, TIME_ZONES, WEEKDAYS, type EmailFrequency, type EmailSchedule } from './alerts/schedule.js';
 import { emailScheduleOf } from './alerts/settings.js';
@@ -22,6 +23,7 @@ import { DAY_MS, HOUR_MS } from './search/window.js';
 import { AUDIENCE_LIMIT, buyerPhrase, keylessOf, MOST_PHRASES, OFFER_LIMIT, PAIN_POINT_LIMITS, painPoint, searchesOf, type SavedSearch, type ValidSearch } from './runner/searches.js';
 import type { SearchProviderId } from './search/adapter.js';
 import { ADAPTERS } from './search/run.js';
+import { suggestedSubreddits } from './subreddits.js';
 import { whyUnread } from './unread.js';
 import { languageField, type OwnedWorkspace } from './workspaces.js';
 
@@ -75,6 +77,8 @@ export interface SearchValues {
   rotates: boolean;
   exclusions: string;
   sites: string[];
+  /** One on each line, such as r/localseo. */
+  subreddits: string;
   providers: string[];
   lookBack: string;
   frequency: string;
@@ -112,6 +116,7 @@ const blankSearch = (language: Language, providers: readonly { id: string; on: b
     rotates: false,
     exclusions: '',
     sites: first ? [...(first.sites ?? SITE_IDS.filter(id => id !== 'web'))] : [],
+    subreddits: '',
     providers: first ? [first.id] : [],
     lookBack: '7d',
     frequency: '1d',
@@ -137,6 +142,7 @@ const savedValues = (search: SavedSearch): SearchValues => ({
   rotates: search.rotates === true,
   exclusions: lines(search.exclusions),
   sites: [...new Set(search.routes.flatMap(route => route.sites))],
+  subreddits: lines((search.subreddits ?? []).map(name => `r/${name}`)),
   providers: search.routes.map(route => route.provider),
   lookBack: search.lookBack,
   frequency: search.frequency,
@@ -155,15 +161,15 @@ const estimated = (id: SearchProviderId): EstimatedProvider & { id: SearchProvid
 export const ENGINES = PROVIDER_IDS.map(id => ({ ...estimated(id), name: PROVIDERS[id].name, unlocks: PROVIDERS[id].unlocks }));
 
 /** What of a saved search its paid searches are counted from. */
-type Counted = Pick<SavedSearch, 'id' | 'language' | 'phrases' | 'rotates' | 'exclusions' | 'routes' | 'frequency'>;
+type Counted = Pick<SavedSearch, 'id' | 'language' | 'phrases' | 'rotates' | 'exclusions' | 'routes' | 'subreddits' | 'frequency'>;
 const rotatingId = ({ id, rotates }: Pick<Counted, 'id' | 'rotates'>) => (rotates ? id : null);
 
 /** The credits saved searches are estimated to take in a month together, those of each query they ask, and the most any of them takes for each X post it reads, which are not in `credits`. */
 export function creditsOf(saved: readonly Counted[]): { credits: number; perPost: number; queries: QueryCredits } {
   // Each engine on its own, since a search may look on other platforms with each.
-  const estimates = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, frequency }) =>
+  const estimates = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, subreddits, frequency }) =>
     routes.map(({ provider, sites }) => {
-      const search = { everyMs: FREQUENCY_MS[frequency], providers: [estimated(provider)], sites };
+      const search = { everyMs: FREQUENCY_MS[frequency], providers: [estimated(provider)], sites, subreddits: subreddits ?? [] };
       return { queries: queryCredits({ ...search, language, phrases, exclusions, rotating: rotatingId({ id, rotates }) }), perPost: monthlyEstimate({ ...search, phrases: phrasesEachRun(phrases.length, rotates === true) }).perPost };
     })
   );
@@ -173,8 +179,8 @@ export function creditsOf(saved: readonly Counted[]): { credits: number; perPost
 
 /** The searches saved ones are estimated to send each engine in a month together, with a query they share counted once. */
 export function searchesOn(saved: readonly Counted[], engine: SearchProviderId): number {
-  const queries = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, frequency }) =>
-    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ language, phrases, exclusions, rotating: rotatingId({ id, rotates }), sites, everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
+  const queries = saved.flatMap(({ id, rotates, language, phrases, exclusions, routes, subreddits, frequency }) =>
+    routes.filter(({ provider }) => provider === engine).map(({ sites }) => queryCredits({ language, phrases, exclusions, rotating: rotatingId({ id, rotates }), sites, subreddits: subreddits ?? [], everyMs: FREQUENCY_MS[frequency], providers: [{ ...estimated(engine), perCall: 1, perOpenCall: 1 }] }))
   );
   return creditsTogether(...queries);
 }
@@ -217,6 +223,8 @@ export async function builderFor(db: Queryable, logger: Logger, keys: KeySetting
     /** The platforms every search reads, on every plan and with no key. */
     freePlatforms: FREE_SOURCES.map(platformName),
     siteGroups: SITE_GROUP_IDS.map(group => ({ name: SITE_GROUPS[group], sites: sitesIn(group).map(id => ({ id, name: SITES[id].name })) })),
+    /** The subreddits its finds suggest it look in on their own. */
+    suggestedSubreddits: search ? ((await suggestedSubreddits(db, logger, workspace.id)).get(search.id) ?? []) : [],
     lookBacks: LOOK_BACKS.map(id => ({ id, label: LOOK_BACK_LABELS[id] })),
     frequencies: SCHEDULES,
     emailFrequencies: EMAIL_FREQUENCIES.map(id => ({ id, label: EMAIL_LABELS[id] })),
@@ -262,6 +270,16 @@ const smallestBudgets = z
 
 /** The smallest budgets of fields whose budgets are right. */
 export const minimumsIn = ({ minBudgets }: Pick<SearchValues, 'minBudgets'>) => smallestBudgets.parse(phrasesIn(minBudgets));
+
+/** The subreddits as they are typed, one on each line, adding an issue for the first line that names none. */
+const subredditList = z.array(z.string()).transform((list, context): string[] => {
+  const names = list.map(subredditIn);
+  const bad = names.indexOf(null);
+  if (bad >= 0) context.addIssue({ code: 'custom', message: `“${list[bad]}” is not a subreddit. Write its name, such as r/localseo.` });
+  const read = [...new Set(names.filter(name => name !== null))];
+  if (read.length > MOST_SUBREDDITS) context.addIssue({ code: 'custom', message: atMost(MOST_SUBREDDITS, 'subreddits, one on each line').error });
+  return read;
+});
 
 /** Marked finds as the page sends them. No one types them, so what does not fit is not theirs to put right. */
 const markedFinds = z.string().transform((text, context) => {
@@ -342,6 +360,7 @@ const searchForm = z
       .max(20, atMost(20, 'phrases to leave out, one on each line'))
       .refine(list => list.every(phrase => phrase.length <= 100), 'Keep each phrase to leave out to at most 100 characters.'),
     sites: picked(SITE_IDS as [SiteId, ...SiteId[]]),
+    subreddits: subredditList,
     providers: picked(PROVIDER_IDS),
     lookBack: z.enum(LOOK_BACKS, 'Pick how far back to look.'),
     frequency: z.enum(FREQUENCIES, 'Pick how often to search.'),
@@ -361,6 +380,7 @@ const searchForm = z
     const { frequency, phrases, rotates } = rest;
     // The free platforms are asked for every phrase, so without an engine none has to wait for its turn.
     if (rotates && routes.length > 0 && !canRotate(frequency, phrases.length)) context.addIssue({ code: 'custom', path: ['rotates'], message: `Searching ${FREQUENCY_LABELS[frequency].toLowerCase()}, at most ${mostRotating(frequency)} phrases can rotate, so each is searched within 30 days. Use fewer phrases or search more often.` });
+    if (rest.subreddits.length > 0 && !sites.includes('reddit')) context.addIssue({ code: 'custom', path: ['subreddits'], message: 'Pick Reddit to look in subreddits, or clear them.' });
     checkRoutes(sites, routes, context);
     return { ...rest, routes, minScore: Number(minScore), email, notify: notify && clientId === null, clientId };
   });
@@ -372,7 +392,7 @@ export function valuesIn(form: FormData): SearchValues {
     return typeof value === 'string' ? value : '';
   };
   const all = (name: string) => form.getAll(name).filter(value => typeof value === 'string');
-  return { name: text('name'), language: text('language'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), rotates: form.has('rotates'), exclusions: text('exclusions'), sites: all('sites'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
+  return { name: text('name'), language: text('language'), sells: text('sells'), offer: text('offer'), audience: text('audience'), painPoints: text('painPoints'), charges: text('charges'), minBudgets: text('minBudgets'), phrases: text('phrases'), rotates: form.has('rotates'), exclusions: text('exclusions'), sites: all('sites'), subreddits: text('subreddits'), providers: all('providers'), lookBack: text('lookBack'), frequency: text('frequency'), minScore: text('minScore'), emailFrequency: text('emailFrequency'), emailHour: text('emailHour'), emailWeekday: text('emailWeekday'), emailTimeZone: text('emailTimeZone'), notify: form.has('notify'), client: text('client'), examples: form.has('examples') ? text('examples') : '[]' };
 }
 
 export type BuilderFailure = ActionFailure<{ errors: FieldErrors; values: SearchValues }>;
@@ -382,7 +402,7 @@ export const builderError = (status: number, field: string, message: string, val
 
 /** The search the fields describe, or a 400 failure that names each bad field and keeps what was typed. Marks that cannot be read are logged with why. */
 export function searchIn(values: SearchValues, log: Logger): { ok: true; search: ValidSearch } | { ok: false; failure: BuilderFailure } {
-  const parsed = searchForm.safeParse({ ...values, painPoints: phrasesIn(values.painPoints), minBudgets: phrasesIn(values.minBudgets), phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
+  const parsed = searchForm.safeParse({ ...values, painPoints: phrasesIn(values.painPoints), minBudgets: phrasesIn(values.minBudgets), phrases: phrasesIn(values.phrases), exclusions: phrasesIn(values.exclusions), subreddits: phrasesIn(values.subreddits), sites: [...new Set(values.sites)], providers: [...new Set(values.providers)] });
   if (parsed.success) return { ok: true, search: parsed.data };
   const errors: FieldErrors = {};
   for (const issue of parsed.error.issues) {

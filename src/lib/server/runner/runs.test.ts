@@ -22,6 +22,7 @@ import { answerScores, claudeAnswer, claudeRequest, MESSAGES_PATH, PLAIN_SCORE }
 import { startSearchStandIn, type SearchStandIn } from '../testing/search-stand-in.js';
 import { SITE_IDS } from '../../search/sites.js';
 import { creditsOf } from '../search-builder.js';
+import { suggestedSubreddits } from '../subreddits.js';
 import { findLink, FREE_SOURCES, nextSlot } from './plan.js';
 import { dispatchRuns, recipientsOf, RUN_ATTEMPTS, RUN_JOB, runQuery, type RunnerSettings } from './runs.js';
 import { SCORES_AT_A_TIME } from './scoring.js';
@@ -185,6 +186,10 @@ describe('saveSearch', () => {
       [search({ routes: [{ provider: 'xai', sites: ['reddit'] }] }), /xAI does not search Reddit/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit', 'reddit'] }] }), /names a site twice/],
       [search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'perplexity', sites: ['web'] }] }), /names a provider twice/],
+      [search({ subreddits: ['localseo', 'localseo'] }), /names a subreddit twice/],
+      [search({ subreddits: ['r/localseo'] }), /is not a subreddit/],
+      [search({ subreddits: Array.from({ length: 11 }, (_, n) => `pools${n}`) }), /subreddits/],
+      [search({ subreddits: ['localseo'], routes: [{ provider: 'perplexity', sites: ['upwork'] }] }), /looks in subreddits but not on Reddit/],
       [search({ frequency: '2h' as never }), /frequency/],
       [search({ lookBack: '90d' as never }), /lookBack/],
       [search({ name: ' ' }), /name/],
@@ -258,14 +263,14 @@ describe('updateSearch', () => {
     expect((await queriesOf(theirs)).map(query => [query.workspaceId, query.frequency])).toEqual([[selfHosted, '1d']]);
   });
 
-  it('starts a changed query from where the one it replaces left off when that is before the look-back, at most 30 days back', async () => {
+  it('starts a changed query from two days before where the one it replaces left off when that is before the look-back, at most 30 days back', async () => {
     const now = nextNow();
     const daysBefore = (days: number) => new Date(now.getTime() - days * DAY_MS);
     const workspaceId = await newWorkspace();
     await grant(workspaceId, 100);
     const changes: [savedDaysAgo: number, change: Partial<NewSearch>, since: Date][] = [
-      [6, { frequency: '1d', lookBack: '24h' }, daysBefore(6)],
-      [6, { exclusions: [], lookBack: '7d' }, daysBefore(7)],
+      [6, { frequency: '1d', lookBack: '24h' }, daysBefore(8)],
+      [4, { exclusions: [], lookBack: '7d' }, daysBefore(7)],
       [45, { routes: [{ provider: 'perplexity', sites: ['x'] }], lookBack: '24h' }, daysBefore(30)]
     ];
     for (const [savedDaysAgo, change, since] of changes) {
@@ -281,7 +286,7 @@ describe('updateSearch', () => {
     }
   });
 
-  it('starts a query changed twice before its first run from where the first one left off', async () => {
+  it('starts a query changed twice before its first run from two days before where the first one left off', async () => {
     const now = nextNow();
     const daysBefore = (days: number) => new Date(now.getTime() - days * DAY_MS);
     const workspaceId = await newWorkspace();
@@ -292,7 +297,7 @@ describe('updateSearch', () => {
     await update(workspaceId, searchId, { ...weekly, frequency: '1d' }, daysBefore(1));
     await update(workspaceId, searchId, { ...weekly, frequency: '1h' }, now);
     await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
-    expect(await runsOf((await queriesOf(searchId))[0]!.id)).toMatchObject([{ searchId, since: daysBefore(6), until: now }]);
+    expect(await runsOf((await queriesOf(searchId))[0]!.id)).toMatchObject([{ searchId, since: daysBefore(8), until: now }]);
   });
 
   it('leaves another search’s links to a query they shared', async () => {
@@ -345,13 +350,13 @@ describe('moveSearches', () => {
     return runsOf((await queriesOf(searchId))[0]!.id);
   };
 
-  it('goes on from where a search left off, at most 30 days back, looking back only when it had not yet', async () => {
+  it('goes on from two days before where a search left off, at most 30 days back, looking back only when it had not yet', async () => {
     const now = nextNow();
     const cases = [
-      { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 2 },
+      { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 4 },
       // Its look-back was queued and not made yet.
       { savedDaysAgo: 2, lookedBack: true, queued: true, moves: [0], since: 7 },
-      { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 2 },
+      { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 4 },
       { savedDaysAgo: 45, lookedBack: true, moves: [0], since: 30 },
       { savedDaysAgo: 2, lookedBack: false, moves: [1, 0], since: 7 }
     ];
@@ -506,12 +511,58 @@ describe('dispatchRuns', () => {
     // The free sources run every 15 minutes, so they are due on the hour too.
     expect(await dispatchRuns(db, logs.logger, keysOf('hosted'), due)).toMatchObject({ runs: 3, backfills: 0 });
     const scheduled = (await runsOf(query!.id))[1];
-    expect(scheduled).toMatchObject({ searchId: null, since: saved, until: due, status: 'started' });
+    expect(scheduled).toMatchObject({ searchId: null, since: new Date(saved.getTime() - 2 * DAY_MS), until: due, status: 'started' });
     expect((await db.select().from(queries).where(eq(queries.id, query!.id)))[0]).toMatchObject({ nextRunAt: nextSlot(due, '1h'), coveredUntil: saved });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'Run queued', queryId: query!.id, runId: scheduled!.id }));
     // A query with its run still going waits for it, even once its next time comes.
     expect(await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), nextSlot(due, '1h'))).toMatchObject({ runs: 0 });
     expect(await runsOf(query!.id)).toHaveLength(2);
+  });
+
+  it('finds a post its engine lists only hours after it was written, once and at no more calls, but asks xAI, which reads X itself, for no more than the time since', async () => {
+    const saved = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ routes: [{ provider: 'perplexity', sites: ['reddit'] }, { provider: 'xai', sites: ['x'] }] }), saved);
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(eq(searchQueries.searchId, searchId));
+    const [engine, x] = await queriesOf(searchId);
+    const hourAfter = (hours: number) => new Date(engine!.nextRunAt.getTime() + hours * HOUR_MS);
+    const [late, old] = [`https://www.reddit.com/r/localseo/comments/${randomWord()}`, `https://www.reddit.com/r/localseo/comments/${randomWord()}`];
+    const listed = (url: string, at: Date) => ({ title: 'Looking for SEO services', url, snippet: 'My budget is $300 a month.', date: at.toISOString() });
+    const runAt = async (hours: number, results: unknown[]) => {
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), hourAfter(hours));
+      standIn.answer(pathOf('perplexity'), { body: { id: 'r1', results } });
+      const run = (await runsOf(engine!.id)).at(-1)!;
+      return runOnce(runnerOf('hosted'), run.id, hourAfter(hours));
+    };
+    await runAt(0, []);
+    expect((await runsOf(x!.id))[0]).toMatchObject({ since: saved });
+    // The first empty run made the search wait two hours.
+    const both = [listed(late, hourAfter(-5)), listed(old, hourAfter(-60))];
+    expect(await runAt(2, both)).toMatchObject({ status: 'done', calls: 1, finds: 1 });
+    expect((await findsOf(workspaceId)).map(find => find.url)).toEqual([late]);
+    const scored = claude.received().length;
+    expect(await runAt(3, both)).toMatchObject({ status: 'done', calls: 1 });
+    expect(claude.received().length).toBe(scored);
+    expect(await findsOf(workspaceId)).toHaveLength(1);
+  });
+
+  it('looks in each of a search’s subreddits in a call of its own, takes its credits, and suggests the one a good post turned up in', async () => {
+    const saved = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    const phrase = newPhrase();
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search({ phrases: [phrase], subreddits: ['seo', 'localseo'] }), saved);
+    const [query] = await queriesOf(searchId);
+    expect(query!.subreddits).toEqual(['localseo', 'seo']);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), saved);
+    const [url, answer] = [`https://www.reddit.com/r/localseo/comments/${randomWord()}`, `https://www.reddit.com/r/smallbusiness/comments/${randomWord()}`];
+    for (const each of [[], [url], [answer]]) standIn.answer(pathOf('perplexity'), perplexityAnswer(...each));
+    const before = standIn.received().length;
+    expect(await runOnce(runnerOf('hosted'), (await runsOf(query!.id))[0]!.id, saved)).toMatchObject({ status: 'done', calls: 3, finds: 2 });
+    expect(standIn.received().slice(before).map(call => (JSON.parse(call.body) as { query: string }).query)).toEqual([phrase, `localseo ${phrase}`, `seo ${phrase}`]);
+    expect(await creditBalance(db, workspaceId)).toBe(97);
+    expect((await suggestedSubreddits(db, captureLogs().logger, workspaceId)).get(searchId)).toEqual([{ name: 'smallbusiness', finds: 1 }]);
   });
 
   it('runs nothing for a paused search, and moves a query no workspace can take to its next time without a run', async () => {
@@ -1687,7 +1738,7 @@ describe('searches that find nothing', () => {
     const post = link();
     // The post found again at 7 is nothing new, so the wait doubles from the chosen frequency.
     expect(await hoursRun(ids, due, upTo(12), { 6: [[post]], 7: [[post]] })).toEqual([0, 2, 6, 7, 9]);
-    expect((await runsOf(ids[0]!))[2]!.since).toEqual(new Date(plus(due, 2).getTime() + 60_000));
+    expect((await runsOf(ids[0]!))[2]!.since).toEqual(new Date(plus(due, 2 - 48).getTime() + 60_000));
     expect((await findsOf(workspaceId)).map(find => find.url)).toEqual([post]);
   });
 
@@ -1948,9 +1999,9 @@ describe('searches whose phrases rotate', () => {
     const asked = [await round(searchId, now, [link()])];
     for (const hour of [0, 1, 2]) asked.push(await round(searchId, plus(first, hour), [link()]));
     expect(asked).toEqual([0, 1, 2, 0].map(index => [`perplexity ${phrases[index]}`]));
-    // The first turn of each looks back over the search's look-back, and the next goes on from there.
+    // The first turn of each looks back over the search's look-back, and the next goes on from there, each with two days before for posts listed late.
     const runs = await runsOf((await queriesOf(searchId)).find(query => query.text === phrases[0])!.id);
-    expect(runs.map(run => [run.since, run.until])).toEqual([[new Date(now.getTime() - DAY_MS), now], [now, plus(first, 2)]]);
+    expect(runs.map(run => [run.since, run.until])).toEqual([[plus(now, -24 - 48), now], [plus(now, -48), plus(first, 2)]]);
     expect(await creditBalance(db, workspaceId)).toBe(1_000 - 4);
   });
 
@@ -2091,7 +2142,7 @@ describe('searches whose phrases rotate', () => {
     await updateSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, searchId, { ...wanted, rotates: true }, later);
     expect(await round(searchId, later)).toEqual([`perplexity ${phrases[0]}`]);
     const [run] = await runsOf((await queriesOf(searchId)).find(query => query.text === phrases[0])!.id);
-    expect(run!.since).toEqual(now);
+    expect(run!.since).toEqual(plus(now, -48));
   });
 
   it('goes on from where each phrase left off on the workspace’s own keys once it has the lifetime plan', async () => {

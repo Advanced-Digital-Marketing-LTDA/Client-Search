@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { email, signInByLink } from './accounts.js';
+import { giveFinds } from './finds.js';
 import { expect, test } from './fixtures.js';
 import { DECLINED_OFFER, PAIN_POINTS } from './global-setup.js';
 import { saveKey } from './keys.js';
@@ -10,12 +11,14 @@ test.use({ allowedStatuses: [400, 409] });
 /** A figure of the estimate card, by its label. */
 const figure = (page: Page, label: string) => page.getByRole('region', { name: 'Estimate', exact: true }).locator('div', { has: page.getByText(label, { exact: true }) }).getByRole('definition');
 
-/** Opens a new search as a new user whose workspace has these keys. */
+/** Opens a new search as a new user whose workspace has these keys, and returns the user's address. */
 async function newSearchWithKeys(page: Page, user: string, providers: readonly string[] = ['Perplexity', 'Anthropic (Claude)']) {
-  await signInByLink(page, email(user), 'new account');
+  const address = email(user);
+  await signInByLink(page, address, 'new account');
   await page.goto('/settings/keys');
   for (const provider of providers) await saveKey(page, provider);
   await page.goto('/app/searches/new');
+  return address;
 }
 
 /** Fills in what a search needs before it can be saved, besides what the page starts with. */
@@ -333,6 +336,39 @@ test('rotate the keywords, which lowers the estimate, and the saved search keeps
   await expect(rotate).toBeChecked();
 });
 
+test('add the subreddit a search found good posts in, which raises the estimate, and the saved search keeps it', async ({ page }) => {
+  const address = await newSearchWithKeys(page, 'searches-subreddits');
+  await describeSearch(page, { phrases: 'need a pool\npool builder' });
+  await page.getByRole('button', { name: 'Save search', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Pools' })).toBeVisible();
+  await giveFinds(address, ['Pool wanted', 'Spa wanted'], { of: 'Pools', subreddit: 'austinpools' });
+  await page.reload();
+  await expect(page.getByText('Found good posts in r/austinpools.')).toBeVisible();
+  await page.getByRole('link', { name: 'Search it on its own for Pools' }).click();
+
+  const subreddits = page.getByLabel('Subreddits to also search on their own');
+  const searches = figure(page, 'Paid searches a month');
+  const before = Number((await searches.innerText()).replaceAll(',', ''));
+  await page.getByRole('button', { name: 'Add r/austinpools (2 good posts)' }).click();
+  await expect(subreddits).toHaveValue('r/austinpools');
+  await expect(subreddits).toBeFocused();
+  await expect(page.getByRole('group', { name: 'Suggested subreddits' })).toHaveCount(0);
+  // Two phrases once a day, in one search more each.
+  await expect(searches).toHaveText((before + 60).toLocaleString('en'));
+  await subreddits.fill('r/austinpools\nnot one');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByText('“not one” is not a subreddit. Write its name, such as r/localseo.')).toBeVisible();
+  await expect(subreddits).toHaveValue('r/austinpools\nnot one');
+  await subreddits.fill('AustinPools');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByText('Found good posts in')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(subreddits).toHaveValue('r/austinpools');
+  // Without Reddit there is nothing to look in.
+  await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
+  await expect(subreddits).toHaveCount(0);
+});
+
 test('search the free platforms alone with no search engine key', async ({ page }) => {
   await newSearchWithKeys(page, 'searches-free', ['Anthropic (Claude)']);
   await describeSearch(page, { phrases: 'need a pool' });
@@ -347,6 +383,7 @@ test('search the free platforms alone with no search engine key', async ({ page 
   await expect(preview).toBeVisible();
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByText('Pick at least one search engine for these platforms, or clear them to search only the free ones.').first()).toBeVisible();
+  // Without Reddit there is nothing to look in.
   await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByRole('region', { name: 'Pools' }).getByText('Free platforms only. 1 phrase.')).toBeVisible();

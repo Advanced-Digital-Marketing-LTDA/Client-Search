@@ -7,6 +7,7 @@
   import { submitting } from '#lib/forms.js';
   import { asksTheSame, expectedFinds, monthlyEstimate, phrasesEachRun, queryCredits } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
+  import { subredditIn } from '#lib/search/subreddits.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
   import type { Preview } from '#lib/server/preview.js';
   import type { Builder, SearchValues } from '#lib/server/search-builder.js';
@@ -28,6 +29,7 @@
   let rotates = $derived(start.rotates);
   let exclusions = $derived(start.exclusions);
   let sites = $derived(start.sites);
+  let subreddits = $derived(start.subreddits);
   let providers = $derived(start.providers);
   let lookBack = $derived(start.lookBack);
   let frequency = $derived(start.frequency);
@@ -68,11 +70,20 @@
   const names = $derived(Object.fromEntries(builder.providers.map(provider => [provider.id, provider.name])));
   /** The picked platforms the page knows: the form may send back one that is gone since, whose field then shows its error. */
   const knownSites = $derived(builder.siteGroups.flatMap(group => group.sites.map(site => site.id)).filter(id => sites.includes(id)));
+  const subredditNames = $derived([...new Set(phrasesIn(subreddits).flatMap(line => subredditIn(line) ?? []))]);
+  const suggested = $derived(builder.suggestedSubreddits.filter(({ name }) => !subredditNames.includes(name)));
+  let subredditsBox = $state<HTMLTextAreaElement>();
+  /** Adds a suggested subreddit to the list. Its button goes, so the list takes the focus. */
+  const addSubreddit = (name: string) => {
+    subreddits = [...phrasesIn(subreddits), `r/${name}`].join('\n');
+    subredditsBox?.focus();
+  };
   /** The search as an estimate counts it, on these engines. */
   const searchOn = (picked: readonly string[]) => ({
     everyMs: builder.frequencies.find(each => each.id === frequency)?.ms ?? Infinity,
     providers: builder.providers.filter(provider => picked.includes(provider.id)),
-    sites: knownSites
+    sites: knownSites,
+    subreddits: subredditNames
   });
   const estimateOf = (picked: readonly string[]) => monthlyEstimate({ ...searchOn(picked), phrases: phrasesEachRun(phraseList.length, rotates) });
   const estimate = $derived(estimateOf(providers));
@@ -84,7 +95,7 @@
     return last;
   });
   const expected = $derived.by(() => {
-    if (!shown || !asksTheSame(shown.values, { language, sells, offer, audience, painPoints, charges, minBudgets, phrases, exclusions, sites, providers })) return null;
+    if (!shown || !asksTheSame(shown.values, { language, sells, offer, audience, painPoints, charges, minBudgets, phrases, exclusions, sites, subreddits, providers })) return null;
     return expectedFinds(shown.preview, Number(minScore));
   });
   /** What one provider takes in a run, or would take if it were picked too. */
@@ -203,6 +214,19 @@
       </div>
     {/each}
     {@render errorOf('sites')}
+    {#if sites.includes('reddit') || errors.subreddits}
+      <label id="subreddits">Subreddits to also search on their own, one on each line (optional) <textarea name="subreddits" rows="3" bind:value={subreddits} bind:this={subredditsBox} aria-invalid={errors.subreddits ? 'true' : undefined} aria-describedby={describedBy('subreddits', 'subreddits-hint')}></textarea></label>
+      <p class="muted" id="subreddits-hint">Such as r/localseo. A search of all of Reddit returns only its first results, so posts in one subreddit can be missed. Each one adds a search {rotates ? 'to every run' : 'for each phrase on every run'} on each engine that searches Reddit{builder.takesCredits ? ', which takes its credits' : ''}.</p>
+      {@render errorOf('subreddits')}
+      {#if suggested.length > 0}
+        <div role="group" aria-label="Suggested subreddits" class="choices">
+          <span class="muted" aria-hidden="true">This search found good posts in</span>
+          {#each suggested as { name, finds } (name)}
+            <div><button type="button" onclick={() => addSubreddit(name)}>Add r/{name} ({finds} good {finds === 1 ? 'post' : 'posts'})</button></div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
     <div role="group" aria-label="Search engines" aria-describedby={describedBy('providers', ...(builder.takesCredits ? ['providers-hint'] : []))} class="choices">
       <span class="muted"><span aria-hidden="true">Search engines{builder.takesCredits ? '. ' : ''}</span>{#if builder.takesCredits}<span id="providers-hint">At 5×, one search takes 5 credits.</span>{/if}</span>
       {#each builder.providers.filter(provider => provider.on || providers.includes(provider.id)) as provider (provider.id)}
