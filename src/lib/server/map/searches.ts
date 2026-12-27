@@ -79,7 +79,7 @@ export interface MapContext {
 /** A workspace's map search, as a page names it. */
 export interface OwnSearch {
   workspaceId: string;
-  source: BusinessSource;
+  source: SearchSource;
   searchId: string;
 }
 type MapSearch = typeof mapSearches.$inferSelect;
