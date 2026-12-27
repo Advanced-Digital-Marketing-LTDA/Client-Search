@@ -79,10 +79,21 @@ describe('findCompanies', () => {
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', calls: 1, err: { message: 'PrismCrawl answered 503' } });
   });
 
-  it('stops when the pages of one word fail and those of another do not', async () => {
-    const { outcome, logs } = await searched(['estamparia', 'silk'], query => (query.includes('silk') ? null : { handles: ['kong'], more: false }));
-    await expect(outcome).rejects.toThrow(/^PrismCrawl answered 503$/);
-    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', words: 2, err: { message: 'PrismCrawl answered 503' } });
+  it('stops when a page of one word fails, and counts the page read of another but not the one still awaited', async () => {
+    const path = '/prismcrawl/apart';
+    const [awaited, over] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    standIn.respond(path, ({ body }) => {
+      const { query, start } = JSON.parse(body) as { query: string; start: number };
+      if (query.includes('silk')) return { status: 503, body: {}, after: awaited.promise };
+      if (start > 0) awaited.resolve();
+      const page = { body: { success: true, data: { content: { has_next_page: true, results: [{ url: 'https://www.instagram.com/kong', title: 'Kong', snippet: '' }] } } } };
+      return start > 0 ? { ...page, after: over.promise } : page;
+    });
+    const logs = captureLogs();
+    const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words: ['estamparia', 'silk'], place: 'Campinas, SP', country: 'BR' });
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', calls: 1 });
+    over.resolve();
+    expect(logs.lines().filter(({ msg }) => msg === 'Instagram search stopped')).toMatchObject([{ level: 40, words: 2, calls: 1, err: { message: 'PrismCrawl answered 503' } }]);
   });
 
   it('refuses, before any call, a search it cannot run', async () => {

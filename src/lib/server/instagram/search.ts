@@ -77,7 +77,7 @@ export async function findCompanies(provider: PrismCrawl, input: CompanySearch):
   let calls = 0;
   let cut = 0;
   try {
-    const read = await together(provider.signal, words, (word, signal) => readPages({ ...provider, signal }, { query: `site:instagram.com ${word} ${place}`, country }, () => (calls += 1)));
+    const read = await together(logger, provider.signal, words, (word, signal) => readPages({ ...provider, signal }, { query: `site:instagram.com ${word} ${place}`, country }, () => (calls += 1)));
     results = read.flatMap(({ results }) => results);
     cut = read.filter(({ more }) => more).length;
   } catch (err) {

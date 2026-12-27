@@ -66,9 +66,12 @@ describe('checkCompanies', () => {
   it('leaves out only the companies whose town cannot be used, and counts them', async () => {
     const towns = fc.oneof(fc.constant(null), fc.constantFrom('Campinas', ' Recife '), fc.constantFrom('[name]', ' ', 'a'.repeat(81)));
     await fc.assert(
-      fc.asyncProperty(fc.array(fc.record({ city: towns, rightKind: fc.boolean(), place: fc.constantFrom('there', 'unsaid', 'elsewhere') }), { minLength: 1, maxLength: CHECKED_AT_ONCE }), async judged => {
+      fc.asyncProperty(fc.array(fc.record({ city: towns, rightKind: fc.boolean(), place: fc.constantFrom('there', 'unsaid', 'elsewhere') }), { minLength: 1, maxLength: CHECKED_AT_ONCE + 5, size: 'max' }), async judged => {
         const all = judged.map((_, at) => company(`Shop ${at}`));
-        standIn.answer(MESSAGES_PATH, claudeAnswer({ companies: judged.map((fields, at) => verdict(at + 1, fields)) }));
+        standIn.respond(MESSAGES_PATH, request => {
+          const { companies } = claudeRequest(request).input as { companies: { number: number; title: string }[] };
+          return claudeAnswer({ companies: companies.map(({ number, title }) => verdict(number, judged[Number(title.slice('Shop '.length))])) });
+        });
         const wanted = judged.flatMap(({ city, rightKind, place }, at) => (rightKind && place !== 'elsewhere' ? [{ company: all[at], city: city && city.trim() }] : []));
         const usable = wanted.filter(({ city }) => city === null || ['Campinas', 'Recife'].includes(city));
         const before = logs.lines().length;

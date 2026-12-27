@@ -82,7 +82,7 @@ export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 
       return [];
     });
   };
-  const kept = (await together(signal, parts, checkPart)).flat();
+  const kept = (await together(logger, signal, parts, checkPart)).flat();
   if (unusable > 0) logger.warn({ unusable, checked: companies.length }, 'Instagram companies left out: Claude gave a town that cannot be used');
   logger.debug({ checked: companies.length, kept: kept.length }, 'Instagram companies checked');
   return kept;
