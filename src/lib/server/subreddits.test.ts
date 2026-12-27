@@ -46,11 +46,13 @@ describe('suggestedSubreddits', () => {
     expect(await suggested(workspaceId)).toEqual({ [searchId]: [{ name: 'localseo', finds: 2 }] });
   });
 
-  it('keeps each search’s and each workspace’s apart, and has none for one that does not look on Reddit', async () => {
+  it('keeps each search’s and each workspace’s apart, and has none for one that does not look on Reddit or has no room for more', async () => {
     const [{ id: workspaceId }, { id: other }] = [await newWorkspace(db), await newWorkspace(db)];
     const [one, two, jobs] = [await addSearch(workspaceId), await addSearch(workspaceId, { subreddits: ['localseo'] }), await addSearch(workspaceId, { routes: [{ provider: 'perplexity', sites: ['upwork'] }] })];
     const theirs = await addSearch(other);
-    for (const searchId of [one, two, jobs]) await addFind({ workspaceId, searchId });
+    // Looks in as many as it may.
+    const full = await addSearch(workspaceId, { subreddits: Array.from({ length: 10 }, (_, n) => `pools${n}`) });
+    for (const searchId of [one, two, jobs, full]) await addFind({ workspaceId, searchId });
     await addFind({ workspaceId, searchId: two, at: '/r/seo' });
     await addFind({ workspaceId: other, searchId: theirs, at: '/r/pools' });
     expect(await suggested(workspaceId)).toEqual({ [one]: [{ name: 'localseo', finds: 1 }], [two]: [{ name: 'seo', finds: 1 }] });

@@ -366,6 +366,12 @@ test('add the subreddit a search found good posts in, which raises the estimate,
   await expect(subreddits).toHaveValue('r/austinpools');
   // Without Reddit there is nothing to look in.
   await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByText('Pick Reddit to look in subreddits, or clear them.')).toBeVisible();
+  await subreddits.fill('');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await page.getByRole('link', { name: 'Edit Pools' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Reddit', exact: true })).not.toBeChecked();
   await expect(subreddits).toHaveCount(0);
 });
 
@@ -383,7 +389,6 @@ test('search the free platforms alone with no search engine key', async ({ page 
   await expect(preview).toBeVisible();
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByText('Pick at least one search engine for these platforms, or clear them to search only the free ones.').first()).toBeVisible();
-  // Without Reddit there is nothing to look in.
   await page.getByRole('checkbox', { name: 'Reddit', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(page.getByRole('region', { name: 'Pools' }).getByText('Free platforms only. 1 phrase.')).toBeVisible();

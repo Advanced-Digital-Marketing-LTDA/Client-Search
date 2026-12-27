@@ -175,6 +175,8 @@ async function makeCalls<Site extends string>(context: SearchContext, { workspac
       logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
       throw new SearchStopped(name, err);
     }
+    // Tells which site or subreddit brings nothing.
+    logger.debug({ workspaceId, provider, filters: call.filters, results: answer.results.length }, 'Search call read');
     dropped.skipped += answer.skipped;
     postsFetched += answer.postsFetched;
     for (const found of answer.results) {

@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, like, ne, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { isSubreddit } from '../search/subreddits.js';
+import { isSubreddit, MOST_SUBREDDITS } from '../search/subreddits.js';
 import type { Queryable } from './db/client.js';
 import { communities, findRatings, findScores, searches, workspaceFinds } from './db/schema.js';
 import { goodEnough, ofScore } from './finds.js';
@@ -18,7 +18,7 @@ export interface SuggestedSubreddit {
 /**
  * The subreddits each of a workspace's searches could look in on their own, by the search's id: those where it found
  * posts it shows that its user neither hid nor marked not relevant, the ones with the most first. A search that does not
- * look on Reddit has none, and a subreddit it looks in already is left out.
+ * look on Reddit, or looks in as many subreddits as it may, has none, and a subreddit it looks in already is left out.
  */
 export async function suggestedSubreddits(db: Queryable, logger: Logger, workspaceId: string): Promise<Map<string, SuggestedSubreddit[]>> {
   const rows = await db
@@ -32,7 +32,7 @@ export async function suggestedSubreddits(db: Queryable, logger: Logger, workspa
     .groupBy(searches.id, communities.key)
     .orderBy(desc(count()), asc(communities.key));
   const suggested = new Map<string, SuggestedSubreddit[]>();
-  const named = rows.map(({ key, ...row }) => ({ ...row, name: key.slice(START.length) })).filter(({ name, own }) => isSubreddit(name) && !own?.includes(name));
+  const named = rows.map(({ key, ...row }) => ({ ...row, name: key.slice(START.length) })).filter(({ name, own }) => isSubreddit(name) && !own?.includes(name)).filter(({ own }) => (own?.length ?? 0) < MOST_SUBREDDITS);
   for (const { searchId, name, finds } of named.filter(({ routes }) => routes.some(({ sites }) => sites.includes('reddit')))) {
     const list = suggested.get(searchId) ?? [];
     if (list.length < MOST_SUGGESTED) suggested.set(searchId, [...list, { name, finds }]);

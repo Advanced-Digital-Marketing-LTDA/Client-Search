@@ -350,19 +350,21 @@ describe('moveSearches', () => {
     return runsOf((await queriesOf(searchId))[0]!.id);
   };
 
-  it('goes on from two days before where a search left off, at most 30 days back, looking back only when it had not yet', async () => {
+  it('goes on from two days before where a search left off, or on xAI from there, at most 30 days back, looking back only when it had not yet', async () => {
     const now = nextNow();
     const cases = [
       { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 4 },
       // Its look-back was queued and not made yet.
       { savedDaysAgo: 2, lookedBack: true, queued: true, moves: [0], since: 7 },
       { savedDaysAgo: 2, lookedBack: true, moves: [1, 0], since: 4 },
+      { savedDaysAgo: 2, lookedBack: true, moves: [0], since: 2, routes: [{ provider: 'xai', sites: ['x'] }] satisfies NewSearch['routes'] },
       { savedDaysAgo: 45, lookedBack: true, moves: [0], since: 30 },
       { savedDaysAgo: 2, lookedBack: false, moves: [1, 0], since: 7 }
     ];
-    for (const { savedDaysAgo, lookedBack, queued, moves, since } of cases) {
+    for (const { savedDaysAgo, lookedBack, queued, moves, since, routes } of cases) {
       const savedAt = daysBefore(now, savedDaysAgo);
-      const { workspaceId, searchId } = await paidFor(search({ lookBack: '7d', frequency: '7d' }), savedAt);
+      const { workspaceId, searchId } = await paidFor(search({ lookBack: '7d', frequency: '7d', ...(routes && { routes }) }), savedAt);
+      if (routes) await saveKey(workspaceId, 'xai', randomUUID());
       if (lookedBack) await db.update(searchQueries).set({ backfilledAt: savedAt }).where(eq(searchQueries.searchId, searchId));
       if (queued) await db.insert(queryRuns).values({ queryId: (await queriesOf(searchId))[0]!.id, searchId, since: daysBefore(savedAt, 7), until: savedAt, startedAt: savedAt });
       for (const [step, daysAgo] of moves.entries()) await move(db, workspaceId, step % 2 === 0 ? savedAt : null, daysBefore(now, daysAgo));
@@ -583,6 +585,16 @@ describe('dispatchRuns', () => {
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 20, msg: 'First run waits: the search cannot take it yet', searchId: brokeSearch }));
     for (const query of [paused!, unpaid!]) expect((await db.select().from(queries).where(eq(queries.id, query.id)))[0]).toMatchObject({ nextRunAt: nextSlot(query.nextRunAt, '1h'), coveredUntil: now });
     expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 30, msg: 'Run left out a workspace: not enough credits', queryId: unpaid!.id, workspaceId: broke, balance: 0, least: 1 }));
+  });
+
+  it('looks no more than 30 days back for late posts either', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 100);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), new Date(now.getTime() - 29 * DAY_MS));
+    await db.update(searchQueries).set({ backfilledAt: now }).where(eq(searchQueries.searchId, searchId));
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    expect(await runsOf((await queriesOf(searchId))[0]!.id)).toMatchObject([{ since: new Date(now.getTime() - 30 * DAY_MS) }]);
   });
 
   it('picks up at most 30 days back, and marks failed a run whose job failed on every attempt, so its query runs again', async () => {
@@ -1652,6 +1664,31 @@ describe('scoring in runs', () => {
     expect(await runOnce(runnerOf('hosted'), runId, now)).toMatchObject({ status: 'done', finds: 0, error: 'Left unscored: 1' });
     expect(await creditBalance(db, workspaceId)).toBe(10);
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ calls: 1, credits: 0 }]);
+  });
+
+  it('asks Claude only once about a post it leaves unscored, and charges a later run that finds nothing else', async () => {
+    const saved = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 10);
+    const searchId = await saveSearch(db, captureLogs().logger, keysOf('hosted'), workspaceId, search(), saved);
+    await db.update(searchQueries).set({ backfilledAt: saved }).where(eq(searchQueries.searchId, searchId));
+    const [query] = await queriesOf(searchId);
+    const url = `https://www.reddit.com/r/pools/comments/${randomUUID()}/`;
+    claude.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
+    const before = claude.received().length;
+    const runAt = async (hours: number) => {
+      const now = new Date(query!.nextRunAt.getTime() + hours * HOUR_MS);
+      await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+      standIn.answer(pathOf('perplexity'), perplexityAnswer(url));
+      const run = await runOnce(runnerOf('hosted'), (await runsOf(query!.id)).at(-1)!.id, now);
+      return [run.status, run.error, await creditBalance(db, workspaceId)];
+    };
+    expect([await runAt(0), await runAt(1)]).toEqual([['done', 'Left unscored: 1', 10], ['done', null, 9]]);
+    expect(claude.received()).toHaveLength(before + 1);
+    // Another workspace is asked for on its own, as its search differs.
+    const other = await queued();
+    standIn.answer(pathOf('perplexity'), perplexityAnswer(url));
+    expect(await runOnce(runnerOf('hosted'), other.runId, other.now)).toMatchObject({ status: 'done', finds: 1 });
   });
 
   it.each([

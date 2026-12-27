@@ -4,7 +4,7 @@ import { claudeClient, ClaudeDeclined, ClaudeKeyRefused, ClaudeLimited, ClaudeMo
 import { EXAMPLES_LIMIT, scorePost, sharedBrief, type RatedExample, type Scoring as PostScoring, type SharedBrief } from '../ai/score.js';
 import { businessOf } from '../business.js';
 import type { Database, Queryable } from '../db/client.js';
-import { expiredFinds, findRatings, finds, findScores, searches, workspaceFinds } from '../db/schema.js';
+import { declinedPosts, expiredFinds, findRatings, finds, findScores, searches, workspaceFinds, workspaces } from '../db/schema.js';
 import type { Found } from '../search/adapter.js';
 import type { Language } from '../../search/languages.js';
 import type { SiteId } from '../../search/sites.js';
@@ -36,7 +36,7 @@ export interface Given {
 }
 
 export interface Scored extends Given {
-  /** Posts every workspace the run is for already had, scored for a search in the same language or in the post's own, which are not scored again. */
+  /** Posts every workspace the run is for already had, scored for a search in the same language or in the post's own, or that Claude gave it no usable answer for before, which are not scored again. */
   repeated: number;
   /** Scores Claude gave no usable answer for, each logged; their finds are left out for that workspace. */
   declined: number;
@@ -153,7 +153,7 @@ function grouped(posts: readonly (readonly Task[])[]): Task[][] {
 /** Of a stored score: whether its post was found to be in none of the languages it was scored for so far, and a search in this one has not scored it. */
 export const languageUntried = (language: Language) => sql<boolean>`(${findScores.notIn} is not null and ${language} <> all(${findScores.notIn}))`;
 
-/** What there is to score: each post's tasks, for the workspaces that do not have it yet or have it only as one in another language than their search's, and how many posts there are and are not scored. */
+/** What there is to score: each post's tasks, for the workspaces that do not have it yet, unless Claude declined it for them before, or have it only as one in another language than their search's, and how many posts there are and are not scored. */
 async function toScore(db: Database, found: readonly FoundPost[], recipients: readonly Recipient[]): Promise<{ posts: number; expired: number; repeated: number; tasks: Task[][] }> {
   const posts = distinct(found);
   const hashes = [...posts.keys()];
@@ -168,7 +168,8 @@ async function toScore(db: Database, found: readonly FoundPost[], recipients: re
     .where(and(inArray(finds.urlHash, hashes), inArray(workspaceFinds.workspaceId, workspaceIds)));
   const languages = new Map(recipients.map(({ workspaceId, asks }) => [workspaceId, asks.language]));
   const settled = held.filter(({ workspaceId, notIn }) => notIn === null || notIn.includes(languages.get(workspaceId)!));
-  const has = new Set(settled.map(({ urlHash, workspaceId }) => `${workspaceId} ${urlHash}`));
+  const refused = await db.select({ urlHash: declinedPosts.urlHash, workspaceId: declinedPosts.workspaceId }).from(declinedPosts).where(and(inArray(declinedPosts.urlHash, hashes), inArray(declinedPosts.workspaceId, workspaceIds)));
+  const has = new Set([...settled, ...refused].map(({ urlHash, workspaceId }) => `${workspaceId} ${urlHash}`));
   const each = [...posts].map(([urlHash, { snippet, ...post }]) => {
     const find: ScoredFind = { ...post, urlHash, scores: [] };
     return recipients.filter(recipient => !has.has(`${recipient.workspaceId} ${urlHash}`)).map((recipient): Task => ({ find, snippet, recipient }));
@@ -199,11 +200,25 @@ interface Scoring {
   logger: Logger;
   scorers: Map<string, { claude: Claude; brief: SharedBrief }>;
   leftOut: Map<string, KeyFault>;
-  counts: { scored: number; declined: number; skipped: number };
+  counts: { scored: number; skipped: number };
+  declined: Declined[];
+}
+
+/** A post Claude gave no usable answer for, and the workspace it was asked for. */
+type Declined = Pick<typeof declinedPosts.$inferInsert, 'workspaceId' | 'urlHash'>;
+
+/** Keeps the posts Claude declined for the workspaces that still exist, so it is not asked about them again. */
+async function keepDeclined(db: Database, declined: readonly Declined[]): Promise<void> {
+  if (declined.length === 0) return;
+  await db.transaction(async tx => {
+    const there = await tx.select({ id: workspaces.id }).from(workspaces).where(inArray(workspaces.id, declined.map(({ workspaceId }) => workspaceId))).orderBy(workspaces.id).for('key share');
+    const lasting = declined.filter(({ workspaceId }) => there.some(({ id }) => id === workspaceId));
+    if (lasting.length > 0) await tx.insert(declinedPosts).values(lasting.map(post => ({ ...post, declinedAt: sql`now()` }))).onConflictDoNothing();
+  });
 }
 
 /** Has Claude do one task, or counts why it did not. Throws when the failure is neither the post's nor a workspace's own key's. */
-async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
+async function scoreOne({ logger, scorers, leftOut, counts, declined }: Scoring, { find, snippet, recipient }: Task, signal: AbortSignal): Promise<void> {
   const { workspaceId, searchId } = recipient;
   if (leftOut.has(workspaceId)) {
     counts.skipped += 1;
@@ -216,7 +231,7 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
     counts.scored += 1;
   } catch (err) {
     if (err instanceof ClaudeDeclined) {
-      counts.declined += 1;
+      declined.push({ workspaceId, urlHash: find.urlHash });
       postLogger.warn({ err }, 'Find left out: Claude could not score it');
       return;
     }
@@ -231,7 +246,7 @@ async function scoreOne({ logger, scorers, leftOut, counts }: Scoring, { find, s
 /**
  * Has Claude score each post for each workspace that does not have it yet, or not in its search's language, by that workspace's search and on the key
  * its plan uses, and hands the scored finds to the context's `store` a group at a time, so what was scored before a failure is kept
- * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and so is a
+ * and never scored again. A post Claude gives no usable answer for is left out for that workspace, logged, and not asked about again, and so is a
  * workspace whose own key Claude turns down or limits, or whose picked model is too slow or not on its account, so it never holds up the others. When Claude is down, or limits
  * or turns down the app's key, it throws, so the caller tries again.
  */
@@ -242,7 +257,7 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
   for (const recipient of new Set(tasks.flat().map(task => task.recipient))) {
     scorers.set(recipient.workspaceId, { claude: { client: claudeClient(logger, context.claude, recipient.claudeKey), ...recipient.scoredBy }, brief: await briefOf(db, logger, recipient) });
   }
-  const scoring: Scoring = { logger, scorers, leftOut: new Map(), counts: { scored: 0, declined: 0, skipped: 0 } };
+  const scoring: Scoring = { logger, scorers, leftOut: new Map(), counts: { scored: 0, skipped: 0 }, declined: [] };
   const given: Given = { stored: 0, given: 0, expired };
   try {
     for (const group of grouped(tasks)) {
@@ -253,12 +268,13 @@ export async function scoreFound(db: Database, context: ScoringContext, found: r
       for (const count of ['stored', 'given', 'expired'] as const) given[count] += kept[count];
     }
   } catch (err) {
-    logger.warn({ posts, ...scoring.counts, ...given, err }, 'Scoring stopped');
+    logger.warn({ posts, ...scoring.counts, declined: scoring.declined.length, ...given, err }, 'Scoring stopped');
     throw err;
   }
   const leftOutFor = (fault: KeyFault) => [...scoring.leftOut].filter(([, why]) => why === fault).map(([workspaceId]) => workspaceId);
-  const { scored, declined, skipped } = scoring.counts;
-  const result: Scored = { ...given, repeated, declined, skipped, turnedDown: leftOutFor('turnedDown'), noModel: leftOutFor('noModel'), limited: leftOutFor('limited'), tooSlow: leftOutFor('tooSlow') };
+  await keepDeclined(db, scoring.declined);
+  const { scored, skipped } = scoring.counts;
+  const result: Scored = { ...given, repeated, declined: scoring.declined.length, skipped, turnedDown: leftOutFor('turnedDown'), noModel: leftOutFor('noModel'), limited: leftOutFor('limited'), tooSlow: leftOutFor('tooSlow') };
   logger.debug({ posts, scored, ...result, turnedDown: result.turnedDown.length, noModel: result.noModel.length, limited: result.limited.length, tooSlow: result.tooSlow.length }, 'Finds scored');
   return result;
 }

@@ -337,6 +337,7 @@ describe('DataForSEO', () => {
     await expect(dataforseo.parse({ ...answer([]), status_code: 40100, status_message: 'You are not authorized.' }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40100', detail: 'You are not authorized.' });
     await expect(dataforseo.parse({ status_code: 40200, status_message: 'Payment Required.', tasks: null }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO answered 40200', detail: 'Payment Required.' });
     await expect(dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40501, status_message: 'Invalid Field.', result: null }] }, noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
+    expect(await dataforseo.parse({ ...answer([]), tasks: [{ status_code: 40102, status_message: 'No Search Results.', result: null }] }, noRedirects)).toEqual({ results: [], skipped: 0, postsFetched: 0 });
     await expect(dataforseo.parse(answer([], { status_code: 40501, status_message: 'Invalid Field.' }), noRedirects)).rejects.toMatchObject({ message: 'DataForSEO’s task answered 40501', detail: 'Invalid Field.' });
     await expect(dataforseo.parse({ ...answer([]), tasks: [] }, noRedirects)).rejects.toThrow('DataForSEO answered with no task');
     await expect(dataforseo.parse({ status_code: 20000 }, noRedirects)).rejects.toThrow(/^DataForSEO answered with a body that does not fit/);

@@ -421,6 +421,13 @@
       "when": 1798388840403,
       "tag": "0059_subreddits",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1798389864886,
+      "tag": "0060_declined_posts",
+      "breakpoints": true
     }
   ]
 }

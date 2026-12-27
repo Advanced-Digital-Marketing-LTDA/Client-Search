@@ -9,7 +9,7 @@ import { hashToken, newToken } from './auth/tokens.js';
 import { createUser } from './auth/users.js';
 import type { Queryable } from './db/client.js';
 import { single } from './db/rows.js';
-import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationBusinesses, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
+import { accessLogs, actions, businesses, clientDays, clients, clientTasks, communities, communityPosts, declinedPosts, emailTokens, expiredFinds, findRatings, finds, findScores, jobs, jobSchedules, notificationBusinesses, notificationFinds, notifications, rateLimits, searches, securityEvents, securityIncidents, sessions, telegramLinks, webauthnChallenges, websites, workerHeartbeats, workspaceFinds } from './db/schema.js';
 import { keepFind } from './finds.js';
 import { builtInSchedules, jobHandlers } from './jobs/kinds.js';
 import { claimJob, type ClaimedJob } from './jobs/queue.js';
@@ -29,7 +29,7 @@ import type { RunnerSettings } from './runner/runs.js';
 import { SEARCH_ENDPOINTS } from './search/adapter.js';
 import { SOURCE_ENDPOINTS } from './sources/source.js';
 import { createLogger } from './log.js';
-import { BUSINESS_DAYS, FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS, WEBSITE_DAYS } from './retention.js';
+import { BUSINESS_DAYS, DECLINED_POST_DAYS, FINISHED_JOB_DAYS, HEARTBEAT_DAYS, LOG_MONTHS, monthsBefore, RATE_LIMIT_DAYS, runRetention, sweepRetention, UNSAVED_FIND_DAYS, WEBSITE_DAYS } from './retention.js';
 
 // The retention job calls no provider, so the runner's settings are never read here.
 const runner: RunnerSettings = { keys: { mode: 'hosted', appKeys: {}, sealKey: Buffer.alloc(32) }, endpoints: SEARCH_ENDPOINTS, sources: SOURCE_ENDPOINTS, claude: CLAUDE_ENDPOINT, camera: '' };
@@ -133,9 +133,13 @@ describe('sweepRetention', () => {
     await db.insert(workerHeartbeats).values([beat('silent', daysBefore(HEARTBEAT_DAYS, 1)), beat('recent', daysBefore(HEARTBEAT_DAYS))]);
 
     const logs = captureLogs();
-    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, notifications: 1, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 2, workerHeartbeats: 1 };
+    const { id: refusing } = await newWorkspace(db);
+    const refused = [0, 1].map(ms => ({ workspaceId: refusing, urlHash: randomHash(), declinedAt: daysBefore(DECLINED_POST_DAYS, ms) }));
+    await db.insert(declinedPosts).values(refused);
+    const counts = { sessions: 1, emailTokens: 1, webauthnChallenges: 1, telegramLinks: 1, rateLimits: 1, securityEvents: 1, accessLogs: 1, unsavedFinds: 2, finds: 2, ordinaryPosts: 0, declinedPosts: 1, notifications: 1, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 2, workerHeartbeats: 1 };
     expect(await sweepRetention(db, logs.logger, NOW)).toEqual(counts);
 
+    expect((await db.select().from(declinedPosts).where(eq(declinedPosts.workspaceId, refusing))).map(({ urlHash }) => urlHash)).toEqual([refused[0]!.urlHash]);
     const ids = <T>(rows: { id: T }[]) => rows.map(row => row.id);
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, user.id))).sort()).toEqual([liveSession.session.id, challenge.session.id].sort());
     expect(ids(await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, expiredSession.session.id)))).toEqual([]);
@@ -171,7 +175,7 @@ describe('sweepRetention', () => {
     expect(logs.lines()[0]).toMatchObject({ now: NOW.toISOString(), logCutoff: logCutoff.toISOString(), findCutoff: findCutoff.toISOString() });
     expect(logs.lines().at(-1)).toMatchObject(counts);
 
-    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, notifications: 0, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 0, workerHeartbeats: 0 });
+    expect(await sweepRetention(db, quiet(), NOW)).toEqual({ sessions: 0, emailTokens: 0, webauthnChallenges: 0, telegramLinks: 0, rateLimits: 0, securityEvents: 0, accessLogs: 0, unsavedFinds: 0, finds: 0, ordinaryPosts: 0, declinedPosts: 0, notifications: 0, clientDays: 0, businesses: 0, websites: 0, finishedJobs: 0, workerHeartbeats: 0 });
   });
 
   it('keeps the record of an email of new listings until it tells of no business any more', async () => {

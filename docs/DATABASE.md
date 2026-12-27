@@ -40,6 +40,7 @@ Backups, their encryption and the restore drill are in [DEPLOYMENT.md](DEPLOYMEN
 - the access log and the security log once they are 6 months old, as the Marco Civil da Internet (art. 15) requires;
 - each workspace's copy of a find that it neither saved nor marked done, 90 days after the find was first found, and the find itself once no workspace holds it. A find saved or marked done is never deleted by the sweep. A deleted find's URL hash goes to `expired_finds`, so the same post is never found again;
 - each ordinary post nobody marked done, 90 days after it was found. Its URL hash goes to `expired_finds` too;
+- the URL hash of each post Claude gave no usable score for (`declined_posts`), after 30 days;
 - the record of each email or notification of new finds once none of its finds are left;
 - each business no workspace has, once map or Instagram search read it, or a user typed it in, over 60 days ago;
 - what a check found of a website, with its pictures, once no business has that website and the check is over 60 days old;
