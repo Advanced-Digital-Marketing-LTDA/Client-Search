@@ -6,6 +6,8 @@ export default {
   testRunner: 'vitest',
   ignoreStatic: true,
   vitest: { configFile: 'vite.config.ts' },
+  // The first run of every test, with coverage, takes about 5 minutes on GitHub's runners, which is Stryker's limit when none is set.
+  dryRunTimeoutMinutes: 15,
   mutate: ['src/**/*.ts', ...unmutated.map(pattern => `!${pattern}`)],
   reporters: ['clear-text', 'progress', 'html'],
   htmlReporter: { fileName: 'reports/mutation/index.html' },

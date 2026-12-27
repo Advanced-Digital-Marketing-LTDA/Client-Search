@@ -66,8 +66,8 @@ jobs:
 
   mutation:
     runs-on: ubuntu-24.04
-    # A large pull request takes over 30 minutes, and all files, after a merge, over an hour.
-    timeout-minutes: ${{ github.event_name == 'push' && 240 || 60 }}
+    # A large pull request takes over an hour, and all files, after a merge, longer still.
+    timeout-minutes: ${{ github.event_name == 'push' && 240 || 120 }}
     env:
       TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:
@@ -128,7 +128,7 @@ jobs:
       EMAIL_FROM: ClientSearch <signin@e2e.clientsearch.example>
       ADMIN_EMAILS: admin@e2e.clientsearch.example
       E2E_SMTP_PORT: 2525
-      # The suite's stand-in for Perplexity, Google Maps, Claude, Telegram and Stripe; the app, and the worker for Google Maps alone, find it by preloading e2e/outside.mjs.
+      # The suite's stand-in for Perplexity, Google Maps, PrismCrawl, Claude, Telegram and Stripe; the app, and the worker for what finds businesses alone, find it by preloading e2e/outside.mjs.
       E2E_OUTSIDE_PORT: 2526
       # Passkeys refuse an IP address as the site, so the browser and the app both use localhost.
       ORIGIN: http://localhost:4330
@@ -169,7 +169,7 @@ jobs:
           docker run --rm --network host -e MIGRATION_DATABASE_URL clientsearch node build/cli/migrate.js
       - name: Check container
         run: |
-          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e E2E_OUTSIDE_ONLY=https://places.googleapis.com --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
+          docker run -d --name clientsearch-worker --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e E2E_OUTSIDE_ONLY=https://places.googleapis.com,https://api.prismcrawl.com,https://api.anthropic.com --entrypoint node -e HOST=127.0.0.1 -e PORT=4332 -e ORIGIN -e SMTP_URL -e EMAIL_FROM -e PUSH_PRIVATE_KEY -e DATABASE_URL -e DEPLOYMENT_MODE -e PROVIDER_KEY_ENCRYPTION_KEY clientsearch build/cli/worker.js
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4332/healthz
           docker run -d --name clientsearch --network host --read-only --tmpfs /tmp -v "$PWD/e2e/outside.mjs:/e2e/outside.mjs:ro" -e NODE_OPTIONS=--import=/e2e/outside.mjs -e E2E_OUTSIDE_PORT -e PORT=4330 --env-file "$APP_ENV" clientsearch
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 --max-time 5 http://127.0.0.1:4330/healthz

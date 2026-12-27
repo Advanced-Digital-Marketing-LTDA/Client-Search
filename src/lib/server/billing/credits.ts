@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import type { Database, Queryable } from '../db/client.js';
@@ -13,13 +13,14 @@ const EXPIRED_REASON = 'unused plan credits expired';
 const PACK_REASON = 'credit pack';
 /** The reason of the credits a refunded payment takes back. */
 const REFUND_REASON = 'refund';
-/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts and for a map search until each is done and charged. */
+/** The reasons of the credits set aside for a run, for a reply idea, for a search for ordinary posts, for a map search and for a search of Instagram until each is done and charged. */
 export const RUN_HOLD = 'search run hold';
 export const REPLY_HOLD = 'reply idea hold';
 export const POSTS_HOLD = 'ordinary posts hold';
 export const MAP_HOLD = 'map search hold';
+export const INSTAGRAM_HOLD = 'instagram search hold';
 /** The holds that one charge, or none, takes the place of. */
-type SingleHold = typeof REPLY_HOLD | typeof POSTS_HOLD | typeof MAP_HOLD;
+export type SingleHold = typeof REPLY_HOLD | typeof POSTS_HOLD | typeof MAP_HOLD | typeof INSTAGRAM_HOLD;
 
 /** A sum of credit entries, as a whole number. */
 async function sumOf(db: Queryable, workspaceId: string, which?: SQL): Promise<number> {
@@ -33,8 +34,8 @@ async function sumOf(db: Queryable, workspaceId: string, which?: SQL): Promise<n
 /** A workspace's credits: its grants less its charges. */
 export const creditBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId);
 
-/** What automatic top-up counts as a workspace's credits. A map search holds far more than most take, so only what it took counts, once it ends. */
-export const countsForTopUp = ne(creditEntries.reason, MAP_HOLD);
+/** What automatic top-up counts as a workspace's credits. A search for businesses holds more than most take, so only what it took counts, once it ends. */
+export const countsForTopUp = notInArray(creditEntries.reason, [MAP_HOLD, INSTAGRAM_HOLD]);
 export const topUpBalance = (db: Queryable, workspaceId: string): Promise<number> => sumOf(db, workspaceId, countsForTopUp);
 
 /** Sets credits aside for the given reason and returns the hold's id, or null, after logging, when the workspace has too few. The caller has locked its credits. */
@@ -61,7 +62,7 @@ export const holdWorkspace = (tx: Queryable, workspaceId: string) => tx.select({
 
 /** A workspace's charges and what it holds for runs and reply ideas that are not done, in credits. */
 async function charges(db: Queryable, workspaceId: string): Promise<{ charged: number; held: number }> {
-  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD]);
+  const isHold = inArray(creditEntries.reason, [RUN_HOLD, REPLY_HOLD, POSTS_HOLD, MAP_HOLD, INSTAGRAM_HOLD]);
   const { charged, held } = single(
     await db
       .select({ charged: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where not ${isHold}), 0)`, held: sql<string>`coalesce(-sum(${creditEntries.amount}) filter (where ${isHold}), 0)` })

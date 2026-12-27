@@ -67,8 +67,13 @@ async function readUsage(db: Queryable, logger: Logger, workspaceId: string, now
     .where(and(eq(usageDays.workspaceId, workspaceId), inMonth(usageDays.day, month)))
     .groupBy(usageDays.provider)
     .orderBy(asc(usageDays.provider));
-  const used = all.filter(({ engine }) => engine !== 'googlemaps');
-  const { searches: calls, credits: mapCredits } = all.find(({ engine }) => engine === 'googlemaps') ?? { searches: 0, credits: 0 };
+  const used = all.filter(({ engine }) => engine !== 'googlemaps' && engine !== 'prismcrawl');
+  /** What searches for businesses on a service took. They run when asked, so nothing is estimated for them. */
+  const foundOn = (service: 'googlemaps' | 'prismcrawl') => {
+    const { searches: calls, credits } = all.find(({ engine }) => engine === service) ?? { searches: 0, credits: 0 };
+    return { calls, credits };
+  };
+  const [maps, instagram] = [foundOn('googlemaps'), foundOn('prismcrawl')];
   const unknown = used.filter(({ engine }) => !(ENGINES as string[]).includes(engine)).map(({ engine }) => engine);
   if (unknown.length > 0) logger.warn({ workspaceId, unknown }, 'Usage of engines the app no longer has is in the totals alone');
   const { replies } = single(
@@ -95,11 +100,11 @@ async function readUsage(db: Queryable, logger: Logger, workspaceId: string, now
     /** What was taken by searches deleted since, and by looking for posts to answer in communities. */
     elsewhere: { searches: total(used, each => each.searches) - total(bySearch, each => each.searches), credits: total(used, each => each.credits) - total(bySearch, each => each.credits) },
     replies,
-    /** What map searches took. They run when asked, so nothing is estimated for them. */
-    maps: { calls, credits: mapCredits },
+    maps,
+    instagram,
     searches: { used: total(used, each => each.searches), expected: total(engines, each => each.expected) },
     credits: {
-      total: total(used, each => each.credits) + replies + mapCredits,
+      total: total(used, each => each.credits) + replies + maps.credits + instagram.credits,
       /** What searches took, without the X posts they read, as the estimate is. */
       used: total(engines, each => (CREDITS[each.id].perPost > 0 ? 0 : each.credits)),
       expected: Math.round(credits * share),

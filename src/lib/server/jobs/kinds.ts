@@ -13,7 +13,8 @@ import { settleLateMonths } from '../billing/invoices.js';
 import type { AskStripe } from '../billing/stripe.js';
 import { topUpCredits } from '../billing/top-ups.js';
 import type { Database } from '../db/client.js';
-import { dropLostMapRuns, MAP_JOB } from '../map/searches.js';
+import { runInstagramSearch } from '../instagram/runs.js';
+import { dropLostMapRuns, INSTAGRAM_JOB, MAP_JOB } from '../map/searches.js';
 import { runMapSearch } from '../map/sweep.js';
 import type { DeploymentMode } from '../providers/registry.js';
 import { makeReports } from '../reports.js';
@@ -92,6 +93,7 @@ export function jobHandlers(db: Database, runner: RunnerSettings, alerts: AlertS
     },
     [LOST_MAPS_JOB]: (_payload, { logger, now, signal }) => dropLostMapRuns({ db, logger, now }, signal),
     [MAP_JOB]: (payload, { logger, signal }) => runMapSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.googlemaps, signal, clock: () => new Date() }, payload),
+    [INSTAGRAM_JOB]: (payload, { logger, signal }) => runInstagramSearch({ db, logger, keys: runner.keys, endpoint: runner.endpoints.prismcrawl, claude: runner.claude, signal, clock: () => new Date() }, payload),
     [TASK_POSTS_JOB]: (payload, { logger, signal }) => findTaskPosts({ db, logger, keys: runner.keys, claude: runner.claude, search: runner.endpoints, timeoutMs: ASSISTANT_TIMEOUT_MS, signal, clock: () => new Date() }, payload),
     [RUN_JOB]: (payload, context) => runQuery(db, runner, payload, context),
     [ALERTS_JOB]: async (_payload, { logger, now }) => {

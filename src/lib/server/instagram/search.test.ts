@@ -30,7 +30,7 @@ describe('findCompanies', () => {
     const { outcome, asked, logs } = await searched(['estamparia', 'silk'], query => ({ handles: query.includes('silk') ? ['kong', 'p/A1', 'silk.co'] : ['kong', 'dtf_print'], more: false }));
     expect((await outcome).companies.map(({ handle }) => handle)).toEqual(['kong', 'dtf_print', 'silk.co']);
     expect((await outcome).calls).toBe(2);
-    expect(asked().map(({ query, start, gl }) => [query, start, gl])).toEqual([['site:instagram.com estamparia Campinas, SP', 0, 'br'], ['site:instagram.com silk Campinas, SP', 0, 'br']]);
+    expect(asked().map(({ query, start, gl }) => [query, start, gl]).toSorted()).toEqual([['site:instagram.com estamparia Campinas, SP', 0, 'br'], ['site:instagram.com silk Campinas, SP', 0, 'br']]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Instagram companies found', words: 2, calls: 2, results: 5, companies: 3, unnamed: 1 });
   });
 
@@ -48,10 +48,13 @@ describe('findCompanies', () => {
     expect(cut(mixed)).toMatchObject([{ words: 3, cut: 2 }]);
   });
 
-  it('fails when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
+  it('finds no company, and warns of nothing, when Google has no results', async () => {
     const { outcome, logs } = await searched(['estamparia'], () => ({ handles: [], more: false }));
     expect(await outcome).toEqual({ companies: [], calls: 1 });
     expect(logs.lines().filter(({ level }) => level === 40)).toEqual([]);
+  });
+
+  it('fails when no link of a search is on Instagram, since its links are then not the pages’ own', async () => {
     const path = '/prismcrawl/goto';
     standIn.answer(path, { body: { success: true, data: { content: { has_next_page: false, results: [{ url: 'https://google.com/goto?url=CAES', title: 'Kong (@kong)', snippet: '' }] } } } });
     const redirected = captureLogs();
@@ -71,9 +74,26 @@ describe('findCompanies', () => {
   });
 
   it('stops, logged, when a call fails, so no part of a search passes for the whole', async () => {
-    const { outcome, logs } = await searched(['estamparia', 'silk'], query => (query.includes('silk') ? null : { handles: ['kong'], more: false }));
-    await expect(outcome).rejects.toThrow(/^PrismCrawl answered 503$/);
-    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', callsStarted: 2, err: { message: 'PrismCrawl answered 503' } });
+    const { outcome, logs } = await searched(['silk'], (_, start) => (start === 0 ? { handles: ['kong'], more: true } : null));
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', provider: 'PrismCrawl', calls: 1 });
+    expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Instagram search stopped', calls: 1, err: { message: 'PrismCrawl answered 503' } });
+  });
+
+  it('stops when a page of one word fails, and counts the page read of another but not the one still awaited', async () => {
+    const path = '/prismcrawl/apart';
+    const [awaited, over] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    standIn.respond(path, ({ body }) => {
+      const { query, start } = JSON.parse(body) as { query: string; start: number };
+      if (query.includes('silk')) return { status: 503, body: {}, after: awaited.promise };
+      if (start > 0) awaited.resolve();
+      const page = { body: { success: true, data: { content: { has_next_page: true, results: [{ url: 'https://www.instagram.com/kong', title: 'Kong', snippet: '' }] } } } };
+      return start > 0 ? { ...page, after: over.promise } : page;
+    });
+    const logs = captureLogs();
+    const outcome = findCompanies({ logger: logs.logger, endpoint: `${standIn.origin}${path}`, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000 }, { words: ['estamparia', 'silk'], place: 'Campinas, SP', country: 'BR' });
+    await expect(outcome).rejects.toMatchObject({ message: 'PrismCrawl answered 503', calls: 1 });
+    over.resolve();
+    expect(logs.lines().filter(({ msg }) => msg === 'Instagram search stopped')).toMatchObject([{ level: 40, words: 2, calls: 1, err: { message: 'PrismCrawl answered 503' } }]);
   });
 
   it('refuses, before any call, a search it cannot run', async () => {

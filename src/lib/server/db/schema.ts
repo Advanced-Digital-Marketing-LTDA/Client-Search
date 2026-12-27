@@ -1150,6 +1150,9 @@ export const mapSearches = pgTable(
     /** The kind of business and the place, in the user's words. */
     kind: text('kind').notNull(),
     place: text('place').notNull(),
+    /** For Instagram: the other words to look for, and the two-letter code of the country it is searched from. */
+    words: text('words').array(),
+    country: text('country'),
     /** How many businesses one run may get at most. */
     most: integer('most').notNull(),
     createdAt: createdAt(),
@@ -1173,6 +1176,7 @@ export const mapSearches = pgTable(
     check('map_searches_running', sql`(${table.runId} is null) = (${table.progressedAt} is null) and (${table.runId} is not null or ${table.holdId} is null)`),
     check('map_searches_ran', sql`(${table.outcome} is null) = (${table.ranAt} is null)`),
     check('map_searches_most', sql`${table.most} between 1 and ${sql.raw(String(Math.max(...MOST_BUSINESSES)))}`),
+    check('map_searches_instagram', sql`(${table.source} = 'instagram') = (${table.words} is not null) and (${table.source} = 'instagram') = (${table.country} is not null)`),
     check('map_searches_not_negative', sql`${table.calls} >= 0 and ${table.taken} >= 0 and ${table.added} >= 0`)
   ]
 );
@@ -1183,13 +1187,16 @@ export const businesses = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     source: businessSource('source').notNull(),
-    /** Its id there: Google's place ID, or its Instagram username. */
+    /** Its id there: Google's place ID, or its Instagram username in lower case. */
     sourceId: text('source_id').notNull(),
     name: text('name').notNull(),
     /** What it does, as the source names it, such as Plumber. */
     category: text('category'),
     address: text('address'),
     phone: text('phone'),
+    email: text('email'),
+    /** The town it says it is in, for one without an address. */
+    city: text('city'),
     website: text('website'),
     websiteKind: websiteKind('website_kind').notNull(),
     rating: doublePrecision('rating'),

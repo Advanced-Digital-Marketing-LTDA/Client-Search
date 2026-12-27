@@ -1,0 +1,101 @@
+import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { holdWorkspace } from '../billing/credits.js';
+import { ClaudeKeyRefused, ClaudeModelRefused } from '../ai/claude.js';
+import type { Queryable } from '../db/client.js';
+import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
+import { UnreadableKey } from '../providers/keys.js';
+import { countUsage } from '../runner/runs.js';
+import { SearchStopped } from '../search/run.js';
+import { endRun, RUN_KINDS, runKeyOf, type MapContext, type RunId } from './searches.js';
+
+/** A run that goes on, and what it looks for. */
+export interface Run {
+  context: MapContext;
+  payload: RunId;
+  search: typeof mapSearches.$inferSelect;
+  /** Whether it takes credits. */
+  charged: boolean;
+}
+
+/** A run is over: it was ended or its search deleted while it worked. */
+export class RunOver extends Error {}
+
+/** What a step adds to a run. */
+export interface Step {
+  /** How many paid calls it made, and how many of them got businesses. */
+  paid: number;
+  pages: number;
+  credits: number;
+}
+
+/** Adds what a step took to the run and does `keep` with it, in one go. Throws a RunOver, which keeps nothing, when the run is over. */
+export async function record({ context: { db, clock }, payload: { searchId, runId }, search: { workspaceId, source }, charged }: Run, { paid, pages, credits }: Step, keep: (tx: Queryable) => Promise<{ added?: number; area?: string }>): Promise<void> {
+  await db.transaction(async tx => {
+    await holdWorkspace(tx, workspaceId);
+    const [search] = await tx.select({ id: mapSearches.id }).from(mapSearches).where(and(eq(mapSearches.id, searchId), eq(mapSearches.runId, runId))).for('update');
+    if (!search) throw new RunOver();
+    const { added = 0, ...kept } = await keep(tx);
+    const taken = charged ? credits : 0;
+    await tx.update(mapSearches).set({ ...kept, added: sql`${mapSearches.added} + ${added}`, calls: sql`${mapSearches.calls} + ${pages}`, taken: sql`${mapSearches.taken} + ${taken}`, progressedAt: clock() }).where(eq(mapSearches.id, searchId));
+    if (paid > 0 || taken > 0) await countUsage(tx, workspaceId, RUN_KINDS[source].providers[0], { calls: paid, postsFetched: 0, credits: taken }, clock());
+  });
+}
+
+/** Gives a workspace businesses, and returns how many it did not have. */
+export async function give(tx: Queryable, { payload: { searchId }, search: { workspaceId }, context: { clock } }: Run, ids: readonly string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const createdAt = clock();
+  return (await tx.insert(workspaceBusinesses).values(ids.map(businessId => ({ workspaceId, businessId, searchId, createdAt }))).onConflictDoNothing().returning({ id: workspaceBusinesses.businessId })).length;
+}
+
+type NewBusiness = typeof businesses.$inferInsert;
+type Column = Exclude<keyof NewBusiness, 'id' | 'source' | 'sourceId' | 'createdAt'>;
+/** What was just read of these columns, in place of what was known. */
+export const newest = (columns: readonly Column[]): Partial<Record<Column, SQL>> => Object.fromEntries(columns.map(column => [column, sql.raw(`excluded."${businesses[column].name}"`)]));
+
+/** Stores businesses of one source, each once, with `set` for those that are known, and returns their ids. */
+export async function storeBusinesses(tx: Queryable, found: readonly NewBusiness[], set: Partial<Record<Column, SQL>>): Promise<string[]> {
+  if (found.length === 0) return [];
+  // In one order everywhere, so two runs that store the same ones cannot deadlock.
+  const rows = [...new Map(found.map(each => [each.sourceId, each])).values()].toSorted((one, other) => (one.sourceId < other.sourceId ? -1 : 1));
+  return (await tx.insert(businesses).values(rows).onConflictDoUpdate({ target: [businesses.source, businesses.sourceId], set }).returning({ id: businesses.id })).map(({ id }) => id);
+}
+
+/** The key that finds businesses for a search whose run goes on, or null, after logging, when a key that run was begun on is gone or another's now. */
+async function keyOf(context: MapContext, { id: searchId, workspaceId, source, holdId }: Run['search']): Promise<string | null> {
+  const begunOn = holdId === null ? 'workspace' : 'app';
+  const key = await runKeyOf(context, workspaceId, source);
+  if (typeof key !== 'string' && key.source === begunOn) return key.apiKey;
+  context.logger.warn({ workspaceId, searchId, begunOn, now: typeof key === 'string' ? key : key.source }, 'Map search stopped: a key it was begun on is gone');
+  return null;
+}
+
+/** The run a job is for and the key it finds businesses with, or null when it has no key to go on with. Throws a RunOver when it is no longer that run's turn. */
+async function runOf(context: MapContext, payload: RunId): Promise<(Run & { apiKey: string }) | null> {
+  const [search] = await context.db.select().from(mapSearches).where(and(eq(mapSearches.id, payload.searchId), eq(mapSearches.runId, payload.runId)));
+  if (!search) throw new RunOver();
+  const apiKey = await keyOf(context, search);
+  return apiKey === null ? null : { context, payload, search, charged: search.holdId !== null, apiKey };
+}
+
+/** Whether a failure points to a key, its account or the model picked for it. */
+const keyRefused = (err: unknown) => (err instanceof SearchStopped && err.keyRefused) || err instanceof UnreadableKey || err instanceof ClaudeKeyRefused || err instanceof ClaudeModelRefused;
+
+/** Does a job's work on its run, unless that is over or a key is gone. Throws, after ending the run, when the work fails. */
+export async function inRun(context: MapContext, { searchId, runId }: RunId, work: (run: Run & { apiKey: string }) => Promise<void>): Promise<void> {
+  const { db, logger, clock } = context;
+  const about = { searchId, runId };
+  try {
+    const run = await runOf(context, about);
+    if (run === null) await endRun({ db, logger, now: clock() }, about, 'key-refused');
+    else await work(run);
+  } catch (err) {
+    if (err instanceof RunOver) {
+      logger.info(about, 'Map search stopped: its run was ended or it was deleted meanwhile');
+      return;
+    }
+    logger.error({ ...about, err }, 'Map search failed');
+    await endRun({ db, logger, now: clock() }, about, keyRefused(err) ? 'key-refused' : 'failed');
+    throw err;
+  }
+}

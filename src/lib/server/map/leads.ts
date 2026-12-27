@@ -1,7 +1,7 @@
-import { and, count, desc, eq, gte, inArray, isNotNull, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { LEAD_STATUSES, WEBSITE_KINDS, type LeadStatus } from '../../map.js';
+import { LEAD_STATUSES, WEBSITE_KINDS, type BusinessSource, type LeadStatus } from '../../map.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
 import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
@@ -9,14 +9,19 @@ import { businesses, mapSearches, workspaceBusinesses } from '../db/schema.js';
 /** How many businesses a page of the list shows. */
 export const LEADS_SHOWN = 50;
 
+/** What the address of every list may ask for: one status, one search and a page. */
+export const listFields = {
+  status: z.enum(LEAD_STATUSES).default('new'),
+  search: z.union([z.literal(''), z.uuid()]).default(''),
+  page: z.coerce.number().int().min(1).max(10_000).default(1)
+};
+
 /** What the address of the list may ask for: businesses `without` a website of their own, or one kind alone; one search; one status; the fewest reviews; and only those with a phone. */
 export const leadQuery = z.object({
   website: z.enum(['without', ...WEBSITE_KINDS]).default('without'),
-  status: z.enum(LEAD_STATUSES).default('new'),
-  search: z.union([z.literal(''), z.uuid()]).default(''),
+  ...listFields,
   reviews: z.coerce.number().int().min(0).max(1_000_000).default(0),
-  phone: z.enum(['', '1']).default(''),
-  page: z.coerce.number().int().min(1).max(10_000).default(1)
+  phone: z.enum(['', '1']).default('')
 });
 export type LeadQuery = z.infer<typeof leadQuery>;
 
@@ -34,34 +39,37 @@ function mapUrlOf(name: string, placeId: string): string {
   return url.href;
 }
 
-const narrowed = (workspaceId: string, { website, status, search, reviews, phone }: LeadQuery): SQL | undefined =>
-  and(
-    eq(workspaceBusinesses.workspaceId, workspaceId),
-    eq(businesses.closed, false),
-    eq(workspaceBusinesses.status, status),
-    website === 'without' ? inArray(businesses.websiteKind, ['none', 'page']) : eq(businesses.websiteKind, website),
-    search === '' ? undefined : eq(workspaceBusinesses.searchId, search),
-    phone === '' ? undefined : isNotNull(businesses.phone),
-    gte(businesses.reviews, reviews)
-  );
+/** A page of a workspace's list: which businesses, in what order, and which page of them. */
+interface Page {
+  where: (SQL | undefined)[];
+  orderBy: SQL[];
+  page: number;
+}
 
-/** A page of the open businesses a workspace has, those with the most reviews first, and how many there are in all. */
-export async function leadsOf(db: Queryable, logger: Logger, workspaceId: string, query: LeadQuery) {
-  const where = narrowed(workspaceId, query);
-  const { id, name, category, address, phone, website, websiteKind, rating, reviews, source, sourceId } = businesses;
+/** A page of the open businesses a workspace has from a source, and how many there are in all. */
+export async function listed(db: Queryable, { workspaceId, source, status, search }: { workspaceId: string; source: BusinessSource; status: LeadStatus; search: string }, { where, orderBy, page }: Page) {
+  const wanted = and(eq(workspaceBusinesses.workspaceId, workspaceId), eq(businesses.source, source), eq(businesses.closed, false), eq(workspaceBusinesses.status, status), search === '' ? undefined : eq(workspaceBusinesses.searchId, search), ...where);
   const rows = await db
-    .select({ id, name, category, address, phone, website, websiteKind, rating, reviews, source, sourceId, status: workspaceBusinesses.status, kind: mapSearches.kind, place: mapSearches.place })
+    .select({ business: businesses, kind: mapSearches.kind, place: mapSearches.place })
     .from(workspaceBusinesses)
-    .innerJoin(businesses, eq(id, workspaceBusinesses.businessId))
+    .innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId))
     .leftJoin(mapSearches, and(eq(mapSearches.id, workspaceBusinesses.searchId), eq(mapSearches.workspaceId, workspaceBusinesses.workspaceId)))
-    .where(where)
-    .orderBy(desc(reviews), id)
+    .where(wanted)
+    .orderBy(...orderBy, asc(businesses.id))
     .limit(LEADS_SHOWN)
-    .offset((query.page - 1) * LEADS_SHOWN);
-  const { total } = single(await db.select({ total: count() }).from(workspaceBusinesses).innerJoin(businesses, eq(id, workspaceBusinesses.businessId)).where(where));
-  logger.debug({ workspaceId, query, shown: rows.length, total }, 'Businesses listed');
-  const leads = rows.map(({ source: from, sourceId: at, kind, place, ...lead }) => ({ ...lead, search: kind !== null && place !== null ? searchName({ kind, place }) : null, mapUrl: from === 'google' ? mapUrlOf(lead.name, at) : null }));
-  return { leads, total, more: query.page * LEADS_SHOWN < total };
+    .offset((page - 1) * LEADS_SHOWN);
+  const { total } = single(await db.select({ total: count() }).from(workspaceBusinesses).innerJoin(businesses, eq(businesses.id, workspaceBusinesses.businessId)).where(wanted));
+  return { rows: rows.map(({ business, kind, place }) => ({ business, status, search: kind !== null && place !== null ? searchName({ kind, place }) : null })), total, more: page * LEADS_SHOWN < total };
+}
+
+/** A page of the open businesses on Google Maps a workspace has, those with the most reviews first, and how many there are in all. */
+export async function leadsOf(db: Queryable, logger: Logger, workspaceId: string, query: LeadQuery) {
+  const { website: wanted, status, search, reviews: fewest, phone: withPhone, page } = query;
+  const where = [wanted === 'without' ? inArray(businesses.websiteKind, ['none', 'page']) : eq(businesses.websiteKind, wanted), withPhone === '' ? undefined : isNotNull(businesses.phone), gte(businesses.reviews, fewest)];
+  const { rows, ...counted } = await listed(db, { workspaceId, source: 'google', status, search }, { where, orderBy: [desc(businesses.reviews)], page });
+  logger.debug({ workspaceId, query, shown: rows.length, total: counted.total }, 'Businesses listed');
+  const leads = rows.map(({ business: { id, name, category, address, phone, website, websiteKind, rating, reviews, sourceId }, ...lead }) => ({ id, name, category, address, phone, website, websiteKind, rating, reviews, ...lead, mapUrl: mapUrlOf(name, sourceId) }));
+  return { leads, ...counted };
 }
 
 /** Sets where a workspace stands with a business. Returns whether it has it. */

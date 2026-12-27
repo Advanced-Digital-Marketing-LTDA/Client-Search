@@ -1,16 +1,17 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { normalPhrase, unique } from '../../search/phrases.js';
-import { companyWord } from '../instagram/search.js';
+import { besides, normalPhrase, unique } from '../../search/phrases.js';
+import { companyWord, MOST_WORDS } from '../instagram/search.js';
 import type { InstagramCompany } from '../instagram/profiles.js';
 import { askClaude, type Claude } from './claude.js';
 import { unmarked } from './draft.js';
 import { forClaude, withoutContacts } from './strip.js';
+import { together } from '../together.js';
 
 /** How many companies one call checks. */
 export const CHECKED_AT_ONCE = 20;
 /** The most other words suggested for a kind of company. */
-const MOST_SUGGESTED = 8;
+const MOST_SUGGESTED = MOST_WORDS - 1;
 
 /** The kind of company looked for and where, as its user typed them. */
 export interface Sought {
@@ -58,13 +59,12 @@ export interface CheckedCompany<C> {
   city: string | null;
 }
 
-/** Has Claude tell which of the companies are of the kind looked for and not in another place. Each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
+/** Has Claude tell which of the companies are of the kind looked for and not in another place. All are checked at the same time, `CHECKED_AT_ONCE` in a call, and each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
 export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 'text'>>(claude: Claude, logger: Logger, signal: AbortSignal, { companies, ...sought }: Sought & { companies: readonly C[] }): Promise<CheckedCompany<C>[]> {
-  const kept: CheckedCompany<C>[] = [];
   let unusable = 0;
-  for (let from = 0; from < companies.length; from += CHECKED_AT_ONCE) {
-    const part = companies.slice(from, from + CHECKED_AT_ONCE);
-    const judged = await askClaude(claude, logger, signal, {
+  const parts = Array.from({ length: Math.ceil(companies.length / CHECKED_AT_ONCE) }, (_, at) => companies.slice(at * CHECKED_AT_ONCE, (at + 1) * CHECKED_AT_ONCE));
+  const checkPart = async (part: readonly C[], until: AbortSignal): Promise<CheckedCompany<C>[]> => {
+    const judged = await askClaude(claude, logger, until, {
       name: 'check Instagram companies',
       maxTokens: 4_000,
       instructions: CHECK,
@@ -73,21 +73,21 @@ export async function checkCompanies<C extends Pick<InstagramCompany, 'title' | 
       answer: verdictsOn(part.length)
     });
     const verdicts = new Map(judged.companies.map(found => [found.number, found]));
-    for (const [at, company] of part.entries()) {
-      const found = verdicts.get(at + 1)!;
-      if (!found.rightKind || found.place === 'elsewhere') continue;
-      const city = town.safeParse(found.city);
-      if (city.success) kept.push({ company, city: city.data });
-      else unusable += 1;
-    }
-  }
+    return part.flatMap((company, at) => {
+      const { rightKind, place, city: said } = verdicts.get(at + 1)!;
+      if (!rightKind || place === 'elsewhere') return [];
+      const city = town.safeParse(said);
+      if (city.success) return [{ company, city: city.data }];
+      unusable += 1;
+      return [];
+    });
+  };
+  const kept = (await together(logger, signal, parts, checkPart)).flat();
   if (unusable > 0) logger.warn({ unusable, checked: companies.length }, 'Instagram companies left out: Claude gave a town that cannot be used');
   logger.debug({ checked: companies.length, kept: kept.length }, 'Instagram companies checked');
   return kept;
 }
 
-/** The words other than the kind typed. */
-const besides = (kind: string, words: readonly string[]) => words.filter(word => normalPhrase(word) !== normalPhrase(kind));
 const suggestionFor = (kind: string) =>
   z.object({ words: z.array(companyWord.refine(unmarked, { message: 'holds a mark' })).max(MOST_SUGGESTED).refine(unique, { message: 'repeats a word' }).refine(words => besides(kind, words).length > 0, { message: 'has no other word' }) });
 
