@@ -155,15 +155,11 @@ interface Planned<Site extends string> {
   window: Window;
 }
 
-/** Makes the calls of a search, as many at once as its provider takes, keeps each find once and counts why the other results were dropped. Throws a SearchStopped, after logging, when a call fails. */
-async function makeCalls<Site extends string>(context: SearchContext, { workspaceId, provider, credentials, scope, window }: Planned<Site>) {
+/** Asks a provider for each call, as many at once as it takes, and gives the answers in the calls' order. Throws a SearchStopped, after logging, when one fails. */
+async function answersTo(context: SearchContext, { workspaceId, provider, credentials }: Omit<Planned<string>, 'scope' | 'window'>, calls: readonly ProviderCall[]) {
   const { logger } = context;
   const { name } = PROVIDERS[provider];
   const adapter = ADAPTERS[provider];
-  const calls = scope.callsIn(window);
-  const finds = new Map<string, Find<Site>>();
-  const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
-  let postsFetched = 0;
   /** Calls begun, each of which may have reached the provider. */
   let callsStarted = 0;
   const ask = async (call: ProviderCall, signal: AbortSignal) => {
@@ -181,9 +177,19 @@ async function makeCalls<Site extends string>(context: SearchContext, { workspac
     const failedRun = adapter.failsWith400 ? 400 : null;
     throw new SearchStopped(name, err, refusesKey(err) && err.status !== failedRun);
   }
-  for (const { call, answer } of answers) {
+  return answers;
+}
+
+/** Makes the calls of a search, keeps each find once and counts why the other results were dropped. */
+async function makeCalls<Site extends string>(context: SearchContext, { scope, window, ...asked }: Planned<Site>) {
+  const { workspaceId, provider } = asked;
+  const calls = scope.callsIn(window);
+  const finds = new Map<string, Find<Site>>();
+  const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
+  let postsFetched = 0;
+  for (const { call, answer } of await answersTo(context, asked, calls)) {
     // Tells which site or subreddit brings nothing.
-    logger.debug({ workspaceId, provider, filters: call.filters, results: answer.results.length }, 'Search call read');
+    context.logger.debug({ workspaceId, provider, filters: call.filters, results: answer.results.length }, 'Search call read');
     dropped.skipped += answer.skipped;
     postsFetched += answer.postsFetched;
     for (const found of answer.results) {
