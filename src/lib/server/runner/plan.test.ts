@@ -6,24 +6,26 @@ import { SITE_IDS, siteGroups, type SiteId } from '../../search/sites.js';
 import { LANGUAGES } from '../../search/languages.js';
 import { canRotate, creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, phraseOfTurn, type QueryProvider, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty, withLate } from './plan.js';
 
-const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
+/** The engines that take the same credits for every site. */
+type EvenProvider = Exclude<SearchProviderId, 'apify'>;
+// What each engine takes for a call to sites, for a call to the open web, and for an X post read.
+const TAKES: Record<EvenProvider, [site: number, open: number, post: number]> = {
+  perplexity: [1, 1, 0],
+  brightdata: [2, 2, 0],
+  brave: [5, 5, 0],
+  youcom: [5, 5, 0],
+  tavily: [8, 8, 0],
+  parallel: [11, 11, 0],
+  dataforseo: [12, 4, 0],
+  gemini: [14, 14, 0],
+  exa: [14, 14, 0],
+  xai: [0, 0, 5]
+};
+const providers = Object.keys(TAKES) as EvenProvider[];
 const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('2100-01-01T00:00:00Z'), noInvalidDate: true });
 const word = fc.stringMatching(/^[a-z]{1,8}$/);
 
 describe('creditsFor', () => {
-  // What each engine takes for a call to sites, for a call to the open web, and for an X post read.
-  const TAKES: Record<(typeof providers)[number], [site: number, open: number, post: number]> = {
-    perplexity: [1, 1, 0],
-    brightdata: [2, 2, 0],
-    brave: [5, 5, 0],
-    youcom: [5, 5, 0],
-    tavily: [8, 8, 0],
-    parallel: [11, 11, 0],
-    dataforseo: [12, 4, 0],
-    gemini: [14, 14, 0],
-    exa: [14, 14, 0],
-    xai: [0, 0, 5]
-  };
   const reddit = [{ domain: 'reddit.com', path: null }];
 
   it('takes each engine’s credits for every call, fewer for the open web on DataForSEO, and for every X post read', async () => {
@@ -167,7 +169,7 @@ describe('queryPlan and queryHash', () => {
     expect([on('reddit'), on('upwork')]).toEqual([['localseo', 'seo'], []]);
   });
 
-  const route = fc.record({ provider: fc.constantFrom(...providers), sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }) });
+  const route = fc.record({ provider: fc.constantFrom(...providers, 'apify' as const), sites: fc.uniqueArray(fc.constantFrom(...SITE_IDS), { minLength: 1 }) });
   const exclusions = fc.array(word, { maxLength: 4 });
 
   it('shares a query whatever the case, spacing and order of what it asks', async () => {

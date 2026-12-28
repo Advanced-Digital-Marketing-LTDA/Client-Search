@@ -128,7 +128,7 @@ test('see the credits each engine takes, and what a search takes each run, a day
   await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);
   await expect(engine('DataForSEO: ')).toHaveAccessibleName(/ 12× credits, 4× on the open web\. 4 searches a run, 32 credits$/);
   await expect(engine('xAI: ')).toHaveAccessibleName(/ 5× credits for each X post read\. 0 searches a run$/);
-  // Reddit alone, for each of the two phrases.
+  // Its credits on each site, then what this search takes on it: two phrases, on Reddit alone.
   await expect(engine('Apify: ')).toHaveAccessibleName(/ 3× credits on Indeed, 11× credits on Reddit, 16× credits on Instagram\. 2 searches a run, 22 credits$/);
   await engine('DataForSEO: ').check();
   await expect(figure('Credits each run')).toHaveText('36');

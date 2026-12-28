@@ -154,9 +154,10 @@ describe('Apify', () => {
     await expect(apify.parse({ error: { type: 'run-failed' } }, noRedirects)).rejects.toThrow(/^Apify answered with a body that does not fit/);
   });
 
-  it('refuses a filter that is no date range, a site it has no scraper for and the open web', () => {
+  it('refuses a filter that is no date range, Indeed in any language, a site it has no scraper for and the open web', () => {
     expect(() => asked(reddit, { window: { kind: 'recency', value: 'day' } })).toThrow('Apify takes only a date range');
     expect(() => asked({ domain: 'upwork.com', path: null })).toThrow('Apify has no scraper for upwork.com');
+    expect(() => asked(indeed, { language: null })).toThrow('Apify searches Indeed in one language only');
     expect(() => asked(reddit, { filters: [] })).toThrow('Apify has no scraper for the open web');
   });
 });

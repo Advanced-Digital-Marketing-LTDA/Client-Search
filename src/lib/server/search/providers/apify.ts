@@ -55,7 +55,10 @@ const facts = (given: Record<string, string>) => Object.entries(given).filter(([
 
 const indeed: Scraper = {
   actor: 'valig~indeed-jobs-scraper',
-  input: ({ text: title, language }, window) => ({ title, country: INDEED_COUNTRY[language ?? 'en'], limit: 20, datePosted: indeedAge(window) }),
+  input: ({ text: title, language }, window) => {
+    if (language === null) throw new Error('Apify searches Indeed in one language only');
+    return { title, country: INDEED_COUNTRY[language], limit: 20, datePosted: indeedAge(window) };
+  },
   fields: ['url', 'title', 'dateOnIndeed', 'expired', 'jobTypes', 'attributes', 'location', 'baseSalary', 'description'],
   row: z
     .object({ url: webUrl, title: z.string(), dateOnIndeed: publishedField, expired: z.boolean().nullish(), jobTypes: labels, attributes: labels, location: place, baseSalary: pay, description: z.object({ text: z.string() }) })
@@ -94,6 +97,7 @@ const reddit: Scraper = {
 
 const instagram: Scraper = {
   actor: 'apidojo~instagram-hashtag-scraper',
+  // This scraper's `until` is the first day of the posts it gives, not the last: its schema calls it "Posts newer than".
   input: ({ text: words }, { since }) => ({ hashtags: [words], keywordSearch: true, maxItems: 20, until: isoDay(since) }),
   fields: ['url', 'createdAt', 'caption', 'noResults'],
   row: z.union([
