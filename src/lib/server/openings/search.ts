@@ -16,11 +16,11 @@ export const keyOf = ({ company, title, location }: Pick<JobAd, 'company' | 'tit
 const PAGES: PageKind<Omit<JobsPage, 'token'>, JobAd, string | null> = { name: 'Job search', first: null, read: (provider, ask, token) => jobsPage(provider, { ...ask, token }) };
 
 /**
- * Finds the ads Google Jobs shows for every search in and around a place, each ad once. Tells how many searches were not all
+ * Finds the ads Google Jobs shows for every search in a country, each ad once. Tells how many searches were not all
  * read, so part never passes for all of it. Throws, after logging, a WordsStopped when the key is refused or nothing could be read.
  */
-export async function findAds(provider: PatientPrismCrawl, { searches, place, country }: { searches: readonly string[]; place: string; country: string }): Promise<AdsFound> {
-  const { results, ...read } = await readWords(provider, PAGES, searches.map(query => ({ query, place, country })));
+export async function findAds(provider: PatientPrismCrawl, { searches, country }: { searches: readonly string[]; country: string }): Promise<AdsFound> {
+  const { results, ...read } = await readWords(provider, PAGES, searches.map(query => ({ query, country })));
   const known = new Map<string, FoundAd>();
   for (const ad of results) {
     const key = keyOf(ad);

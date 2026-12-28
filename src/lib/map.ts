@@ -55,11 +55,11 @@ export const OPENINGS_OUTCOME_TEXT: Partial<Record<MapOutcome, string>> = {
   partial: 'Some of Google’s results could not be read. Any openings found in the rest are on your list. Search again in a few minutes to look for the others, which reads every search again.',
   'key-refused': 'PrismCrawl or Claude turned down the key or the model it was asked with, or the key cannot be read.',
   failed: 'This search could not be finished. Try again in a few minutes.',
-  'no-place': 'PrismCrawl could not make this search, as when Google does not know the place. Delete the search and make one with the place written another way, such as Austin, TX.',
+  'no-place': 'PrismCrawl could not make this search, so searching again will not help. Delete it and make one with other words.',
   lost: 'The server stopped during this search. Run it again.'
 };
 
-/** Who a job opening may be for. An opening for employees alone is never kept. */
+/** Who a job opening may be for. One for employees or for a contractor alone is not kept. */
 export const HIRES = ['freelancer', 'contractor', 'agency'] as const;
 export type Hire = (typeof HIRES)[number];
 export const HIRE_NAMES: Record<Hire, string> = { freelancer: 'Freelancers', contractor: 'Contractors', agency: 'Agencies' };

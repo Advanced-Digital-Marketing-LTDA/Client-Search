@@ -21,9 +21,9 @@
     title="New job search"
     {data}
     {form}
-    kind={{ label: 'Service you offer', placeholder: 'web design', help: 'Claude keeps only openings for this work that a freelancer, a contractor or an agency can take.' }}
+    kind={{ label: 'Service you offer', placeholder: 'web design', help: 'Claude keeps only openings for this work that is remote and that a freelancer or an agency can take, white label work included. It leaves out jobs for employees and contract positions.' }}
     typesHelp="Up to {data.mostTypes}. Leave it empty for any business."
-    placeHelp="Remote work that can be done from there counts too."
+    asksPlace={false}
     words={{ label: 'Searches of Google Jobs, one on each line', placeholder: 'freelance web designer jobs', help: `Up to ${data.mostSearches}. Name the role and the kind of contract, without the place or the types of business: Google Jobs shows nothing for longer searches.`, one: 'search', many: 'searches', required: true }}
     bind:busy
   >

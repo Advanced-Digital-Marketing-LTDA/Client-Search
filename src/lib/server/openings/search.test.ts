@@ -13,7 +13,7 @@ afterAll(() => outside.close());
 
 const find = (searches: string[], answer: (asked: AskedJobs) => Answer, logs = captureLogs()) => {
   answerJobs(outside, answer);
-  return findAds({ logger: logs.logger, endpoint: outside.endpoints.openings, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, { searches, place: 'Austin, TX', country: 'us' });
+  return findAds({ logger: logs.logger, endpoint: outside.endpoints.openings, apiKey: 'k', signal: new AbortController().signal, timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, { searches, country: 'us' });
 };
 
 describe('keyOf', () => {
@@ -33,7 +33,7 @@ describe('findAds', () => {
     expect(ads.map(({ title }) => title)).toEqual(['freelance designer 0', 'freelance designer 1', 'freelance designer 2', 'contract designer 0', 'contract designer 1']);
     expect(read).toEqual({ calls: 5, used: 5, unread: 0 });
     const asked = outside.received().slice(before).map(({ body }) => JSON.parse(body) as AskedJobs);
-    expect(asked.every(({ location, country }) => location === 'Austin, TX' && country === 'us')).toBe(true);
+    expect(asked.every(ask => ask.country === 'us' && !('location' in ask))).toBe(true);
   });
 
   it('gives each ad once, as it was first shown, whichever searches and sites show it', async () => {

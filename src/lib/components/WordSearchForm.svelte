@@ -14,7 +14,8 @@
     kind: { label: string; placeholder: string; help: string };
     /** Told of the types of business to look at. Without it, the form does not ask for them. */
     typesHelp?: string;
-    placeHelp?: string;
+    /** Whether the form asks for a place in the country. */
+    asksPlace?: boolean;
     /** The words looked for, one on each line, and what one and many of them are called. */
     words: { label: string; help: string; one: string; many: string; required?: boolean; placeholder?: string };
     /** What a search takes. */
@@ -22,7 +23,7 @@
   }
 
   /** The form that makes a search by words, which Claude can suggest. What was typed stays when a field is wrong. */
-  let { title, data, form, busy = $bindable(), kind: kindField, typesHelp, placeHelp, words: wordsField, credits }: Props = $props();
+  let { title, data, form, busy = $bindable(), kind: kindField, typesHelp, asksPlace = true, words: wordsField, credits }: Props = $props();
   let broken = $state<App.Error | null>(null);
   let suggesting = $state(false);
   const errors = $derived(form?.errors ?? {});
@@ -56,11 +57,13 @@
     </label>
     {@render below('businessTypes', typesHelp)}
   {/if}
-  <label>
-    Place
-    <input name="place" required maxlength="120" placeholder="Austin, TX" bind:value={place} {...told('place', placeHelp)} />
-  </label>
-  {@render below('place', placeHelp)}
+  {#if asksPlace}
+    <label>
+      Place
+      <input name="place" required maxlength="120" placeholder="Austin, TX" bind:value={place} {...told('place')} />
+    </label>
+    {@render below('place')}
+  {/if}
   <label>
     Country
     <select name="country" required bind:value={country} {...told('country')}>
