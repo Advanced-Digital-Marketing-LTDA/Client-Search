@@ -5,6 +5,7 @@ import { resolveProviderKey, type KeySettings, type ResolvedKey } from '../provi
 import { PROVIDERS, type KeySource } from '../providers/registry.js';
 import { type Found, type ProviderCall, type SearchAdapter, type SearchEndpoints, type SearchProviderId } from './adapter.js';
 import { callProvider, CallRefused, resolveRedirect, type CallOptions } from './http.js';
+import { apify } from './providers/apify.js';
 import { brave } from './providers/brave.js';
 import { brightdata } from './providers/brightdata.js';
 import { dataforseo } from './providers/dataforseo.js';
@@ -17,11 +18,12 @@ import { xai } from './providers/xai.js';
 import { youcom } from './providers/youcom.js';
 import { LANGUAGES } from '../../search/languages.js';
 import { isSubreddit, MOST_SUBREDDITS } from '../../search/subreddits.js';
-import { SITE_IDS, siteGroups, SITES, siteOf, type SiteFilter, type SiteId } from '../../search/sites.js';
+import { inGroups, SITE_IDS, siteGroups, SITES, siteOf, type SiteFilter, type SiteId } from '../../search/sites.js';
+import { together } from '../together.js';
 import { communityOf, isIn } from '../../search/communities.js';
 import { chooseWindow, DAY_MS, inSpan, spanRefusal, type Window } from './window.js';
 
-export const ADAPTERS: Record<SearchProviderId, SearchAdapter> = { perplexity, xai, brightdata, dataforseo, gemini, parallel, youcom, brave, tavily, exa };
+export const ADAPTERS: Record<SearchProviderId, SearchAdapter> = { perplexity, xai, brightdata, dataforseo, gemini, parallel, youcom, brave, tavily, exa, apify };
 
 /** What every search looks for, whatever runs it: buyer phrases, the language of the posts, phrases to leave out and the span of time. */
 export const queryFields = {
@@ -75,7 +77,7 @@ export interface SearchOutcome<Site extends string = SiteId> {
 const KEY_REFUSED = new Set([400, 401, 402, 403]);
 
 /** Whether a provider's answer points to the key or its account, rather than to the provider. */
-export const refusesKey = (err: unknown): boolean => err instanceof CallRefused && KEY_REFUSED.has(err.status);
+export const refusesKey = (err: unknown): err is CallRefused => err instanceof CallRefused && KEY_REFUSED.has(err.status);
 
 /** A call of a search failed: its provider refused it, could not be reached or gave an answer that cannot be used. */
 export class SearchStopped extends Error {
@@ -84,10 +86,11 @@ export class SearchStopped extends Error {
   constructor(
     /** The provider's name. */
     readonly provider: string,
-    cause: unknown
+    cause: unknown,
+    keyRefused = refusesKey(cause)
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.keyRefused = refusesKey(cause);
+    this.keyRefused = keyRefused;
   }
 }
 
@@ -152,29 +155,33 @@ interface Planned<Site extends string> {
   window: Window;
 }
 
-/** Makes the calls of a search one after another, keeps each find once and counts why the other results were dropped. Throws a SearchStopped, after logging, when a call fails. */
+/** Makes the calls of a search, as many at once as its provider takes, keeps each find once and counts why the other results were dropped. Throws a SearchStopped, after logging, when a call fails. */
 async function makeCalls<Site extends string>(context: SearchContext, { workspaceId, provider, credentials, scope, window }: Planned<Site>) {
   const { logger } = context;
   const { name } = PROVIDERS[provider];
   const adapter = ADAPTERS[provider];
-  const options: CallOptions = { name, signal: context.signal, timeoutMs: context.timeoutMs };
-  const tools = { resolveRedirect: (link: string) => resolveRedirect(logger, link, context.endpoints.geminiRedirect, options) };
   const calls = scope.callsIn(window);
   const finds = new Map<string, Find<Site>>();
   const dropped = { skipped: 0, offSite: 0, outsideSpan: 0, leftOut: 0, repeated: 0 };
   let postsFetched = 0;
   /** Calls begun, each of which may have reached the provider. */
   let callsStarted = 0;
-  for (const call of calls) {
-    let answer;
-    try {
-      const request = adapter.request(call, credentials, context.endpoints);
-      callsStarted += 1;
-      answer = await adapter.parse(await callProvider(logger, request, options), tools);
-    } catch (err) {
-      logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
-      throw new SearchStopped(name, err);
-    }
+  const ask = async (call: ProviderCall, signal: AbortSignal) => {
+    const options: CallOptions = { name, signal, timeoutMs: adapter.timeoutMs ?? context.timeoutMs };
+    const tools = { resolveRedirect: (link: string) => resolveRedirect(logger, link, context.endpoints.geminiRedirect, options) };
+    const request = adapter.request(call, credentials, context.endpoints);
+    callsStarted += 1;
+    return { call, answer: await adapter.parse(await callProvider(logger, request, options), tools) };
+  };
+  const answers = [];
+  try {
+    for (const group of inGroups(calls, adapter.callsAtOnce ?? 1)) answers.push(...(await together(logger, context.signal, group, ask)));
+  } catch (err) {
+    logger.warn({ workspaceId, provider, callsStarted, calls: calls.length, err }, 'Search stopped');
+    const failedRun = adapter.failsWith400 ? 400 : null;
+    throw new SearchStopped(name, err, refusesKey(err) && err.status !== failedRun);
+  }
+  for (const { call, answer } of answers) {
     // Tells which site or subreddit brings nothing.
     logger.debug({ workspaceId, provider, filters: call.filters, results: answer.results.length }, 'Search call read');
     dropped.skipped += answer.skipped;
@@ -206,8 +213,8 @@ export async function searchProvider(context: SearchContext, workspaceId: string
 /** How far back a search for ordinary posts looks. */
 const ORDINARY_SPAN_MS = 7 * DAY_MS;
 
-/** Whether a provider looks for any posts, rather than only for people who want to buy or hire or tell of a problem. */
-export const looksForAny = (provider: SearchProviderId) => !ADAPTERS[provider].buyersOnly;
+/** Whether a provider looks for any posts on any site, rather than only for people who want to buy or hire or tell of a problem, or only on some sites. */
+export const looksForAny = (provider: SearchProviderId) => ADAPTERS[provider].sites === null && !ADAPTERS[provider].buyersOnly;
 
 /**
  * Looks for the last week's posts in the community a key names, with one call for each of these texts, on the key the workspace's

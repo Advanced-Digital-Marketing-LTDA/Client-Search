@@ -46,7 +46,7 @@ afterAll(async () => {
 // never reaches another test's rows; this file's rows are in the 2300s, which no other file's sweeps reach.
 const nextNow = earlierEachTime(new Date('2399-12-01T00:00:00.000Z'));
 const sealKey = randomBytes(32);
-const appKeys: KeySettings['appKeys'] = { dataforseo: { login: 'app', password: randomUUID() }, perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, anthropic: { apiKey: 'claude-app' } };
+const appKeys: KeySettings['appKeys'] = { dataforseo: { login: 'app', password: randomUUID() }, perplexity: { apiKey: 'pplx-app' }, xai: { apiKey: 'xai-app' }, brave: { apiKey: 'brave-app' }, apify: { apiKey: 'apify-app' }, anthropic: { apiKey: 'claude-app' } };
 const HN_PATH = '/api/v1/search_by_date';
 const keysOf = (mode: KeySettings['mode']): KeySettings => ({ mode, appKeys: mode === 'hosted' ? appKeys : {}, sealKey });
 const runnerOf = (mode: KeySettings['mode']): RunnerSettings => ({
@@ -2230,5 +2230,21 @@ describe('a run tried again', () => {
     answerScores(claude);
     expect(claude.received()).toHaveLength(before + 2);
     expect(await creditBalance(db, workspaceId)).toBe(10);
+  });
+});
+
+describe('runs on Apify', () => {
+  it('charges an Apify run by the site of each call', async () => {
+    const now = nextNow();
+    const workspaceId = await newWorkspace();
+    await grant(workspaceId, 20);
+    const searchId = await saveSearch(db, captureLogs().logger, runnerOf('hosted').keys, workspaceId, search({ routes: [{ provider: 'apify', sites: ['indeed', 'reddit'] }] }), now);
+    const [query] = await queriesOf(searchId);
+    await dispatchRuns(db, captureLogs().logger, keysOf('hosted'), now);
+    const [run] = await runsOf(query!.id);
+    for (const actor of ['valig~indeed-jobs-scraper', 'clearpath~reddit-search-scraper']) standIn.answer(`${pathOf('apify')}${actor}/run-sync-get-dataset-items`, { status: 201, body: [] });
+    expect(await runOnce(runnerOf('hosted'), run!.id, now)).toMatchObject({ status: 'done' });
+    expect(await creditBalance(db, workspaceId)).toBe(20 - 3 - 11);
+    expect(await usedBy(searchId)).toMatchObject([{ calls: 2, credits: 14 }]);
   });
 });

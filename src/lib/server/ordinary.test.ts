@@ -8,6 +8,7 @@ import { ClaudeDeclined, ClaudeKeyRefused, ClaudeUnavailable } from './ai/claude
 import { creditBalance } from './billing/credits.js';
 import { communityWith, guarded, lockOf, locksOf, ordinaryFirst, ordinaryNeeded, setRatio, setStealth } from './communities.js';
 import { clientDays, clients, clientTasks, communities, communityPosts, creditEntries, expiredFinds, usageDays, workspaceFinds, workspaces, finds } from './db/schema.js';
+import { mostPerCall } from '../search/estimate.js';
 import { jobHandlers } from './jobs/kinds.js';
 import { clientIn, dismissPost, dropLostRefreshes, findTaskPosts, lookForm, LOOK_AGAIN_MS, LOOK_CALLS, ordinaryTasks, POSTS_REASON, POSTS_SHOWN, POSTS_TO_CHOOSE, postsOf, postsService, REFRESH_LOST_MS, refreshPosts, TASK_POSTS_JOB, type RefreshContext, waitingElsewhere } from './ordinary.js';
 import { saveProviderKey, type KeySettings } from './providers/keys.js';
@@ -462,7 +463,7 @@ describe('postsService', () => {
       fc.asyncProperty(fc.subarray(services), async withKey => {
         const picked = await postsService(db, quiet(), { ...hosted, appKeys: Object.fromEntries(withKey.map(provider => [provider, { apiKey: 'key' }])) }, id);
         const fit = withKey.filter(looksForAny);
-        expect(picked?.credits).toBe(fit.length === 0 ? undefined : LOOK_CALLS * Math.min(...fit.map(provider => CREDITS[provider].perCall)));
+        expect(picked?.credits).toBe(fit.length === 0 ? undefined : LOOK_CALLS * Math.min(...fit.map(provider => mostPerCall(CREDITS[provider].perCall))));
         if (picked) expect(fit).toContain(picked.provider);
       })
     );

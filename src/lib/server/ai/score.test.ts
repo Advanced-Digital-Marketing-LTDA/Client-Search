@@ -96,6 +96,15 @@ describe('scorePost', () => {
     expect([await scoreFor('service'), await scoreFor('product')]).toEqual([lowered, intent]);
   });
 
+  it.each([[100, 9], [10, 9], [9, 9], [4, 4]])('scores an ad for an employee Claude gives %i no more than %i for a service, whatever it pays, and leaves it for a product', async (intent, most) => {
+    const scoreFor = async (sells: OfferKind, type = 'job') => (await scored({ ...good, type, intent, budget: '$80,000 a year' }, 1, { ...brief, sells })).intent;
+    expect([await scoreFor('service'), await scoreFor('product'), await scoreFor('service', 'gig')]).toEqual([most, intent, intent]);
+  });
+
+  it('takes the points for naming no budget off an ad for an employee before the most it can score', async () => {
+    expect((await scored({ ...good, type: 'job', intent: 25, budget: null })).intent).toBe(5);
+  });
+
   const priced = { ...brief, minBudgets: [{ amount: 50, unit: 'design', currency: 'BRL' }, { amount: 700, unit: 'month', currency: 'EUR' }] } satisfies ScoringBrief;
 
   it('asks which of the search’s units a budget is in and for its currency, without telling the minimums, and keeps the amount', async () => {

@@ -75,6 +75,9 @@ export function siteOf(url: URL, picked: readonly SiteId[]): SiteId | null {
   return site ?? (open ? 'web' : null);
 }
 
+/** The site a call's filter is of. */
+export const siteOfFilter = ({ domain, path }: SiteFilter): SiteId => siteOf(new URL(`https://${domain}${path ?? '/'}`), SITE_IDS)!;
+
 /** The sites that are in a group. */
 export const sitesIn = (group: SiteGroup) => SITE_IDS.filter(id => SITES[id].group === group);
 
@@ -97,9 +100,9 @@ function filtersOf({ paths }: SiteLimits, sites: readonly SiteId[]): SiteFilter[
   return [...filters.values()];
 }
 
-/** The filters in groups of at most `size`. */
-function inGroups(filters: readonly SiteFilter[], size: number): SiteFilter[][] {
-  return Array.from({ length: Math.ceil(filters.length / size) }, (_, at) => filters.slice(at * size, (at + 1) * size));
+/** The items in groups of at most `size`, in their order. */
+export function inGroups<T>(items: readonly T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, at) => items.slice(at * size, (at + 1) * size));
 }
 
 /** What each call a provider is asked for covers: one domain or path, one platform, or all of them. The open web is always a call of its own. */

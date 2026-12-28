@@ -42,17 +42,23 @@ export const LIVE_SOURCE = 'bluesky' satisfies FreeSourceId;
 export type QueryProvider = SearchProviderId | FreeSourceId;
 export const isFreeSource = (provider: QueryProvider): provider is FreeSourceId => (FREE_SOURCES as readonly string[]).includes(provider);
 
-/** Whether a provider reads posts from their own site as they are written, rather than from an engine's index. */
-const readsAtOnce = (provider: QueryProvider) => isFreeSource(provider) || provider === 'xai';
+/** The same on Apify, whose scrapers read the sites' own searches, which list a post minutes after it is written. */
+export const SCRAPER_LATE_MS = HOUR_MS;
+
+/** How late a provider may list a post: not at all where it reads posts from their own site as they are written. */
+function lateOn(provider: QueryProvider): number {
+  if (isFreeSource(provider) || provider === 'xai') return 0;
+  return provider === 'apify' ? SCRAPER_LATE_MS : LATE_MS;
+}
 
 /** Where a run that goes on from `leftOffAt` starts, so that posts its engine listed late since are found too. */
-export const withLate = (provider: QueryProvider, leftOffAt: Date): Date => (readsAtOnce(provider) ? leftOffAt : new Date(leftOffAt.getTime() - LATE_MS));
+export const withLate = (provider: QueryProvider, leftOffAt: Date): Date => new Date(leftOffAt.getTime() - lateOn(provider));
 
 type Credits = Pick<EstimatedProvider, 'perCall' | 'perOpenCall' | 'perPost'>;
-const eachCall = (credits: number): Credits => ({ perCall: credits, perOpenCall: credits, perPost: 0 });
+const eachCall = (credits: number) => ({ perCall: credits, perOpenCall: credits, perPost: 0 }) satisfies Credits;
 
 /** Credits a run takes, per call sent and per X post read. */
-export const CREDITS: Record<SearchProviderId, Credits> = {
+export const CREDITS = {
   perplexity: eachCall(1),
   brightdata: eachCall(2),
   brave: eachCall(5),
@@ -62,8 +68,9 @@ export const CREDITS: Record<SearchProviderId, Credits> = {
   dataforseo: { perCall: 12, perOpenCall: 4, perPost: 0 },
   gemini: eachCall(14),
   exa: eachCall(14),
+  apify: { perCall: { indeed: 3, reddit: 11, instagram: 16 }, perOpenCall: 0, perPost: 0 },
   xai: { perCall: 0, perOpenCall: 0, perPost: 5 }
-};
+} as const satisfies Record<SearchProviderId, Credits>;
 
 /** The site filters of each call of a run. */
 type CallGroups = readonly (readonly SiteFilter[])[];

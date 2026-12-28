@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { SearchProviderId } from '../search/adapter.js';
-import { SITE_IDS, siteGroups } from '../../search/sites.js';
+import { SITE_IDS, siteGroups, type SiteId } from '../../search/sites.js';
 import { LANGUAGES } from '../../search/languages.js';
-import { canRotate, creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, phraseOfTurn, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty } from './plan.js';
+import { canRotate, creditsFor, findLink, FREQUENCIES, FREQUENCY_MS, leastCreditsFor, LONGEST_CATCH_UP_MS, nextSlot, phraseOfTurn, type QueryProvider, queryHash, queryPlan, slotAfterEmpty, waitAfterEmpty, withLate } from './plan.js';
 
 const providers = ['perplexity', 'xai', 'brightdata', 'dataforseo', 'gemini', 'parallel', 'youcom', 'brave', 'tavily', 'exa'] as const satisfies readonly SearchProviderId[];
 const time = fc.date({ min: new Date('2000-01-01T00:00:00Z'), max: new Date('2100-01-01T00:00:00Z'), noInvalidDate: true });
@@ -12,7 +12,7 @@ const word = fc.stringMatching(/^[a-z]{1,8}$/);
 
 describe('creditsFor', () => {
   // What each engine takes for a call to sites, for a call to the open web, and for an X post read.
-  const TAKES: Record<SearchProviderId, [site: number, open: number, post: number]> = {
+  const TAKES: Record<(typeof providers)[number], [site: number, open: number, post: number]> = {
     perplexity: [1, 1, 0],
     brightdata: [2, 2, 0],
     brave: [5, 5, 0],
@@ -36,6 +36,14 @@ describe('creditsFor', () => {
     );
   });
 
+  it('takes Apify’s credits by the site each scraper reads, a subreddit’s as Reddit’s', () => {
+    const takes = (sites: SiteId[], subreddits: string[] = []) => creditsFor('apify', { groups: siteGroups({ sitesPerCall: 1, paths: true }, sites, subreddits), postsFetched: 0 });
+    expect([takes(['indeed']), takes(['reddit']), takes(['instagram'])]).toEqual([3, 11, 16]);
+    expect(takes(['indeed', 'reddit', 'instagram'], ['localseo', 'seo'])).toBe(3 + 3 * 11 + 16);
+    expect(leastCreditsFor('apify', siteGroups({ sitesPerCall: 1, paths: true }, ['indeed', 'instagram']))).toBe(19);
+    expect(() => takes(['upwork'])).toThrow('No credits are set for a call to upwork.com');
+  });
+
   it('asks a workspace to hold every call’s credits, and one X post more on xAI, before a run is made for it', () => {
     const callsOf = (sitesPerCall: number | null) => siteGroups({ sitesPerCall, paths: true }, ['reddit', 'upwork', 'web']);
     expect(leastCreditsFor('dataforseo', callsOf(1))).toBe(28);
@@ -43,6 +51,14 @@ describe('creditsFor', () => {
     expect(leastCreditsFor('perplexity', callsOf(20))).toBe(3);
     expect(leastCreditsFor('xai', [reddit])).toBe(5);
     expect(leastCreditsFor('xai', [reddit, reddit, reddit])).toBe(5);
+  });
+});
+
+describe('withLate', () => {
+  it('looks again at the hours a provider may list posts late: 48 on an engine, 1 on Apify and none on a site read as it is written', () => {
+    const leftOff = new Date('2026-12-21T15:00:00.000Z');
+    const hours = (provider: QueryProvider) => (leftOff.getTime() - withLate(provider, leftOff).getTime()) / FREQUENCY_MS['1h'];
+    expect(['perplexity', 'exa', 'apify', 'xai', 'bluesky', 'mastodon'].map(provider => hours(provider as QueryProvider))).toEqual([48, 48, 1, 0, 0, 0]);
   });
 });
 

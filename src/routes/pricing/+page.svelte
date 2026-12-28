@@ -62,7 +62,7 @@
       <thead><tr><th scope="col">What</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each data.engines as engine (engine.id)}
-          <tr><th scope="row">{engine.name}</th><td>{engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.perOpenCall === engine.perCall ? '' : `, ${engine.perOpenCall} on the open web`}${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
+          <tr><th scope="row">{engine.name}</th><td>{engine.bySite ? engine.bySite.map(site => `${credits(site.credits)} a search on ${site.name}`).join(', ') : engine.perCall > 0 ? `${credits(engine.perCall)} a search${engine.perOpenCall === engine.perCall ? '' : `, ${engine.perOpenCall} on the open web`}${engine.callFor === null ? '' : COVERS[engine.callFor]}` : `${credits(engine.perPost)} for each X post read`}</td></tr>
         {/each}
         <tr><th scope="row">Map search</th><td>{credits(data.map.place)} to find the place, and {data.map.page} for each page of up to {data.map.businesses} businesses</td></tr>
         <tr><th scope="row">Website check</th><td>{credits(data.websiteCredits)} for each website Claude looks at</td></tr>

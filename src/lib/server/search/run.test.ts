@@ -184,6 +184,95 @@ describe('searchProvider', () => {
     expect(logs.lines().at(-1)).toMatchObject({ level: 40, msg: 'Search stopped', workspaceId, provider: 'brave', callsStarted: 2, calls: 3, err: { message: 'Brave answered 500' } });
   });
 
+  const scraperPath = (actor: string) => `${pathOf('apify')}${actor}/run-sync-get-dataset-items`;
+  const redditPost = (id: string, extra: object = {}) => ({ title: 'Need an SEO agency', permalink: `/r/localseo/comments/${id}/need/`, createdAt: '2026-12-21T14:30:00.000000+0000', body: 'Who can take over our SEO?', removedByCategory: null, ...extra });
+
+  it('runs a scraper for each site on Apify at the same time, and keeps what each brings inside the span', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    // Each answer waits until all four are asked for, which calls made one after another never are.
+    const { promise: allAsked, resolve } = Promise.withResolvers<void>();
+    let asked = 0;
+    const respond = (rows: object[]) => () => {
+      asked += 1;
+      if (asked === 4) resolve();
+      return { status: 201, body: rows, after: allAsked };
+    };
+    standIn.respond(scraperPath('valig~indeed-jobs-scraper'), respond([{ url: 'https://www.indeed.com/viewjob?jk=1', title: 'Freelance SEO', dateOnIndeed: '2026-12-21T14:40:00.000Z', description: { text: 'A project.' } }]));
+    standIn.respond(scraperPath('clearpath~reddit-search-scraper'), respond([redditPost('a'), redditPost('old', { createdAt: '2026-12-21T13:59:00.000000+0000' })]));
+    standIn.respond(scraperPath('apidojo~instagram-hashtag-scraper'), respond([{ noResults: true }]));
+    const outcome = await searchProvider(contextOf(), workspaceId, 'apify', query({ sites: ['indeed', 'reddit', 'instagram'], subreddits: ['localseo'] }));
+    expect(outcome).toMatchObject({ calls: 4, postsFetched: 0 });
+    expect(outcome.finds.map(({ url, site }) => [url, site])).toEqual([
+      ['https://www.indeed.com/viewjob?jk=1', 'indeed'],
+      ['https://www.reddit.com/r/localseo/comments/a/need/', 'reddit']
+    ]);
+  });
+
+  it('waits for a scraper longer than for an engine', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    standIn.answer(scraperPath('clearpath~reddit-search-scraper'), { status: 201, body: [redditPost('slow')], delayMs: 300 });
+    const { finds } = await searchProvider({ ...contextOf(), timeoutMs: 50 }, workspaceId, 'apify', query());
+    expect(finds).toHaveLength(1);
+  });
+
+  it('fails the search when a scraper’s run fails, never taking the others’ posts for all there is', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    standIn.answer(scraperPath('valig~indeed-jobs-scraper'), { status: 400, body: { error: { type: 'run-failed', message: 'Actor run did not succeed' } } });
+    standIn.answer(scraperPath('clearpath~reddit-search-scraper'), { status: 201, body: [redditPost('b')] });
+    const logs = captureLogs();
+    await expect(searchProvider(contextOf(logs), workspaceId, 'apify', query({ sites: ['indeed', 'reddit'] }))).rejects.toMatchObject({ constructor: SearchStopped, provider: 'Apify', message: 'Apify answered 400', keyRefused: false });
+    expect(logs.lines()).toContainEqual(expect.objectContaining({ level: 40, msg: 'Search stopped', provider: 'apify', callsStarted: 2, calls: 2 }));
+  });
+
+  it('takes a refused Apify token for the key’s fault', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    standIn.answer(scraperPath('clearpath~reddit-search-scraper'), { status: 401, body: { error: { type: 'user-or-token-not-found' } } });
+    await expect(searchProvider(contextOf(), workspaceId, 'apify', query())).rejects.toMatchObject({ message: 'Apify answered 401', keyRefused: true });
+  });
+
+  const subreddits = ['seo', 'localseo', 'webdev', 'design', 'smallbusiness', 'marketing', 'agency'];
+
+  it('runs at most 5 scrapers at once, and keeps the finds of all', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    const path = scraperPath('clearpath~reddit-search-scraper');
+    const { promise: firstFive, resolve } = Promise.withResolvers<void>();
+    let asked = 0;
+    standIn.respond(path, () => {
+      asked += 1;
+      return { status: 201, body: [redditPost(`n${asked}`)], after: firstFive };
+    });
+    const searching = searchProvider(contextOf(), workspaceId, 'apify', query({ subreddits }));
+    await expect.poll(() => asked).toBe(5);
+    // Long enough for a sixth to arrive, were it sent.
+    await new Promise(done => setTimeout(done, 100));
+    expect(asked).toBe(5);
+    resolve();
+    const { finds, calls } = await searching;
+    expect([calls, asked, finds.length]).toEqual([8, 8, 8]);
+  });
+
+  it('stops waiting for the scrapers under way when one fails, starts no more, and logs what became of each', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    const path = scraperPath('clearpath~reddit-search-scraper');
+    const { promise: never, resolve } = Promise.withResolvers<void>();
+    let asked = 0;
+    standIn.respond(path, () => {
+      asked += 1;
+      return asked === 5 ? { status: 400, body: {} } : { status: 201, body: [], after: never };
+    });
+    const logs = captureLogs();
+    await expect(searchProvider(contextOf(logs), workspaceId, 'apify', query({ subreddits }))).rejects.toThrow('Apify answered 400');
+    await expect.poll(() => logs.lines().filter(line => line.msg === 'Work done together failed').map(line => line.stopped).toSorted()).toEqual([false, true, true, true, true]);
+    expect(asked).toBe(5);
+    resolve();
+  });
+
+  it('refuses a site Apify has no scraper for', async () => {
+    const workspaceId = await withKey('apify', { apiKey: randomUUID() });
+    await expect(searchProvider(contextOf(), workspaceId, 'apify', query({ sites: ['reddit', 'upwork'] }))).rejects.toThrow('it does not search Upwork');
+    await expect(searchCommunity(contextOf(), workspaceId, 'apify', { key: 'reddit.com/r/pools', texts: ['any tips'] })).rejects.toThrow('it does not look for ordinary posts');
+  });
+
   it('sends nothing once the search is called off', async () => {
     const workspaceId = await withKey('tavily', { apiKey: randomUUID() });
     const caller = new AbortController();

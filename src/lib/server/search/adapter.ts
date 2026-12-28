@@ -6,7 +6,7 @@ import type { SiteFilter, SiteId, SiteLimits } from '../../search/sites.js';
 import type { Published, Window, WindowSupport } from './window.js';
 
 /** The providers that run searches; the others are for scoring and alerts. */
-export type SearchProviderId = 'perplexity' | 'xai' | 'brightdata' | 'dataforseo' | 'gemini' | 'parallel' | 'youcom' | 'brave' | 'tavily' | 'exa';
+export type SearchProviderId = 'perplexity' | 'xai' | 'brightdata' | 'dataforseo' | 'gemini' | 'parallel' | 'youcom' | 'brave' | 'tavily' | 'exa' | 'apify';
 
 /** The providers whose use is counted by the day: those that run searches, and Google Maps and PrismCrawl, which find businesses. Job searches on PrismCrawl are counted as `openings`. */
 export type UsedProvider = SearchProviderId | 'googlemaps' | 'prismcrawl' | 'openings' | 'websites';
@@ -25,6 +25,8 @@ export interface SearchEndpoints {
   brave: string;
   tavily: string;
   exa: string;
+  /** Where Apify runs scrapers; each one's name comes after it. */
+  apify: string;
   /** The origin of Google's Places API. */
   googlemaps: string;
   prismcrawl: string;
@@ -44,6 +46,7 @@ export const SEARCH_ENDPOINTS: SearchEndpoints = {
   brave: 'https://api.search.brave.com/res/v1/web/search',
   tavily: 'https://api.tavily.com/search',
   exa: 'https://api.exa.ai/search',
+  apify: 'https://api.apify.com/v2/actors/',
   googlemaps: 'https://places.googleapis.com',
   prismcrawl: 'https://api.prismcrawl.com/v1/google/search',
   openings: 'https://api.prismcrawl.com/v1/google/jobs'
@@ -91,6 +94,12 @@ export interface SearchAdapter extends SiteLimits {
   provider: SearchProviderId;
   /** The only sites it searches, or null for any. */
   sites: readonly SiteId[] | null;
+  /** How many of a search's calls it takes at the same time; one after another when left out. */
+  callsAtOnce?: number;
+  /** Whether it answers 400 when the search itself failed, and never to a bad key. */
+  failsWith400?: boolean;
+  /** How long one call may take, for a provider that takes longer than the search allows others. */
+  timeoutMs?: number;
   /** Whether it is asked, in words, for people who want to buy or hire or tell of a problem, so it finds no other posts. */
   buyersOnly?: true;
   window: WindowSupport;
