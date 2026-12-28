@@ -1,0 +1,41 @@
+name: Nightly mutation tests
+
+# A random half of all the code, new each night. Weak spots go to one issue.
+on:
+  schedule:
+    - cron: '7 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-mutation
+
+jobs:
+  mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Start the runner's PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "alter user postgres password 'postgres'"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.19.0
+      - run: npm install --global npm@11.9.0 --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the browser that the tests photograph homepages with
+        run: npx --no-install playwright install --only-shell chromium
+      - run: npx --no-install svelte-kit sync
+      - name: Mutation test a random half of all the code
+        uses: Advanced-Digital-Marketing-LTDA/workflows/mutation-tests@5de84b158e5e6c330ecf80254e61bc61c15aae96
+        with:
+          mode: nightly
