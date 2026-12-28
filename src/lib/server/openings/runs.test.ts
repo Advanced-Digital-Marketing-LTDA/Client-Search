@@ -88,6 +88,17 @@ describe('a search for job openings', () => {
     expect(claudeRequest(outside.received().findLast(({ path }) => path === MESSAGES_PATH)!).context).toEqual({ service: 'web design', businessTypes: ['dental clinic'], country: 'United States' });
   });
 
+  it('looks in the country of a search made with a town, not in the town', async () => {
+    onGoogle = () => ['Bright Dental'];
+    const added = await addOpeningsSearch(contextOf(), await funded(), { ...wanted, country: 'br' });
+    if (typeof added === 'string') throw new Error(`Not begun: ${added}`);
+    const { id, workspaceId } = single(await db.update(mapSearches).set({ place: 'Recife, PE' }).where(eq(mapSearches.id, added.id)).returning());
+    await run({ workspaceId, source: 'jobs', searchId: id });
+    const [asked, claude] = outside.received().slice(-2);
+    expect(JSON.parse(asked!.body)).toEqual({ query: 'freelance web designer jobs', country: 'br', device: 'desktop', zero_trace: true });
+    expect(claudeRequest(claude!).context).toEqual({ service: 'web design', businessTypes: ['dental clinic'], country: 'Brazil' });
+  });
+
   it('lists every opening once and takes a credit for each page, never more than it held', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(fc.nat(35), { minLength: 1, maxLength: 3 }), async sizes => {

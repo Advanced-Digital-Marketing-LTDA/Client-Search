@@ -85,6 +85,7 @@ const fits = ({ hires, rightWork, rightBusiness, remote }: Verdict) => (hires.in
 /** Has Claude tell which ads are for the service, at the right kind of business, remote, and open to a freelancer or an agency. All are checked at the same time, `CHECKED_AT_ONCE` in a call, and each goes to Claude without its contact details or the names of people. Throws as `askClaude` does. */
 export async function checkOpenings(claude: Claude, logger: Logger, signal: AbortSignal, { ads, ...wanted }: Wanted & { ads: readonly FoundAd[] }): Promise<Opening[]> {
   const problems: string[] = [];
+  const turnedDown = { notRemote: 0, contractOnly: 0 };
   const parts = inParts(ads, CHECKED_AT_ONCE);
   const checkPart = async (part: readonly FoundAd[], until: AbortSignal): Promise<Opening[]> => {
     const judged = await askClaude(claude, logger, until, {
@@ -96,6 +97,8 @@ export async function checkOpenings(claude: Claude, logger: Logger, signal: Abor
       answer: z.object({ ads: oneForEach(verdict, part.length) })
     });
     const inOrder = fitting(logger, verdict, judged.ads).toSorted((one, other) => one.number - other.number);
+    turnedDown.notRemote += inOrder.filter(({ remote }) => !remote).length;
+    turnedDown.contractOnly += inOrder.filter(({ hires }) => hires.length > 0 && hires.every(hire => hire === 'contractor')).length;
     return inOrder.filter(fits).flatMap(({ number, hires, ...said }) => {
       const usable = told.safeParse(said);
       if (usable.success) return [{ ...part[number - 1]!, ...usable.data, hires: HIRES.filter(hire => hires.includes(hire)) }];
@@ -105,7 +108,7 @@ export async function checkOpenings(claude: Claude, logger: Logger, signal: Abor
   };
   const kept = (await together(logger, signal, parts, checkPart)).flat();
   if (problems.length > 0) logger.warn({ unusable: problems.length, problems, checked: ads.length }, 'Job openings left out: what Claude said of them cannot be used');
-  logger.debug({ checked: ads.length, kept: kept.length }, 'Job openings checked');
+  logger.debug({ checked: ads.length, kept: kept.length, ...turnedDown, longerThanRead: ads.filter(({ description }) => description.length > READ_OF_AD).length }, 'Job openings checked');
   return kept;
 }
 

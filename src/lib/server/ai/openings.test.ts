@@ -46,6 +46,8 @@ describe('checkOpenings', () => {
         const usable = fits.filter(({ summary }) => summary === 'Fine.');
         const before = logs.lines().length;
         expect((await check(verdicts.map((_, at) => ad(`Job ${at}`)))).map(({ key, hires, summary }) => ({ key, hires, summary }))).toEqual(usable);
+        const [notRemote, contractOnly] = [verdicts.filter(({ remote }) => !remote).length, verdicts.filter(({ hires }) => hires.join() === 'contractor').length];
+        expect(logs.lines().at(-1)).toMatchObject({ msg: 'Job openings checked', notRemote, contractOnly, longerThanRead: 0 });
         const unusable = fits.length - usable.length;
         expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject(unusable === 0 ? [] : [{ msg: 'Job openings left out: what Claude said of them cannot be used', unusable, checked: verdicts.length }]);
       }),
@@ -57,6 +59,7 @@ describe('checkOpenings', () => {
     answer(verdict(1), verdict(2));
     await check([ad('Designer, mail hi@bright.com', { details: ['Call 512-555-0147'], description: `Ask for Joe. ${'word '.repeat(2_000)}` }), ad('B', { location: null, company: '@bright' })]);
     expect(lastAsked().context).toEqual(wanted);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Job openings checked', longerThanRead: 1 });
     const [first, second] = (lastAsked().input as { ads: { text: string }[] }).ads;
     expect(first).toMatchObject({ number: 1, title: 'Designer, mail [email]', company: 'Bright Dental', location: 'Austin, TX', details: ['Call [phone]'] });
     expect(first!.text).toHaveLength(4_000);
