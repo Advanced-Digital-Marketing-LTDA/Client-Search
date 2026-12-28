@@ -24,6 +24,11 @@ test('find a job opening for freelancers with searches Claude suggests, and mark
   await service.fill('web design');
   await types.fill('dental clinic\nbrewery');
   await country.selectOption('United States');
+  await searches.fill('freelance logo jobs');
+  const example = page.getByRole('button', { name: 'Add remote freelance seo jobs' });
+  await example.click();
+  await expect(searches).toHaveValue('freelance logo jobs\nremote freelance seo jobs');
+  await expect(example).toBeDisabled();
   await page.getByRole('button', { name: 'Suggest searches' }).click();
   await expect(searches).toHaveValue(JOB_SEARCHES.join('\n'));
   await expect(types).toHaveValue('dental clinic\nbrewery');

@@ -34,7 +34,7 @@ export const openingsSearchForm = z.object({
   words: z
     .string()
     .transform(phrasesIn)
-    .pipe(z.array(z.string().max(LONGEST_SEARCH, `Use ${LONGEST_SEARCH} characters or fewer for each search.`)).min(1, 'Type a search, such as remote freelance web designer jobs.').max(MOST_WORDS, `Use ${MOST_WORDS} searches or fewer.`))
+    .pipe(z.array(z.string().max(LONGEST_SEARCH, `Use ${LONGEST_SEARCH} characters or fewer for each search.`)).min(1, 'Type a search, such as remote freelance web design jobs.').max(MOST_WORDS, `Use ${MOST_WORDS} searches or fewer.`))
 });
 
 /** The most credits a run of a search takes. */

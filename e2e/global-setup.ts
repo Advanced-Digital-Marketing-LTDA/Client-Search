@@ -36,7 +36,7 @@ export const COMPANY_WORDS = ['screen printing', 'dtf'];
 /** The ads the stand-in for PrismCrawl finds on Google Jobs for every search, of which Claude takes the one that is not for employees. */
 const ADS = [jobAd(), jobAd({ title: 'Staff web designer', description: 'Full-time, on our payroll.' })];
 /** The searches of Google Jobs the stand-in for Claude suggests for every service. */
-export const JOB_SEARCHES = ['remote freelance web designer jobs', 'white label web design jobs remote'];
+export const JOB_SEARCHES = ['remote freelance web design jobs', 'white label web design jobs remote'];
 
 /** Two homepages of the stand-in for the web that no test had checked yet, by host: one that opens, and one whose server is broken. */
 export const newHomepages = () => {

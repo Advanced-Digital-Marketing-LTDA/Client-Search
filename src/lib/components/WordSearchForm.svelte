@@ -17,7 +17,7 @@
     /** Whether the form asks for a place in the country. */
     asksPlace?: boolean;
     /** The words looked for, one on each line, and what one and many of them are called. */
-    words: { label: string; help: string; one: string; many: string; required?: boolean; placeholder?: string };
+    words: { label: string; help: string; one: string; many: string; required?: boolean; placeholder?: string; examples?: readonly string[] };
     /** What a search takes. */
     credits: Snippet;
   }
@@ -34,6 +34,7 @@
   let place = $derived(values.place ?? '');
   let country = $derived(values.country || lastCountry);
   let words = $derived(values.words ?? '');
+  const lines = $derived(words.split('\n').filter(line => line.trim() !== ''));
   /** What tells a screen reader of a field: what is wrong with it, or else its help. */
   const told = (field: string, help?: string) => ({ 'aria-invalid': errors[field] ? ('true' as const) : undefined, 'aria-describedby': errors[field] ? `${field}-error` : help && `${field}-help` });
 </script>
@@ -77,6 +78,16 @@
     <textarea name="words" rows="5" required={wordsField.required} placeholder={wordsField.placeholder} bind:value={words} {...told('words', wordsField.help)}></textarea>
   </label>
   {@render below('words', wordsField.help)}
+  {#if wordsField.examples}
+    <div class="examples">
+      <p id="examples">Examples that found remote freelance or agency work in the United States. Press one to add it.</p>
+      <ul aria-labelledby="examples">
+        {#each wordsField.examples as example (example)}
+          <li><button type="button" disabled={lines.includes(example)} onclick={() => (words = [...lines, example].join('\n'))} aria-label="Add {example}">{example}</button></li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
   {#if form?.suggested !== undefined}<p class="success" role="status">Claude suggested {form.suggested} {form.suggested === 1 ? wordsField.one : wordsField.many}. Edit them before you search.</p>{/if}
   {@render credits()}
   <!-- Enter in a field presses the form's first button. -->
@@ -88,5 +99,8 @@
 
 <style>
   .stack :global(p) { margin: 0; }
+  .examples { display: grid; gap: .5rem; }
+  .examples ul { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+  .examples button { overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 </style>

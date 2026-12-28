@@ -126,7 +126,7 @@ describe('job searches', () => {
 
   it('are refused without a service, a search or a country Google Jobs is in, and with too many or too long ones', async () => {
     const { user, workspaceId } = await newOwner(100);
-    expect(await add(user, { kind: ' ', country: 'cn', words: ' ', businessTypes: numbered('type', 11) })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.', country: 'Pick the country to look in.', words: 'Type a search, such as remote freelance web designer jobs.', businessTypes: 'Use 10 types or fewer.' }));
+    expect(await add(user, { kind: ' ', country: 'cn', words: ' ', businessTypes: numbered('type', 11) })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.', country: 'Pick the country to look in.', words: 'Type a search, such as remote freelance web design jobs.', businessTypes: 'Use 10 types or fewer.' }));
     expect(await add(user, { kind: 'a'.repeat(81), words: 'a'.repeat(101), businessTypes: 'a'.repeat(81) })).toMatchObject(wrong({ kind: 'Use 80 characters or fewer.', words: 'Use 100 characters or fewer for each search.', businessTypes: 'Use 80 characters or fewer for each type.' }));
     expect(await add(user, { words: numbered('search', 9) })).toMatchObject(wrong({ words: 'Use 8 searches or fewer.' }));
     expect(await db().select().from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toEqual([]);
