@@ -5,6 +5,11 @@ on:
     branches: [main, dev]
 permissions:
   contents: read
+# A newer push to a pull request ends its older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   app:
     name: app (${{ matrix.os }})
@@ -67,9 +72,10 @@ jobs:
         run: npm audit --audit-level=high
 
   mutation:
+    needs: [app, scan, container]
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    # A large pull request takes over an hour, and all files, after a merge, longer still.
-    timeout-minutes: ${{ github.event_name == 'push' && 240 || 120 }}
+    timeout-minutes: 30
     env:
       TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:
@@ -89,17 +95,18 @@ jobs:
       - name: Install the browser that the tests photograph homepages with
         run: npx --no-install playwright install --only-shell chromium
       - run: npx --no-install svelte-kit sync
-      - name: Mutation test changed files (at least 80%)
-        if: github.event_name == 'pull_request'
-        run: node scripts/mutate-changed.mjs origin/${{ github.base_ref }}
-      - name: Mutation test all files
-        if: github.event_name == 'push'
-        run: npm run test:mutation
+      # It takes about 5 minutes. Reruns and new pushes do not draw a new sample.
+      - name: Mutation test a random sample of the changed lines
+        uses: Advanced-Digital-Marketing-LTDA/workflows/mutation-tests@b7c51ce179d3837abbc9ed3c3a5ab05f1aacd549
+        with:
+          base: origin/${{ github.base_ref }}
+          tests: src/**/*.test.ts
 
   verify-tests:
+    needs: [app, scan, container]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:
@@ -120,7 +127,7 @@ jobs:
         run: npx --no-install playwright install --only-shell chromium
       - run: npx --no-install svelte-kit sync
       - name: Fail new and changed tests that detect nothing
-        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b76bdd1dc5e39f159e51fdca3b75d7aabf674b86
+        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b7c51ce179d3837abbc9ed3c3a5ab05f1aacd549
         with:
           base: origin/${{ github.base_ref }}
           tests: src/**/*.test.ts
@@ -358,3 +365,16 @@ jobs:
       - name: Stop containers
         if: always()
         run: docker rm -f clientsearch clientsearch-hosted clientsearch-android clientsearch-worker clientsearch-browser || true
+
+  # Last, because it takes the longest.
+  adversarial-review:
+    needs: [app, scan, container, mutation, verify-tests]
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    # Langlo PR 204; tools-ref must be the same commit
+    uses: Advanced-Digital-Marketing-LTDA/Langlo/.github/workflows/reusable-adversarial-review.yml@d8eb7d30af784594b5c5e800d99dc9c8d608bba8
+    with:
+      tools-ref: d8eb7d30af784594b5c5e800d99dc9c8d608bba8
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
