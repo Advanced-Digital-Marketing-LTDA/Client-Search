@@ -47,7 +47,7 @@ Backups, their encryption and the restore drill are in [DEPLOYMENT.md](DEPLOYMEN
 - what a check found of a website, with its pictures, once no business has that website and the check is over 60 days old;
 - queue jobs 30 days after they finished, and the heartbeats of workers silent for a day.
 
-It connects with `DATABASE_URL` and is safe to run again at any time. The worker runs it once a day on its own (see [WORKER.md](WORKER.md)), so no scheduled task is needed in Coolify; `npm run retention` runs it once by hand. A sweep that fails is logged at `error` level and retried like any other job.
+It connects with `DATABASE_URL` and is safe to run again at any time. The worker runs it once a day on its own (see [WORKER.md](WORKER.md)), so no scheduled task is needed in Coolify; `npm run retention` runs it once by hand, or `node build/cli/retention.js` in the container, which has no npm. A sweep that fails is logged at `error` level and retried like any other job.
 
 ## Incident register
 

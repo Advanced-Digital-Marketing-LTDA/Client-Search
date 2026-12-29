@@ -15,6 +15,8 @@ RUN npm run check && npm run build && npm prune --omit=dev --ignore-scripts --no
 # The browser that photographs homepages. compose.yaml runs it with no network and none of the app's settings.
 FROM node:24.19.0-slim AS browser
 WORKDIR /app
+# npm is not used at runtime, and every npm release bundles a vulnerable tar.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/browsers BROWSER_SOCKETS=/run/clientsearch
 COPY --from=build /app/node_modules ./node_modules
 RUN --mount=type=secret,id=build_ca \
@@ -30,6 +32,7 @@ CMD ["node", "build/cli/browser.js"]
 
 FROM node:24.19.0-slim
 WORKDIR /app
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 ARG SOURCE_COMMIT
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 SOURCE_COMMIT=$SOURCE_COMMIT BROWSER_SOCKETS=/run/clientsearch
 RUN install -d -o node -g node "$BROWSER_SOCKETS"

@@ -241,7 +241,7 @@ jobs:
       - name: Run the retention sweep from the image by hand
         run: |
           status=0
-          docker run --rm --network host -e DATABASE_URL clientsearch npm run retention > retention.log 2>&1 || status=$?
+          docker run --rm --network host -e DATABASE_URL clientsearch node build/cli/retention.js > retention.log 2>&1 || status=$?
           cat retention.log
           [ "$status" -eq 0 ] || { echo "The sweep exited with status $status"; exit 1; }
           grep -q '"msg":"Retention sweep finished"' retention.log || { echo 'The sweep did not log its result'; exit 1; }
