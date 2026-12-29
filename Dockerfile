@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24.19.0-slim AS build
+FROM node:24.24.0-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
@@ -12,7 +12,7 @@ ARG SOURCE_COMMIT
 RUN test -n "$SOURCE_COMMIT" || { echo "Pass --build-arg SOURCE_COMMIT=<full commit SHA or local>" >&2; exit 1; }
 RUN npm run check && npm run build && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM node:24.19.0-slim AS runtime
+FROM node:24.24.0-slim AS runtime
 WORKDIR /app
 # npm is not used at runtime. Without -f, the build fails if a new base image moves it.
 RUN rm -r /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
