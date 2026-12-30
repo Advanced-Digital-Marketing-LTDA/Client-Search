@@ -20,6 +20,8 @@ ClientSearch is a SvelteKit 3 app (adapter-node, Node 24.19.0, npm 11.9.0, one l
 
 ## Testing
 
+Test core mechanics, not scenarios. Test each mechanic in isolation with invariants (rules that always hold) and metamorphic properties (change one input, check the direction of the result) over generated inputs. Never assert on one named scenario, date, seed or exact outcome. Every test must fail when its mechanic is broken.
+
 Required for every change, and run in CI on every pull request:
 
 - Functionality tests through the real app code against a real Postgres.
