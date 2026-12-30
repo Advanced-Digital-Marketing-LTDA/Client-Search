@@ -1,4 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm';
+import { countryName } from '../../countries.js';
 import { checkOpenings, type Opening } from '../ai/openings.js';
 import type { Queryable } from '../db/client.js';
 import { openings } from '../db/schema.js';
@@ -23,17 +24,17 @@ async function store(tx: Queryable, { search: { id: searchId, workspaceId } }: R
 
 /**
  * Runs a search for job openings: reads the ads Google Jobs shows for its searches, has Claude check those the workspace does
- * not have, and puts the openings for freelancers, contractors and agencies on its list. The credits are charged with that, so a
+ * not have, and puts the remote openings for freelancers and agencies on its list. The credits are charged with that, so a
  * run that fails takes none, but its pages count as usage. Ads Claude turned down are not kept, so a later run checks them again. Throws, after ending the run, when it fails.
  */
 export async function runOpeningsSearch(context: ResultsContext, job: unknown): Promise<void> {
   const { db, logger, clock, signal, endpoint, patience } = context;
   await inRun(context, runPayload.parse(job), async ({ apiKey, ...run }) => {
-    const { workspaceId, kind: service, place, words, country, businessTypes } = run.search;
-    const { ads, ...read } = await counted(run, () => findAds({ logger, endpoint, apiKey, signal, ...patience }, { searches: words!, place, country: country! }));
+    const { workspaceId, kind: service, words, country, businessTypes } = run.search;
+    const { ads, ...read } = await counted(run, () => findAds({ logger, endpoint, apiKey, signal, ...patience }, { searches: words!, country: country! }));
     const known = await seenAgain(db, workspaceId, ads, clock());
     const claude = await checkerOf(context, workspaceId);
-    const found = await checkOpenings(claude, logger, signal, { service, businessTypes: businessTypes!, place, ads: ads.filter(({ key }) => !known.has(key)) });
+    const found = await checkOpenings(claude, logger, signal, { service, businessTypes: businessTypes!, country: countryName(country!), ads: ads.filter(({ key }) => !known.has(key)) });
     await keepResults(context, run, read, step => store(step, run, found, clock()));
   });
 }

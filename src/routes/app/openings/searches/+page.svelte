@@ -6,6 +6,17 @@
 
   let { data, form } = $props();
   let busy = $state(false);
+  // Tried on Google Jobs in December 2026. Small changes matter: "remote freelance web designer jobs" and "white label seo jobs" found nothing.
+  const examples = [
+    'remote freelance web design jobs',
+    'remote freelance web developer jobs',
+    'remote freelance seo jobs',
+    'remote freelance digital marketing jobs',
+    'remote freelance social media manager jobs',
+    'remote freelance graphic designer jobs',
+    'remote freelance copywriter jobs',
+    'white label marketing agency jobs remote'
+  ];
   const errors = $derived<Record<string, string>>(form?.errors ?? {});
 </script>
 
@@ -21,10 +32,10 @@
     title="New job search"
     {data}
     {form}
-    kind={{ label: 'Service you offer', placeholder: 'web design', help: 'Claude keeps only openings for this work that a freelancer, a contractor or an agency can take.' }}
+    kind={{ label: 'Service you offer', placeholder: 'web design', help: 'Claude keeps only openings for this work that is remote and that a freelancer or an agency can take, white label work included. It leaves out jobs for employees and contract positions.' }}
     typesHelp="Up to {data.mostTypes}. Leave it empty for any business."
-    placeHelp="Remote work that can be done from there counts too."
-    words={{ label: 'Searches of Google Jobs, one on each line', placeholder: 'freelance web designer jobs', help: `Up to ${data.mostSearches}. Name the role and the kind of contract, without the place or the types of business: Google Jobs shows nothing for longer searches.`, one: 'search', many: 'searches', required: true }}
+    asksPlace={false}
+    words={{ label: 'Searches of Google Jobs, one on each line', placeholder: 'remote freelance web design jobs', help: `Up to ${data.mostSearches}. Name the work with remote and freelance, or white label. Leave out places and types of business, since Google Jobs then shows nothing. If a search finds nothing, change its words or their order.`, one: 'search', many: 'searches', required: true, examples }}
     bind:busy
   >
     {#snippet credits()}{#if data.searchCredits !== null && data.left !== null}<p class="muted">Each line takes up to {data.searchCredits} credits. You have {count(data.left)} left. A job search that fails takes none.</p>{/if}{/snippet}

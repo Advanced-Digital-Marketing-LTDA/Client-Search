@@ -29,7 +29,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-/** The employers each search shows, ten on a page. One whose name starts with "Staff" hires employees alone. */
+/** The employers each search shows, ten on a page. One whose name starts with "Staff" fills a position on contract. */
 let onGoogle: (search: string) => string[] = () => [];
 const adAt = (company: string) => jobAd({ company });
 beforeEach(() => {
@@ -40,7 +40,7 @@ beforeEach(() => {
   });
   outside.respond(MESSAGES_PATH, request => {
     const { ads } = claudeRequest(request).input as { ads: { number: number; company: string }[] };
-    return claudeAnswer({ ads: ads.map(({ number, company }) => ({ number, hires: company.startsWith('Staff') ? [] : ['contractor'], rightWork: true, rightBusiness: true, place: 'there', business: 'dental clinic', pay: null, daysAgo: company.startsWith('Undated') ? null : 3, summary: 'Wants a website.' })) });
+    return claudeAnswer({ ads: ads.map(({ number, company }) => ({ number, hires: company.startsWith('Staff') ? ['contractor'] : ['freelancer'], rightWork: true, rightBusiness: true, remote: true, business: 'dental clinic', pay: null, daysAgo: company.startsWith('Undated') ? null : 3, summary: 'Wants a website.' })) });
   });
 });
 
@@ -48,7 +48,7 @@ const NOW = new Date('2983-12-22T15:00:00.000Z');
 const later = (days: number) => new Date(NOW.getTime() + days * 86_400_000);
 const hosted: KeySettings = { mode: 'hosted', appKeys: { prismcrawl: { apiKey: 'crawl' }, anthropic: { apiKey: 'sk-ant' } }, sealKey: Buffer.alloc(32, 7) };
 const contextOf = (overrides: Partial<ResultsContext> = {}): ResultsContext => ({ db, logger: captureLogs().logger, keys: hosted, endpoint: outside.endpoints.openings, claude: outside.origin, signal: new AbortController().signal, patience: { timeoutMs: 2_000, retryWaitMs: 1, readingMs: 10_000 }, clock: () => NOW, ...overrides });
-const wanted = { kind: 'web design', businessTypes: ['dental clinic'], place: 'Austin, TX', country: 'us', words: ['freelance web designer jobs'] };
+const wanted = { kind: 'web design', businessTypes: ['dental clinic'], country: 'us', words: ['freelance web designer jobs'] };
 
 async function funded(credits = 1_000) {
   const { id } = await newWorkspace(db);
@@ -80,12 +80,23 @@ describe('a search for job openings', () => {
     const reasons = (reason: string) => db.select({ amount: creditEntries.amount }).from(creditEntries).where(and(eq(creditEntries.workspaceId, workspaceId), eq(creditEntries.reason, reason)));
     expect(await reasons(OPENINGS_HOLD)).toEqual([{ amount: -3 }]);
     await run(own);
-    expect(await listed(workspaceId)).toMatchObject([{ searchId: own.searchId, title: 'Freelance web designer', company: 'Bright Dental', location: 'Austin, TX', url: 'https://www.linkedin.com/jobs/view/1', board: 'LinkedIn', hires: ['contractor'], business: 'dental clinic', pay: null, summary: 'Wants a website.', postedAt: later(-3), status: 'new', createdAt: NOW, seenAt: NOW }]);
-    expect(await searchOf(own)).toMatchObject({ source: 'jobs', businessTypes: ['dental clinic'], words: wanted.words, most: 30, outcome: 'done', added: 1, calls: 1, taken: 1, runId: null });
+    expect(await listed(workspaceId)).toMatchObject([{ searchId: own.searchId, title: 'Freelance web designer', company: 'Bright Dental', location: 'Austin, TX', url: 'https://www.linkedin.com/jobs/view/1', board: 'LinkedIn', hires: ['freelancer'], business: 'dental clinic', pay: null, summary: 'Wants a website.', postedAt: later(-3), status: 'new', createdAt: NOW, seenAt: NOW }]);
+    expect(await searchOf(own)).toMatchObject({ source: 'jobs', place: 'United States', businessTypes: ['dental clinic'], words: wanted.words, most: 30, outcome: 'done', added: 1, calls: 1, taken: 1, runId: null });
     expect(await reasons(OPENINGS_HOLD)).toEqual([]);
     expect(await reasons(OPENINGS_REASON)).toEqual([{ amount: -1 }]);
     expect(await db.select().from(usageDays).where(eq(usageDays.workspaceId, workspaceId))).toMatchObject([{ provider: 'openings', calls: 1, credits: 1 }]);
-    expect(claudeRequest(outside.received().findLast(({ path }) => path === MESSAGES_PATH)!).context).toEqual({ service: 'web design', businessTypes: ['dental clinic'], place: 'Austin, TX' });
+    expect(claudeRequest(outside.received().findLast(({ path }) => path === MESSAGES_PATH)!).context).toEqual({ service: 'web design', businessTypes: ['dental clinic'], country: 'United States' });
+  });
+
+  it('looks in the country of a search made with a town, not in the town', async () => {
+    onGoogle = () => ['Bright Dental'];
+    const added = await addOpeningsSearch(contextOf(), await funded(), { ...wanted, country: 'br' });
+    if (typeof added === 'string') throw new Error(`Not begun: ${added}`);
+    const { id, workspaceId } = single(await db.update(mapSearches).set({ place: 'Recife, PE' }).where(eq(mapSearches.id, added.id)).returning());
+    await run({ workspaceId, source: 'jobs', searchId: id });
+    const [asked, claude] = outside.received().slice(-2);
+    expect(JSON.parse(asked!.body)).toEqual({ query: 'freelance web designer jobs', country: 'br', device: 'desktop', zero_trace: true });
+    expect(claudeRequest(claude!).context).toEqual({ service: 'web design', businessTypes: ['dental clinic'], country: 'Brazil' });
   });
 
   it('lists every opening once and takes a credit for each page, never more than it held', async () => {
@@ -131,7 +142,7 @@ describe('a search for job openings', () => {
 
   it.each([
     ['PrismCrawl refuses the key', { path: JOBS_PATH, status: 401 }, { outcome: 'key-refused', calls: 0 }, 'PrismCrawl answered 401'],
-    ['Google does not know the place', { path: JOBS_PATH, status: 400 }, { outcome: 'no-place', calls: 0 }, 'PrismCrawl cannot make this search'],
+    ['PrismCrawl cannot make the search', { path: JOBS_PATH, status: 400 }, { outcome: 'no-place', calls: 0 }, 'PrismCrawl cannot make this search'],
     ['Claude refuses the key', { path: MESSAGES_PATH, status: 401 }, { outcome: 'key-refused', calls: 1 }, 'Claude answered 401'],
     ['Claude turns the request down', { path: MESSAGES_PATH, status: 400 }, { outcome: 'failed', calls: 1 }, 'Claude answered 400']
   ] as const)('keeps nothing and takes no credits when %s', async (_, { path, status }, ended, message) => {
@@ -181,7 +192,7 @@ describe('a search for job openings', () => {
     const [slow, quick] = [await begun(workspaceId), await begun(workspaceId)];
     const checks = Promise.withResolvers<void>();
     let calls = 0;
-    const opening = claudeAnswer({ ads: [{ number: 1, hires: ['agency'], rightWork: true, rightBusiness: true, place: 'there', business: null, pay: null, daysAgo: null, summary: 'Wants a website.' }] });
+    const opening = claudeAnswer({ ads: [{ number: 1, hires: ['agency'], rightWork: true, rightBusiness: true, remote: true, business: null, pay: null, daysAgo: null, summary: 'Wants a website.' }] });
     outside.respond(MESSAGES_PATH, () => {
       if ((calls += 1) > 1) return opening;
       void run(quick).then(checks.resolve, checks.reject);

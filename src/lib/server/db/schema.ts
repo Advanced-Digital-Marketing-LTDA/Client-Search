@@ -1162,7 +1162,7 @@ export const websiteState = pgEnum('website_state', WEBSITE_STATES);
 export const checkOutcome = pgEnum('check_outcome', CHECK_OUTCOMES);
 export const lookOutcome = pgEnum('look_outcome', LOOK_OUTCOMES);
 
-/** A workspace's search for businesses of a kind in a place, or for job openings for a service there. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
+/** A workspace's search for businesses of a kind in a place, or for remote job openings for a service in a country. While it runs, `run_id` names the run and `progressed_at` says when it last got on. */
 export const mapSearches = pgTable(
   'map_searches',
   {
@@ -1171,7 +1171,7 @@ export const mapSearches = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     source: businessSource('source').$type<SearchSource>().notNull(),
-    /** The kind of business, or the service, and the place, in the user's words. */
+    /** The kind of business, or the service, and the place, in the user's words. For job openings the place is the name of the country, or on older searches a place that is not looked at any more. */
     kind: text('kind').notNull(),
     place: text('place').notNull(),
     /** For Instagram: the other words to look for, and the two-letter code of the country it is searched from. For job openings: the searches of Google Jobs, and the country. */
@@ -1209,7 +1209,7 @@ export const mapSearches = pgTable(
   ]
 );
 
-/** A job opening for a freelancer, a contractor or an agency that a workspace's search found on Google Jobs. The ad's own text is never kept. */
+/** A remote job opening for a freelancer or an agency that a workspace's search found on Google Jobs. The ad's own text is never kept. */
 export const openings = pgTable(
   'openings',
   {

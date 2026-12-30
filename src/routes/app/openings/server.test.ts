@@ -50,7 +50,7 @@ describe('the list of job openings', () => {
     const id = await newOpening(workspaceId, 'Designer', { ...said, searchId: search.id, createdAt: new Date('2026-01-01T00:00:00Z') });
     await newOpening(workspaceId, 'Newer', { createdAt: new Date('2026-01-02T00:00:00Z') });
     await newOpening(other.workspaceId, 'Another’s');
-    expect(await ask(load, user)).toMatchObject({ data: { total: 2, more: false, searches: [{ id: search.id, name: 'web design in Austin, TX' }], leads: [{ title: 'Newer', search: null }, { id, title: 'Designer', company: 'Hops', name: 'Designer, Hops', url: 'https://jobs.example/1', status: 'new', search: 'web design in Austin, TX', ...said }] } });
+    expect(await ask(load, user)).toMatchObject({ data: { total: 2, more: false, searches: [{ id: search.id, name: 'web design in United States' }], leads: [{ title: 'Newer', search: null }, { id, title: 'Designer', company: 'Hops', name: 'Designer, Hops', url: 'https://jobs.example/1', status: 'new', search: 'web design in United States', ...said }] } });
   });
 
   it('narrows to a search, a status and who the opening is for', async () => {
@@ -102,7 +102,7 @@ describe('the list of job openings', () => {
 });
 
 describe('job searches', () => {
-  const form = { kind: ' web design ', businessTypes: 'brewery\r\n\r\n Dental clinic \r\nBREWERY', place: 'Austin, TX', country: 'us', words: 'freelance web designer jobs\r\ncontract web designer jobs' };
+  const form = { kind: ' web design ', businessTypes: 'brewery\r\n\r\n Dental clinic \r\nBREWERY', country: 'us', words: 'freelance web designer jobs\r\ncontract web designer jobs' };
   const add = (user: User, fields: Partial<typeof form> = {}) => ask(searchActions.add, user, { form: { ...form, ...fields } });
   const suggest = (user: User, fields: Partial<typeof form> = {}) => ask(searchActions.suggest, user, { form: { ...form, ...fields } });
   const numbered = (what: string, many: number) => Array.from({ length: many }, (_, at) => `${what} ${at}`).join('\n');
@@ -110,9 +110,9 @@ describe('job searches', () => {
   it('are saved and run at once, and listed, with the last country kept for the next', async () => {
     const { user } = await newOwner(6);
     expect(await ask(loadSearches, user)).toMatchObject({ data: { searches: [], left: 6, searchCredits: 3, mostSearches: 8, mostTypes: 10, country: '' } });
-    expect(await add(user)).toEqual({ data: { began: 'web design in Austin, TX' } });
+    expect(await add(user)).toEqual({ data: { began: 'web design in United States' } });
     const { data } = (await ask(loadSearches, user)) as { data: { searches: { id: string }[] } };
-    expect(data).toMatchObject({ left: 0, country: 'us', searches: [{ kind: 'web design', place: 'Austin, TX', businessTypes: ['brewery', 'Dental clinic'], words: ['freelance web designer jobs', 'contract web designer jobs'], running: true, outcome: null }] });
+    expect(data).toMatchObject({ left: 0, country: 'us', searches: [{ kind: 'web design', place: 'United States', businessTypes: ['brewery', 'Dental clinic'], words: ['freelance web designer jobs', 'contract web designer jobs'], running: true, outcome: null }] });
     expect(await db().select().from(jobs).where(eq(jobs.kind, 'openings-search'))).toContainEqual(expect.objectContaining({ payload: { searchId: single(data.searches).id, runId: expect.any(String) }, maxAttempts: 1 }));
     expect(await add(user)).toMatchObject({ failure: { status: 409, data: { errors: { form: 'This takes up to 6 credits, more than you have left.' }, values: { kind: 'web design', businessTypes: 'brewery\nDental clinic', words: 'freelance web designer jobs\ncontract web designer jobs' } } } });
     expect(await ask(loadCompanies, user)).toMatchObject({ data: { searches: [] } });
@@ -124,10 +124,10 @@ describe('job searches', () => {
     expect(await db().select({ types: mapSearches.businessTypes }).from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toEqual([{ types: [] }]);
   });
 
-  it('are refused without a service, a place, a search or a country Google Jobs is in, and with too many or too long ones', async () => {
+  it('are refused without a service, a search or a country Google Jobs is in, and with too many or too long ones', async () => {
     const { user, workspaceId } = await newOwner(100);
-    expect(await add(user, { kind: ' ', place: '', country: 'cn', words: ' ', businessTypes: numbered('type', 11) })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.', place: 'Type a place, such as Austin, TX.', country: 'Pick the country the place is in.', words: 'Type a search, such as freelance web designer jobs.', businessTypes: 'Use 10 types or fewer.' }));
-    expect(await add(user, { kind: 'a'.repeat(81), place: 'a'.repeat(121), words: 'a'.repeat(101), businessTypes: 'a'.repeat(81) })).toMatchObject(wrong({ kind: 'Use 80 characters or fewer.', place: 'Use 120 characters or fewer.', words: 'Use 100 characters or fewer for each search.', businessTypes: 'Use 80 characters or fewer for each type.' }));
+    expect(await add(user, { kind: ' ', country: 'cn', words: ' ', businessTypes: numbered('type', 11) })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.', country: 'Pick the country to look in.', words: 'Type a search, such as remote freelance web design jobs.', businessTypes: 'Use 10 types or fewer.' }));
+    expect(await add(user, { kind: 'a'.repeat(81), words: 'a'.repeat(101), businessTypes: 'a'.repeat(81) })).toMatchObject(wrong({ kind: 'Use 80 characters or fewer.', words: 'Use 100 characters or fewer for each search.', businessTypes: 'Use 80 characters or fewer for each type.' }));
     expect(await add(user, { words: numbered('search', 9) })).toMatchObject(wrong({ words: 'Use 8 searches or fewer.' }));
     expect(await db().select().from(mapSearches).where(eq(mapSearches.workspaceId, workspaceId))).toEqual([]);
   });
@@ -137,7 +137,7 @@ describe('job searches', () => {
     const { id } = await newSearch(workspaceId, { outcome: 'done', ranAt: new Date(), most: 30 });
     const press = (who: User, action: PageHandler) => ask(action, who, { form: { search: id } });
     for (const [who, action] of [[other.user, searchActions.run], [other.user, searchActions.delete], [user, companyActions.run], [user, companyActions.delete]] as const) expect(await press(who, action)).toMatchObject(wrong({ form: 'That search is not there any more.' }, 404));
-    expect(await press(user, searchActions.run)).toEqual({ data: { began: 'web design in Austin, TX' } });
+    expect(await press(user, searchActions.run)).toEqual({ data: { began: 'web design in United States' } });
     expect(await ask(loadSearches, user)).toMatchObject({ data: { left: 97 } });
     expect(await press(user, searchActions.delete)).toEqual({ data: { deleted: true } });
     expect(await ask(loadSearches, user)).toMatchObject({ data: { left: 100, searches: [] } });
@@ -146,9 +146,9 @@ describe('job searches', () => {
   it('take searches Claude suggests, which it fills in with the rest kept as typed', async () => {
     const { user } = await newOwner();
     outside.answer(MESSAGES_PATH, claudeAnswer({ words: ['freelance designer jobs', '1099 designer jobs'] }));
-    expect(await suggest(user, { country: '', words: 'mine' })).toEqual({ data: { suggested: 2, values: { kind: 'web design', businessTypes: 'brewery\nDental clinic', place: 'Austin, TX', country: '', words: 'freelance designer jobs\n1099 designer jobs' } } });
-    expect(outside.received().slice(-1).map(request => claudeRequest(request).context)).toEqual([{ service: 'web design', businessTypes: ['brewery', 'Dental clinic'], place: 'Austin, TX' }]);
-    expect(await suggest(user, { kind: '' })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.' }));
+    expect(await suggest(user, { words: 'mine' })).toEqual({ data: { suggested: 2, values: { kind: 'web design', businessTypes: 'brewery\nDental clinic', country: 'us', words: 'freelance designer jobs\n1099 designer jobs' } } });
+    expect(outside.received().slice(-1).map(request => claudeRequest(request).context)).toEqual([{ service: 'web design', businessTypes: ['brewery', 'Dental clinic'], country: 'United States' }]);
+    expect(await suggest(user, { kind: '', country: '' })).toMatchObject(wrong({ kind: 'Type the service you offer, such as web design.', country: 'Pick the country to look in.' }));
     outside.answer(MESSAGES_PATH, claudeAnswer('', { stop_reason: 'refusal' }));
     expect(await suggest(user)).toMatchObject(wrong({ words: 'Claude could not suggest words for this service. Reword it, or write the words yourself.' }, 422));
   });

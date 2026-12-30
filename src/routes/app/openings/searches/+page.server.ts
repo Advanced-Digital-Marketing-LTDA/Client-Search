@@ -1,4 +1,4 @@
-import { COUNTRY_OPTIONS } from '#lib/countries.js';
+import { COUNTRY_OPTIONS, countryName } from '#lib/countries.js';
 import { appServices } from '#lib/server/app.js';
 import { jobSearchesFor } from '#lib/server/assistant.js';
 import { creditBalance } from '#lib/server/billing/credits.js';
@@ -31,17 +31,17 @@ export const load: PageServerLoad = async event => {
 };
 
 export const actions: Actions = {
-  suggest: suggestAction('jobs', suggestForm, { about: 'service', wordsFor: (context, workspaceId, { kind: service, businessTypes, place }) => jobSearchesFor(context, workspaceId, { service, businessTypes, place }) }),
+  suggest: suggestAction('jobs', suggestForm, { about: 'service', wordsFor: (context, workspaceId, { kind: service, businessTypes, country }) => jobSearchesFor(context, workspaceId, { service, businessTypes, country: countryName(country) }) }),
   add: async event => {
     const workspace = await searchesOwner(event, 'jobs');
     const form = await readForm(event.request, openingsSearchForm);
     if (!form.ok) return form.failure;
-    const { kind, place, country, businessTypes, words } = form.data;
-    const values = { kind, place, country, businessTypes: businessTypes.join('\n'), words: words.join('\n') };
+    const { kind, country, businessTypes, words } = form.data;
+    const values = { kind, country, businessTypes: businessTypes.join('\n'), words: words.join('\n') };
     const refused = await limited(event, values);
     if (refused) return refused;
     const added = await addOpeningsSearch(contextOf(event), workspace.id, form.data);
-    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.jobs.providers, why: added }, { values, most: creditsFor(form.data) }) : { began: searchName(form.data) };
+    return typeof added === 'string' ? notBegun(event, { workspace, providers: RUN_KINDS.jobs.providers, why: added }, { values, most: creditsFor(form.data) }) : { began: searchName({ kind, place: countryName(country) }) };
   },
   run: runAction('jobs'),
   delete: deleteAction('jobs')

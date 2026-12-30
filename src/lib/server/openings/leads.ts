@@ -1,6 +1,7 @@
 import { and, asc, arrayContains, count, desc, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { countryName } from '../../countries.js';
 import { HIRES, type LeadStatus } from '../../map.js';
 import type { Queryable } from '../db/client.js';
 import { single } from '../db/rows.js';
@@ -17,7 +18,7 @@ export async function openingsOf(db: Queryable, logger: Logger, workspaceId: str
   const where = and(eq(openings.workspaceId, workspaceId), eq(openings.status, status), search === '' ? undefined : eq(openings.searchId, search), wanted === '' ? undefined : arrayContains(openings.hires, [wanted]));
   const { id, title, company, location, url, board, hires, business, pay, summary, postedAt } = openings;
   const rows = await db
-    .select({ id, title, company, location, url, board, hires, business, pay, summary, postedAt, status: openings.status, kind: mapSearches.kind, place: mapSearches.place })
+    .select({ id, title, company, location, url, board, hires, business, pay, summary, postedAt, status: openings.status, kind: mapSearches.kind, country: mapSearches.country })
     .from(openings)
     .leftJoin(mapSearches, eq(mapSearches.id, openings.searchId))
     .where(where)
@@ -26,7 +27,7 @@ export async function openingsOf(db: Queryable, logger: Logger, workspaceId: str
     .offset((page - 1) * LEADS_SHOWN);
   const { total } = single(await db.select({ total: count() }).from(openings).where(where));
   logger.debug({ workspaceId, query, shown: rows.length, total }, 'Job openings listed');
-  const leads = rows.map(({ kind, place, ...opening }) => ({ ...opening, name: `${opening.title}, ${opening.company}`, search: kind !== null && place !== null ? searchName({ kind, place }) : null }));
+  const leads = rows.map(({ kind, country, ...opening }) => ({ ...opening, name: `${opening.title}, ${opening.company}`, search: kind !== null && country !== null ? searchName({ kind, place: countryName(country) }) : null }));
   return { leads, total, more: page * LEADS_SHOWN < total };
 }
 

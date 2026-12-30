@@ -19,33 +19,35 @@ const signal = new AbortController().signal;
 const logs = captureLogs();
 const claude = () => ({ client: claudeClient(logs.logger, standIn.origin, 'sk-ant-1'), ...STANDARD_MODELS.reading });
 const lastAsked = () => claudeRequest(standIn.received().at(-1)!);
-const wanted = { service: 'web design', businessTypes: ['dental clinic', 'brewery'], place: 'Austin, TX' };
+const wanted = { service: 'web design', businessTypes: ['dental clinic', 'brewery'], country: 'United States' };
 const ad = (title: string, over: Partial<FoundAd> = {}): FoundAd => ({ key: title, title, company: 'Bright Dental', location: 'Austin, TX', details: ['3 days ago'], description: 'A new website.', url: 'https://jobs.example/1', board: 'Jobs', ...over });
 const said = { business: 'dental clinic', pay: '$60 an hour', daysAgo: 3, summary: 'A clinic wants a website.' };
-const verdict = (number: number, over = {}) => ({ number, hires: ['freelancer'], rightWork: true, rightBusiness: true, place: 'there', ...said, ...over });
+const verdict = (number: number, over = {}) => ({ number, hires: ['freelancer'], rightWork: true, rightBusiness: true, remote: true, ...said, ...over });
 const answer = (...ads: ReturnType<typeof verdict>[]) => standIn.answer(MESSAGES_PATH, claudeAnswer({ ads }));
 const check = (ads: FoundAd[], over = {}) => checkOpenings(claude(), logs.logger, signal, { ...wanted, ...over, ads });
 
 describe('checkOpenings', () => {
   it('keeps the openings with what Claude says of each, in the order they were found', async () => {
     const [first, second] = [ad('A'), ad('B')];
-    answer(verdict(2, { hires: ['agency', 'freelancer'], place: 'remote', business: null, pay: null, daysAgo: null, summary: ' Any studio. ' }), verdict(1));
+    answer(verdict(2, { hires: ['contractor', 'agency', 'freelancer'], business: null, pay: null, daysAgo: null, summary: ' Any studio. ' }), verdict(1));
     expect(await check([first, second])).toEqual([
       { ...first, ...said, hires: ['freelancer'] },
-      { ...second, hires: ['freelancer', 'agency'], business: null, pay: null, daysAgo: null, summary: 'Any studio.' }
+      { ...second, hires: ['freelancer', 'contractor', 'agency'], business: null, pay: null, daysAgo: null, summary: 'Any studio.' }
     ]);
     expect(logs.lines().at(-1)).toMatchObject({ level: 20, msg: 'Job openings checked', checked: 2, kept: 2 });
   });
 
-  it('keeps an opening only when it is for that work, at such a business, not elsewhere, and open to someone other than employees', async () => {
-    const judged = fc.record({ hires: fc.subarray([...HIRES]), rightWork: fc.boolean(), rightBusiness: fc.boolean(), place: fc.constantFrom('there', 'remote', 'elsewhere'), summary: fc.constantFrom('Fine.', '[name] wants a site', ' ', 'a'.repeat(401)) });
+  it('keeps an opening only when it is for that work, at such a business, remote, and open to a freelancer or an agency', async () => {
+    const judged = fc.record({ hires: fc.subarray([...HIRES]), rightWork: fc.boolean(), rightBusiness: fc.boolean(), remote: fc.boolean(), summary: fc.constantFrom('Fine.', '[name] wants a site', ' ', 'a'.repeat(401)) });
     await fc.assert(
       fc.asyncProperty(fc.array(judged, { minLength: 1, maxLength: CHECKED_AT_ONCE + 5, size: 'max' }), async verdicts => {
         standIn.respond(MESSAGES_PATH, request => claudeAnswer({ ads: (claudeRequest(request).input as { ads: { number: number; title: string }[] }).ads.map(({ number, title }) => verdict(number, verdicts[Number(title.slice('Job '.length))])) }));
-        const fits = verdicts.flatMap(({ hires, rightWork, rightBusiness, place, summary }, at) => (hires.length > 0 && rightWork && rightBusiness && place !== 'elsewhere' ? [{ key: `Job ${at}`, hires: hires as Hire[], summary }] : []));
+        const fits = verdicts.flatMap(({ hires, rightWork, rightBusiness, remote, summary }, at) => (hires.some(hire => hire !== 'contractor') && rightWork && rightBusiness && remote ? [{ key: `Job ${at}`, hires: hires as Hire[], summary }] : []));
         const usable = fits.filter(({ summary }) => summary === 'Fine.');
         const before = logs.lines().length;
         expect((await check(verdicts.map((_, at) => ad(`Job ${at}`)))).map(({ key, hires, summary }) => ({ key, hires, summary }))).toEqual(usable);
+        const [notRemote, contractOnly] = [verdicts.filter(({ remote }) => !remote).length, verdicts.filter(({ hires }) => hires.join() === 'contractor').length];
+        expect(logs.lines().at(-1)).toMatchObject({ msg: 'Job openings checked', notRemote, contractOnly, longerThanRead: 0 });
         const unusable = fits.length - usable.length;
         expect(logs.lines().slice(before).filter(({ level }) => level === 40)).toMatchObject(unusable === 0 ? [] : [{ msg: 'Job openings left out: what Claude said of them cannot be used', unusable, checked: verdicts.length }]);
       }),
@@ -57,11 +59,12 @@ describe('checkOpenings', () => {
     answer(verdict(1), verdict(2));
     await check([ad('Designer, mail hi@bright.com', { details: ['Call 512-555-0147'], description: `Ask for Joe. ${'word '.repeat(2_000)}` }), ad('B', { location: null, company: '@bright' })]);
     expect(lastAsked().context).toEqual(wanted);
+    expect(logs.lines().at(-1)).toMatchObject({ msg: 'Job openings checked', longerThanRead: 1 });
     const [first, second] = (lastAsked().input as { ads: { text: string }[] }).ads;
-    expect(first).toMatchObject({ number: 1, title: 'Designer, mail [email]', company: 'Bright Dental', location: 'Austin, TX', namesPlace: true, details: ['Call [phone]'] });
+    expect(first).toMatchObject({ number: 1, title: 'Designer, mail [email]', company: 'Bright Dental', location: 'Austin, TX', details: ['Call [phone]'] });
     expect(first!.text).toHaveLength(4_000);
     expect(first!.text).toMatch(/^Ask for \[name\]\. word word /);
-    expect(second).toMatchObject({ number: 2, company: '[username]', location: null, namesPlace: false });
+    expect(second).toMatchObject({ number: 2, company: '[username]', location: null });
   });
 
   it('checks a long list in parts, and asks nothing for an empty one', async () => {
@@ -97,7 +100,7 @@ describe('checkOpenings', () => {
   });
 
   it('takes no answer in which no verdict fits', async () => {
-    for (let n = 0; n < ANSWER_TRIES; n += 1) answer(verdict(1, { place: 'nearby' }));
+    for (let n = 0; n < ANSWER_TRIES; n += 1) answer(verdict(1, { remote: 'yes' }));
     await expect(check([ad('A')])).rejects.toThrow(/^Claude gave no usable answer/);
   });
 
@@ -115,7 +118,7 @@ describe('suggestSearches', () => {
     return suggestSearches(claude(), logs.logger, signal, wanted);
   };
 
-  it('gives searches for the service, told what kinds of business and where', async () => {
+  it('gives searches for the service, told what kinds of business and in which country', async () => {
     expect(await suggest([' freelance web designer jobs ', 'contract web designer jobs'])).toEqual(['freelance web designer jobs', 'contract web designer jobs']);
     expect(lastAsked().context).toEqual(wanted);
   });

@@ -59,11 +59,11 @@ describe('googlePage', () => {
 
 describe('jobsPage', () => {
   const JOBS = '/v1/google/jobs';
-  const jobs = (over: Partial<JobsPage> = {}, { logger } = captureLogs()) => jobsPage({ logger, endpoint: `${standIn.origin}${JOBS}`, apiKey, signal, timeoutMs: 2_000 }, { query: 'freelance web designer jobs', place: 'Austin, TX', country: 'us', token: null, ...over });
+  const jobs = (over: Partial<JobsPage> = {}, { logger } = captureLogs()) => jobsPage({ logger, endpoint: `${standIn.origin}${JOBS}`, apiKey, signal, timeoutMs: 2_000 }, { query: 'freelance web designer jobs', country: 'us', token: null, ...over });
   const read = { title: 'Freelance web designer', company: 'Bright Dental', location: 'Austin, TX', details: ['3 days ago', 'Contractor'], description: 'We need a new website.', url: 'https://www.linkedin.com/jobs/view/1', board: 'LinkedIn' };
 
-  it('asks for the first page with the place apart from the query, and for the next with what the last one gave', async () => {
-    const first = { query: 'freelance web designer jobs', location: 'Austin, TX', country: 'us', device: 'desktop', zero_trace: true };
+  it('asks for the first page of a whole country, and for the next with what the last one gave', async () => {
+    const first = { query: 'freelance web designer jobs', country: 'us', device: 'desktop', zero_trace: true };
     for (const [token, body] of [[null, first], ['next-1', { ...first, next_page_token: 'next-1' }]] as const) {
       standIn.answer(JOBS, jobsAnswer([]));
       await jobs({ token });

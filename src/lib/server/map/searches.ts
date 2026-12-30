@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { countryName } from '../../countries.js';
 import { MOST_BUSINESSES, type MapOutcome, type SearchSource } from '../../map.js';
 import { holdCredits, INSTAGRAM_HOLD, lockCredits, LOOK_HOLD, MAP_HOLD, OPENINGS_HOLD, releaseHeld, type SingleHold } from '../billing/credits.js';
 import type { Books } from '../billing/desk.js';
@@ -179,6 +180,9 @@ export async function addSearch(context: MapContext, workspaceId: string, search
   });
 }
 
+/** Where a search looks, as its user reads it: job searches made while they still took a place look in its whole country too. */
+const placeOf = ({ source, place, country }: Pick<MapSearch, 'source' | 'place' | 'country'>): string => (source === 'jobs' ? countryName(country!) : place);
+
 /** Begins another run of a map search and says what it looks for, or tells why it does not. */
 export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ kind: string; place: string } | 'missing' | 'busy' | NotBegun> {
   const { db, logger } = context;
@@ -186,7 +190,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
   const [saved] = await db.select({ id: mapSearches.id }).from(mapSearches).where(isOwn(own));
   if (!saved) return 'missing';
   return withStart(context, workspaceId, source, async (tx, start) => {
-    const [search] = await tx.select({ kind: mapSearches.kind, place: mapSearches.place, most: mapSearches.most, runId: mapSearches.runId }).from(mapSearches).where(isOwn(own)).for('update');
+    const [search] = await tx.select({ kind: mapSearches.kind, place: mapSearches.place, country: mapSearches.country, most: mapSearches.most, runId: mapSearches.runId }).from(mapSearches).where(isOwn(own)).for('update');
     if (!search) return 'missing';
     if (search.runId !== null) return 'busy';
     const run = await start(search.most);
@@ -194,7 +198,7 @@ export async function runAgain(context: MapContext, own: OwnSearch): Promise<{ k
     await tx.update(mapSearches).set(run).where(isOwn(own));
     await queueRun(tx, logger, { source, payload: { searchId, runId: run.runId, ...RUN_KINDS[source].start }, runAt: run.progressedAt });
     logger.info({ workspaceId, searchId, source }, 'Business search begun again');
-    return { kind: search.kind, place: search.place };
+    return { kind: search.kind, place: placeOf({ source, ...search }) };
   });
 }
 
@@ -298,5 +302,5 @@ export async function mapSearchesOf(db: Queryable, logger: Logger, workspaceId: 
     .where(and(eq(mapSearches.workspaceId, workspaceId), eq(mapSearches.source, source)))
     .orderBy(desc(mapSearches.createdAt), desc(id));
   logger.debug({ workspaceId, source, searches: rows.length }, 'Business searches read');
-  return rows;
+  return rows.map(row => ({ ...row, place: placeOf({ source, ...row }) }));
 }
