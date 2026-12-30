@@ -20,6 +20,14 @@ ClientSearch is a SvelteKit 3 app (adapter-node, Node 24.19.0, npm 11.9.0, one l
 
 ## Testing
 
+Test core behavior, not examples.
+
+- Test each function or feature on its own, over many generated inputs.
+- Check invariants (rules that must always hold) and metamorphic properties (change one input, check that the result moves the right way).
+- Never tie a test to one specific example, record, date, seed or exact output.
+- Every test must fail when the behavior it covers is broken.
+- Write a few tests that cover a behavior, not many that each cover one case.
+
 Required for every change, and run in CI on every pull request:
 
 - Functionality tests through the real app code against a real Postgres.
