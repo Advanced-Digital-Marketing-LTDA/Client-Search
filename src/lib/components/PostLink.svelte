@@ -4,7 +4,7 @@
   import type { ListedFind } from '#lib/server/finds.js';
   import { progressText } from '#lib/tasks.js';
 
-  /** The button that opens a find's post or, while it is locked, the page with the posts to answer first; in stealth mode it says how many are done. */
+  /** The button that opens a find's post or, while it is locked, the page with the posts to answer first; in stealth mode, for a find that scores enough to be locked, it says how many are done. */
   let { find, primary = false }: { find: Pick<Guarded<ListedFind>, 'url' | 'title' | 'summary' | 'place'>; primary?: boolean } = $props();
 </script>
 

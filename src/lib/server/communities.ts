@@ -1,11 +1,12 @@
-import { and, count, desc, eq, gt, inArray, isNotNull, isNull, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, gte, inArray, isNotNull, isNull, max, or, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { OrdinaryFirst } from '../tasks.js';
-import { communityKey, communityOf, COUNTS_ALONE, isPlatform, MASTODON, PLATFORM_DOMAINS, platformOf, type Platform } from '../search/communities.js';
+import { communityKey, communityOf, COUNTS_ALONE, isPlatform, LOCKED_FROM, MASTODON, PLATFORM_DOMAINS, platformOf, type Platform } from '../search/communities.js';
 import type { Books } from './billing/desk.js';
 import type { Queryable } from './db/client.js';
-import { actions, communities, communityPosts, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
+import { actions, communities, communityPosts, findScores, MOST_ORDINARY, workspaceFinds, workspaces } from './db/schema.js';
+import { ofScore } from './finds.js';
 
 /** A workspace and a community it has or gets. */
 interface Placed {
@@ -79,13 +80,19 @@ export const idsOn = (db: Queryable, { workspaceId, platform }: OwnPlatform) => 
 /** How many ordinary interactions go before each sales reply on each platform of a workspace. Its communities on one hold the same number, except some from when each had its own: the highest counts. */
 const ratiosIn = (db: Queryable, workspaceId: string) => db.select({ platform: platformKey.as('ratio_platform'), ratio: max(communities.ratio).as('platform_ratio') }).from(communities).where(eq(communities.workspaceId, workspaceId)).groupBy(platformKey);
 
-/** Each of a workspace's communities with the sales replies made on its platform, and the ordinary interactions done anywhere there since the last. */
+/** Each of a workspace's communities with the sales replies made on its platform, and the ordinary interactions done anywhere there since the last one to a find that stealth mode locks. */
 function standings(db: Queryable, workspaceId: string) {
   const ratios = ratiosIn(db, workspaceId).as('ratios');
   const sales = db
-    .select({ platform: platformKey.as('sales_platform'), replies: count().as('replies'), lastReplyAt: max(actions.doneAt).as('last_reply_at') })
+    .select({
+      platform: platformKey.as('sales_platform'),
+      replies: count().as('replies'),
+      lastReplyAt: max(actions.doneAt).as('last_reply_at'),
+      countsFrom: sql<Date | null>`max(${actions.doneAt}) filter (where ${findScores.intent} >= ${LOCKED_FROM})`.as('counts_from')
+    })
     .from(actions)
     .innerJoin(workspaceFinds, and(eq(workspaceFinds.workspaceId, actions.workspaceId), eq(workspaceFinds.findId, actions.findId)))
+    .innerJoin(findScores, ofScore)
     .innerJoin(communities, eq(communities.id, workspaceFinds.communityId))
     .where(eq(actions.workspaceId, workspaceId))
     .groupBy(platformKey)
@@ -96,7 +103,7 @@ function standings(db: Queryable, workspaceId: string) {
     .innerJoin(communityPosts, and(eq(communityPosts.workspaceId, actions.workspaceId), eq(communityPosts.id, actions.postId)))
     .innerJoin(communities, eq(communities.id, communityPosts.communityId))
     .leftJoin(sales, eq(sales.platform, platformKey))
-    .where(and(eq(actions.workspaceId, workspaceId), or(isNull(sales.lastReplyAt), gt(actions.doneAt, sales.lastReplyAt))))
+    .where(and(eq(actions.workspaceId, workspaceId), or(isNull(sales.countsFrom), gt(actions.doneAt, sales.countsFrom))))
     .groupBy(platformKey)
     .as('ordinary');
   return db
@@ -136,7 +143,7 @@ export async function ratiosOf(db: Queryable, workspaceId: string): Promise<Reco
   return Object.fromEntries((await standings(db, workspaceId).where(eq(communities.workspaceId, workspaceId))).map(({ id, ratio }) => [id, ratio]));
 }
 
-/** A community finds are in, with how many ordinary interactions its user did anywhere on its platform since their last sales reply there. */
+/** A community finds are in, with how many ordinary interactions its user did anywhere on its platform since their last sales reply there to a find that scores `LOCKED_FROM` or more. */
 export interface Place {
   id: string;
   name: string;
@@ -145,15 +152,16 @@ export interface Place {
   ordinary: number;
 }
 
-/** In stealth mode, those of a workspace's finds that are in a community and not marked done, each with that community; none while it is off. */
+/** In stealth mode, those of a workspace's finds that score `LOCKED_FROM` or more, are in a community and are not marked done, each with that community; none while it is off. */
 async function toReply(db: Queryable, workspaceId: string, findIds: readonly string[]): Promise<{ findId: string; place: Place }[]> {
   const held = await db
     .select({ findId: workspaceFinds.findId, communityId: communities.id })
     .from(workspaceFinds)
+    .innerJoin(findScores, ofScore)
     .innerJoin(workspaces, eq(workspaces.id, workspaceFinds.workspaceId))
     .innerJoin(communities, and(eq(communities.workspaceId, workspaceFinds.workspaceId), eq(communities.id, workspaceFinds.communityId)))
     .leftJoin(actions, and(eq(actions.workspaceId, workspaceFinds.workspaceId), eq(actions.findId, workspaceFinds.findId)))
-    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id)));
+    .where(and(eq(workspaceFinds.workspaceId, workspaceId), inArray(workspaceFinds.findId, [...findIds]), isNotNull(workspaces.stealthSince), isNull(actions.id), gte(findScores.intent, LOCKED_FROM)));
   if (held.length === 0) return [];
   const rows = await standings(db, workspaceId).where(and(eq(communities.workspaceId, workspaceId), inArray(communities.id, held.map(({ communityId }) => communityId))));
   return rows.flatMap(({ id, key, ratio, ordinary }) => {
@@ -165,7 +173,7 @@ async function toReply(db: Queryable, workspaceId: string, findIds: readonly str
 /** Whether finds in a community wait for more ordinary interactions on its platform. */
 const isLocked = ({ ordinary, ratio }: Place) => ordinary < ratio;
 
-/** The locks of those of a workspace's finds that are locked: stealth mode is on, they are not marked done, and its user did fewer ordinary interactions on their community's platform than go before a sales reply there. */
+/** The locks of those of a workspace's finds that are locked: stealth mode is on, they score `LOCKED_FROM` or more and are not marked done, and its user did fewer ordinary interactions on their community's platform than go before a sales reply there. */
 export async function locksOf(db: Queryable, logger: Logger, workspaceId: string, findIds: readonly string[]): Promise<Map<string, Place>> {
   const locks = new Map((await toReply(db, workspaceId, findIds)).filter(({ place }) => isLocked(place)).map(({ findId, place }) => [findId, place]));
   logger.debug({ workspaceId, finds: findIds.length, locked: locks.size }, 'Locks of finds read');
@@ -175,7 +183,7 @@ export async function locksOf(db: Queryable, logger: Logger, workspaceId: string
 /** Why a workspace's find is locked, or null for one that is not. */
 export const lockOf = async (db: Queryable, logger: Logger, workspaceId: string, findId: string): Promise<Place | null> => (await locksOf(db, logger, workspaceId, [findId])).get(findId) ?? null;
 
-/** A find as its user may see it: in stealth mode with the community it is in until it is marked done, and without its link while it is locked. */
+/** A find as its user may see it: in stealth mode, one that scores `LOCKED_FROM` or more comes with the community it is in until it is marked done, and without its link while it is locked. */
 export type Guarded<F> = Omit<F, 'url'> & { url: string | null; place: Place | null };
 
 /** A workspace's finds as its user may see them. A locked one goes without its link, so no page or message can open it. */

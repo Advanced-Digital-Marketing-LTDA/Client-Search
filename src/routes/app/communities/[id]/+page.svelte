@@ -33,7 +33,7 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{progressText(community)}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p>{progressText(community)}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">
