@@ -43,6 +43,9 @@ export interface Scoring {
 /** The points a post that gives no budget scores lower, by what the search sells. Someone who would buy a product rarely names one. */
 const NO_BUDGET_POINTS = { service: 20, product: 0 } as const satisfies Record<OfferKind, number>;
 
+/** The most an ad for an employee can score, by what the search sells: someone who sells a service is not looking for a position. */
+const MOST_FOR_JOB = { service: 9, product: 100 } as const satisfies Record<OfferKind, number>;
+
 /** The most rated examples a search's posts are scored by: the latest ones. */
 export const EXAMPLES_LIMIT = 20;
 
@@ -82,7 +85,7 @@ const JUDGED: Record<OfferKind, { reader: string; request: string; discussion: s
     request: 'asks for someone to do the work or for a recommendation of someone',
     discussion: 'is not looking to hire',
     seller: 'offers their own services or looks for work themselves',
-    intent: 'how likely the writer is to hire someone for what this seller offers. Give 70 or more only when the writer wants to hire for work the offer covers. Give 40 to 69 when they may hire, or the work is close to the offer. Give under 40 when they are not hiring or the work is something else, and under 10 for sellers and people looking for work. Where the offer and the business differ, go by the offer. Take off up to 30 when the post names a place the seller cannot serve, or a budget far under their rates.',
+    intent: 'how likely the writer is to hire someone for what this seller offers. Give 70 or more only when the writer wants to hire for work the offer covers. Give 40 to 69 when they may hire, or the work is close to the offer. Give under 40 when they are not hiring or the work is something else, and under 10 for sellers and people looking for work, and for ads to fill one person’s position. Where the offer and the business differ, go by the offer. Take off up to 30 when the post names a place the seller cannot serve, or a budget far under their rates.',
     place: 'where the work is, or "Remote"'
   },
   product: {
@@ -122,7 +125,7 @@ The first JSON object describes the seller's search: "offer" is what they sell, 
 
 Answer with:
 - inLanguage: true when the post is written in ${LANGUAGE_NAMES[language]}, or mostly in it, or is too short to tell. False when it is written in another language.
-- type: "request" when the writer ${request}; "job" for an employment opening; "gig" for a freelance or one-off project listing; "discussion" when the post is about the subject but the writer ${discussion}; "seller" when the writer ${seller}.
+- type: "request" when the writer ${request}; "job" for an ad to fill one person’s position, be it full-time, part-time, temporary or a contract seat, also when it is remote; "gig" for a project or ongoing work put out to a freelancer or an agency, white label and subcontracted work too; "discussion" when the post is about the subject but the writer ${discussion}; "seller" when the writer ${seller}.
 - intent: a whole number from 0 to 100, ${intent}${AIMED}${CHARGED[charges]}${units.length > 0 ? SMALLEST_SET : ''} Take nothing off because the post gives no budget. Follow the seller's examples where they show what is relevant to them.
 - summary: one or two plain sentences in English, at most 300 characters, saying what the writer wants. Leave out people's names, usernames and contact details.
 - location: ${place}, in a few words as the post says it, or null when it does not say.
@@ -168,7 +171,7 @@ export function sharedBrief({ language, sells, charges, minBudgets, offer, audie
   };
 }
 
-/** Scores one post for one search: 0 when it is not in the search's language, and lower when it gives no budget for a service. The post's text is stripped of contact details and names before it is sent. */
+/** Scores one post for one search: 0 when it is not in the search's language, and for a service, lower when it gives no budget and next to nothing when it is an ad for an employee. The post's text is stripped of contact details and names before it is sent. */
 export async function scorePost(claude: Claude, logger: Logger, signal: AbortSignal, brief: SharedBrief, post: PostText): Promise<Scoring> {
   const { sells, units } = brief;
   const task = {
@@ -180,9 +183,10 @@ export async function scorePost(claude: Claude, logger: Logger, signal: AbortSig
   };
   const { priced, inLanguage, ...answer } = units.length > 0 ? await askClaude(claude, logger, signal, { ...task, answer: judgedIn(units.length) }) : { ...(await askClaude(claude, logger, signal, { ...task, answer: judged })), priced: null };
   const taken = answer.budget === null ? NO_BUDGET_POINTS[sells] : 0;
-  const intent = inLanguage ? Math.max(0, answer.intent - taken) : 0;
+  const most = answer.type === 'job' ? MOST_FOR_JOB[sells] : 100;
+  const intent = inLanguage ? Math.min(most, Math.max(0, answer.intent - taken)) : 0;
   // A find whose budget is in none of the units is never left out for it, so the log tells it from one that pays enough. The unit is its number, as its name is the user's own words.
-  logger.debug({ inLanguage, given: answer.intent, intent, budget: answer.budget !== null, unit: priced?.unit ?? null }, 'Post scored');
+  logger.debug({ inLanguage, type: answer.type, given: answer.intent, intent, budget: answer.budget !== null, unit: priced?.unit ?? null }, 'Post scored');
   if (priced === null) return { inLanguage, score: { ...answer, intent, budgetAmount: null, budgetUnit: null, budgetCurrency: null } };
   const { unit, currency } = units[priced.unit - 1]!;
   return { inLanguage, score: { ...answer, intent, budgetAmount: priced.amount, budgetUnit: unit, budgetCurrency: currency } };

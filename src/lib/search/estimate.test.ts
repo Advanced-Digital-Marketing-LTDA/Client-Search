@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { LANGUAGES, type Language } from './languages.js';
-import { asksTheSame, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, monthlyEstimate, phrasesEachRun, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
+import { asksTheSame, creditsBySite, creditsTogether, expectedFinds, hasUnscored, MONTH_DAYS, monthlyEstimate, mostPerCall, phrasesEachRun, queryCredits, routesFor, type EstimatedProvider } from './estimate.js';
 import { SITE_IDS, type SiteId } from './sites.js';
 
 const MINUTE = 60_000;
@@ -30,6 +30,13 @@ describe('routesFor', () => {
         expect(covered).toEqual(new Set(providers.some(each => each.sites === null) ? picked : picked.filter(site => site === 'x')));
       })
     );
+  });
+});
+
+describe('mostPerCall and creditsBySite', () => {
+  it('give the most a call takes, and what it takes on each site only where that differs', () => {
+    expect([mostPerCall(4), creditsBySite(4)]).toEqual([4, null]);
+    expect([mostPerCall({ reddit: 7, indeed: 3 }), creditsBySite({ reddit: 7, indeed: 3 })]).toEqual([7, [{ name: 'Reddit', credits: 7 }, { name: 'Indeed', credits: 3 }]]);
   });
 });
 
@@ -62,6 +69,13 @@ describe('monthlyEstimate', () => {
         { id: 'xOnly', searchesPerRun: 2, creditsPerRun: 0, searches: 60 }
       ]
     });
+  });
+
+  it('counts each call at its site’s credits on an engine where these differ, a subreddit’s at Reddit’s', () => {
+    const bySite = provider('bySite', { sitesPerCall: 1, paths: true, sites: ['reddit', 'indeed'], perCall: { reddit: 7, indeed: 3 } });
+    const month = (subreddits: string[]) => monthlyEstimate({ phrases: 2, everyMs: 1_440 * MINUTE, providers: [bySite], sites: ['reddit', 'indeed', 'x'], subreddits });
+    expect(month([])).toMatchObject({ creditsPerRun: 2 * (7 + 3), searches: 30 * 4 });
+    expect(month(['seo', 'localseo'])).toMatchObject({ creditsPerRun: 2 * (3 * 7 + 3), searches: 30 * 8 });
   });
 
   it('takes a call for each picked platform, on an engine that takes many sites a call', async () => {

@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { callFor, onFilter, platformName, PLATFORMS, SITE_IDS, SITES, siteOf, type SiteId } from './sites.js';
+import { callFor, onFilter, platformName, PLATFORMS, SITE_IDS, SITES, siteOf, siteOfFilter, type SiteId } from './sites.js';
 
 const everySite = SITE_IDS.filter(id => id !== 'web');
 const label = fc.stringMatching(/^[a-z0-9]{1,12}$/);
@@ -67,6 +67,17 @@ describe('siteOf', () => {
     expect(siteOf(link, ['x'])).toBeNull();
     expect(siteOf(new URL('https://example.com/'), ['x', 'web'])).toBe('web');
     expect(siteOf(new URL('https://example.com/'), ['x'])).toBeNull();
+  });
+});
+
+describe('siteOfFilter', () => {
+  it('names the site each of a call’s filters is of, a subreddit’s as Reddit', async () => {
+    for (const id of everySite) for (const filter of SITES[id].filters) expect(siteOfFilter(filter)).toBe(id);
+    await fc.assert(
+      fc.property(label, name => {
+        expect(siteOfFilter({ domain: 'reddit.com', path: `/r/${name}/` })).toBe('reddit');
+      })
+    );
   });
 });
 

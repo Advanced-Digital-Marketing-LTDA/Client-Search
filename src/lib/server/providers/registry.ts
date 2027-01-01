@@ -43,6 +43,7 @@ export const PROVIDERS = {
   brave: search('Brave', 'Second index', [apiKey('BRAVE_API_KEY')]),
   tavily: search('Tavily', 'Second index', [apiKey('TAVILY_API_KEY')]),
   exa: search('Exa', 'Industry forums by path', [apiKey('EXA_API_KEY')]),
+  apify: search('Apify', 'Whole Indeed ads, Reddit posts and Instagram posts, read by scrapers', [apiKey('APIFY_API_TOKEN')]),
   googlemaps: search('Google Maps', 'Map search', [apiKey('GOOGLE_MAPS_API_KEY')]),
   prismcrawl: search('PrismCrawl', 'Instagram and job search', [apiKey('PRISMCRAWL_API_KEY')]),
   anthropic: search('Anthropic (Claude)', 'Scoring and reply ideas', [apiKey('ANTHROPIC_API_KEY')]),

@@ -14,6 +14,8 @@ One row per workspace and find in `find_scores`, deleted with the workspace's fi
 
 `intent` is kept 20 points lower than Claude scored it, and never below 0, when the search sells a service and the post gives no budget. People who would buy a product rarely name one, so their score stays as it is. Claude is told not to take anything off for that itself.
 
+`job` is an ad to fill one person's position, be it full-time, part-time, temporary or a contract seat, remote or not; `gig` is a project or ongoing work put out to a freelancer or an agency, white label and subcontracted work too. When the search sells a service, a `job` scores at most 9, whatever Claude gave it (`MOST_FOR_JOB`), so it shows only on a search whose lowest score is under 10.
+
 A find is scored for each workspace by that workspace's first search on the query: its offer (`searches.offer`), its [audience and pain points](#audience-and-pain-points), its [business profile](#business-profile), its buyer phrases and 20 examples its user marked relevant or not: the latest finds (`find_ratings`, written by `rateFind()`), then those marked in a preview (`searches.examples`). A find a workspace already has is not scored again, except [in another language](#language), and neither is a link that expired.
 
 ## A service or a product

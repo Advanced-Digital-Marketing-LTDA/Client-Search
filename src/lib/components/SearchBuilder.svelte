@@ -5,7 +5,7 @@
   import RefusedFields from '#lib/components/RefusedFields.svelte';
   import SearchPreview from '#lib/components/SearchPreview.svelte';
   import { submitting } from '#lib/forms.js';
-  import { asksTheSame, expectedFinds, monthlyEstimate, phrasesEachRun, queryCredits } from '#lib/search/estimate.js';
+  import { asksTheSame, creditsBySite, expectedFinds, monthlyEstimate, phrasesEachRun, queryCredits } from '#lib/search/estimate.js';
   import { phrasesIn } from '#lib/search/phrases.js';
   import { MOST_SUBREDDITS, subredditIn } from '#lib/search/subreddits.js';
   import type { RatedExample } from '#lib/server/ai/score.js';
@@ -108,6 +108,8 @@
   /** How many credits each search on a provider takes, as a multiple of one. */
   const multipleOf = ({ perCall, perOpenCall, perPost }: Builder['providers'][number]) => {
     if (perPost > 0) return `${perPost}× credits for each X post read`;
+    const bySite = creditsBySite(perCall);
+    if (bySite) return bySite.map(({ name, credits }) => `${credits}× credits on ${name}`).join(', ');
     return perOpenCall === perCall ? `${perCall}× credits` : `${perCall}× credits, ${perOpenCall}× on the open web`;
   };
   const REFUSED = { draft: 'Nothing was drafted', draftPainPoints: 'Nothing was drafted', preview: 'Nothing was previewed', save: 'The search was not saved' };

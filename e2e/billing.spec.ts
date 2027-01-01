@@ -89,6 +89,7 @@ test('read the pricing before signing up, then see the usage of a new workspace'
   await expect(page.getByText('$13.99 a month', { exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'Exa 14 credits a search, and each platform is a search of its own', exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'DataForSEO 12 credits a search, 4 on the open web, and each site is a search of its own', exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Apify 3 credits a search on Indeed, 11 credits a search on Reddit, 16 credits a search on Instagram', exact: true })).toBeVisible();
   await expect(page.getByRole('row', { name: 'xAI 5 credits for each X post read' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Create your account' }).click();
@@ -127,6 +128,8 @@ test('see the credits each engine takes, and what a search takes each run, a day
   await expect(engine('Perplexity: ')).toHaveAccessibleName(/ 1× credits\. 4 searches a run, 4 credits$/);
   await expect(engine('DataForSEO: ')).toHaveAccessibleName(/ 12× credits, 4× on the open web\. 4 searches a run, 32 credits$/);
   await expect(engine('xAI: ')).toHaveAccessibleName(/ 5× credits for each X post read\. 0 searches a run$/);
+  // Its credits on each site, then what this search takes on it: two phrases, on Reddit alone.
+  await expect(engine('Apify: ')).toHaveAccessibleName(/ 3× credits on Indeed, 11× credits on Reddit, 16× credits on Instagram\. 2 searches a run, 22 credits$/);
   await engine('DataForSEO: ').check();
   await expect(figure('Credits each run')).toHaveText('36');
   await expect(figure('Credits a day')).toHaveText('36');

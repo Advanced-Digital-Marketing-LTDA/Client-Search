@@ -1,5 +1,5 @@
 import { normalPhrase, phrasesIn, sortedUnique } from './phrases.js';
-import { siteGroups, type SiteFilter, type SiteId, type SiteLimits } from './sites.js';
+import { siteGroups, siteOfFilter, SITES, type SiteFilter, type SiteId, type SiteLimits } from './sites.js';
 import { subredditIn } from './subreddits.js';
 
 /** The days a month of an estimate has. */
@@ -7,21 +7,39 @@ export const MONTH_DAYS = 30;
 const DAY_MS = 86_400_000;
 const MONTH_MS = MONTH_DAYS * DAY_MS;
 
+/** The credits of a call to each site, on a provider where they differ. */
+export type CreditsBySite = Partial<Record<SiteId, number>>;
+
 /** A paid provider as an estimate counts it: how its calls are limited, the sites it searches, and its credits. */
 export interface EstimatedProvider extends SiteLimits {
   id: string;
   /** The only sites it searches, or null for any. */
   sites: readonly SiteId[] | null;
-  /** Credits for each call to sites. */
-  perCall: number;
+  /** Credits for each call to sites: the same for all, or by the site, for each the provider searches. */
+  perCall: number | CreditsBySite;
   /** Credits for each call to the open web. */
   perOpenCall: number;
   /** Credits for each X post it reads. */
   perPost: number;
 }
 
+/** The credits of one call with these site filters, which are all of one site where the credits differ by site. */
+function creditsOfCall({ perCall, perOpenCall }: Pick<EstimatedProvider, 'perCall' | 'perOpenCall'>, [filter]: readonly SiteFilter[]): number {
+  if (filter === undefined) return perOpenCall;
+  if (typeof perCall === 'number') return perCall;
+  const credits = perCall[siteOfFilter(filter)];
+  if (credits === undefined) throw new Error(`No credits are set for a call to ${filter.domain}`);
+  return credits;
+}
+
+/** What a call takes on each site, by the site's name, on a provider where that differs, or null where it does not. */
+export const creditsBySite = (perCall: EstimatedProvider['perCall']): { name: string; credits: number }[] | null => (typeof perCall === 'number' ? null : (Object.entries(perCall) as [SiteId, number][]).map(([id, credits]) => ({ name: SITES[id].name, credits })));
+
+/** The most a call to a site takes on a provider. */
+export const mostPerCall = (perCall: EstimatedProvider['perCall']): number => (typeof perCall === 'number' ? perCall : Math.max(...Object.values(perCall)));
+
 /** The credits a provider's calls take, given the site filters of each; one with none searches the open web. */
-export const callCredits = ({ perCall, perOpenCall }: Pick<EstimatedProvider, 'perCall' | 'perOpenCall'>, groups: readonly (readonly SiteFilter[])[]) => groups.reduce((sum, filters) => sum + (filters.length === 0 ? perOpenCall : perCall), 0);
+export const callCredits = (provider: Pick<EstimatedProvider, 'perCall' | 'perOpenCall'>, groups: readonly (readonly SiteFilter[])[]) => groups.reduce((sum, filters) => sum + creditsOfCall(provider, filters), 0);
 
 /**
  * Where a search looks on each picked provider. A provider that searches only some sites, as xAI does X, takes those,

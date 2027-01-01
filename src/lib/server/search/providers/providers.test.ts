@@ -523,7 +523,8 @@ describe('every provider', () => {
     brightdata: ['qdr:h', 'qdr:d', 'qdr:d', 'qdr:w', 'qdr:w', 'qdr:y', 'refused'],
     dataforseo: ['qdr:h', 'qdr:d', 'qdr:d', 'qdr:w', 'qdr:w', 'qdr:y', 'refused'],
     xai: ['range', 'range', 'range', 'range', 'range', 'range', 'range'],
-    gemini: ['range', 'range', 'range', 'range', 'range', 'range', 'range']
+    gemini: ['range', 'range', 'range', 'range', 'range', 'range', 'range'],
+    apify: ['range', 'range', 'range', 'range', 'range', 'range', 'range']
   } as const;
   const spans = [...Object.values(LOOK_BACKS).map(back => ({ since: ago(back), until: null })), { since: ago(10 * DAY_MS), until: ago(5 * DAY_MS) }];
 
@@ -537,7 +538,7 @@ describe('every provider', () => {
         } catch {
           return 'refused';
         }
-        adapter.request({ text: 'q', language: null, exclusions: [], filters: [], window }, { apiKey: key, zone: 'z', login: 'l', password: key }, SEARCH_ENDPOINTS);
+        adapter.request({ text: 'q', language: null, exclusions: [], filters: provider === 'apify' ? [reddit] : [], window }, { apiKey: key, zone: 'z', login: 'l', password: key }, SEARCH_ENDPOINTS);
         return window.kind === 'range' ? 'range' : window.value;
       });
       expect([provider, got]).toEqual([provider, expected]);

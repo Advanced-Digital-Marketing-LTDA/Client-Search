@@ -94,6 +94,7 @@ export async function startSearchStandIn(port = 0): Promise<SearchStandIn> {
       brave: at('/brave/res/v1/web/search'),
       tavily: at('/tavily/search'),
       exa: at('/exa/search'),
+      apify: at('/apify/v2/actors/'),
       googlemaps: origin,
       prismcrawl: at('/prismcrawl/v1/google/search'),
       openings: at('/prismcrawl/v1/google/jobs')

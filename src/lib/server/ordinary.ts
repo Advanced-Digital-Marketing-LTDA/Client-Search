@@ -63,7 +63,7 @@ export const postForm = z.object({ post: z.uuid('Pick a post from the list.') })
 export const answeredForm = z.object({ ...postForm.shape, type: z.enum(ORDINARY_TYPES, 'Pick what you did.'), client: actionForm.shape.client, link: actionForm.shape.link });
 
 /** The services that can look for ordinary posts: those that take the fewest credits first, and of these the ones that search a single group. */
-const SERVICES: readonly SearchProviderId[] = ['perplexity', 'brightdata', 'brave', 'youcom', 'tavily', 'parallel', 'dataforseo', 'exa'];
+const SERVICES = ['perplexity', 'brightdata', 'brave', 'youcom', 'tavily', 'parallel', 'dataforseo', 'exa'] as const satisfies readonly SearchProviderId[];
 
 interface Service {
   provider: SearchProviderId;
