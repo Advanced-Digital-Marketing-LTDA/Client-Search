@@ -242,45 +242,57 @@ const TITLE = 'Need a pool';
 const clientName = fc.string({ unit: fc.constantFrom('a', 'b', '&', '<', '>', '"'), minLength: 3, maxLength: 12 });
 let chats = 0;
 
-/** Picks and sends a client's tasks on these platforms, and checks the line each channel has about stealth mode. */
-const statesWhatIsLeft = (given: readonly TaskPlatform[], name: string) =>
-  unseen(db(), async tx => {
+/** Gives a client's search new finds on a platform, some of their ordinary interactions done already. */
+async function newTasks(tx: Queryable, search: { id: string; workspaceId: string }, { place, ratio, before, locked, open }: TaskPlatform) {
+  const { workspaceId } = search;
+  const communityId = await stealthIn(tx, workspaceId, { place, ratio });
+  const ids: string[] = [];
+  for (const score of [...locked, ...open]) ids.push(await found(tx, search, new Date(Date.now() - 3_600_000), { score, title: TITLE }));
+  for (const findId of ids) await putIn(tx, workspaceId, { findId, communityId });
+  await takePart(tx, { workspaceId, communityId }, before % ratio);
+  return { tasks: ids.length, waiting: { workspaceId, communityId, findId: ids[0]!, most: ratio } };
+}
+
+/** The line about stealth mode in an email, which every channel must carry: ahead of the tasks when there is a list of them. */
+function sharedLine(got: Awaited<ReturnType<typeof sent>>, { name, tasks }: { name: string; tasks: number }) {
+  const line = got.mail.text.split('\n\n')[1]!;
+  expect(got.mail.html).toContain(`<p>${escapeHtml(line)}</p>`);
+  expect(got.mail.html).toContain(escapeHtml(name));
+  for (const lines of [got.push, got.telegram]) {
+    expect(lines).toContain(line);
+    if (tasks > 1) expect(lines.indexOf(line)).toBeLessThan(lines.findIndex(each => each.includes(TITLE)));
+  }
+  return line;
+}
+
+/** Picks and sends a client's tasks on these platforms, and returns the line sent with how many ordinary interactions opening the locked finds then takes. */
+async function messagesFor(given: readonly TaskPlatform[], name: string) {
+  let result = { line: '', spent: 0 };
+  await unseen(db(), async tx => {
     const now = new Date();
     const chatId = (chats += 1);
     const { owner, phone, search, clientId } = await alerted(tx, { name, chatId, now });
-    const { workspaceId } = owner;
-    const waiting = [];
-    let tasks = 0;
-    for (const { place, ratio, before, locked, open } of given) {
-      const communityId = await stealthIn(tx, workspaceId, { place, ratio });
-      const ids = [];
-      for (const score of [...locked, ...open]) ids.push(await found(tx, search, new Date(now.getTime() - 3_600_000), { score, title: TITLE }));
-      for (const findId of ids) await putIn(tx, workspaceId, { findId, communityId });
-      await takePart(tx, { workspaceId, communityId }, before % ratio);
-      waiting.push({ workspaceId, communityId, findId: ids[0]!, most: ratio });
-      tasks += ids.length;
-    }
+    const added = [];
+    for (const platform of given) added.push(await newTasks(tx, search, platform));
+    const tasks = added.reduce((total, each) => total + each.tasks, 0);
     expect(await pickTasks(tx, quiet(), clientId, now)).toEqual({ messages: 3, finds: tasks });
-    const got = await sent(tx, { owner, phone, chatId, now });
-    const line = got.mail.text.split('\n\n')[1]!;
-    expect(got.mail.html).toContain(`<p>${escapeHtml(line)}</p>`);
-    expect(got.mail.html).toContain(escapeHtml(name));
-    for (const lines of [got.push, got.telegram]) {
-      expect(lines).toContain(line);
-      // In a list of tasks it comes before them all.
-      if (tasks > 1) expect(lines.indexOf(line)).toBeLessThan(lines.findIndex(each => each.includes(TITLE)));
-    }
+    const line = sharedLine(await sent(tx, { owner, phone, chatId, now }), { name, tasks });
     let spent = 0;
-    for (const one of waiting) spent += await openUp(tx, one);
-    expect(numbersIn(line)).toEqual(given.length === 1 ? [spent] : [spent, given.length]);
-    if (given.length === 1) expect(line).toContain(platformOf(communityKey(given[0]!.place)!).name);
+    for (const { waiting } of added) spent += await openUp(tx, waiting);
+    result = { line, spent };
   });
+  return result;
+}
 
 describe('the messages of a client’s tasks in stealth mode', () => {
   it('state on every channel how many ordinary interactions open the one task', async () => {
     const one = taskPlatform({ minLength: 1, maxLength: 1 }, { maxLength: 0 });
     await fc.assert(
-      fc.asyncProperty(one, clientName, (platform, name) => statesWhatIsLeft([platform], name)),
+      fc.asyncProperty(one, clientName, async (platform, name) => {
+        const { line, spent } = await messagesFor([platform], name);
+        expect(numbersIn(line)).toEqual([spent]);
+        expect(line).toContain(platformOf(communityKey(platform.place)!).name);
+      }),
       { numRuns: 6 }
     );
   }, 60_000);
@@ -289,7 +301,10 @@ describe('the messages of a client’s tasks in stealth mode', () => {
     const platform = taskPlatform({ minLength: 1, maxLength: 2 }, { maxLength: 1 });
     const several = fc.uniqueArray(platform, { minLength: 1, maxLength: 3, selector: ({ place }) => platformKeyOf(place) }).filter(given => given.flatMap(({ locked, open }) => [...locked, ...open]).length > 1);
     await fc.assert(
-      fc.asyncProperty(several, clientName, statesWhatIsLeft),
+      fc.asyncProperty(several, clientName, async (given, name) => {
+        const { line, spent } = await messagesFor(given, name);
+        expect(numbersIn(line)).toEqual(given.length === 1 ? [spent] : [spent, given.length]);
+      }),
       { numRuns: 12 }
     );
   }, 60_000);
