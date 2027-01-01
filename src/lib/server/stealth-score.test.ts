@@ -76,21 +76,15 @@ describe('stealth mode and the score of a find', () => {
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 8 }), fc.integer({ min: 50, max: 100 }), fc.integer({ min: 1, max: 4 }), async (steps, waiting, ratio) => {
         const replied = steps.filter(intent => intent !== null);
         const { workspaceId, communityId, finds } = await stealthWith([waiting, ...replied], ratio);
-        const [first, ...rest] = finds;
-        let counted = 0;
-        let replies = 0;
+        const [first, ...toReply] = finds;
         for (const intent of steps) {
-          if (intent === null) {
-            await takePart(workspaceId, communityId, 1);
-            counted += 1;
-          } else {
-            await done(workspaceId, { findId: rest[replies]!.id });
-            replies += 1;
-            if (intent >= LINE) counted = 0;
-          }
+          if (intent === null) await takePart(workspaceId, communityId, 1);
+          else await done(workspaceId, { findId: toReply.shift()!.id });
         }
+        const lastToRestart = steps.findLastIndex(intent => intent !== null && intent >= LINE);
+        const counted = steps.slice(lastToRestart + 1).filter(intent => intent === null).length;
         const [platform] = await platformsOf(db(), quiet(), workspaceId);
-        expect(platform!.replies).toBe(replies);
+        expect(platform!.replies).toBe(replied.length);
         expect(platform!.ordinary).toBe(counted);
         expect((await lockOf(db(), quiet(), workspaceId, first!.id)) !== null).toBe(counted < ratio);
       }),
