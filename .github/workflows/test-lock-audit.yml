@@ -28,8 +28,8 @@ jobs:
         run: |
           mv .test-lock-judge "$RUNNER_TEMP/judge"
           sh scripts/test-lock.sh setup
-          npm install --global @anthropic-ai/claude-code@2.1.358 --ignore-scripts
-          node "$(npm root --global)/@anthropic-ai/claude-code/install.cjs"
+          npm install --global @anthropic-ai/claude-code-linux-x64@2.1.358 --ignore-scripts
+          echo "$(npm root --global)/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
       - name: Audit the tests and install test-lock
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
