@@ -33,7 +33,7 @@
   {#each data.platforms as platform (platform.key)}
     <section class="card stack" aria-labelledby="platform-{platform.key}">
       <h2 id="platform-{platform.key}">{platform.name}</h2>
-      <p>{platform.ordinary.toLocaleString('en')} of {platform.ratio} ordinary interactions done.</p>
+      <p>{platform.ordinary.toLocaleString('en')} of {platform.ratio} ordinary interactions done. A sales reply to a find that scores {LOCKED_FROM} or more starts this count again.</p>
       <p>{platform.lastReplyAt ? `${repliesText(platform.replies)}, the last ${ago(platform.lastReplyAt, data.now)}.` : 'No sales reply marked done yet.'}</p>
       <form method="POST" action="?/ratio" class="actions" {@attach submitting(on => (busy = on), error => (broken = error))}>
         <input type="hidden" name="platform" value={platform.key} />
