@@ -28,6 +28,6 @@ export function ordinaryLines(first: readonly OrdinaryFirst[]): string[] {
   const sum = first.reduce((total, { left }) => total + left, 0);
   const interactions = `${sum.toLocaleString('en')} ordinary ${sum === 1 ? 'interaction' : 'interactions'}`;
   if (first.length === 0) return [];
-  if (first.length === 1) return [`Stealth mode: do ${interactions} ${whereText(first[0]!)} before your next sales reply there.`];
+  if (first.length === 1) return [`Stealth mode: do ${interactions} ${whereText(first[0]!)} to open a locked find there.`];
   return [`Stealth mode: do ${interactions} across ${first.length} places first. That opens one sales reply in each.`];
 }

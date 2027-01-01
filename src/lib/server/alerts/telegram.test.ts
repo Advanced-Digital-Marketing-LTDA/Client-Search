@@ -353,7 +353,7 @@ describe('telegramText', () => {
 
   it('says how much goes before the tasks in stealth mode', () => {
     const client = { id: 'client-1', name: 'Acme', client: true, first: [{ key: 'reddit.com/r/pools', name: 'r/pools', left: 18 }] };
-    const LINE = 'Stealth mode: do 18 ordinary interactions in r/pools before your next sales reply there.';
+    const LINE = 'Stealth mode: do 18 ordinary interactions in r/pools to open a locked find there.';
     expect(telegramText(ORIGIN, client, [find(1), find(2)]).split('\n\n').slice(0, 2)).toEqual(['2 sales tasks today: Acme', LINE]);
     expect(telegramText(ORIGIN, client, [find(1)]).split('\n\n').at(-2)).toBe(LINE);
   });
