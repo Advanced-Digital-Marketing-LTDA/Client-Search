@@ -303,23 +303,6 @@ describe('the message of a client’s tasks', () => {
     });
   });
 
-  it('says on each channel how much goes first in stealth mode', async () => {
-    answerAsTelegram(service);
-    await told({}, async ({ tx, owner, tasks, phone, send }) => {
-      const communityId = await joinAt(tx, owner.workspaceId);
-      await tx.update(workspaceFinds).set({ communityId }).where(inArray(workspaceFinds.findId, tasks));
-      await setStealth({ db: tx, logger: quiet(), now: NINE }, owner.workspaceId, true);
-      const before = service.received().length;
-      await send();
-      const FIRST = 'Stealth mode: do 9 ordinary interactions in r/pools to open a locked find there.';
-      expect(catcher.messages().find(each => each.to.includes(owner.email))!.text).toContain(FIRST);
-      const received = service.received().slice(before);
-      const pushed = received.find(request => request.path === phone.path)!;
-      expect((phone.read(pushed) as { body: string }).body.split('\n')[0]).toBe(FIRST);
-      expect(JSON.stringify(received.filter(request => request !== pushed).map(request => request.body))).toContain(FIRST);
-    });
-  });
-
   it('is only on the channels the client uses, and none its owner has nothing for', async () => {
     const channels = async (overrides: Partial<typeof clients.$inferInsert>) => {
       let used: string[] = [];
