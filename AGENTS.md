@@ -20,13 +20,21 @@ ClientSearch is a SvelteKit 3 app (adapter-node, Node 24.19.0, npm 11.9.0, one l
 
 ## Testing
 
+Test core behavior, not examples.
+
+- Test each function or feature on its own, over many generated inputs.
+- Check invariants (rules that must always hold) and metamorphic properties (change one input, check that the result moves the right way).
+- Never tie a test to one specific example, record, date, seed or exact output.
+- Every test must fail when the behavior it covers is broken.
+- Write a few tests that cover a behavior, not many that each cover one case.
+
 Required for every change, and run in CI on every pull request:
 
 - Functionality tests through the real app code against a real Postgres.
 - Business-logic tests for credits, look-back mapping, schedules, estimates, dedupe, thresholds, email frequency, plans and keys.
 - API endpoint tests for every server route and form action: valid input, bad input, signed out and wrong user.
 - Property tests with fast-check.
-- Mutation tests with Stryker on Vitest (always with `ignoreStatic`); changed code must score at least 80%. Don't chase survivors past that.
+- Mutation tests with Stryker on Vitest (always with `ignoreStatic`); on every pull request a random sample of the changed lines must score at least 80%. Reruns and new pushes do not draw a new sample. Pushes to main and dev run no mutation tests. The owner chose this because testing all the code took over an hour. Every night a random half of the code is tested, and an issue lists the weak spots below 80%. Don't chase survivors past that.
 - End-to-end tests with Playwright against the built app.
 
 Not allowed: tests that only check that content, text, files or elements exist; mocking a mock (only outside services such as search providers, AI, Stripe and email are stood in for, by a real local stand-in that is never itself stubbed); mocked, sample or placeholder data anywhere in the app. With no real data yet, the app says so.

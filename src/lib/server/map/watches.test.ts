@@ -283,7 +283,7 @@ describe('a later look', () => {
     expect(await watchOf(own)).toMatchObject({ outcome: 'key-refused', added: 1, taken: 20, holdId: null, since: dayAt(0) });
     expect(await spent(own)).toBe(25);
     await lookOn(own, 2);
-    expect([...(await listedOf(own)).values()]).toEqual([dayAt(1), dayAt(2)]);
+    expect(await listedOf(own)).toEqual(new Map([[onMap[0]!.id, dayAt(1)], [onMap[1]!.id, dayAt(2)]]));
   });
 
   it('goes on past a business that cannot be read, and reads it the next day', async () => {

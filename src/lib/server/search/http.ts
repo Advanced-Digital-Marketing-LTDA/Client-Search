@@ -24,7 +24,7 @@ export class CallUnanswered extends Error {}
 /** A provider answered a call, but with nothing that can be used. */
 export class AnswerUnusable extends Error {}
 
-/** A provider cannot make the search it was asked for, as for a place it does not know. */
+/** A provider cannot make the search it was asked for. */
 export class Unsearchable extends Error {}
 
 const endpointOf = (url: URL) => `${url.origin}${url.pathname}`;

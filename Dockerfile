@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24.19.0-slim AS build
+FROM node:24.24.0-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
@@ -12,9 +12,13 @@ ARG SOURCE_COMMIT
 RUN test -n "$SOURCE_COMMIT" || { echo "Pass --build-arg SOURCE_COMMIT=<full commit SHA or local>" >&2; exit 1; }
 RUN npm run check && npm run build && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
-# The browser that photographs homepages. compose.yaml runs it with no network and none of the app's settings.
-FROM node:24.19.0-slim AS browser
+FROM node:24.24.0-slim AS runtime
 WORKDIR /app
+# npm is not used at runtime. Without -f, the build fails if a new base image moves it.
+RUN rm -r /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
+# The browser that photographs homepages. compose.yaml runs it with no network and none of the app's settings.
+FROM runtime AS browser
 ENV NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/browsers BROWSER_SOCKETS=/run/clientsearch
 COPY --from=build /app/node_modules ./node_modules
 RUN --mount=type=secret,id=build_ca \
@@ -28,8 +32,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "require('node:http').get({socketPath:process.env.BROWSER_SOCKETS+'/camera.sock',path:'/healthz'},r=>process.exit(r.statusCode===200?0:1)).on('error',e=>{console.error(e);process.exit(1)})"
 CMD ["node", "build/cli/browser.js"]
 
-FROM node:24.19.0-slim
-WORKDIR /app
+FROM runtime
 ARG SOURCE_COMMIT
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 SOURCE_COMMIT=$SOURCE_COMMIT BROWSER_SOCKETS=/run/clientsearch
 RUN install -d -o node -g node "$BROWSER_SOCKETS"

@@ -22,7 +22,6 @@ export const JOBS_PATH = '/prismcrawl/v1/google/jobs';
 /** What PrismCrawl is asked of Google Jobs. */
 export interface AskedJobs {
   query: string;
-  location: string;
   country: string;
   next_page_token?: string;
 }
