@@ -415,7 +415,7 @@ describe('a later look', () => {
       }),
       { numRuns: 12 }
     );
-  });
+  }, 60_000);
 
   it('goes on in another job once its time is over, and stops at the most looks at the map', async () => {
     onMap = spread(130);

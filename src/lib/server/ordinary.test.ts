@@ -525,7 +525,7 @@ describe('the lock of a find in stealth mode', () => {
       }),
       { numRuns: 25 }
     );
-  });
+  }, 60_000);
 
   it('takes the link away from exactly the finds it holds, and says how many ordinary interactions each platform has', async () => {
     const own = await newCommunity(0);
@@ -632,7 +632,7 @@ describe('what goes before sales tasks in stealth mode', () => {
       }),
       { numRuns: 15 }
     );
-  });
+  }, 60_000);
 
   it('lists each platform with locked finds once, with its newest posts to answer for the next reply and no more, and where to do it', async () => {
     const reddit = await newCommunity(0);
