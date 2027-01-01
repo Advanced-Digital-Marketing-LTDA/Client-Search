@@ -4,6 +4,7 @@
   import BrokenForm from '#lib/components/BrokenForm.svelte';
   import { ACTION_NAMES, ago, ORDINARY_TYPES } from '#lib/finds.js';
   import { submitting } from '#lib/forms.js';
+  import { LOCKED_FROM } from '#lib/search/communities.js';
   import { progressText, whereText } from '#lib/tasks.js';
 
   let { data, form } = $props();
@@ -33,7 +34,8 @@
 <main class="medium">
   <p><a href="/app/communities">Back to your communities</a></p>
   <h1>Take part in {community.name}</h1>
-  <p>{progressText(community)}{community.lastReplyAt ? ' since your last sales reply there' : ''}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p>{progressText(community)}.{community.ordinary >= community.ratio ? ' You can reply to sell there now.' : ''}{#if community.ordinary >= community.ratio}&nbsp;<a href="/app">Go to your finds</a>{/if}</p>
+  <p class="muted">A sales reply to a find that scores {LOCKED_FROM} or more starts this count again.</p>
   {#if community.rulesUrl}<p><a href={community.rulesUrl} target="_blank" rel="noopener noreferrer nofollow">Read the rules of {community.name}</a></p>{/if}
 
   <section class="card stack" aria-labelledby="look-title">

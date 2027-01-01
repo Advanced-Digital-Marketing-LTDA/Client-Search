@@ -6,6 +6,7 @@
   import FindFacts from '#lib/components/FindFacts.svelte';
   import PostLink from '#lib/components/PostLink.svelte';
   import { doneText } from '#lib/reports.js';
+  import { LOCKED_FROM } from '#lib/search/communities.js';
   import { dayText, monthText } from '#lib/text.js';
   import { salesTasks, searchNames, tasksText } from '#lib/tasks.js';
   let { data } = $props();
@@ -42,7 +43,7 @@
   {#if data.first.length > 0}
     <section aria-labelledby="first">
       <h2 id="first">Take part first</h2>
-      <p class="muted">Stealth mode keeps the sales tasks in these communities locked until you have done this.</p>
+      <p class="muted">Stealth mode keeps the sales tasks in these communities that scored {LOCKED_FROM} or more locked until you have done this.</p>
       {#each data.first as platform (platform.key)}
         <section class="card stack" aria-labelledby="first-{platform.key}">
           <h3 id="first-{platform.key}">{platform.name}</h3>

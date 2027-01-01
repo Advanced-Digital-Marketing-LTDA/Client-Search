@@ -51,6 +51,9 @@ export const PLATFORM_DOMAINS: readonly string[] = [...SITE_PLATFORMS.keys()];
 /** All Mastodon servers are one platform. */
 export const MASTODON: Platform = { key: 'mastodon', name: 'Mastodon' };
 
+/** The lowest score of a find that stealth mode locks. A lower one stays open, and a sales reply to it leaves the count as it is. */
+export const LOCKED_FROM = 50;
+
 /** The site whose groups each count alone. */
 export const COUNTS_ALONE = 'reddit.com';
 
