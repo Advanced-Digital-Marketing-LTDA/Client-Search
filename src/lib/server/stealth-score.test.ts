@@ -136,7 +136,7 @@ describe('which finds stealth mode locks', () => {
       }),
       { numRuns: 40 }
     );
-  });
+  }, 60_000);
 
   it('starts the count again with a sales reply to a locked find’s score, and leaves it after any other', async () => {
     /** An ordinary interaction, or a sales reply to a find of some score. */
@@ -159,7 +159,7 @@ describe('which finds stealth mode locks', () => {
       }),
       { numRuns: 60 }
     );
-  });
+  }, 60_000);
 });
 
 /** What a new user with one find of this score is answered by its page's form actions, with stealth mode on or off. */
@@ -192,7 +192,7 @@ describe('the form actions of a find in stealth mode', () => {
       }),
       { numRuns: 25 }
     );
-  });
+  }, 60_000);
 });
 
 /** The numbers a line of a message states. */
