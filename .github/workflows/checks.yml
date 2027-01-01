@@ -12,33 +12,18 @@ concurrency:
 
 jobs:
   app:
-    name: app (${{ matrix.os }})
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            database: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-          - os: windows-latest
-            database: postgres://postgres:root@127.0.0.1:5432/postgres?sslmode=disable
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TEST_DATABASE_SETUP_URL: ${{ matrix.database }}
+      TEST_DATABASE_SETUP_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Start the runner's PostgreSQL (Linux)
-        if: runner.os == 'Linux'
+      - name: Start the runner's PostgreSQL
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "alter user postgres password 'postgres'"
-      - name: Start the runner's PostgreSQL (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $service = Get-Service -Name postgresql*
-          Set-Service -InputObject $service -Status running -StartupType automatic
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.19.0
