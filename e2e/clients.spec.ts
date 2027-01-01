@@ -144,7 +144,8 @@ test('in stealth mode a client’s tasks wait for ordinary interactions, which i
 
   await makeTasksDue(user);
   await sendAlerts(user);
-  expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).toContain('Stealth mode: do 1 ordinary interaction in r/pools to open a locked find there.');
+  // The email of a locked task holds its post’s link back.
+  expect((await waitForMail(user, 'Sales task: Pool builder wanted')).text).not.toContain('reddit.com/r/pools');
   await page.reload();
   await expect(page.getByText('Locked: 0 of 1 ordinary interactions done in r/pools')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open post Pool builder wanted' })).toBeHidden();
