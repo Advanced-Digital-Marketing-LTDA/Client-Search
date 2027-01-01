@@ -1,0 +1,49 @@
+# Temporary: runs test-lock's audit of the existing tests, which reads them with Claude, and installs test-lock
+# when it passes. Deleted before the pull request is ready.
+name: test-lock audit
+on:
+  push:
+    branches: [adm-ltda/project-thread-n7gnp2]
+permissions:
+  contents: read
+concurrency:
+  group: test-lock-audit
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Advanced-Digital-Marketing-LTDA/test-lock
+          ref: 95ed3800af82dd478225c949afa3ec16c2d117db
+          persist-credentials: false
+          path: .test-lock-judge
+      - name: Install what the tests and the audit need
+        run: |
+          mv .test-lock-judge "$RUNNER_TEMP/judge"
+          sh scripts/test-lock.sh setup
+          npm install --global @anthropic-ai/claude-code@2.1.358 --ignore-scripts
+          node "$(npm root --global)/@anthropic-ai/claude-code/install.cjs"
+      - name: Audit the tests and install test-lock
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          git rm -q .github/workflows/test-lock-audit.yml
+          python3 -I "$RUNNER_TEMP/judge/plugins/test-lock/run.py" install . --base main \
+            --setup "sh scripts/test-lock.sh setup" --test "sh scripts/test-lock.sh test" --mutation "sh scripts/test-lock.sh mutation" \
+            --junit "reports/junit/*.xml" --min-score 0.8 \
+            --judge "scripts/mutate-changed.mjs" --judge "scripts/mutation-patterns.mjs" --judge "stryker*.config.mjs" --judge "vite.config.ts" \
+            --owner Bonobo791 --pin 95ed3800af82dd478225c949afa3ec16c2d117db --watch nightly-mutation.yml=36
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/install.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-lock-install
+          path: ${{ runner.temp }}/install.patch
+          retention-days: 7
