@@ -13,7 +13,7 @@ database() {
   trap '"$bin/pg_ctl" --pgdata="$data" --mode=immediate --wait stop' EXIT
   echo postgres > "$data.password"
   "$bin/initdb" --pgdata="$data" --username=postgres --auth=scram-sha-256 --pwfile="$data.password"
-  "$bin/pg_ctl" --pgdata="$data" --log="$data.log" --options="-k $data -h 127.0.0.1 -p 5432" --wait start
+  "$bin/pg_ctl" --pgdata="$data" --log="$data.log" --options="-k $data -h 127.0.0.1 -p 5432" --wait start || { cat "$data.log"; exit 1; }
   export TEST_DATABASE_SETUP_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable'
 }
 
