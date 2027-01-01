@@ -162,6 +162,7 @@ These are read only by the test tooling, never by the app.
 | Variable | Required | What it does |
 | --- | --- | --- |
 | `TEST_DATABASE_SETUP_URL` | Yes for `npm test` | Superuser connection to a test Postgres, such as `postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable`. Each run creates its own database and roles there and drops them afterwards. |
+| `TEST_LOCK_BASE` | Set by the test-lock jobs | Commit that `sh scripts/test-lock.sh mutation` compares against: only files changed since it are mutation tested. |
 | `APP_URL` | Yes for `npm run test:e2e` | Address of the running app the Playwright suite tests, such as `http://localhost:4330`. Use a host name, not an IP address, since passkeys refuse IP addresses; the app's `ORIGIN` must be the same address. |
 | `HOSTED_APP_URL` | Yes for `npm run test:e2e` | Address of a second app the suite buys credits on, such as `http://localhost:4333`: the same build, database and settings, but with `DEPLOYMENT_MODE=hosted`, its own `ORIGIN` and `PORT`, `STRIPE_SECRET_KEY=sk_test_clientsearch`, `STRIPE_WEBHOOK_SECRET=whsec_clientsearch`, any `ANDROID_CERT_SHA256`, `ANDROID_APP_URL=https://downloads.example/clientsearch.apk`, and any `PERPLEXITY_API_KEY`, `XAI_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` and `APIFY_API_TOKEN`, so its search builder offers those engines. The suite never searches on them there. |
 | `EXPECTED_COMMIT` | Yes for `npm run test:e2e` | Commit the image was built from; the suite checks `/build.json` against it. |
