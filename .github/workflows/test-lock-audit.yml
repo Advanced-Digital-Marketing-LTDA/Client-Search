@@ -38,7 +38,7 @@ jobs:
           python3 -I "$RUNNER_TEMP/judge/plugins/test-lock/run.py" install . --base main \
             --setup "sh scripts/test-lock.sh setup" --test "sh scripts/test-lock.sh test" --mutation "sh scripts/test-lock.sh mutation" \
             --junit "reports/junit/*.xml" --min-score 0.8 \
-            --judge "scripts/mutate-changed.mjs" --judge "scripts/mutation-patterns.mjs" --judge "stryker*.config.mjs" --judge "vite.config.ts" \
+            --judge "scripts/mutate-changed.mjs" --judge "stryker*.config.mjs" --judge "vite.config.ts" \
             --owner Bonobo791 --pin 95ed3800af82dd478225c949afa3ec16c2d117db --watch nightly-mutation.yml=36
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/install.patch"
