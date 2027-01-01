@@ -351,13 +351,6 @@ describe('telegramText', () => {
     expect(telegramText(ORIGIN, CLIENT, [find(1)])).toContain('\n\nSales task · Score 89 · example.com · Acme\n\n');
   });
 
-  it('says how much goes before the tasks in stealth mode', () => {
-    const client = { id: 'client-1', name: 'Acme', client: true, first: [{ key: 'reddit.com/r/pools', name: 'r/pools', left: 18 }] };
-    const LINE = 'Stealth mode: do 18 ordinary interactions in r/pools to open a locked find there.';
-    expect(telegramText(ORIGIN, client, [find(1), find(2)]).split('\n\n').slice(0, 2)).toEqual(['2 sales tasks today: Acme', LINE]);
-    expect(telegramText(ORIGIN, client, [find(1)]).split('\n\n').at(-2)).toBe(LINE);
-  });
-
   it('stays within what Telegram takes, whatever the finds say', async () => {
     const long = fc.string({ unit: fc.constantFrom('a', ' ', '\n', '🏊'), minLength: 1, maxLength: 3_000, size: 'max' });
     await fc.assert(

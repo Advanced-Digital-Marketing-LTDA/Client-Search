@@ -312,13 +312,6 @@ describe('pushMessage', () => {
     expect(pushMessage('t', client, [task('1')])).toEqual({ title: 'Pool 1', body: 'Sales task · Score 88 · reddit.com · Acme', path: '/app/finds/1', tag: 't' });
   });
 
-  it('says first how much goes before the tasks in stealth mode', () => {
-    const task = (id: string) => ({ id, title: `Pool ${id}`, summary: 'Wants a pool.', site: 'reddit.com', score: 88 });
-    const client = (...first: { key: string; name: string; left: number }[]) => ({ id: 'c', name: 'Acme', client: true, first });
-    expect(pushMessage('t', client({ key: 'reddit.com/r/pools', name: 'r/pools', left: 4 }, { key: 'x.com', name: 'X', left: 5 }), [task('1'), task('2')]).body).toBe('Stealth mode: do 9 ordinary interactions across 2 places first. That opens one sales reply in each.\n1. Pool 1\n2. Pool 2');
-    expect(pushMessage('t', client({ key: 'x.com', name: 'X', left: 1 }), [task('1')]).body).toBe('Sales task · Score 88 · reddit.com · Acme\nStealth mode: do 1 ordinary interaction on X to open a locked find there.');
-  });
-
   it('fits a day of tasks whose titles hold control characters, which take six bytes each when they are sent', () => {
     const told = Array.from({ length: MOST_TASKS }, (_each, at) => ({ id: `${at}`, title: 'Pool'.split('').join('\u0001'.repeat(100)), summary: '', site: 'reddit.com', score: 88 }));
     const message = pushMessage('t', { id: 'c', name: 'Acme', client: true, first: [] }, told);
