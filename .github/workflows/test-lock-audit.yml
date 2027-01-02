@@ -1,0 +1,83 @@
+name: test-lock audit
+on:
+  push:
+    branches: [adm-ltda/project-thread-n7gnp2]
+permissions:
+  contents: read
+concurrency:
+  group: test-lock-audit
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      # One part at a time: each one starts from the results the parts before it saved.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: audit-state
+          merge-multiple: true
+          path: ~/.claude/test-lock
+      - id: state
+        run: |
+          if [ -e "$HOME/.claude/test-lock/finished" ]; then echo "finished=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.state.outputs.finished != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.state.outputs.finished != 'true'
+        with:
+          repository: Advanced-Digital-Marketing-LTDA/test-lock
+          ref: 66627a904a56aab95c51770ecc5f150f844f4e6e # v040
+          persist-credentials: false
+          path: .test-lock-judge
+      - name: Install what the tests and the audit need
+        if: steps.state.outputs.finished != 'true'
+        run: |
+          mv .test-lock-judge "$RUNNER_TEMP/judge"
+          sh scripts/test-lock.sh setup
+          npm install --global @anthropic-ai/claude-code-linux-x64@2.1.358 --ignore-scripts
+          echo "$(npm root --global)/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
+      - name: Audit the tests and install test-lock
+        id: audit
+        if: steps.state.outputs.finished != 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          git rm -q .github/workflows/test-lock-audit.yml
+          code=0
+          python3 -I "$RUNNER_TEMP/judge/plugins/test-lock/run.py" install . --base main \
+            --setup "sh scripts/test-lock.sh setup" --test "sh scripts/test-lock.sh test" --mutation "sh scripts/test-lock.sh mutation" \
+            --junit "reports/junit/*.xml" --min-score 0.8 \
+            --judge "scripts/mutate-changed.mjs" --judge "stryker*.config.mjs" --judge "vite.config.ts" \
+            --owner Bonobo791 --watch nightly-mutation.yml=36 --stop-after 300 || code=$?
+          # 3 means paused: the next part goes on from the saved results.
+          if [ "$code" -eq 3 ]; then exit 0; fi
+          echo "$code" > "$HOME/.claude/test-lock/finished"
+          if [ "$code" -ne 0 ]; then exit "$code"; fi
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/install.patch"
+          echo "installed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && (steps.audit.outcome == 'success' || steps.audit.outcome == 'failure' || steps.audit.outcome == 'cancelled')
+        with:
+          name: audit-state
+          path: ~/.claude/test-lock
+          include-hidden-files: true
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.audit.outputs.installed == 'true'
+        with:
+          name: test-lock-install
+          path: ${{ runner.temp }}/install.patch
+          if-no-files-found: error
+          retention-days: 7
