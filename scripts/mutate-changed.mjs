@@ -7,7 +7,7 @@ import { checkEveryFileRead, patternFor } from './mutation-patterns.mjs';
 
 const base = process.argv[2];
 if (!base) throw new Error('Pass the base commit or branch to compare against, for example origin/main');
-const diff = spawnSync('git', ['diff', '--name-only', '--diff-filter=AMR', `${base}...HEAD`, '--', 'src'], { encoding: 'utf8' });
+const diff = spawnSync('git', ['diff', '--name-only', '--diff-filter=AMR', '--end-of-options', `${base}...HEAD`, '--', 'src'], { encoding: 'utf8' });
 if (diff.error) throw diff.error;
 if (diff.status !== 0) throw new Error(`git diff ${base}...HEAD failed with status ${diff.status}: ${diff.stderr}`);
 const changed = diff.stdout.split('\n').filter(Boolean);
